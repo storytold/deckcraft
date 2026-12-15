@@ -47,13 +47,14 @@ fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool 
         return false;
     };
     let mut kids = children;
-    for sh in &mut kids {
+    // Nested groups too: an imported drawing may keep a node's shapes in a group of their own.
+    super::paint::each_shape_mut(&mut kids, 0, &mut |sh| {
         if let Some(t) = sh.text.as_mut()
             && let Some(AutoFit::Shrink { font_scale, line_reduction }) = &mut t.body.autofit
         {
             (*font_scale, *line_reduction) = (Some(1.0), 0.0);
         }
-    }
+    });
     let Some(ctx) = crate::cmd::text::ctx_for(d, sel) else { return false };
     super::paint::share_shrink(&ctx, &mut kids, super::paint::child_scale(&group, &child));
     drop(ctx);
@@ -72,36 +73,35 @@ fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool 
 /// shrink-on-overflow lays the nodes out at (PowerPoint steps from what you see). An imported graphic keeps its drawing,
 /// so what that drawing shows wins over the size read from the data model.
 pub(crate) fn shown_size(s: &Session, gid: ShapeId) -> Option<f64> {
+    shown_sizes(s, gid).map(|(smallest, _)| smallest)
+}
+
+/// The smallest and the largest size a graphic's text shows (see [`shown_size`]): they differ where
+/// the nodes' text does, a title over its bullets. Decrease Font Size steps from the smallest and
+/// Increase from the largest, so one size for every node never moves any text the other way.
+pub(crate) fn shown_sizes(s: &Session, gid: ShapeId) -> Option<(f64, f64)> {
     let st = s.doc().ok()?;
     let g = st.shape(gid)?;
-    let set = g.diagram.as_ref().and_then(|d| d.font_size);
+    // The size layout draws: it clamps a set size the same way.
+    let set = g.diagram.as_ref().and_then(|d| d.font_size).filter(|z| z.is_finite() && *z > 0.0).map(|z| z.clamp(1.0, 4000.0));
     if !g.diagram.as_ref().is_some_and(|d| d.imported)
         && let Some(z) = set
     {
-        return Some(z);
+        return Some((z, z));
     }
     let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection)?;
-    // The smallest size of any line the text layout puts down, so what the renderer draws. Each
-    // shape is measured in the box it has on the slide: stretched by every group above it, a
-    // nested group of an imported drawing as much as the graphic's own.
-    fn visit(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, stretch: (f64, f64), depth: usize, shown: &mut Option<f64>) {
-        if let Some(l) = super::paint::laid_out(ctx, sh, stretch) {
+    // The sizes of the lines the text layout puts down, so what the renderer draws. Each shape is
+    // measured in the box it has on the slide: stretched by every group above it, a nested group
+    // of an imported drawing as much as the graphic's own.
+    let mut shown: Option<(f64, f64)> = None;
+    super::paint::each_shape(std::slice::from_ref(g), (1.0, 1.0), 0, &mut |sh, stretch| {
+        if let Some(l) = super::paint::laid_out(&ctx, sh, stretch) {
             for line in l.lines.iter().filter(|ln| ln.size > 0.0) {
-                *shown = Some(shown.map_or(line.size, |m| m.min(line.size)));
+                shown = Some(shown.map_or((line.size, line.size), |(lo, hi)| (lo.min(line.size), hi.max(line.size))));
             }
         }
-        if let ShapeKind::Group { children, child } = &sh.kind
-            && depth < 64
-        {
-            let own = sh.xfrm.map_or((1.0, 1.0), |x| super::paint::child_scale(&x, child));
-            for c in children {
-                visit(ctx, c, (stretch.0 * own.0, stretch.1 * own.1), depth + 1, shown);
-            }
-        }
-    }
-    let mut shown: Option<f64> = None;
-    visit(&ctx, g, (1.0, 1.0), 0, &mut shown);
-    shown.or(set)
+    });
+    shown.or(set.map(|z| (z, z)))
 }
 
 /// The SmartArt graphic the selection is (or is inside), with its outline as the Text Pane shows it.
@@ -170,8 +170,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
     let d = Diagram { kind: kind.into(), nodes, ..Default::default() };
     let size = s.doc()?.doc.slide_size;
     let area = Xfrm::new(size.width * 0.1, size.height * 0.28, size.width * 0.8, size.height * 0.6);
-    let id = s.edit(|doc, sel| {
+    let (id, ids) = s.edit(|doc, sel| {
         let children = regenerate("insert.smartArt", doc, sel, &d, area, (1.0, 1.0))?;
+        let ids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
         let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("insert.smartArt", NO_ID_SPACE))?);
         let g = Shape {
             id,
@@ -184,9 +185,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
         crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?.push(g);
         sel.shapes = vec![id];
         sel.text = None;
-        Ok(id)
+        Ok((id, ids))
     })?;
-    Ok(json!({"id": id.0}))
+    Ok(json!({"id": id.0, "ids": ids}))
 }
 
 pub(super) fn nodes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -579,33 +580,47 @@ pub(super) fn font_size(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"id": gid.0, "fontSize": size}))
 }
 
+/// The answer of a command that regenerated a graphic's shapes: the group's id and its new children's ids.
+fn regenerated(s: &Session, gid: ShapeId) -> Value {
+    let kids: Vec<u32> = match s.doc().ok().and_then(|st| st.shape(gid).map(|g| g.kind.clone())) {
+        Some(ShapeKind::Group { children, .. }) => children.iter().map(|c| c.id.0).collect(),
+        _ => vec![],
+    };
+    json!({"id": gid.0, "ids": kids})
+}
+
 pub(super) fn change_style(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.style";
     let v = str_param(p, "style").filter(|k| STYLES.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown style"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.style != v {
             d.style_xml = None;
         }
         d.style = v;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }
 
 pub(super) fn change_colors(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.colors";
     let v = str_param(p, "colors").filter(|k| COLORS.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown colours"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.colors != v {
             d.colors_xml = None;
         }
         d.colors = v;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }
 
 pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.layout";
     let kind = str_param(p, "kind").filter(|k| is_kind(k)).ok_or_else(|| bad(CMD, "unknown layout"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.kind != kind {
             // PowerPoint's own layout no longer applies.
@@ -614,5 +629,6 @@ pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
         }
         d.kind = kind;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }

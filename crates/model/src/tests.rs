@@ -1,7 +1,7 @@
 use super::{
-    ColorRef, Fill, LayoutType, Paragraph, PhType, Placeholder, Presentation, Run, RunProps, SchemeSlot, Shape, ShapeId, ShapeKind, ShapeStyle,
-    Slide, Table, TextBody, Theme, Xfrm, defaults, ink_pressure_is_legacy, ink_sample_width, parent_of, resolve, sibling_list_mut, style, text,
-    theme, walk,
+    ColorRef, Fill, LayoutType, MediaClip, Paragraph, PhType, Placeholder, Presentation, Run, RunProps, SchemeSlot, Shape, ShapeId, ShapeKind,
+    ShapeStyle, Slide, Table, TextBody, Theme, Xfrm, defaults, ink_pressure_is_legacy, ink_sample_width, parent_of, resolve, sibling_list_mut, style,
+    text, theme, walk,
 };
 use crate::resolve::Ctx;
 
@@ -220,6 +220,183 @@ fn hyperlinked_runs_take_the_theme_hyperlink_look() {
 }
 
 #[test]
+fn linked_text_stays_readable_on_accent_filled_shapes_in_builtin_themes() {
+    use crate::text::{Action, Hyperlink};
+
+    for built_in in theme::builtin_themes() {
+        let mut p = Presentation::default();
+        std::sync::Arc::make_mut(&mut p.masters[0]).theme = built_in.clone();
+        let s = &p.slides[0];
+        let ctx = Ctx::for_slide(&p, s).unwrap();
+        let link = RunProps {
+            link: Some(Hyperlink {
+                action: Action::Url { url: "https://example.org".into() },
+                tooltip: String::new(),
+                highlight_click: false,
+                sound: None,
+                stop_sound: false,
+                zoom_return: None,
+            }),
+            ..Default::default()
+        };
+        for slot in [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6] {
+            let shape = Shape { style: Some(ShapeStyle::accent(slot)), ..Default::default() };
+            let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+            let background = ctx.color(&ColorRef::scheme(slot), None);
+            let contrast = resolve::text_color(&ctx, &resolved).contrast(background);
+            assert!(contrast >= 4.5, "{} {slot:?}: link contrast {contrast:.1}:1", built_in.name);
+        }
+    }
+}
+
+#[test]
+fn other_themes_keep_their_hyperlink_colour_on_any_fill() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    // An opened deck's own theme, here under a built-in name, with a link the colour of Accent 1.
+    let mut p = Presentation::default();
+    let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+    colors.set(SchemeSlot::Accent1, Rgba::rgb(21, 96, 130));
+    colors.set(SchemeSlot::Hlink, Rgba::rgb(21, 96, 130));
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent1)), ..Default::default() };
+    let link = RunProps {
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert_eq!(resolved.fill, Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+}
+
+#[test]
+fn a_hyperlink_colour_the_user_picked_is_kept_with_built_in_accents() {
+    use crate::text::{Action, Hyperlink};
+
+    // The built-in accents with a hyperlink colour set in Create New Theme Colors, almost the colour of Accent 1.
+    let mut p = Presentation::default();
+    let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+    let accent = colors.get(SchemeSlot::Accent1);
+    colors.set(SchemeSlot::Hlink, deckcraft_color::Rgba::rgb(accent.r ^ 1, accent.g, accent.b));
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent1)), ..Default::default() };
+    let link = RunProps {
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert_eq!(resolved.fill, Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+}
+
+#[test]
+fn linked_text_uses_opaque_highlight_as_its_background() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    let p = Presentation::default();
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))), ..Default::default() };
+    let link = RunProps {
+        highlight: Some(ColorRef::rgb(Rgba::WHITE)),
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert!(resolve::text_color(&ctx, &resolved).contrast(Rgba::WHITE) >= 4.5);
+}
+
+#[test]
+fn translucent_highlight_keeps_the_theme_hyperlink_colour() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    let p = Presentation::default();
+    let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+    let shape = Shape { style: Some(ShapeStyle::accent(SchemeSlot::Accent1)), ..Default::default() };
+    let link = RunProps {
+        highlight: Some(ColorRef::rgb(Rgba::WHITE.with_alpha(128))),
+        link: Some(Hyperlink {
+            action: Action::Url { url: "https://example.org".into() },
+            tooltip: String::new(),
+            highlight_click: false,
+            sound: None,
+            stop_sound: false,
+            zoom_return: None,
+        }),
+        ..Default::default()
+    };
+    let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+    assert_eq!(resolved.fill, Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink))));
+}
+
+#[test]
+fn automatic_hyperlink_ink_rejects_transparent_theme_colours() {
+    use crate::text::{Action, Hyperlink};
+    use deckcraft_color::Rgba;
+
+    for alpha in [0, 128] {
+        for transparent_hlink in [false, true] {
+            let mut p = Presentation::default();
+            let colors = &mut std::sync::Arc::make_mut(&mut p.masters[0]).theme.colors;
+            // A built-in hyperlink colour is replaced when it is unreadable on the highlight, so the
+            // highlight is that colour. A transparent one is replaced on any opaque background.
+            let background = if transparent_hlink {
+                colors.set(SchemeSlot::Hlink, Rgba::BLACK.with_alpha(alpha));
+                Rgba::WHITE
+            } else {
+                colors.get(SchemeSlot::Hlink)
+            };
+            colors.set(SchemeSlot::Dk1, Rgba::BLACK.with_alpha(alpha));
+            colors.set(SchemeSlot::Lt1, Rgba::WHITE);
+            let ctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
+            let shape = Shape::default();
+            let mut link = RunProps {
+                highlight: Some(ColorRef::rgb(background)),
+                link: Some(Hyperlink {
+                    action: Action::Url { url: "https://example.org".into() },
+                    tooltip: String::new(),
+                    highlight_click: false,
+                    sound: None,
+                    stop_sound: false,
+                    zoom_return: None,
+                }),
+                ..Default::default()
+            };
+            let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+            let ink = resolve::text_color(&ctx, &resolved);
+            assert_eq!(ink.a, 255, "automatic link ink must be opaque");
+            assert!(ink.contrast(background) >= 4.5);
+
+            // Explicit run ink is an author decision, even when it is translucent.
+            link.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK.with_alpha(alpha))));
+            let resolved = resolve::run(&ctx, &shape, &Paragraph::default(), &link);
+            assert_eq!(resolved.fill, link.fill);
+        }
+    }
+}
+
+#[test]
 fn a_layout_colour_map_override_applies_to_its_slides() {
     // A dark "section" layout maps bg1→dk1 and tx1→lt1; a slide on it that keeps the master
     // mapping (`masterClrMapping`) follows the layout, as PowerPoint draws it.
@@ -338,4 +515,20 @@ fn colour_alpha_follows_alpha_mod_and_off() {
     assert!((off.alpha() - 0.5).abs() < 1e-9, "{}", off.alpha());
     let both = base().with(ColorTransform::Alpha(40000)).with(ColorTransform::AlphaMod(50000));
     assert!((both.alpha() - 0.2).abs() < 1e-9, "{}", both.alpha());
+}
+
+#[test]
+fn hide_during_show_keeps_audio_hidden_while_playing() {
+    let clip = |video: bool, hide_while_not_playing: bool| MediaClip { video, hide_while_not_playing, ..Default::default() };
+    // Audio with the flag set stays hidden both idle and playing (#1659).
+    assert!(clip(false, true).hidden_during_show(false), "audio, flagged, idle");
+    assert!(clip(false, true).hidden_during_show(true), "audio, flagged, playing");
+    // Video with the flag set hides only while not playing.
+    assert!(clip(true, true).hidden_during_show(false), "video, flagged, idle");
+    assert!(!clip(true, true).hidden_during_show(true), "video, flagged, playing");
+    // Without the flag nothing is hidden.
+    assert!(!clip(false, false).hidden_during_show(false), "audio, unflagged, idle");
+    assert!(!clip(false, false).hidden_during_show(true), "audio, unflagged, playing");
+    assert!(!clip(true, false).hidden_during_show(false), "video, unflagged, idle");
+    assert!(!clip(true, false).hidden_during_show(true), "video, unflagged, playing");
 }

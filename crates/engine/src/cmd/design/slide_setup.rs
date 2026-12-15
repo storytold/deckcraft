@@ -3,7 +3,33 @@ use super::{
     json, ok, str_param,
 };
 
-pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f64, oy: f64) {
+/// The size unsized table-cell text draws at, per outline level 0–8: the master's other-text
+/// style, then the presentation default text style, then 18 pt — the order `resolve::level_style`
+/// resolves a table cell in. A cell with no size of its own is materialised at this size (scaled)
+/// when the slide size changes, so it tracks the slide instead of jumping to a scaled 18 pt in a
+/// deck whose other-text style is smaller (or larger).
+pub(super) fn cell_default_sizes(other: &deckcraft_model::text::ListStyle, default: &deckcraft_model::text::ListStyle) -> [f64; 9] {
+    std::array::from_fn(|i| {
+        let level = i as u8;
+        other.level(level).and_then(|l| l.run.size).or_else(|| default.level(level).and_then(|l| l.run.size)).unwrap_or(18.0)
+    })
+}
+
+/// How far `scale_shapes` stretches things: geometry by `sx`/`sy` (plus the `ox`/`oy` offset),
+/// shape text sizes by `k`, and table cell text and margins by `table_k`. `cell_sizes` is the
+/// unsized-cell-text size per outline level (see `cell_default_sizes`).
+pub(super) struct ShapeScale {
+    pub(super) sx: f64,
+    pub(super) sy: f64,
+    pub(super) k: f64,
+    pub(super) table_k: f64,
+    pub(super) cell_sizes: [f64; 9],
+    pub(super) ox: f64,
+    pub(super) oy: f64,
+}
+
+pub(super) fn scale_shapes(shapes: &mut [Shape], scale: ShapeScale) {
+    let ShapeScale { sx, sy, k, table_k, cell_sizes, ox, oy } = scale;
     for sh in shapes {
         if let Some(x) = sh.xfrm.as_mut() {
             x.x = x.x * sx + ox;
@@ -18,8 +44,55 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, ox: f
                 }
             });
         }
+        if let deckcraft_model::ShapeKind::Table(table) = &mut sh.kind {
+            for col in &mut table.cols {
+                *col *= sx;
+            }
+            for row in &mut table.rows {
+                row.height *= sy;
+                for cell in &mut row.cells {
+                    if table_k != 1.0 {
+                        let margins = cell.margins.unwrap_or([7.2, 7.2, 3.6, 3.6]);
+                        cell.margins = Some(margins.map(|margin| margin * table_k));
+                    }
+                    for paragraph in &mut cell.text.paragraphs {
+                        // What unsized text at this level draws at, scaled with the slide: the
+                        // cell's own list-style size for the level if it has one (cells draw
+                        // through a stand-in shape carrying the cell text, whose list style
+                        // `level_style` reads first), else the master's other-text size.
+                        let default_size = cell
+                            .text
+                            .list_style
+                            .level(paragraph.level)
+                            .and_then(|l| l.run.size)
+                            .or_else(|| cell_sizes.get(paragraph.level as usize).copied())
+                            .unwrap_or(18.0);
+                        if let Some(size) = paragraph.def_props.size.as_mut() {
+                            *size = (*size * table_k).max(1.0);
+                        }
+                        // The paragraph mark sizes empty paragraphs and cells, which have no runs.
+                        if let Some(size) = paragraph.end_props.size.as_mut() {
+                            *size = (*size * table_k).max(1.0);
+                        } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
+                            paragraph.end_props.size = Some((default_size * table_k).max(1.0));
+                        }
+                        for run in &mut paragraph.runs {
+                            if let Some(size) = run.props.size.as_mut() {
+                                *size = (*size * table_k).max(1.0);
+                            } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
+                                // Table cells without explicit sizes use the other-text default.
+                                run.props.size = Some((default_size * table_k).max(1.0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
+
+/// The supported slide dimensions in points.
+pub const SLIDE_SIZE_RANGE: std::ops::RangeInclusive<f64> = 72.0..=4032.0;
 
 pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
     let size = if let Some(pre) = str_param(p, "preset") {
@@ -29,8 +102,8 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
         Size::new(*w, *h)
     } else {
         Size::new(
-            f64_param(p, "w").ok_or_else(|| bad("design.slideSize", "missing `w`"))?.clamp(72.0, 4032.0),
-            f64_param(p, "h").ok_or_else(|| bad("design.slideSize", "missing `h`"))?.clamp(72.0, 4032.0),
+            f64_param(p, "w").ok_or_else(|| bad("design.slideSize", "missing `w`"))?.clamp(*SLIDE_SIZE_RANGE.start(), *SLIDE_SIZE_RANGE.end()),
+            f64_param(p, "h").ok_or_else(|| bad("design.slideSize", "missing `h`"))?.clamp(*SLIDE_SIZE_RANGE.start(), *SLIDE_SIZE_RANGE.end()),
         )
     };
     let size = match str_param(p, "orientation") {
@@ -56,15 +129,27 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Masters and layouts stretch to the new size; slides scale by mode.
         let (msx, msy) = (size.width / old.width.max(1.0), size.height / old.height.max(1.0));
-        for m in &mut doc.masters {
+        let mk = msx.min(msy);
+        // Each master's own other-text sizes: collected first, while the masters are only read.
+        let master_sizes: Vec<[f64; 9]> = doc.masters.iter().map(|m| cell_default_sizes(&m.other_style, &doc.default_text_style)).collect();
+        for (m, cell_sizes) in doc.masters.iter_mut().zip(master_sizes) {
             let m = Arc::make_mut(m);
-            scale_shapes(&mut m.shapes, msx, msy, 1.0, 0.0, 0.0);
+            scale_shapes(&mut m.shapes, ShapeScale { sx: msx, sy: msy, k: 1.0, table_k: mk, cell_sizes, ox: 0.0, oy: 0.0 });
             for l in &mut m.layouts {
-                scale_shapes(&mut l.shapes, msx, msy, 1.0, 0.0, 0.0);
+                scale_shapes(&mut l.shapes, ShapeScale { sx: msx, sy: msy, k: 1.0, table_k: mk, cell_sizes, ox: 0.0, oy: 0.0 });
             }
         }
-        for sl in &mut doc.slides {
-            scale_shapes(&mut Arc::make_mut(sl).shapes, sx, sy, k, ox, oy);
+        // A slide's cells take their sizes from the other-text style of the slide's own master.
+        let slide_sizes: Vec<[f64; 9]> = doc
+            .slides
+            .iter()
+            .map(|sl| match doc.master_for(sl) {
+                Some((master, _)) => cell_default_sizes(&master.other_style, &doc.default_text_style),
+                None => cell_default_sizes(&deckcraft_model::text::ListStyle::default(), &doc.default_text_style),
+            })
+            .collect();
+        for (sl, cell_sizes) in doc.slides.iter_mut().zip(slide_sizes) {
+            scale_shapes(&mut Arc::make_mut(sl).shapes, ShapeScale { sx, sy, k, table_k: k, cell_sizes, ox, oy });
         }
         doc.slide_size = size;
         Ok(())
@@ -176,7 +261,10 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                     (Some(pos), true) if k == PhType::Date && (date_given || format_given) => {
                         if let Some(sh) = sl.shapes.get_mut(pos) {
-                            set_date(sh, &hf.date_text, &hf.date_format);
+                            // The deck's format always travels; whether the caller asked for it
+                            // is what decides if it may rewrite a field the slide already has
+                            // (see `set_date`).
+                            set_date(sh, &hf.date_text, &hf.date_format, format_given);
                         }
                     }
                     _ => {}
@@ -200,8 +288,19 @@ fn date_now(format: &str) -> String {
 }
 
 /// Point a slide's date placeholder at a fixed date (its own plain text) or, for an empty
-/// `fixed`, at an automatic date field (one it already has keeps its format).
-fn set_date(sh: &mut Shape, fixed: &str, format: &str) {
+/// `fixed`, at an automatic date field.
+///
+/// `format_given` is whether the caller named a format. The dialog always sends `dateText`, so an
+/// Apply with no format selection reached here carrying the deck's global format and rewrote a
+/// slide's own `datetime11` field to it -- a format the caller never mentioned. A field the slide
+/// already has therefore keeps its own format unless one was asked for.
+///
+/// That holds only where there *is* a field to keep. A placeholder showing a fixed date has no
+/// date field and no format of its own, so clearing `dateText` without naming a format used to
+/// build a `datetime1`: a slide that went from `datetime11` to fixed text and back came away on
+/// the short date. With nothing to preserve, the deck's remembered format is the right one to
+/// take (noted in review).
+fn set_date(sh: &mut Shape, fixed: &str, format: &str, format_given: bool) {
     let runs = || sh.text.iter().flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs);
     let field_now = runs().find_map(|r| match &r.kind {
         RunKind::Field { field } if deckcraft_text::datetime::is_date_field(field) => Some(field.clone()),
@@ -209,6 +308,7 @@ fn set_date(sh: &mut Shape, fixed: &str, format: &str) {
     });
     let has_field = field_now.is_some();
     let props = runs().next().map(|r| r.props.clone()).unwrap_or_default();
+    let format = if format_given || !has_field { format } else { "" };
     let want = date_kind(format);
     let (text, kind) = match fixed {
         // Automatic: keep the field, but follow a format that has changed.
@@ -298,6 +398,55 @@ mod header_footer_date_tests {
         got[0].0.clone()
     }
 
+    /// The dialog always sends `dateText`, so an Apply with no format selection reached
+    /// `set_date` with the deck's global format and rewrote a slide's own date field to it. The
+    /// format the caller did not mention is not a format the caller asked for (noted in review).
+    #[test]
+    fn an_apply_with_no_format_leaves_each_slides_own_format_alone() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).unwrap();
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime11", "all": true})).unwrap();
+        let kinds = |s: &Session| dates(s).into_iter().map(|(_, k)| k).collect::<Vec<_>>();
+        assert_eq!(kinds(&s), vec![Some("datetime11".to_string()); 2], "both slides start on the time format");
+
+        // One slide alone takes a different format, which also becomes the deck's global one.
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime5", "all": false})).unwrap();
+        assert_eq!(kinds(&s), vec![Some("datetime11".to_string()), Some("datetime5".to_string())]);
+        assert_eq!(s.doc().unwrap().doc.header_footer.date_format, "datetime5");
+
+        // Apply with no `dateFormat`: the first slide keeps datetime11 rather than being rewritten
+        // to the global datetime5.
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": "", "all": true})).unwrap();
+        assert_eq!(kinds(&s), vec![Some("datetime11".to_string()), Some("datetime5".to_string())], "neither slide was rewritten");
+
+        // And a format that *is* given still reaches every slide, so the guard is not a block.
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2", "all": true})).unwrap();
+        assert_eq!(kinds(&s), vec![Some("datetime2".to_string()); 2], "a format the caller asked for still applies");
+    }
+
+    /// A fixed date is plain text, so the placeholder has no date field and no format of its
+    /// own. Clearing `dateText` without naming a format therefore has nothing to preserve, and
+    /// built a `datetime1`: a slide that went from `datetime11` to fixed text and back came away
+    /// on the short date (noted in review).
+    #[test]
+    fn a_fixed_date_turned_automatic_again_comes_back_on_the_remembered_format() {
+        let mut s = Session::with_new();
+        run_automatic(&mut s, json!({"date": true, "dateFormat": "datetime11", "all": true}), "datetime11");
+
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": "4 July 1776", "all": true})).unwrap();
+        assert_eq!(dates(&s), vec![("4 July 1776".to_string(), None)], "fixed: plain text, no field");
+
+        // No `dateFormat` in this call, which is what the dialog sends on an Apply.
+        run_automatic(&mut s, json!({"date": true, "dateText": "", "all": true}), "datetime11");
+
+        // And the guard this must not undo: where there *is* a field, an Apply naming no format
+        // still leaves the slide's own format alone, although the deck's format now reaches
+        // `set_date` either way.
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime5", "all": false})).unwrap();
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": "", "all": true})).unwrap();
+        assert_eq!(dates(&s)[0].1.as_deref(), Some("datetime5"), "the slide's own format survives");
+    }
+
     /// Header & Footer's automatic date takes the format it is given. `HeaderFooter::date_format`
     /// existed for this and was never read: the placeholder was always `datetime1`, and a
     /// `dateFormat` parameter was accepted and silently dropped.
@@ -335,5 +484,197 @@ mod header_footer_date_tests {
         let got = dates(&s);
         assert_eq!(got.len(), 1, "{got:?}");
         assert_eq!(got[0].1.as_deref(), Some("datetime11"));
+    }
+}
+
+#[cfg(test)]
+mod table_scale_tests {
+    use std::sync::Arc;
+
+    use deckcraft_model::{Shape, ShapeKind, Table};
+    use serde_json::json;
+
+    use crate::Session;
+
+    fn session_with_table() -> Session {
+        let mut s = Session::with_new();
+        s.edit(|doc, _| {
+            let id = doc.alloc_id().ok_or_else(|| super::bad("test", "no id"))?;
+            let mut table = Table::new(2, 2, 768.0, 40.0);
+            if let Some(cell) = table.cell_mut(0, 0) {
+                cell.grid_span = 2;
+                cell.text = deckcraft_model::text::TextBody::from_text("Cell");
+                if let Some(run) = cell.text.paragraphs.first_mut().and_then(|paragraph| paragraph.runs.first_mut()) {
+                    run.props.size = Some(18.0);
+                }
+            }
+            if let Some(cell) = table.cell_mut(0, 1) {
+                cell.h_merge = true;
+            }
+            if let Some(cell) = table.cell_mut(1, 0) {
+                cell.margins = Some([8.0, 6.0, 4.0, 2.0]);
+                cell.text = deckcraft_model::text::TextBody::from_text("Default size");
+            }
+            let slide = doc.slides.get_mut(0).ok_or_else(|| super::bad("test", "no slide"))?;
+            Arc::make_mut(slide).shapes.push(Shape {
+                id: deckcraft_model::ShapeId(id),
+                xfrm: Some(deckcraft_model::Xfrm::new(96.0, 180.0, 768.0, 80.0)),
+                kind: ShapeKind::Table(table),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        s
+    }
+
+    fn table(s: &Session) -> &Table {
+        s.doc().unwrap().doc.slides[0]
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn ensure_fit_scales_table_grid_cells_and_survives_undo_and_reopen() {
+        let mut s = session_with_table();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 270, "scale": "ensureFit"})).unwrap();
+
+        let t = table(&s);
+        assert_eq!(t.width(), 384.0);
+        assert_eq!(t.height(), 40.0);
+        assert_eq!(t.cols, [192.0, 192.0]);
+        assert_eq!(t.rows.iter().map(|row| row.height).collect::<Vec<_>>(), [20.0, 20.0]);
+        assert_eq!(t.cell(0, 0).map(|cell| (cell.grid_span, cell.h_merge)), Some((2, false)));
+        assert_eq!(t.cell(0, 1).map(|cell| cell.h_merge), Some(true));
+        assert_eq!(t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size), Some(9.0));
+        assert_eq!(t.cell(1, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size), Some(9.0));
+        assert_eq!(t.cell(0, 0).and_then(|cell| cell.margins), Some([3.6, 3.6, 1.8, 1.8]));
+        assert_eq!(t.cell(1, 0).and_then(|cell| cell.margins), Some([4.0, 3.0, 2.0, 1.0]));
+
+        let saved = deckcraft_format::save(&s.doc().unwrap().doc).unwrap();
+        let reopened = deckcraft_format::load(&saved).unwrap();
+        let restored = reopened.slides[0]
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(restored.width(), 384.0);
+        assert_eq!(restored.height(), 40.0);
+        assert_eq!(restored.cell(0, 1).map(|cell| cell.h_merge), Some(true));
+
+        s.execute("edit.undo", &json!({})).unwrap();
+        let t = table(&s);
+        assert_eq!(t.width(), 768.0);
+        assert_eq!(t.height(), 80.0);
+        assert_eq!(t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size), Some(18.0));
+        assert_eq!(t.cell(0, 0).and_then(|cell| cell.margins), None);
+    }
+
+    #[test]
+    fn ensure_fit_shrinks_empty_table_cells_so_rows_do_not_grow() {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.table", &json!({"rows": 2, "cols": 2, "rect": [80.0, 90.0, 400.0, 80.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 270, "scale": "ensureFit"})).unwrap();
+        let d = s.doc().unwrap();
+        let sh = d.shape(deckcraft_model::ShapeId(id as u32)).unwrap();
+        let ShapeKind::Table(t) = &sh.kind else { panic!("not a table") };
+        let stored: Vec<f64> = t.rows.iter().map(|row| row.height).collect();
+        let drawn = crate::cmd::table_drawn_heights(&d.doc, &d.selection, t);
+        for (stored, drawn) in stored.iter().zip(&drawn) {
+            assert!((stored - drawn).abs() < 1e-6, "stored {stored:?} drawn {drawn:?}");
+        }
+    }
+
+    #[test]
+    fn master_text_keeps_its_size_while_master_table_text_scales() {
+        let mut s = session_with_table();
+        s.edit(|doc, _| {
+            let table = doc.slides[0].shapes.iter().find(|shape| matches!(shape.kind, ShapeKind::Table(_))).cloned();
+            let mut text = deckcraft_model::text::TextBody::from_text("Confidential");
+            deckcraft_model::edit::format_all(&mut text, &|run| run.size = Some(18.0));
+            let master = Arc::make_mut(doc.masters.get_mut(0).ok_or_else(|| super::bad("test", "no master"))?);
+            master.shapes = table.into_iter().chain([Shape { text: Some(text), ..Default::default() }]).collect();
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.slideSize", &json!({"w": 720, "h": 540, "scale": "none"})).unwrap();
+
+        let shapes = &s.doc().unwrap().doc.masters[0].shapes;
+        let caption = shapes.iter().find_map(|shape| shape.text.as_ref()?.paragraphs.first()?.runs.first()?.props.size);
+        assert_eq!(caption, Some(18.0));
+        let cell = shapes.iter().find_map(|shape| match &shape.kind {
+            ShapeKind::Table(table) => table.cell(0, 0)?.text.paragraphs.first()?.runs.first()?.props.size,
+            _ => None,
+        });
+        assert!(cell.is_some_and(|size| size < 18.0), "{cell:?}");
+    }
+
+    /// Unsized cell text materialises at the master's other-text size for its outline level
+    /// (times the scale), not at a scaled 18 pt: in a deck whose other style is 12 pt, an
+    /// Ensure Fit at half size takes unsized cells from 12 pt to 6 pt, not up to 9 pt. A level
+    /// the other style leaves unsized takes the presentation default style's size, as drawn,
+    /// and a cell list-style size for the level beats the master's, as drawn.
+    #[test]
+    fn ensure_fit_scales_unsized_cell_text_by_the_other_style_size_at_its_level() {
+        let mut s = session_with_table();
+        s.edit(|doc, _| {
+            let sized = |pt: f64| deckcraft_model::text::LevelStyle {
+                run: deckcraft_model::text::RunProps { size: Some(pt), ..Default::default() },
+                ..Default::default()
+            };
+            doc.default_text_style.set(2, sized(30.0));
+            let master = Arc::make_mut(doc.masters.get_mut(0).ok_or_else(|| super::bad("test", "no master"))?);
+            master.other_style.set(0, sized(12.0));
+            master.other_style.set(1, sized(8.0));
+            master.other_style.set(2, deckcraft_model::text::LevelStyle::default());
+            let slide = doc.slides.get_mut(0).ok_or_else(|| super::bad("test", "no slide"))?;
+            let shape = Arc::make_mut(slide)
+                .shapes
+                .iter_mut()
+                .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+                .ok_or_else(|| super::bad("test", "no table"))?;
+            let ShapeKind::Table(table) = &mut shape.kind else { return Err(super::bad("test", "no table")) };
+            let cell = table.cell_mut(1, 0).ok_or_else(|| super::bad("test", "no cell"))?;
+            for (level, text) in [(1u8, "Deep"), (2, "Deeper")] {
+                cell.text.paragraphs.push(deckcraft_model::Paragraph { level, runs: vec![deckcraft_model::Run::new(text)], ..Default::default() });
+            }
+            let styled = table.cell_mut(1, 1).ok_or_else(|| super::bad("test", "no cell"))?;
+            styled.text = deckcraft_model::text::TextBody::from_text("Styled");
+            styled.text.list_style.set(0, sized(48.0));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 270, "scale": "ensureFit"})).unwrap();
+
+        let t = table(&s);
+        let cell = t.cell(1, 0).unwrap();
+        let sizes: Vec<(Option<f64>, Option<f64>)> =
+            cell.text.paragraphs.iter().map(|p| (p.runs.first().and_then(|r| r.props.size), p.end_props.size)).collect();
+        assert_eq!(sizes, [(Some(6.0), Some(6.0)), (Some(4.0), Some(4.0)), (Some(15.0), Some(15.0))]);
+        // The styled cell's own list-style 48 pt beats the master's 12 pt, halved to 24 pt.
+        let styled = t.cell(1, 1).unwrap();
+        let para = styled.text.paragraphs.first().unwrap();
+        assert_eq!((para.runs.first().and_then(|r| r.props.size), para.end_props.size), (Some(24.0), Some(24.0)));
+    }
+
+    #[test]
+    fn maximize_scales_table_grid_with_the_shape_transform() {
+        let mut s = session_with_table();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 400, "scale": "maximize"})).unwrap();
+        let t = table(&s);
+        let factor = 400.0 / 540.0;
+        assert!((t.width() - 768.0 * factor).abs() < 1e-9);
+        assert!((t.height() - 80.0 * factor).abs() < 1e-9);
+        assert!(
+            (t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size).unwrap_or_default() - 18.0 * factor).abs() < 1e-9
+        );
     }
 }
