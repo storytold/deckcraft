@@ -1,7 +1,7 @@
 use super::{
-    Ctx, Fields, Fill, Image, Opts, PathMorph, Point, RENDERER, Rect, Region, RenderOpts, Renderer, Rgba, ShapeState, SlideFields, TextMorph,
-    crop_dest, dpi_for_scale, gif_frame, image_dpi, images, morph_path, morph_text, needs_filters, parse_path, pasteboard_region, place_slide,
-    place_slide_with, render_blend, render_shapes, render_slide, render_slide_drawn, slide_extent, text_transform,
+    Ctx, Fields, Fill, Image, Opts, PathMorph, Point, RENDERER, Rect, Region, RenderOpts, Renderer, Rgba, ShapeState, SlideFields, SlidePart,
+    TextMorph, crop_dest, dpi_for_scale, gif_frame, image_dpi, images, morph_path, morph_text, needs_filters, parse_path, pasteboard_region,
+    place_slide, place_slide_with, render_blend, render_shapes, render_slide, render_slide_drawn, render_slide_part, slide_extent, text_transform,
 };
 use deckcraft_model::chart::{ChartType, Trendline, TrendlineType};
 use deckcraft_model::style::ColorRef;
@@ -2720,6 +2720,69 @@ fn a_picture_in_a_placeholder_shows_the_layout_placeholders_fill_behind_transpar
             assert!(clear[..3].iter().all(|v| *v > 240), "case {i}: the slide shows through: {clear:?}");
         }
     }
+}
+
+#[test]
+fn layout_picture_placeholders_draw_template_artwork_without_overriding_slide_pictures() {
+    let half = |clear_left: bool, color: image::Rgba<u8>| {
+        let img = image::RgbaImage::from_fn(8, 4, |x, _| if clear_left && x < 4 { image::Rgba([0, 0, 0, 0]) } else { color });
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+    let placeholder = || Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+    let layout_picture = |media| Shape {
+        id: ShapeId(2),
+        ph: placeholder(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+        ..Default::default()
+    };
+
+    // A picture stored on the layout itself is backdrop content and repeats on slides that use it.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", half(true, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(media));
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: placeholder(), ..Default::default() });
+    let img = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "transparent layout-picture pixels show the slide");
+    let opaque = img.pixel(400, 200);
+    assert!(opaque[2] > 140 && opaque[0] < 40, "the layout picture is drawn: {opaque:?}");
+
+    // A slide picture for the same placeholder replaces the template picture, including its
+    // transparent pixels. The independent inherited-fill behavior remains covered by #2068 above.
+    let mut p = Presentation::default();
+    let template = p.add_media("template.png", "image/png", half(false, image::Rgba([200, 20, 20, 255]))).expect("media");
+    let slide_picture = p.add_media("slide.png", "image/png", half(true, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(template));
+    let child = Shape {
+        id: ShapeId(3),
+        ph: placeholder(),
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: slide_picture, ..Default::default() } },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(child);
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "the replaced layout picture does not show through");
+    let opaque = img.pixel(400, 200);
+    assert!(opaque[2] > 140 && opaque[0] < 40, "the slide picture wins: {opaque:?}");
+
+    // Non-picture empty layout placeholders remain hidden.
+    let mut p = Presentation::default();
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(Shape {
+        id: ShapeId(2),
+        ph: placeholder(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        ..Default::default()
+    });
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "an empty layout placeholder remains unpainted");
 }
 
 #[test]

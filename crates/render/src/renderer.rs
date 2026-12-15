@@ -160,7 +160,16 @@ impl Renderer {
         if show_layout && let Some(l) = rctx.layout {
             let lctx = Ctx::for_layout(f.pres, rctx.master, l);
             for s in &l.shapes {
-                if s.ph.is_none() {
+                // A picture placeholder can carry template artwork in its own right. Keep empty
+                // placeholders hidden, and let a slide picture for the same placeholder replace
+                // the layout picture instead of showing through its transparent pixels.
+                let inherited_picture = matches!(&s.kind, ShapeKind::Picture { .. })
+                    && s.ph.is_some()
+                    && !slide.shapes.iter().any(|child| {
+                        matches!(&child.kind, ShapeKind::Picture { .. })
+                            && resolve::parents(rctx, child).0.is_some_and(|parent| std::ptr::eq(parent, s))
+                    });
+                if s.ph.is_none() || inherited_picture {
                     self.shape(ctx, f, &lctx, s, view, 0);
                 }
             }
