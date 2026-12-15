@@ -37,13 +37,14 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
         return Ok(());
     };
     let mut kids = children;
-    for sh in &mut kids {
+    // Nested groups too: an imported drawing may keep a node's shapes in a group of their own.
+    super::paint::each_shape_mut(&mut kids, 0, &mut |sh| {
         if let Some(t) = sh.text.as_mut()
             && let Some(AutoFit::Shrink { font_scale, line_reduction }) = &mut t.body.autofit
         {
             (*font_scale, *line_reduction) = (Some(1.0), 0.0);
         }
-    }
+    });
     let Some(ctx) = crate::cmd::text::ctx_for(&d, &sel) else { return Ok(()) };
     super::paint::share_shrink(&ctx, &mut kids, super::paint::child_scale(&group, &child));
     drop(ctx);
@@ -63,36 +64,35 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
 /// shrink-on-overflow lays the nodes out at (PowerPoint steps from what you see). An imported graphic keeps its drawing,
 /// so what that drawing shows wins over the size read from the data model.
 pub(crate) fn shown_size(s: &Session, gid: ShapeId) -> Option<f64> {
+    shown_sizes(s, gid).map(|(smallest, _)| smallest)
+}
+
+/// The smallest and the largest size a graphic's text shows (see [`shown_size`]): they differ where
+/// the nodes' text does, a title over its bullets. Decrease Font Size steps from the smallest and
+/// Increase from the largest, so one size for every node never moves any text the other way.
+pub(crate) fn shown_sizes(s: &Session, gid: ShapeId) -> Option<(f64, f64)> {
     let st = s.doc().ok()?;
     let g = st.shape(gid)?;
-    let set = g.diagram.as_ref().and_then(|d| d.font_size);
+    // The size layout draws: it clamps a set size the same way.
+    let set = g.diagram.as_ref().and_then(|d| d.font_size).filter(|z| z.is_finite() && *z > 0.0).map(|z| z.clamp(1.0, 4000.0));
     if !g.diagram.as_ref().is_some_and(|d| d.imported)
         && let Some(z) = set
     {
-        return Some(z);
+        return Some((z, z));
     }
     let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection)?;
-    // The smallest size of any line the text layout puts down, so what the renderer draws. Each
-    // shape is measured in the box it has on the slide: stretched by every group above it, a
-    // nested group of an imported drawing as much as the graphic's own.
-    fn visit(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, stretch: (f64, f64), depth: usize, shown: &mut Option<f64>) {
-        if let Some(l) = super::paint::laid_out(ctx, sh, stretch) {
+    // The sizes of the lines the text layout puts down, so what the renderer draws. Each shape is
+    // measured in the box it has on the slide: stretched by every group above it, a nested group
+    // of an imported drawing as much as the graphic's own.
+    let mut shown: Option<(f64, f64)> = None;
+    super::paint::each_shape(std::slice::from_ref(g), (1.0, 1.0), 0, &mut |sh, stretch| {
+        if let Some(l) = super::paint::laid_out(&ctx, sh, stretch) {
             for line in l.lines.iter().filter(|ln| ln.size > 0.0) {
-                *shown = Some(shown.map_or(line.size, |m| m.min(line.size)));
+                shown = Some(shown.map_or((line.size, line.size), |(lo, hi)| (lo.min(line.size), hi.max(line.size))));
             }
         }
-        if let ShapeKind::Group { children, child } = &sh.kind
-            && depth < 64
-        {
-            let own = sh.xfrm.map_or((1.0, 1.0), |x| super::paint::child_scale(&x, child));
-            for c in children {
-                visit(ctx, c, (stretch.0 * own.0, stretch.1 * own.1), depth + 1, shown);
-            }
-        }
-    }
-    let mut shown: Option<f64> = None;
-    visit(&ctx, g, (1.0, 1.0), 0, &mut shown);
-    shown.or(set)
+    });
+    shown.or(set.map(|z| (z, z)))
 }
 
 /// The SmartArt graphic the selection is (or is inside), with its outline as the Text Pane shows it.

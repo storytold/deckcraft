@@ -8900,7 +8900,7 @@ fn grow_and_shrink_on_a_smartart_graphic_step_every_node() {
 fn grow_and_shrink_on_a_shrunk_smartart_graphic_step_from_the_shown_size() {
     let mut s = session();
     let items: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
-    let gid = s.execute("insert.smartArt", &json!({"kind": "verticalList", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
     let run = smartart_runs(&s, gid)[0].0.unwrap();
     let scale = {
         let st = s.doc().unwrap();
@@ -8958,9 +8958,9 @@ fn grow_on_an_imported_smartart_graphic_steps_from_its_drawing_not_the_data_size
 }
 
 /// A run with no size of its own shows the paragraph default's: a 12 pt default under a 20 pt run
-/// at a 0.5 scale shows 6 pt, so Increase Font Size steps from 6 (to 8), not from the explicit 10.
+/// at a 0.5 scale shows 6 pt, so Decrease Font Size steps from 6 (to 5), not from the explicit 10.
 #[test]
-fn grow_on_an_imported_smartart_graphic_counts_inherited_run_sizes() {
+fn shrink_on_an_imported_smartart_graphic_counts_inherited_run_sizes() {
     let mut s = session();
     let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
     {
@@ -8985,9 +8985,34 @@ fn grow_on_an_imported_smartart_graphic_counts_inherited_run_sizes() {
         }
     }
     s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
-    s.execute("format.grow", &json!({})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
     let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
-    assert_eq!(z, Some(8.0), "the inherited 12 pt shows 6 pt and grows to the next list size, 8, not 10.5 from the explicit run");
+    assert_eq!(z, Some(5.0), "the inherited 12 pt shows 6 pt and shrinks to 5, not to 9 from the explicit run");
+}
+
+/// Where the nodes' text differs in size (a 20 pt title over 14 pt bullets), Increase Font Size
+/// steps from the largest size shown and Decrease from the smallest: the one size every node gets
+/// never makes any text move the other way. Increase used to step from the smallest and shrank
+/// the titles.
+#[test]
+fn grow_and_shrink_on_a_smartart_graphic_never_move_any_text_the_other_way() {
+    for up in [true, false] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "\tScope", "Build", "\tTest"]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let before: Vec<f64> = smartart_runs(&s, gid).iter().map(|r| r.0.unwrap()).collect();
+        let (lo, hi) = before.iter().fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(*z), hi.max(*z)));
+        assert!(lo < hi, "titles and bullets differ: {before:?}");
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        s.execute(if up { "format.grow" } else { "format.shrink" }, &json!({})).unwrap();
+        let to = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+        if up {
+            assert!(to > hi, "Increase gives every node more than the largest {hi}: {to}");
+        } else {
+            assert!(to < lo, "Decrease gives every node less than the smallest {lo}: {to}");
+        }
+    }
 }
 
 /// A scale below the renderer's 0.1 floor is drawn at 0.1, so a step starts from that shown size.
@@ -9152,16 +9177,16 @@ fn the_shown_size_of_an_imported_smartart_graphic_counts_a_nested_groups_scale()
 fn a_resized_smartart_graphic_fits_its_text_in_the_displayed_box() {
     let mut s = session();
     let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
-    let gid = s.execute("insert.smartArt", &json!({"kind": "verticalList", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
     let id = ShapeId(gid as u32);
     let scales = |s: &Session| -> Vec<f64> {
         match s.doc().unwrap().shape(id).map(|x| &x.kind) {
             Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
                 .iter()
                 .filter_map(|c| c.text.as_ref())
-                .filter_map(|t| match t.body.autofit {
-                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => Some(font_scale.unwrap_or(1.0)),
-                    _ => None,
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale.unwrap_or(1.0),
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
                 })
                 .collect(),
             _ => panic!("not a group"),
@@ -9196,15 +9221,15 @@ fn a_resized_smartart_graphic_fits_its_text_in_the_displayed_box() {
 fn editing_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
     let mut s = session();
     let long = "word ".repeat(60);
-    let gid = s.execute("insert.smartArt", &json!({"kind": "verticalList", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
     let scales = |s: &Session| -> Vec<Option<f64>> {
         match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
             Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
                 .iter()
                 .filter_map(|c| c.text.as_ref())
-                .filter_map(|t| match t.body.autofit {
-                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => Some(font_scale),
-                    _ => None,
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
                 })
                 .collect(),
             _ => panic!("not a group"),
@@ -9227,15 +9252,15 @@ fn editing_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
 #[test]
 fn editing_a_smartart_node_to_a_long_word_shrinks_every_node() {
     let mut s = session();
-    let gid = s.execute("insert.smartArt", &json!({"kind": "verticalList", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
     let scales = |s: &Session| -> Vec<Option<f64>> {
         match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
             Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
                 .iter()
                 .filter_map(|c| c.text.as_ref())
-                .filter_map(|t| match t.body.autofit {
-                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => Some(font_scale),
-                    _ => None,
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
                 })
                 .collect(),
             _ => panic!("not a group"),
@@ -9250,6 +9275,110 @@ fn editing_a_smartart_node_to_a_long_word_shrinks_every_node() {
     let v = scales(&s);
     assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
     assert!(v[0].unwrap() < 1.0, "the long word shrinks the graphic: {v:?}");
+}
+
+/// The saved shrink scale of every shape with text in a graphic, those inside nested groups too.
+fn smartart_scales_deep(s: &Session, gid: ShapeId) -> Vec<Option<f64>> {
+    let mut out = vec![];
+    let g = s.doc().unwrap().shape(gid).unwrap().clone();
+    deckcraft_model::walk(std::slice::from_ref(&g), &mut |sh, _| {
+        if let Some(t) = &sh.text {
+            match t.body.autofit {
+                Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => out.push(font_scale),
+                other => panic!("a node without shrink-on-overflow: {other:?}"),
+            }
+        }
+    });
+    out
+}
+
+/// An imported drawing may keep a node's shape inside a group of its own. Text typed there shrinks
+/// every node alike, the nested one included: it used to be left out of the shared fit, so it
+/// shrank on its own while the others stayed at full size.
+#[test]
+fn editing_a_nested_node_of_an_imported_smartart_graphic_shares_the_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let node = {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+        let at = children.iter().position(|c| c.text.is_some()).unwrap();
+        let node = children[at].clone();
+        let x = node.xfrm.unwrap();
+        children[at] = deckcraft_model::Shape {
+            id: ShapeId(node.id.0 + 100_000),
+            xfrm: Some(x),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![node.clone()], child: x },
+            ..Default::default()
+        };
+        node.id
+    };
+    s.execute("text.edit", &json!({"id": node.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.len() > 2 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale, the nested one too: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
+/// A word is measured at the size its run shows: a run with no size of its own inherits the
+/// paragraph's, so a word that fits its line at an inherited 8 pt does not shrink the graphic
+/// (it was measured at 18 pt, which shrank every node).
+#[test]
+fn a_smartart_word_is_measured_at_the_size_its_run_inherits() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let node = {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+        let node = children.iter_mut().find(|c| c.text.is_some()).unwrap();
+        // As many letters as fill the line at 12 pt by the rough advance the word rule uses: well
+        // inside it at 8 pt, half as wide again as it at 18 pt.
+        let letters = ((node.xfrm.unwrap().w - 14.4) / (0.6 * 12.0)).floor() as usize;
+        for p in &mut node.text.as_mut().unwrap().paragraphs {
+            p.def_props.size = Some(8.0);
+            for r in &mut p.runs {
+                r.props.size = None;
+                r.text = "a".repeat(letters);
+            }
+        }
+        node.id
+    };
+    crate::cmd::smartart::share_after_edit(&mut s, node).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.iter().all(|x| *x == Some(1.0)), "the word fits at the size it shows, so nothing shrinks: {v:?}");
+}
+
+/// The Font dialog opens on a selected graphic with the size its text shows and sends it back
+/// when the user leaves Size alone: that is no new size, so an automatically sized graphic stays
+/// automatic (it used to be fixed at the dialog's 18 pt default).
+#[test]
+fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_when_its_size_is_unchanged() {
+    let mut s = session();
+    let items: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    let opened = match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+        other => panic!("no font dialog: {other:?}"),
+    };
+    let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+    assert!((opened - shown).abs() < 0.01, "the dialog opens with the shown size {shown}: {opened}");
+    s.execute("format.fontDialog", &json!({"size": opened, "italic": true})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, None, "the unchanged size is not set");
+    s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, Some(opened + 2.0));
 }
 
 #[test]
@@ -9641,12 +9770,13 @@ fn outline_export_skips_footer_date_and_slide_number() {
 
 /// A line break (`a:br`) with no size of its own resolves to the paragraph default, but it does not
 /// decide a nonempty line's size: 40 pt text with a 12 pt break shows 40, so Increase Font Size
-/// goes to 44. A line holding only a break shows the break's size, so there 12 grows to 14, also
-/// for the empty line between two breaks after 40 pt text.
+/// goes to 44 and Decrease to 36. A line holding only a break shows the break's size, the
+/// smallest there, so Decrease steps from that 12 to 11, also for the empty line between two
+/// breaks after 40 pt text.
 #[test]
-fn grow_on_an_imported_smartart_graphic_ignores_breaks_on_nonempty_lines() {
+fn steps_on_an_imported_smartart_graphic_ignore_breaks_on_nonempty_lines() {
     use deckcraft_model::text::{Run, RunKind};
-    let grow_from = |text_run: bool, breaks: usize, after: bool| {
+    let step_from = |cmd: &str, text_run: bool, breaks: usize, after: bool| {
         let mut s = session();
         let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A"]})).unwrap()["id"].as_u64().unwrap();
         {
@@ -9679,12 +9809,13 @@ fn grow_on_an_imported_smartart_graphic_ignores_breaks_on_nonempty_lines() {
             }
         }
         s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
-        s.execute("format.grow", &json!({})).unwrap();
+        s.execute(cmd, &json!({})).unwrap();
         s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size
     };
-    assert_eq!(grow_from(true, 1, true), Some(44.0), "the 12 pt break beside 40 pt text does not set the size");
-    assert_eq!(grow_from(false, 1, false), Some(14.0), "a line of only a break shows the break's size");
-    assert_eq!(grow_from(true, 2, false), Some(14.0), "the empty line between two breaks shows the break's size");
+    assert_eq!(step_from("format.grow", true, 1, true), Some(44.0), "the 12 pt break beside 40 pt text does not set the size");
+    assert_eq!(step_from("format.shrink", true, 1, true), Some(36.0), "nor does it for Decrease, which steps from the smallest size shown");
+    assert_eq!(step_from("format.shrink", false, 1, false), Some(11.0), "a line of only a break shows the break's size");
+    assert_eq!(step_from("format.shrink", true, 2, false), Some(11.0), "the empty line between two breaks shows the break's size");
 }
 
 /// Font Size on a graphic opened from a file keeps the file's drawing (PowerPoint only resizes its text): the

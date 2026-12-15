@@ -156,10 +156,13 @@ fn step(cur: f64, up: bool) -> f64 {
 
 fn grow_shrink(s: &mut Session, up: bool) -> Result<Value> {
     // A selected SmartArt graphic steps all its nodes from the size they share, as format.size
-    // sets them; a run edit would be lost when the graphic is next regenerated.
+    // sets them; a run edit would be lost when the graphic is next regenerated. Where the shown
+    // sizes differ (a title over its bullets), Increase steps from the largest and Decrease from
+    // the smallest, so the one size every node gets never moves any text the other way.
     let cmd = if up { "format.grow" } else { "format.shrink" };
     let graphic = |s: &mut Session, gid| {
-        let to = step(crate::cmd::smartart::shown_size(s, gid).unwrap_or(18.0), up);
+        let (smallest, largest) = crate::cmd::smartart::shown_sizes(s, gid).unwrap_or((18.0, 18.0));
+        let to = step(if up { largest } else { smallest }, up);
         crate::cmd::smartart::set_font_size(s, gid, Some(to), cmd)
     };
     if let Some(r) = on_graphics(s, graphic, |s| grow_shrink_runs(s, up)) {
@@ -543,8 +546,21 @@ fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
     }
 }
 
+/// The size the Font dialog opens with for graphic `gid`: the size its text shows (the smallest,
+/// where the nodes differ), to the dialog's two decimals.
+fn graphic_dialog_size(s: &Session, gid: ShapeId) -> Option<f64> {
+    crate::cmd::smartart::shown_size(s, gid).map(|z| (z * 100.0).round() / 100.0)
+}
+
 fn font_dialog_params(s: &Session) -> Value {
-    let r = current_run(s);
+    let mut r = current_run(s);
+    // A selected SmartArt graphic has no text of its own: the dialog opens with the size its nodes show.
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    if s.doc().is_ok_and(|st| st.selection.text.is_none() && st.selection.shapes.len() == graphics.len())
+        && let Some(z) = graphics.first().and_then(|gid| graphic_dialog_size(s, *gid))
+    {
+        r.size = Some(z);
+    }
     let family =
         s.doc().ok().and_then(|st| crate::cmd::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r))).unwrap_or_default();
     let baseline = r.baseline.unwrap_or(0.0);
@@ -582,10 +598,14 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     // A selected SmartArt graphic takes the size as format.size gives it: one size for all its
     // nodes, kept on the diagram, so regeneration draws it. The run formatting then goes on the
     // other selected shapes only, as format.size leaves the graphics out of that pass.
+    // The dialog sends the size it opened with when the user leaves Size alone: the size the
+    // graphic already shows is no new size, so an automatically sized graphic stays automatic.
     let size = edits.size.map(|z| z.clamp(1.0, 4000.0));
     let graphic = move |s: &mut Session, gid| match size {
-        Some(z) => crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog"),
-        None => Ok(()),
+        Some(z) if graphic_dialog_size(s, gid).is_none_or(|shown| (shown - z).abs() >= 0.01) => {
+            crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog")
+        }
+        _ => Ok(()),
     };
     if let Some(r) = on_graphics(s, graphic, |s| format_run(s, &|r| edits.write(r))) {
         return r;
