@@ -213,7 +213,8 @@ fn apply_all(s: &mut Session, p: &Value) -> Result<Value> {
     let clear = bool_param(p, "clear") == Some(true);
     let st = s.doc()?;
     let source = st.selection.slide;
-    let t = st.doc.slides.get(source).and_then(|x| x.transition.clone());
+    // `clear: true` removes every slide's transition, whatever the current slide has.
+    let t = if clear { None } else { st.doc.slides.get(source).and_then(|x| x.transition.clone()) };
     if t.is_none() && !clear {
         return Err(bad(
             "transition.applyAll",

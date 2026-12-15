@@ -8951,6 +8951,20 @@ fn transition_apply_all_refuses_an_empty_source_unless_clearing() {
     assert!(doc.contains("clear?") && doc.contains("source"), "{doc}");
 }
 
+/// `transition.applyAll {clear: true}` removes every slide's transition also when the current
+/// slide has one: it used to copy that transition to every slide instead.
+#[test]
+fn transition_apply_all_clear_removes_transitions_when_the_current_slide_has_one() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade"})).unwrap();
+    let current = s.doc().unwrap().selection.slide;
+    assert!(s.doc().unwrap().doc.slides[current].transition.is_some());
+    let r = s.execute("transition.applyAll", &json!({"clear": true})).unwrap();
+    assert_eq!(r["kind"], "none", "{r}");
+    assert!(s.doc().unwrap().doc.slides.iter().all(|sl| sl.transition.is_none()), "every slide is cleared, the current one too");
+}
+
 /// X3: a `smartArt.*` command given an id that is not a Diagram graphic says what the id is and,
 /// when the slide has exactly one SmartArt graphic, which id that is.
 #[test]
