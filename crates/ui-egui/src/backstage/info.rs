@@ -47,9 +47,9 @@ pub(super) fn task_row(ui: &mut Ui, icon: Icon, label: &'static str, title: &'st
     Row::new()
         .gap(Gap::Section)
         .show(ui, |ui, _| {
-            let pressed = Button::new(label).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
+            let pressed = Button::new(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).enabled(enabled).show(ui).clicked();
             Stack::new().wrap_width(WrapWidth::Column).show(ui, |ui, _| {
-                Text::new(title).role(TypeRole::Heading).show(ui);
+                Text::new(tl!(title)).role(TypeRole::Heading).show(ui);
                 Text::new(tl!(detail)).shade(Shade::Muted).show(ui);
             });
             pressed
@@ -114,7 +114,7 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
             with_env(ui, wide, |ui| {
                 FieldGroup::new(tl!("Properties")).labels(LabelScheme::Inspector).show(ui, |ui, _| {
                     let readout = |ui: &mut Ui, label: &'static str, value: String| {
-                        Field::new(label).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
+                        Field::new(tl!(label)).layout(FieldLayout::Beside).value(value.clone()).show(ui, |ui, _| {
                             Text::new(value.clone()).show(ui);
                         });
                     };
@@ -126,8 +126,8 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
                     for (i, (key, label, hint)) in PROPERTIES.iter().enumerate() {
                         let saved = props.get(*key).and_then(Value::as_str).unwrap_or("").to_string();
                         let Some(draft) = bs.props.get_mut(i) else { continue };
-                        Field::new(*label).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
-                            let response = TextField::new(*label, Bind::bound(draft)).placeholder(*hint).show(ui);
+                        Field::new(tl!(*label)).id_salt(*key).layout(FieldLayout::Beside).show(ui, |ui, _| {
+                            let response = TextField::new(tl!(*label), Bind::bound(draft)).placeholder(tl!(*hint)).show(ui);
                             if (response.text_lost_focus || response.submitted) && *draft != saved {
                                 // Losing focus can precede this field's body, so its draft must commit before it is refreshed.
                                 let mut params = serde_json::Map::new();

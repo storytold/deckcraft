@@ -279,7 +279,7 @@ fn choose(
     rows: &[(&'static str, &'static str, &'static str, Option<Icon>)],
     current: &'static str,
 ) -> &'static str {
-    let source = keyed(rows, |row| row.0).with_text(|row| std::borrow::Cow::Borrowed(row.1));
+    let source = keyed(rows, |row| row.0).with_text(|row| std::borrow::Cow::Borrowed(tl!(row.1)));
     let output = List::new(tl!(label))
         .select(SelectMode::Single)
         .sizing(Sizing::Content)
@@ -287,9 +287,9 @@ fn choose(
         .selection(Bind::given(Selection::single(current)))
         .show_items(ui, &source, &mut |key, _| {
             let (_, label, detail, icon) = rows.iter().find(|row| row.0 == *key).copied().unwrap_or(("", "", "", None));
-            let mut row = ListRow::new(label);
+            let mut row = ListRow::new(tl!(label));
             if !detail.is_empty() {
-                row = row.lines(detail);
+                row = row.lines(tl!(detail));
             }
             if let Some(icon) = icon {
                 row = row.icon(icon.id().into());
@@ -339,7 +339,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Text::new(format!("• {}", tl!("Opens on any device with a PDF viewer"))).show(ui);
                 Text::new(format!("• {}", tl!("The presentation keeps its own file"))).show(ui);
                 Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(tl!("Include hidden slides")).show(ui);
-                if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                if Button::new(tl!("Create PDF")).icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
                     app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
                 }
             }
@@ -354,13 +354,13 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                     .map(|(id, _)| {
                         let per = per_page(id);
                         let label = if per == 1 { "1 slide per page".to_string() } else { format!("{per} slides per page") };
-                        Entry::new(per as u8, label)
+                        Entry::new(per as u8, crate::i18n::t(&label).to_string())
                     })
                     .collect();
                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
-                if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
+                if Button::new(tl!("Create Handouts")).icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
                     app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
                 }
             }
@@ -376,7 +376,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                         .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn"))
                         .show(ui);
                 }
-                if Button::new("Save As")
+                if Button::new(tl!("Save As"))
                     .icon(Icon::SaveAs.id())
                     .arrangement(Arrangement::Stacked)
                     .enabled(types.iter().any(|entry| entry.0 == bs.file_type))

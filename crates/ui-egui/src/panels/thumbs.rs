@@ -218,8 +218,12 @@ pub(crate) fn slide_menu(ui: &mut Ui, app: &mut SlideApp, key: u64, opener: &Res
         app.pane_menu = None;
         return;
     };
-    let layouts: Vec<_> =
-        state.doc.masters.first().map(|master| master.layouts.iter().map(|layout| (layout.name.clone(), layout.id.0)).collect()).unwrap_or_default();
+    let layouts: Vec<_> = state
+        .doc
+        .masters
+        .first()
+        .map(|master| master.layouts.iter().map(|layout| (crate::i18n::layout_name(layout).to_string(), layout.id.0)).collect())
+        .unwrap_or_default();
     let words = Env::of(ui).view().words::<ThumbWords>();
     let requested = app.pane_menu.as_ref().is_some_and(|(kind, held)| kind == "thumbs" && usize::try_from(*held).is_ok_and(|held| held == at));
     let mut menu = Menu::context(words.slide_menu.clone(), opener);
@@ -321,7 +325,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let mut rows = Vec::new();
     for (mi, master) in doc.masters.iter().enumerate() {
         rows.push(((mi, None), words.master.fill(&[("name", &master.name)])));
-        rows.extend(master.layouts.iter().enumerate().map(|(li, layout)| ((mi, Some(li)), layout.name.clone())));
+        rows.extend(master.layouts.iter().enumerate().map(|(li, layout)| ((mi, Some(li)), crate::i18n::layout_name(layout).to_string())));
     }
     let current = match target {
         Target::Master { master } => Some((master, None)),
@@ -339,7 +343,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
         .selection(Bind::given(selection.clone()))
         .show_items(ui, &source, &mut |&(master, layout), _| {
             let name = if let Some(layout) = layout {
-                doc.masters[master].layouts[layout].name.clone()
+                crate::i18n::layout_name(&doc.masters[master].layouts[layout]).to_string()
             } else {
                 words.master.fill(&[("name", &doc.masters[master].name)])
             };

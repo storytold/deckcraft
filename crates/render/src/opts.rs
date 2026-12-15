@@ -111,6 +111,8 @@ pub struct RenderOpts<'a> {
     /// only what is on the slide is drawn over transparency: PNG export with a transparent
     /// background. Shapes filled with the background (`useBgFill`) still show it.
     pub transparent_background: bool,
+    /// Optional translator for empty placeholder prompts in editor view.
+    pub prompt_translate: Option<&'a dyn Fn(&str) -> String>,
 }
 
 impl Default for RenderOpts<'_> {
@@ -131,6 +133,7 @@ impl Default for RenderOpts<'_> {
             date_text: None,
             now: None,
             transparent_background: false,
+            prompt_translate: None,
         }
     }
 }

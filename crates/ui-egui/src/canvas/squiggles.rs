@@ -149,7 +149,8 @@ pub fn lang_name(tag: &str) -> String {
 /// so state the fallback explicitly (and never skip the row).
 pub fn display_lang_name(ctx: &egui::Context, tag: &str) -> String {
     let name = lang_name(tag);
-    if ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(13.0), &name)) { name } else { tag.to_string() }
+    let shown = crate::i18n::t(&name);
+    if ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(13.0), shown)) { shown.to_string() } else { tag.to_string() }
 }
 
 /// The flagged word (misspelt or repeated) of `pp` starting at `start`, with what the menu offers.
