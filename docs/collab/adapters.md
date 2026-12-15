@@ -1560,3 +1560,174 @@ bundle for `GET /rooms/<room>/media/<id>`, and `a_picture_arrives_over_the_wss_t
 windows install the bytes the route serves (increment 23, above). On the web the page keeps its own
 `fetch`; a plain `ws://` room keeps the default native connector.
 
+## The format surfaces left for the shared contract (2026-12-15)
+
+TASK §2 names slides, shapes, text, z-order and groups, tables, charts, media, animations and
+transitions as sync units. The adapter now carries slides (insert/delete/move), top-level shapes
+(insert/delete, box, rotation/flips, fill, outline, effects), text (shape and table-cell bodies with
+run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, media by id,
+per-user undo, presence, roles and the transport. The five surfaces still outside it are **table
+structure beyond cell text, charts, SmartArt, object animations and slide transitions**. This
+section maps what the engine already owns for each (model, `.pptx` serialization, commands), what
+the adapter shares today, and what the shared `craft-libs` contract has to define before app code
+is written. No application code changed in this pass.
+
+### Tables
+
+- **Model.** `ShapeKind::Table(Table)`: `Table { cols: Vec<f64> (pt), rows: Vec<Row { height, cells }>,
+  style, first_row, first_col, last_row, last_col, band_row, band_col, rtl, background }`; `Cell
+  { text: TextBody, fill, borders: [Option<Line>; 4], diag_down, diag_up, margins, anchor, grid_span,
+  row_span, h_merge, v_merge, vertical, anchor_ctr, horz_overflow }`. Merges are a span on the
+  origin cell plus covered flags on the others; `Table::normalize` keeps the grid consistent and
+  `MAX_CELLS` (100 000) caps a table. Table-style definitions the file carries live on
+  `Presentation.table_styles` (`TableStyleDef`), while `Table.style` names a built-in or a file GUID.
+- **Serialization.** Slide `a:tbl` plus `ppt/tableStyles.xml`; round-trip cases are
+  `crates/pptx/tests/it/corpus_kinds.rs` (tables), `table_styles.rs`, and `malformed.rs` (over-cap table
+  warns on import and is refused on export).
+- **Commands.** `insert.table`; `table.insertRowAbove`/`insertRowBelow`, `insertColumnLeft`/`Right`
+  (`keepWidth`), `deleteRow`/`deleteColumn`, `merge`, `split`, `style`, `options`, `cellFill`,
+  `borders`, `cellMargins`, `cellAlign`, `distributeRows`/`Columns`, `columnWidth`, `rowHeight`,
+  `drawLine`, `eraseLine`; `table.selectCells` is `noundo`. Cell text is edited through the ordinary
+  text commands and is already shared as `Op::CellSet`/`CellInsert`/`CellDelete`/`CellFormat`.
+- **Adapter today.** Only cell text and its run formatting (`CellKey`, lock-free `cell:` body keys
+  inside the shape's scope). Any structural table command changes `Table`/`Cell` fields outside those
+  ops, so the capture proof refuses it and the room puts its document back.
+
+### Charts
+
+- **Model.** `ShapeKind::Chart(Box<Chart>)`: `Chart { kind: ChartType, title, categories, series:
+  Vec<Series>, legend, legend_entries, data_labels, gridlines, axis_titles, style, palette, fills,
+  hole_size, gap_width, overlap, vary_colors, axis bounds/unit/log/format, combo secondary axis,
+  subtotals, category_levels, quartiles, up_down_bars, bin_count, bin_size, … }`. Unmodelled options
+  are kept in `raw: Option<String>`, and an oversized chart may be `verbatim` with `raw` plus
+  `kept: ChartKept { rels, parts }`; `ChartPart { name, content_type, bytes }` holds the embedded
+  workbook, styles and drawings. `Series` carries per-series formatting and data labels.
+- **Serialization.** Chart XML part and its package parts (embedded workbook, style/drawing parts);
+  round-trip cases are `crates/pptx/tests/it/corpus_charts.rs`, `chart_embed.rs`, and `kept_parts.rs`.
+  The embedded workbook is part bytes, already outside the slide XML.
+- **Commands.** `insert.chart`; `chart.type`, `chart.data` (`categories`, `levels`, `series` keeping
+  series formatting by position), `chart.options` (title, legend, data labels, gridlines, palette,
+  histogram bins, waterfall subtotals, quartiles, up/down bars, text colour). All three chart edit
+  commands act on the selected shape (or `id?`).
+- **Adapter today.** Chart *content* is outside the vocabulary; a chart shape can still be moved,
+  deleted, filled or outlined as a top-level shape by the existing operations, but any edit inside
+  `Chart` fails the capture proof. The bytes in `ChartKept.parts` are also still serialized in the
+  model (unlike `MediaItem.data`), so a snapshot would carry them today; a contract rule has to name
+  package parts by id (next to media) before chart edits share a room.
+
+### SmartArt
+
+- **Model.** A SmartArt graphic is a group `Shape` with `diagram: Option<Diagram>`:
+  `Diagram { kind, nodes: Vec<DiagramNode { text, level, picture: Option<MediaId>, assistant,
+  title }>, style, colors, imported, layout_id, layout_xml, style_xml, colors_xml }`; the group's
+  children are regenerated from the outline. Unmodelled SmartArt without a fallback is
+  `ShapeKind::Opaque { xml, preview: Option<MediaId>, label, parts: [(rel id, rel type, MediaId)] }`,
+  and `PhType::Diagram` is the placeholder type.
+- **Serialization.** Diagram data/layout/style/colour parts and the materialised slide shapes;
+  `crates/pptx/tests/it/smartart.rs` covers the round trip. Picture nodes reference media by id
+  (already the room's media store); `Opaque.parts` also references media by id.
+- **Commands.** `insert.smartArt`; `smartArt.nodes` (query), `setNodes`, `addNode`, `removeNode`,
+  `promote`, `demote`, `layout`, `style`, `colors`, `picture`, `fromText`, `toText`, `toShapes`.
+  Layout/style/colour edits and `fromText` regenerate the group's children and return their new
+  `ids`; `toText`/`toShapes` replace the graphic with another shape kind in place.
+- **Adapter today.** None of the diagram edits are shared; grouping/z-order can address the group
+  shape and the shape-level operations can move/delete/fill it, but any edit that changes the
+  outline or regenerates children fails the proof.
+
+### Animations
+
+- **Model.** `Slide.animations: Vec<Animation>` is the flat, ordered list the Animation Pane shows.
+  `Animation { shape: ShapeId, class: Entrance|Emphasis|Exit|Path|Media, effect, option, start:
+  OnClick|WithPrevious|AfterPrevious, duration_ms, delay_ms, repeat, rewind, text_build, paragraph,
+  path, trigger: Option<ShapeId>, amount, color, preset_id, preset_subtype, after, sound:
+  Option<MediaId>, smooth_start, smooth_end, bounce_end, auto_reverse }`, with the `ANIMATIONS`
+  preset table in `crates/model/src/anim.rs`.
+- **Serialization.** The `.pptx` writer builds the nested timing tree from the flat list and the
+  reader flattens it back (`crates/pptx/tests/it/corpus_kinds.rs`, `anim_auto_reverse.rs`,
+  `parent_delays.rs`, `trigger_steps.rs`, `media_timing.rs`). Sounds are media by id.
+- **Commands.** `animation.set` (replaces the selected shapes' animations), `add`, `remove` (by
+  index or by shapes), `move` (index → index), `timing`, `options`, `clear`, `painterApply`; queries
+  `animation.list`/`animation.get`. Engine side effects: deleting a shape strips its animations and
+  clears triggers that point at it (`cmd/edit.rs`), duplicating a slide remaps shape ids
+  (`cmd/slide.rs`); `capture_step` already turns a shape delete that touches animations into a
+  history barrier so undo is refused rather than lying.
+- **Adapter today.** None of the animation-list edits are shared. Shape deletes can still change
+  the list as an engine side effect, which is why that step is a barrier.
+
+### Transitions
+
+- **Model.** `Slide.transition: Option<Transition>`; `Transition { kind, option, duration_ms,
+  advance_on_click, advance_after_ms, sound: Option<MediaId>, sound_loop, stop_sound, raw:
+  Option<String> }`, with the `TRANSITIONS` effect table in `crates/model/src/anim.rs`. Unmodelled
+  transition XML is kept in `raw`.
+- **Serialization.** Slide `p:transition` (`crates/pptx/tests/it/transition_xml.rs`,
+  `media_export_audio.rs`; embedded FLAC sounds export as PCM WAV with the 64 MiB cap).
+  `slide.inspect` already answers `transition` and `animations`.
+- **Commands.** `transition.set`, `options`, `timing` (duration, onClick, after), `sound`
+  (builtin/path/data/none/stopPrevious/loop), `applyAll`, query `transition.list`. They act on the
+  selected slides or `index?`; `applyAll` touches every slide.
+- **Adapter today.** None; `Slide` images already carry transition and animations through
+  insert/delete/move/restore, but a transition edit itself fails the proof.
+
+### Structured commands and scope locks the contract still owes
+
+The adapter's contract has `Class::Structural` (requires a live lock on the operation's `Scope`),
+`Class::Command` (lock-free), and opaque string scopes `presentation`, `slide:<key>`,
+`shape:<slide>.<shape>` (`contract.rs`, `locks.rs`, `Session::submit_locked`). `craft-live` today
+carries `Body::Command` (a named scope + opaque application JSON), `Body::Crdt`, and the
+acquire/refresh/release lock calls; it does not yet define a structured-command vocabulary, the
+scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/`ShapeRestore`/
+`BodyRestore`).
+
+| Surface | Scope key | Class and structured commands | Conflict rule / image |
+|---|---|---|---|
+| Table structure | `shape:<slide>.<shape>` (the table) | Structural: insert/delete row/column, merge/split, draw/erase line; Command on the same scope: style, options, cellFill, borders, cellMargins, cellAlign, row/column size, distribute | Grid indices shift, so structural edits serialize under the table lock; property edits carry exact cell/table values. Cell text stays the lock-free `cell:` body path. Undo image is the table shape image (already exists). Needs a cell-range address in the contract and deterministic merge normalization. |
+| Chart | `shape:<slide>.<shape>` | Command: `chart.data`, `chart.options` (whole-value replacement); Structural: `chart.type` (can drop incompatible options) | Last accepted wins on chart data/options; type change under the shape lock. `raw`/`kept` bytes must be addressed by id outside the op and excluded from snapshots, like media. |
+| SmartArt | `shape:<slide>.<shape>` (the diagram group) | Structural: `smartArt.setNodes/addNode/removeNode/promote/demote`, `layout/style/colors/picture`, and conversions `fromText/toText/toShapes` | Apply regenerates child shapes, so the contract needs a deterministic id-minting rule for regenerated shapes (the `GroupId::mint`/engine-derived pattern) and picture nodes by media id. Conversions are compound shape replacements (delete + insert) or an explicit conversion op. |
+| Animation | `slide:<key>` (one list per slide) | Command or structural structured commands: set/add/remove/move/timing/options/clear, or one whole-list replace | Whole-list replace is the minimal convergent wire; per-index edits need either the slide lock or an index-rebase rule like `Arrange`/`Texts`. Shape/trigger ids validate against the slide; the shape-delete side effect must belong to the same structural step for exact undo. |
+| Transition | `slide:<key>`; `applyAll` → `presentation` | Command: set/options/timing/sound carrying the whole `Option<Transition>` (sound as `MediaId`) | Whole-value replace is convergent (last accepted wins); `applyAll` is a presentation-scoped set of per-slide values. `raw` round-trips. |
+
+Contract asks, in order: (1) a shared structured-command envelope beside the opaque body — command
+name, typed params with serde, declared scope kind (`presentation`/`slide`/`shape`, with cell bodies
+as a sub-key), class, and the exact inverse/restore command; (2) shared scope kinds and the rule
+"structural commands lock their scope, command-class stays lock-free, `applyAll`/slide
+insert-delete-move are presentation-scoped"; (3) one id-minting rule for objects created by an
+apply (SmartArt regenerated shapes, table cells/rows on insert, chart parts); (4) bytes out of
+operations and snapshots (chart parts, SmartArt layout/style XML parts, transition sounds) via the
+media-by-id store; (5) caps/validation on list payloads (animation count, chart data size, diagram
+nodes) so a structured command cannot carry an unbounded document.
+
+### Minimal next slice (≤1500 lines): slide playback settings
+
+The smallest coherent surface is the two slide-level fields: **transition and animations**. It is
+one slide field pair, one existing scope (`slide:<key>`), no new model type, no new media path
+(sound is already a `MediaId`), and the `.pptx` round trip is already tested. It also gives the
+contract its first slide-scoped structured command without needing a new lock kind.
+
+- **Wire.** `Op::Transition { slide, transition: Option<Transition> }` and `Op::Animations { slide,
+  animations: Vec<Animation> }` (model types already derive serde), both `Class::Command` on the
+  slide scope, like `Op::Notes`: whole-value/list replacement, deterministic last-accepted-wins,
+  no lock-table change. Validation refuses a sound id absent from the document, animation shape or
+  trigger ids not on the slide (or an animation list over the cap) as `Invalid` without moving the
+  version.
+- **Apply.** The replica applies the exact value. Replaying through `transition.*`/`animation.set/
+  add` is lossy: `raw` transition XML, `preset_id`/`preset_subtype`, `trigger`, `text_build` and
+  `sound` on an animation are not rebuilt by those commands. Either a thin engine command
+  (`animation.replace`/`transition.replace`, or one `slide.playback` setter) writes the exact
+  fields through `Session::edit`, or the adapter uses the restore path's exact write; the slice
+  keeps engine validation and adds the command if `Session::edit` is not exposed for this shape of
+  edit.
+- **Capture and undo.** `capture.rs` diffs `slide.transition` and `slide.animations` between the
+  before and after documents and emits the two ops; the proof replays them onto a replica and
+  requires byte equality. The step touches the slide (the `Notes` pattern), so undo restores the
+  slide image and a concurrent peer edit on the same slide is `UndoConflict`; a shape delete that
+  strips animations stays a barrier.
+- **Budget.** ~700–950 changed lines including tests: adapter ops/session/validation ~200,
+  optional engine exact-write command ~80 + tests ~80, capture/+proof ~160, conformance cases
+  (round-trip JSON, converge, invalid refused, undo exactness, snapshot/compaction replay, sound
+  media by id) ~300–400, docs ~60 — well under 1500, no new pin, no `.github` change.
+- **Then.** Tables structure (the largest, ~900–1300 lines, shape-scoped structural commands);
+  charts (~500–800, command-class data/options plus parts-by-id); SmartArt (~600–1000, structural
+  diagram command with id minting). Each waits for the corresponding contract item above; none
+  needs an app-local protocol.
+

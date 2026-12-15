@@ -2258,3 +2258,27 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** The one four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-15 — the five format surfaces left for the shared contract
+
+- **Artifact (docs only).** `docs/collab/adapters.md` gains "The format surfaces left for the shared
+  contract (2026-12-15)": tables, charts, SmartArt, animations and transitions mapped against their
+  model (`crates/model`), `.pptx` serialization tests and engine commands (`crates/engine/src/cmd`),
+  with what the adapter shares today (table cell text only; chart/SmartArt/animation/transition
+  edits fail the capture proof).
+- **Contract asks.** A shared structured-command envelope beside `craft-live`'s opaque
+  `Body::Command`: command name, typed params, scope kind (`presentation`/`slide`/`shape`, cell as a
+  sub-key), class, exact inverse/restore; shared scope rules (structural locks its scope, command
+  is lock-free, `applyAll`/slide moves presentation-scoped); one id-minting rule for apply-created
+  objects (SmartArt children, table cells, chart parts); bytes out of ops/snapshots (chart parts,
+  diagram XML parts, sounds) via media by id; caps on list payloads.
+- **Minimal next slice (≤1500 lines).** Slide playback settings: `Op::Transition` and
+  `Op::Animations` on `slide:<key>`, `Class::Command` like `Notes`, whole-value/list replace with
+  validation; exact write (thin engine command or `Session::edit`) because `animation.set/add` and
+  `transition.*` drop `raw`, preset ids, triggers, text build and sound; capture diff + proof +
+  conformance (~700–950 lines, no new pin, no `.github` change). Then tables (~900–1300), charts
+  (~500–800), SmartArt (~600–1000).
+- **Boundary.** No application code, no dependency pin and no `.github` change; the capture proof
+  keeps refusing an unshared format edit rather than dropping it.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
+  to the head. TASK §7/§8/§9 stay closed.
