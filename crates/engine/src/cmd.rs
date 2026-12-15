@@ -381,6 +381,31 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
     Ok(s.doc()?.selection.shapes.clone())
 }
 
+/// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's
+/// shape tree and never changes the session's visible slide or selection. Only the commands in
+/// [`SLIDE_TARGETED`] read `slide` as the slide to edit; for any other command `slide` means
+/// something else (a link's destination, say) and the active selection is used.
+pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    const SLIDE_TARGETED: [&str; 5] = ["text.set", "shape.move", "shape.setBounds", "shape.fill", "format.painterApply"];
+    let st = s.doc()?;
+    if !SLIDE_TARGETED.contains(&cmd) {
+        return Ok(st.selection.clone());
+    }
+    let Some(slide) = opt_usize_param(p, "slide", cmd)? else { return Ok(st.selection.clone()) };
+    let has_id = id_param(p, "id", cmd)?.is_some();
+    let has_ids = p.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
+    if !has_id && !has_ids {
+        return Err(bad(cmd, "`slide` requires `id` or non-empty `ids`"));
+    }
+    if slide >= st.doc.slides.len() {
+        return Err(bad(cmd, format!("no slide {slide}")));
+    }
+    let mut selection = st.selection.clone();
+    selection.slide = slide;
+    selection.target = crate::Target::Slides;
+    Ok(selection)
+}
+
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)
 }
@@ -511,14 +536,15 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    s.edit(|doc, sel| {
+    let target = target_selection(s, p, cmd)?;
+    s.edit(|doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
             .iter()
-            .filter_map(|id| current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, *id)))
-            .map(|sh| (sh.id, xfrm_of(doc, sel, sh)))
+            .filter_map(|id| current_shapes(doc, &target).and_then(|v| deckcraft_model::find_shape(v, *id)))
+            .map(|sh| (sh.id, xfrm_of(doc, &target, sh)))
             .collect();
-        let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
+        let shapes = crate::shapes_mut(doc, &target).ok_or_else(|| bad(cmd, "no slide"))?;
         let mut n = 0;
         for id in &ids {
             if let Some(sh) = deckcraft_model::find_shape_mut(shapes, *id) {
@@ -540,8 +566,11 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
+    let target = target_selection(s, p, cmd)?;
     let st = s.doc()?;
-    let free: Vec<u32> = ids.iter().filter(|id| !st.shape(**id).is_some_and(|x| x.locked)).map(|id| id.0).collect();
+    let shapes = current_shapes(&st.doc, &target);
+    let free: Vec<u32> =
+        ids.iter().filter(|id| !shapes.and_then(|v| deckcraft_model::find_shape(v, **id)).is_some_and(|x| x.locked)).map(|id| id.0).collect();
     if !ids.is_empty() && free.is_empty() {
         return Err(bad(cmd, "the object is locked"));
     }
