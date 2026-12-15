@@ -97,13 +97,12 @@ pub fn endpoints(x: &Xfrm) -> (Point, Point) {
     (a * Point::new(0.0, 0.0), a * Point::new(x.w, x.h))
 }
 
-/// The outward direction of a vertical-facing rectangle site in slide space. Preset
-/// geometry exposes site positions, so use the known edge directions of rectangles.
-fn rect_site_vertical(s: &Shape, x: &Xfrm, to_abs: Affine, index: u32) -> Option<f64> {
+/// The outward direction of a vertical-facing rectangle site in the connector's parent space.
+fn rect_site_vertical(s: &Shape, x: &Xfrm, rel: Affine, index: u32) -> Option<f64> {
     if s.geom.preset_name() != Some("rect") || x.w <= 0.0 || x.h <= 0.0 {
         return None;
     }
-    let [xx, xy, yx, yy, _, _] = (to_abs * x.affine()).as_coeffs();
+    let [xx, xy, yx, yy, _, _] = (rel * x.affine()).as_coeffs();
     let (dx, dy, edge_x, edge_y) = match index {
         0 => (-yx, -yy, xx, xy),
         1 => (-xx, -xy, yx, yy),
@@ -130,12 +129,6 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
     Xfrm { x: centre.x - w / 2.0, y: centre.y - h / 2.0, w, h, rot: VERTICAL_BEND_ROTATION, flip_h: delta.y < 0.0, flip_v: delta.x > 0.0 }
 }
 
-fn local_vertical_direction(inverse: Affine, slide_direction: f64) -> Option<f64> {
-    let [_, _, c, d, _, _] = inverse.as_coeffs();
-    let direction = deckcraft_geom::Vec2::new(c * slide_direction, d * slide_direction);
-    (direction.x.abs() <= direction.y.abs() * 1e-9 && direction.y.abs() > 1e-9).then_some(direction.y)
-}
-
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
@@ -158,13 +151,14 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
     let snapshot: Vec<Shape> = list.clone();
     let view = doc.clone();
-    let site = |id: ShapeId, idx: u32, bent: bool| {
+    let site = |id: ShapeId, idx: u32, bent: bool, parent: Affine| {
         // Anywhere in the tree: a connector glued to a shape that is then grouped keeps following it.
         let (shape, to_abs) = locate(&view, sel, &snapshot, id)?;
         let sites = sites_in(&view, sel, shape, to_abs);
         let exact = sites.get(idx as usize);
         let point = *exact.or(sites.first())?;
-        let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), to_abs, idx) } else { None };
+        let vertical =
+            if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), parent.inverse() * to_abs, idx) } else { None };
         Some((point, vertical))
     };
     let mut updates: Vec<(ShapeId, Option<Xfrm>, bool, bool)> = vec![];
@@ -174,7 +168,7 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
         sel: &Selection,
         to_abs: Affine,
         updates: &mut Vec<(ShapeId, Option<Xfrm>, bool, bool)>,
-        site: &impl Fn(ShapeId, u32, bool) -> Option<(Point, Option<f64>)>,
+        site: &impl Fn(ShapeId, u32, bool, Affine) -> Option<(Point, Option<f64>)>,
     ) {
         for s in snapshot {
             if let ShapeKind::Group { children, child } = &s.kind {
@@ -193,8 +187,8 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             // and the middle leg can be dragged past an end, so facing vertical sites always get
             // the vertical frame.
             let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
-            let a = start.and_then(|(id, k)| site(id, k, bent));
-            let b = end.and_then(|(id, k)| site(id, k, bent));
+            let a = start.and_then(|(id, k)| site(id, k, bent, to_abs));
+            let b = end.and_then(|(id, k)| site(id, k, bent, to_abs));
             let p0 = a.map_or(old_start, |(point, _)| point);
             let p1 = b.map_or(old_end, |(point, _)| point);
             let inverse = to_abs.inverse();
@@ -211,11 +205,7 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             // each other vertically in the connector's parent space.
             let vertical = match (a, b) {
                 (Some((_, Some(from))), Some((_, Some(to)))) => {
-                    if let (Some(from), Some(to)) = (local_vertical_direction(inverse, from), local_vertical_direction(inverse, to)) {
-                        (local_p1.x - local_p0.x).abs() > 1e-6 && (local_p1.y - local_p0.y) * from > 0.0 && (local_p1.y - local_p0.y) * to < 0.0
-                    } else {
-                        false
-                    }
+                    (local_p1.x - local_p0.x).abs() > 1e-6 && (local_p1.y - local_p0.y) * from > 0.0 && (local_p1.y - local_p0.y) * to < 0.0
                 }
                 _ => false,
             };
