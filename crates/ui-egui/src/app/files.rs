@@ -1012,7 +1012,21 @@ impl SlideApp {
                 tickets.push(ticket);
             }
         } else {
-            let ticket = self.host.files().pick(request(suggested));
+            let mut request = request(suggested);
+            if source.document_snapshot().is_some()
+                && let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid)
+                && let Some(origin) = &doc.powerpoint_source_directory
+            {
+                let directory = doc
+                    .path
+                    .as_deref()
+                    .filter(|path| presentation_save_format(path).is_some())
+                    .and_then(|path| std::path::absolute(path).ok())
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| origin.clone());
+                request = request.directory(directory);
+            }
+            let ticket = self.host.files().pick(request);
             self.pending_files.push(PendingFile {
                 ticket,
                 target,

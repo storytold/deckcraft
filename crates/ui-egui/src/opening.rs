@@ -8,6 +8,7 @@ use craft::ui::dialog::BlockingOverlay;
 use craft::ui::display::{Shade, Text};
 #[cfg(not(target_arch = "wasm32"))]
 use deckcraft_engine::cmd::file::LoadedFile;
+use deckcraft_engine::io::same_file_key;
 
 /// A presentation whose read has not yet been adopted.
 pub struct Opening {
@@ -30,16 +31,6 @@ impl Opening {
     pub(crate) fn for_test(path: &str) -> Self {
         Opening { path: path.to_string(), started_ms: 0.0, key: 0 }
     }
-}
-
-/// A path as compared for "the same file": resolved on disk where it exists (so `a/../deck.pptx`
-/// and a different case on Windows match), else as given.
-fn same_file_key(path: &str) -> std::path::PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(p) = std::fs::canonicalize(path) {
-        return p;
-    }
-    std::path::PathBuf::from(path)
 }
 
 impl SlideApp {

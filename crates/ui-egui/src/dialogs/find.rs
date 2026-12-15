@@ -145,7 +145,24 @@ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
     }
     let n = app.dialogs.find.next % matches.len();
     let found = &matches[n];
-    let _ = app.run("slide.go", json!({"index": found.get("slide").cloned().unwrap_or_default()}));
+    if app.run("slide.go", json!({"index": found.get("slide").cloned().unwrap_or_default()})).is_ok()
+        && let Some(doc) = app.session.active()
+        && let Some(slide) = doc.current_slide()
+    {
+        // The pane can only reveal thumbnails in open sections. It folds by position: a slide goes with the last
+        // section start at or before it, even when no section lists it.
+        let start = doc
+            .doc
+            .slides
+            .iter()
+            .take(doc.selection.slide + 1)
+            .rev()
+            .find(|slide| doc.doc.sections.iter().any(|section| section.slides.first() == Some(&slide.id)));
+        if let Some(start) = start {
+            app.sorter.collapsed.remove(&(doc.uid, start.id.0));
+        }
+        app.slide_reveal = Some(slide.id);
+    }
     if let Some(shape) = found.get("shape").filter(|shape| !shape.is_null()) {
         let _ = app.run("edit.select", json!({"ids": [shape]}));
     }
