@@ -20,7 +20,10 @@ use crate::contract::{Commit, CommitError, Committed, RecoveredText, Reject, Rej
 use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_edit};
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
-use crate::ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, ZOrder};
+use crate::ops::{
+    Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, TableProperty, TableStructure,
+    ZOrder,
+};
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
 use crate::texts::{BodyKey, Owner, TextDraft, TextStore, bodies_of, body_text_id, normalize, notes_text_id, offset_position};
@@ -605,6 +608,17 @@ impl Session {
                         }
                         journaled.push(op.clone());
                         self.touch_structural(op, before, &mut touched);
+                        // A structural table step re-seeds the cell sequences at the accepted
+                        // version. A text step later in the same set addresses the new grid, so
+                        // its draft starts from the re-seeded visible sequence rather than the
+                        // pre-step one.
+                        if let Op::TableStructure { shape, .. } = op {
+                            for key in self.table_cell_keys(*shape) {
+                                created.insert(key);
+                                replaced.insert(key);
+                                drafts.remove(&key);
+                            }
+                        }
                     }
                     result
                 }
@@ -953,6 +967,13 @@ impl Session {
                 let value = serde_json::to_value(animations).map_err(|e| Reject::invalid(format!("animations: {e}")))?;
                 self.call("slide.playback", json!({"index": index, "animations": value}))
             }
+            // A structural table step runs the engine's table command under the table lock, so
+            // merge normalisation, column templates and draw/erase geometry stay in the engine on
+            // every replica, then re-seeds the cell text sequences at the new grid.
+            Op::TableStructure { shape, change } => self.apply_table_structure(*shape, change, accepted),
+            // A property step carries exact final values and writes them through the engine's own
+            // table commands; it is a command-class step on the table's shape scope, so no lock.
+            Op::TableProperty { shape, change } => self.apply_table_property(*shape, change),
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -1461,7 +1482,9 @@ impl Session {
             | Op::ShapeFill { shape, .. }
             | Op::ShapeRotation { shape, .. }
             | Op::ShapeOutline { shape, .. }
-            | Op::ShapeEffects { shape, .. } => {
+            | Op::ShapeEffects { shape, .. }
+            | Op::TableStructure { shape, .. }
+            | Op::TableProperty { shape, .. } => {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
             Op::SlideSize { .. } => touched.push(Touch::Size),
@@ -1580,6 +1603,222 @@ impl Session {
         let (index, id) = self.shape(shape)?;
         self.select_slide(index)?;
         self.call("shape.effects", effects_args(id, effects)?)
+    }
+
+    /// Apply one structural table edit through the engine's own `table.*` commands and re-seed
+    /// the table's cell text sequences at the accepting version. The caller holds the table lock
+    /// (`shape:<slide>.<shape>`); validation keeps out-of-range indices, an impossible column
+    /// neighbour, a bad merge/split or a non-finite line out before the model moves.
+    fn apply_table_structure(&mut self, shape: ShapeKey, change: &TableStructure, accepted: u64) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        let (rows, cols) = self.table_dims(shape)?;
+        self.select_slide(index)?;
+        match change {
+            TableStructure::InsertRow { at } => {
+                if *at as usize > rows {
+                    return Err(Reject::invalid(format!("row {at} is past the table's {rows} rows")));
+                }
+                self.call("table.insertRowAbove", json!({"id": id.0, "row": at}))?;
+            }
+            TableStructure::DeleteRow { at } => {
+                self.call("table.deleteRow", json!({"id": id.0, "row": at}))?;
+            }
+            TableStructure::InsertColumn { at, from_right, keep_width } => {
+                if *at as usize > cols {
+                    return Err(Reject::invalid(format!("column {at} is past the table's {cols} columns")));
+                }
+                if *from_right {
+                    if *at as usize >= cols {
+                        return Err(Reject::invalid("there is no column on the right to copy for that insertion"));
+                    }
+                    self.call("table.insertColumnLeft", json!({"id": id.0, "col": at, "keepWidth": *keep_width}))?;
+                } else {
+                    if *at == 0 {
+                        return Err(Reject::invalid("there is no column on the left to copy for that insertion"));
+                    }
+                    self.call("table.insertColumnRight", json!({"id": id.0, "col": *at - 1, "keepWidth": *keep_width}))?;
+                }
+            }
+            TableStructure::DeleteColumn { at } => {
+                self.call("table.deleteColumn", json!({"id": id.0, "col": at}))?;
+            }
+            TableStructure::Merge { from, to } => {
+                self.call("table.merge", json!({"id": id.0, "from": [from.row, from.col], "to": [to.row, to.col]}))?;
+            }
+            TableStructure::Split { cell } => {
+                self.call("table.split", json!({"id": id.0, "cell": [cell.row, cell.col]}))?;
+            }
+            TableStructure::DrawLine { from, to } => {
+                if ![from[0], from[1], to[0], to[1]].iter().all(|v| v.is_finite()) {
+                    return Err(Reject::invalid("the table draw line must be finite"));
+                }
+                let (x, y) = self.table_origin(shape)?;
+                self.call("table.drawLine", json!({"id": id.0, "from": [x + from[0], y + from[1]], "to": [x + to[0], y + to[1]]}))?;
+            }
+            TableStructure::EraseLine { at, tol } => {
+                if !at[0].is_finite() || !at[1].is_finite() || !tol.is_finite() {
+                    return Err(Reject::invalid("the table erase line must be finite"));
+                }
+                let (x, y) = self.table_origin(shape)?;
+                let tol = tol.clamp(0.5, 50.0);
+                self.call("table.eraseLine", json!({"id": id.0, "at": [x + at[0], y + at[1]], "tol": tol}))?;
+            }
+        }
+        self.reseed_table_texts(shape, accepted)
+    }
+
+    /// Apply one exact table property step. Payload values are final model values; validation
+    /// keeps a non-finite size, an empty target list or a cell without a named field out before
+    /// the engine runs, and the engine command refuses a cell outside the table without moving
+    /// the version.
+    fn apply_table_property(&mut self, shape: ShapeKey, change: &TableProperty) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.table_dims(shape)?;
+        self.select_slide(index)?;
+        match change {
+            TableProperty::Style { style } => self.call("table.style", json!({"id": id.0, "style": style})),
+            TableProperty::Options { options } => self.call(
+                "table.options",
+                json!({
+                    "id": id.0,
+                    "headerRow": options.first_row,
+                    "totalRow": options.last_row,
+                    "bandedRows": options.band_row,
+                    "firstColumn": options.first_col,
+                    "lastColumn": options.last_col,
+                    "bandedColumns": options.band_col,
+                }),
+            ),
+            TableProperty::CellFill { cells } => {
+                if cells.is_empty() {
+                    return Err(Reject::invalid("the cell fill step names no cell"));
+                }
+                let mut entries = Vec::with_capacity(cells.len());
+                for value in cells {
+                    let fill = encode_value(&value.fill)?;
+                    entries.push(json!({"cell": [value.cell.row, value.cell.col], "fill": fill}));
+                }
+                self.call("table.cellFormat", json!({"id": id.0, "cells": entries}))
+            }
+            TableProperty::Borders { cells } => {
+                if cells.is_empty() {
+                    return Err(Reject::invalid("the border step names no cell"));
+                }
+                let mut entries = Vec::with_capacity(cells.len());
+                for value in cells {
+                    entries.push(json!({
+                        "cell": [value.cell.row, value.cell.col],
+                        "borders": encode_value(&value.borders)?,
+                        "diagDown": encode_value(&value.diag_down)?,
+                        "diagUp": encode_value(&value.diag_up)?,
+                    }));
+                }
+                self.call("table.cellFormat", json!({"id": id.0, "cells": entries}))
+            }
+            TableProperty::CellMargins { cells } => {
+                if cells.is_empty() {
+                    return Err(Reject::invalid("the cell margins step names no cell"));
+                }
+                let mut entries = Vec::with_capacity(cells.len());
+                for value in cells {
+                    if let Some(margins) = value.margins
+                        && !margins.iter().all(|v| v.is_finite())
+                    {
+                        return Err(Reject::invalid("cell margins must be finite"));
+                    }
+                    entries.push(json!({
+                        "cell": [value.cell.row, value.cell.col],
+                        "margins": encode_value(&value.margins)?,
+                    }));
+                }
+                self.call("table.cellFormat", json!({"id": id.0, "cells": entries}))
+            }
+            TableProperty::CellAlign { cells } => {
+                if cells.is_empty() {
+                    return Err(Reject::invalid("the cell alignment step names no cell"));
+                }
+                let mut entries = Vec::with_capacity(cells.len());
+                for value in cells {
+                    let mut entry = serde_json::Map::new();
+                    entry.insert("cell".into(), json!([value.cell.row, value.cell.col]));
+                    if let Some(anchor) = &value.anchor {
+                        entry.insert("anchor".into(), alignment_value(anchor)?);
+                    }
+                    if let Some(align) = &value.align {
+                        entry.insert("paragraphAlign".into(), alignment_value(align)?);
+                    }
+                    if entry.len() == 1 {
+                        return Err(Reject::invalid("a cell alignment entry names no field"));
+                    }
+                    entries.push(Value::Object(entry));
+                }
+                self.call("table.cellFormat", json!({"id": id.0, "cells": entries}))
+            }
+            TableProperty::ColumnWidth { col, width } => {
+                if !width.is_finite() {
+                    return Err(Reject::invalid("the column width must be finite"));
+                }
+                self.call("table.columnWidth", json!({"id": id.0, "col": col, "width": width, "keepTotal": false}))
+            }
+            TableProperty::RowHeight { row, height } => {
+                if !height.is_finite() {
+                    return Err(Reject::invalid("the row height must be finite"));
+                }
+                self.call("table.rowHeight", json!({"id": id.0, "row": row, "height": height}))
+            }
+            TableProperty::DistributeRows => self.call("table.distributeRows", json!({"id": id.0})),
+            TableProperty::DistributeColumns => self.call("table.distributeColumns", json!({"id": id.0})),
+        }
+    }
+
+    fn table_dims(&self, shape: ShapeKey) -> Result<(usize, usize), Reject> {
+        let (index, id) = self.shape(shape)?;
+        let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        let slot = find_shape(&document.slides[index].shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+        match &slot.kind {
+            ShapeKind::Table(table) => Ok((table.n_rows(), table.n_cols())),
+            _ => Err(Reject::invalid("the shape is not a table")),
+        }
+    }
+
+    fn table_origin(&self, shape: ShapeKey) -> Result<(f64, f64), Reject> {
+        let (index, id) = self.shape(shape)?;
+        let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        let slot = find_shape(&document.slides[index].shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+        slot.xfrm.map(|xfrm| (xfrm.x, xfrm.y)).ok_or_else(|| Reject::invalid("the table has no box"))
+    }
+
+    /// Re-seed every cell body of `shape` at the accepting version: a structural step moves,
+    /// combines or removes cells, so the old character sequences no longer describe the grid.
+    fn reseed_table_texts(&mut self, shape: ShapeKey, accepted: u64) -> Result<(), Reject> {
+        let cells = self.table_cells(shape)?;
+        let owner = Owner::Shape { slide: shape.slide, shape: shape.shape };
+        for id in self.texts.ids_on_shape(shape.slide, shape.shape) {
+            self.texts.clear(&id, accepted);
+        }
+        for (cell, text) in cells {
+            self.texts.seed_body(body_text_id((shape, Some(cell))), &text, accepted, owner);
+        }
+        Ok(())
+    }
+
+    fn table_cells(&self, shape: ShapeKey) -> Result<Vec<(CellKey, String)>, Reject> {
+        let (index, id) = self.shape(shape)?;
+        let document = self.document().ok_or_else(|| Reject::invalid("no presentation is open"))?;
+        let slot = find_shape(&document.slides[index].shapes, id).ok_or_else(|| Reject::dead(format!("shape {} is gone", shape.shape)))?;
+        let ShapeKind::Table(table) = &slot.kind else { return Err(Reject::invalid("the shape is not a table")) };
+        let mut cells = Vec::with_capacity(table.rows.len().saturating_mul(table.cols.len()));
+        for (row, line) in table.rows.iter().enumerate() {
+            for (col, cell) in line.cells.iter().enumerate() {
+                let (Ok(row), Ok(col)) = (u32::try_from(row), u32::try_from(col)) else { continue };
+                cells.push((CellKey::new(row, col), cell.text.text()));
+            }
+        }
+        Ok(cells)
+    }
+
+    fn table_cell_keys(&self, shape: ShapeKey) -> Vec<BodyKey> {
+        self.table_cells(shape).map(|cells| cells.into_iter().map(|(cell, _)| (shape, Some(cell))).collect()).unwrap_or_default()
     }
 
     /// Grouping and z-order over slide keys. A move keeps the shape in the list that holds it —
@@ -1761,6 +2000,17 @@ fn declares_group(shapes: &[deckcraft_model::Shape], group: &GroupId) -> bool {
         .iter()
         .filter(|shape| shape.is_group())
         .any(|shape| GroupId::new(shape.id.0.to_string()) == *group || declares_group(shape.children(), group))
+}
+
+fn encode_value<T: serde::Serialize>(value: &T) -> Result<Value, Reject> {
+    serde_json::to_value(value).map_err(|e| Reject::invalid(format!("table value: {e}")))
+}
+
+fn alignment_value<T: serde::Serialize>(change: &EffectChange<T>) -> Result<Value, Reject> {
+    match change {
+        EffectChange::Clear => Ok(Value::Null),
+        EffectChange::Set(value) => encode_value(value),
+    }
 }
 
 /// The engine's `gradient` parameter for a model gradient. The command reconstructs the value, so a
@@ -2186,6 +2436,9 @@ fn op_replaces_body(op: &Op, key: BodyKey) -> bool {
     match op {
         Op::TextSet { shape, .. } => (*shape, None) == key,
         Op::CellSet { shape, cell, .. } => (*shape, Some(*cell)) == key,
+        // A structural table step re-seeds every cell body: it may shift, merge or remove cells,
+        // so an offset authored before it is stale rather than anchored to the new coordinates.
+        Op::TableStructure { shape: target, .. } => key.0 == *target && key.1.is_some(),
         Op::BodyRestore { shape, cell, .. } => (*shape, *cell) == key,
         Op::ShapeRestore { slide, shape, value, .. } => {
             if key.0.slide != slide.0 {

@@ -110,6 +110,15 @@ pub fn specs() -> Vec<CommandSpec> {
             cell_margins
         ),
         cmd!(
+            "table.cellFormat",
+            "Cell Format",
+            [],
+            None,
+            "{id, cells: [{cell: [r, c], fill?, borders?, diagDown?, diagUp?, margins?, anchor?, paragraphAlign?}]} — writes exact cell values (clear with null)",
+            has_selection,
+            cell_format
+        ),
+        cmd!(
             "table.cellAlign",
             "Align Cell Text",
             ["Table Layout", "Alignment"],
@@ -685,6 +694,118 @@ fn cell_margins(s: &mut Session, p: &Value) -> Result<Value> {
         for (r, c) in targets(t)? {
             if let Some(cell) = t.cell_mut(r, c) {
                 cell.margins = Some(m);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Write exact cell formatting values: fill, four borders and diagonals, margins, vertical anchor
+/// and paragraph alignment. A key present with `null` clears the optional model field, a key
+/// absent leaves it untouched; an unknown key or a cell outside the table is refused.
+fn cell_format(s: &mut Session, p: &Value) -> Result<Value> {
+    use deckcraft_model::Fill;
+    use deckcraft_model::style::Line;
+    use deckcraft_model::text::{Align, Anchor};
+
+    struct Patch {
+        cell: (usize, usize),
+        fill: Option<Option<Fill>>,
+        borders: Option<[Option<Line>; 4]>,
+        diag_down: Option<Option<Line>>,
+        diag_up: Option<Option<Line>>,
+        margins: Option<Option<[f64; 4]>>,
+        anchor: Option<Option<Anchor>>,
+        align: Option<Option<Align>>,
+    }
+
+    const KEYS: [&str; 8] = ["cell", "fill", "borders", "diagDown", "diagUp", "margins", "anchor", "paragraphAlign"];
+    fn optional<T: serde::de::DeserializeOwned>(entry: &Value, key: &str) -> Result<Option<Option<T>>> {
+        match entry.get(key) {
+            None => Ok(None),
+            Some(Value::Null) => Ok(Some(None)),
+            Some(value) => serde_json::from_value::<T>(value.clone())
+                .map(|v| Some(Some(v)))
+                .map_err(|e| bad("table.cellFormat", format!("invalid `{key}`: {e}"))),
+        }
+    }
+
+    let list = p.get("cells").and_then(Value::as_array).ok_or_else(|| bad("table.cellFormat", "missing `cells`"))?;
+    if list.is_empty() {
+        return Err(bad("table.cellFormat", "`cells` is empty"));
+    }
+    if list.len() > MAX_CELLS {
+        return Err(bad("table.cellFormat", format!("`cells` lists {} cells; at most {MAX_CELLS}", list.len())));
+    }
+    let mut patches = Vec::with_capacity(list.len());
+    for entry in list {
+        let Some(object) = entry.as_object() else { return Err(bad("table.cellFormat", "a cell patch must be an object")) };
+        if let Some(key) = object.keys().find(|key| !KEYS.contains(&key.as_str())) {
+            return Err(bad("table.cellFormat", format!("unknown cell field `{key}`")));
+        }
+        let cell = cell_param(entry, "cell", "table.cellFormat")?.ok_or_else(|| bad("table.cellFormat", "a cell patch needs `cell`"))?;
+        let borders = match entry.get("borders") {
+            None => None,
+            Some(value) => Some(
+                serde_json::from_value::<[Option<Line>; 4]>(value.clone()).map_err(|e| bad("table.cellFormat", format!("invalid `borders`: {e}")))?,
+            ),
+        };
+        let patch = Patch {
+            cell,
+            fill: optional::<Fill>(entry, "fill")?,
+            borders,
+            diag_down: optional::<Line>(entry, "diagDown")?,
+            diag_up: optional::<Line>(entry, "diagUp")?,
+            margins: optional::<[f64; 4]>(entry, "margins")?,
+            anchor: optional::<Anchor>(entry, "anchor")?,
+            align: optional::<Align>(entry, "paragraphAlign")?,
+        };
+        if patch.fill.is_none()
+            && patch.borders.is_none()
+            && patch.diag_down.is_none()
+            && patch.diag_up.is_none()
+            && patch.margins.is_none()
+            && patch.anchor.is_none()
+            && patch.align.is_none()
+        {
+            return Err(bad("table.cellFormat", "a cell patch names no field"));
+        }
+        patches.push(patch);
+    }
+    with_table(s, p, "table.cellFormat", move |t| {
+        for patch in &patches {
+            let (r, c) = patch.cell;
+            let (rows, cols) = (t.n_rows(), t.n_cols());
+            let cell = t
+                .cell_mut(r, c)
+                .ok_or_else(|| bad("table.cellFormat", format!("no cell [{r}, {c}]: the table has {rows} rows and {cols} columns")))?;
+            if let Some(fill) = &patch.fill {
+                cell.fill.clone_from(fill);
+            }
+            if let Some(borders) = &patch.borders {
+                cell.borders.clone_from(borders);
+            }
+            if let Some(diag) = &patch.diag_down {
+                cell.diag_down.clone_from(diag);
+            }
+            if let Some(diag) = &patch.diag_up {
+                cell.diag_up.clone_from(diag);
+            }
+            if let Some(margins) = &patch.margins {
+                if let Some(margins) = margins
+                    && !margins.iter().all(|v| v.is_finite())
+                {
+                    return Err(bad("table.cellFormat", "`margins` must be finite"));
+                }
+                cell.margins = *margins;
+            }
+            if let Some(anchor) = &patch.anchor {
+                cell.anchor = *anchor;
+            }
+            if let Some(align) = &patch.align {
+                for paragraph in &mut cell.text.paragraphs {
+                    paragraph.props.align = *align;
+                }
             }
         }
         Ok(())

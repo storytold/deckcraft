@@ -18,15 +18,17 @@
 //! overlay, a 3-D camera or material, a custom dash or an arrowhead size — fail the proof and are
 //! refused rather than dropped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::LocalEdit;
 use deckcraft_collab_adapter::{
-    Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat, Session as CollabSession, ShapeKey, SlideKey, ZOrder,
+    Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, EffectChange, EffectsValue, FillValue, Op, Place,
+    RunFormat, Session as CollabSession, ShapeKey, SlideKey, TableOptionsValue, TableProperty, TableStructure, ZOrder,
 };
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::style::Shadow;
-use deckcraft_model::text::{Caps, Strike};
+use deckcraft_model::table::{Cell, Row, Table};
+use deckcraft_model::text::{Align, Caps, Strike};
 use deckcraft_model::{ColorBase, ColorRef, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
 
 /// A body the adapter can address: one shape's own text, or one table cell's.
@@ -40,13 +42,14 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     let common = common_slides(before, after);
     let covered = arrange_ops(before, after, &common, &mut ops);
     shape_ops(before, after, &common, &covered, &mut ops)?;
+    let replaced = table_ops(edit, before, after, &common, &mut ops)?;
     geometry_ops(before, after, &common, &mut ops)?;
     transform_ops(before, after, &common, &mut ops)?;
     fill_ops(before, after, &common, &mut ops)?;
     outline_ops(before, after, &common, &mut ops)?;
     effects_ops(before, after, &common, &mut ops)?;
-    text_ops(before, after, &common, &mut ops)?;
-    format_ops(before, after, &common, &mut ops)?;
+    text_ops(before, after, &common, &replaced, &mut ops)?;
+    format_ops(before, after, &common, &replaced, &mut ops)?;
     notes_ops(before, after, &common, &mut ops)?;
     playback_ops(before, after, &common, &mut ops);
     Ok(ops)
@@ -287,6 +290,407 @@ fn insert_op(slide: u32, shape: &deckcraft_model::Shape) -> Result<Op, String> {
     })
 }
 
+fn approx(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-6 * a.abs().max(b.abs()).max(1.0)
+}
+
+/// Table edits: structural steps under the `shape:` lock and exact property steps.
+fn table_ops(
+    edit: &LocalEdit,
+    before: &Presentation,
+    after: &Presentation,
+    common: &[u32],
+    ops: &mut Vec<Op>,
+) -> Result<BTreeSet<(u32, u32)>, String> {
+    let mut replaced = BTreeSet::new();
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            let (ShapeKind::Table(old_table), ShapeKind::Table(new_table)) = (&old_shape.kind, &new_shape.kind) else { continue };
+            if old_table == new_table {
+                continue;
+            }
+            let shape = ShapeKey::new(slide_id_from(*slide_id), old_shape.id);
+            if let Some(change) = draw_erase_change(edit, old_shape)? {
+                ops.push(Op::TableStructure { shape, change });
+                replaced.insert((*slide_id, old_shape.id.0));
+                continue;
+            }
+            if let Some(change) = table_structure_change(edit, old_table, new_table)? {
+                ops.push(Op::TableStructure { shape, change });
+                replaced.insert((*slide_id, old_shape.id.0));
+                continue;
+            }
+            table_property_ops(old_table, new_table, shape, ops)?;
+        }
+    }
+    Ok(replaced)
+}
+
+fn point_pair(value: Option<&serde_json::Value>) -> Option<[f64; 2]> {
+    let [x, y] = value?.as_array()?.as_slice() else { return None };
+    let (x, y) = (x.as_f64()?, y.as_f64()?);
+    (x.is_finite() && y.is_finite()).then_some([x, y])
+}
+
+/// Pencil/eraser geometry comes from the command's own points (a model diff cannot recover it
+/// uniquely); the wire carries it table-local, so both replicas apply the same gesture.
+fn draw_erase_change(edit: &LocalEdit, old_shape: &deckcraft_model::Shape) -> Result<Option<TableStructure>, String> {
+    match edit.command.as_str() {
+        "table.drawLine" => {
+            let from = point_pair(edit.params.get("from")).ok_or_else(|| "table.drawLine has no finite `from`".to_string())?;
+            let to = point_pair(edit.params.get("to")).ok_or_else(|| "table.drawLine has no finite `to`".to_string())?;
+            let xfrm = old_shape.xfrm.ok_or_else(|| "the drawn table has no box".to_string())?;
+            Ok(Some(TableStructure::DrawLine { from: [from[0] - xfrm.x, from[1] - xfrm.y], to: [to[0] - xfrm.x, to[1] - xfrm.y] }))
+        }
+        "table.eraseLine" => {
+            let at = point_pair(edit.params.get("at")).ok_or_else(|| "table.eraseLine has no finite `at`".to_string())?;
+            let tol = edit.params.get("tol").and_then(serde_json::Value::as_f64).filter(|value| value.is_finite()).unwrap_or(6.0).clamp(0.5, 50.0);
+            let xfrm = old_shape.xfrm.ok_or_else(|| "the erased table has no box".to_string())?;
+            Ok(Some(TableStructure::EraseLine { at: [at[0] - xfrm.x, at[1] - xfrm.y], tol }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Two cells equal outside merge metadata (spans/flags may change around an insert/delete).
+fn same_cell(a: &Cell, b: &Cell) -> bool {
+    if a.is_covered() || b.is_covered() || a.grid_span > 1 || a.row_span > 1 || b.grid_span > 1 || b.row_span > 1 {
+        return true;
+    }
+    a == b
+}
+
+fn same_row(a: &Row, b: &Row) -> bool {
+    approx(a.height, b.height) && a.cells.len() == b.cells.len() && a.cells.iter().zip(&b.cells).all(|(x, y)| same_cell(x, y))
+}
+
+fn same_col_by(table_a: &Table, col_a: usize, table_b: &Table, col_b: usize, same: impl Fn(&Cell, &Cell) -> bool) -> bool {
+    table_a.n_rows() == table_b.n_rows()
+        && (0..table_a.n_rows()).all(|row| match (table_a.cell(row, col_a), table_b.cell(row, col_b)) {
+            (Some(a), Some(b)) => same(a, b),
+            _ => false,
+        })
+}
+
+fn same_col(table_a: &Table, col_a: usize, table_b: &Table, col_b: usize) -> bool {
+    same_col_by(table_a, col_a, table_b, col_b, same_cell)
+}
+
+fn same_cell_format(a: &Cell, b: &Cell) -> bool {
+    a.fill == b.fill
+        && a.borders == b.borders
+        && a.diag_down == b.diag_down
+        && a.diag_up == b.diag_up
+        && a.margins == b.margins
+        && a.anchor == b.anchor
+        && a.vertical == b.vertical
+        && a.anchor_ctr == b.anchor_ctr
+        && a.horz_overflow == b.horz_overflow
+}
+
+fn same_col_format(table_a: &Table, col_a: usize, table_b: &Table, col_b: usize) -> bool {
+    same_col_by(table_a, col_a, table_b, col_b, same_cell_format)
+}
+
+fn param_index(edit: &LocalEdit, key: &str) -> Option<usize> {
+    edit.params.get(key).and_then(serde_json::Value::as_u64).and_then(|value| usize::try_from(value).ok())
+}
+
+fn row_hint(edit: &LocalEdit) -> Option<usize> {
+    let row = param_index(edit, "row");
+    match edit.command.as_str() {
+        "table.insertRowAbove" | "table.deleteRow" => row,
+        "table.insertRowBelow" => row.map(|row| row + 1),
+        _ => None,
+    }
+}
+
+fn column_delete_hint(edit: &LocalEdit) -> Option<usize> {
+    (edit.command == "table.deleteColumn").then(|| param_index(edit, "col")).flatten()
+}
+
+fn column_side_hint(edit: &LocalEdit, at: usize) -> Option<bool> {
+    let col = param_index(edit, "col");
+    match edit.command.as_str() {
+        "table.insertColumnLeft" => (col == Some(at)).then_some(true),
+        "table.insertColumnRight" => (col.map(|col| col + 1) == Some(at)).then_some(false),
+        _ => None,
+    }
+}
+
+fn inserted_row_index(edit: &LocalEdit, old: &Table, new: &Table) -> Result<usize, String> {
+    let mut candidates = Vec::new();
+    for at in 0..=old.n_rows() {
+        let matches = old.rows.iter().enumerate().all(|(index, row)| {
+            let target = if index >= at { index + 1 } else { index };
+            new.rows.get(target).is_some_and(|new_row| same_row(row, new_row))
+        });
+        if matches {
+            candidates.push(at);
+        }
+    }
+    if candidates.is_empty() {
+        return Err("the inserted row could not be located in the table diff".into());
+    }
+    if let Some(hint) = row_hint(edit).filter(|hint| candidates.contains(hint)) {
+        return Ok(hint);
+    }
+    Ok(candidates[0])
+}
+
+fn deleted_row_index(edit: &LocalEdit, old: &Table, new: &Table) -> Result<usize, String> {
+    let mut candidates = Vec::new();
+    for at in 0..old.n_rows() {
+        let kept: Vec<&Row> = old.rows.iter().enumerate().filter(|(index, _)| *index != at).map(|(_, row)| row).collect();
+        let matches = kept.len() == new.n_rows() && kept.iter().zip(&new.rows).all(|(row, new_row)| same_row(row, new_row));
+        if matches {
+            candidates.push(at);
+        }
+    }
+    if candidates.is_empty() {
+        return Err("the deleted row could not be located in the table diff".into());
+    }
+    if let Some(hint) = row_hint(edit).filter(|hint| candidates.contains(hint)) {
+        return Ok(hint);
+    }
+    Ok(candidates[0])
+}
+
+fn inserted_column(edit: &LocalEdit, old: &Table, new: &Table) -> Result<(usize, bool, bool), String> {
+    let old_total: f64 = old.cols.iter().sum();
+    let new_total: f64 = new.cols.iter().sum();
+    let keep_width = old_total > 1e-9 && approx(new_total, old_total);
+    let mut candidates = Vec::new();
+    for at in 0..=old.n_cols() {
+        // The inserted column can scale every existing column (keepWidth) or leave them at their
+        // widths; the first mapped old column fixes the scale for the rest.
+        let scale = match (old.cols.first(), new.cols.get(usize::from(at == 0))) {
+            (Some(old_width), Some(new_width)) if *old_width > 1e-9 => new_width / old_width,
+            _ => 1.0,
+        };
+        let widths = old.cols.iter().enumerate().all(|(index, width)| {
+            let target = if index >= at { index + 1 } else { index };
+            new.cols.get(target).is_some_and(|candidate| if *width > 1e-9 { approx(*candidate, *width * scale) } else { candidate.abs() <= 1e-9 })
+        });
+        let cells = (0..old.n_cols()).all(|index| {
+            let target = if index >= at { index + 1 } else { index };
+            same_col(old, index, new, target)
+        });
+        if widths && cells {
+            candidates.push(at);
+        }
+    }
+    if candidates.is_empty() {
+        return Err("the inserted column could not be located in the table diff".into());
+    }
+    let hint = param_index(edit, "col").and_then(|col| match edit.command.as_str() {
+        "table.insertColumnLeft" => Some(col),
+        "table.insertColumnRight" => Some(col + 1),
+        _ => None,
+    });
+    let at = hint.filter(|hint| candidates.contains(hint)).unwrap_or(candidates[0]);
+    let from_right = column_side_hint(edit, at).unwrap_or_else(|| {
+        let right = at + 1 < new.n_cols() && approx(new.cols[at], new.cols[at + 1]) && same_col_format(new, at, new, at + 1);
+        let left = at > 0 && approx(new.cols[at], new.cols[at - 1]) && same_col_format(new, at, new, at - 1);
+        match (right, left) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => at + 1 < new.n_cols(),
+        }
+    });
+    Ok((at, from_right, keep_width))
+}
+
+fn deleted_column(edit: &LocalEdit, old: &Table, new: &Table) -> Result<usize, String> {
+    let mut candidates = Vec::new();
+    for at in 0..old.n_cols() {
+        let widths =
+            old.cols.iter().enumerate().filter(|(index, _)| *index != at).zip(&new.cols).all(|((_, width), new_width)| approx(*width, *new_width));
+        let cells = (0..old.n_cols() - 1).all(|target| {
+            let source = if target >= at { target + 1 } else { target };
+            same_col(old, source, new, target)
+        });
+        if widths && cells && new.n_cols() + 1 == old.n_cols() {
+            candidates.push(at);
+        }
+    }
+    if candidates.is_empty() {
+        return Err("the deleted column could not be located in the table diff".into());
+    }
+    if let Some(hint) = column_delete_hint(edit).filter(|hint| candidates.contains(hint)) {
+        return Ok(hint);
+    }
+    Ok(candidates[0])
+}
+
+fn merge_areas(table: &Table) -> Vec<(usize, usize, usize, usize)> {
+    let (rows, cols) = (table.n_rows(), table.n_cols());
+    let mut area = rows.saturating_mul(cols);
+    let mut out = Vec::new();
+    for (r, line) in table.rows.iter().enumerate() {
+        for (c, cell) in line.cells.iter().enumerate().take(cols) {
+            let rs = (cell.row_span.max(1) as usize).min(rows - r);
+            let gs = (cell.grid_span.max(1) as usize).min(cols - c);
+            if !cell.is_covered()
+                && (rs > 1 || gs > 1)
+                && let Some(left) = area.checked_sub(rs.saturating_mul(gs))
+            {
+                area = left;
+                out.push((r, c, rs, gs));
+            }
+        }
+    }
+    out
+}
+
+fn table_structure_change(edit: &LocalEdit, old: &Table, new: &Table) -> Result<Option<TableStructure>, String> {
+    let (old_rows, new_rows) = (old.n_rows(), new.n_rows());
+    let (old_cols, new_cols) = (old.n_cols(), new.n_cols());
+    if new_rows == old_rows + 1 {
+        return Ok(Some(TableStructure::InsertRow { at: inserted_row_index(edit, old, new)? as u32 }));
+    }
+    if old_rows == new_rows + 1 {
+        return Ok(Some(TableStructure::DeleteRow { at: deleted_row_index(edit, old, new)? as u32 }));
+    }
+    if new_rows != old_rows {
+        return Err("the table row count changed by more than one row".into());
+    }
+    if new_cols == old_cols + 1 {
+        let (at, from_right, keep_width) = inserted_column(edit, old, new)?;
+        return Ok(Some(TableStructure::InsertColumn { at: at as u32, from_right, keep_width }));
+    }
+    if old_cols == new_cols + 1 {
+        return Ok(Some(TableStructure::DeleteColumn { at: deleted_column(edit, old, new)? as u32 }));
+    }
+    if new_cols != old_cols {
+        return Err("the table column count changed by more than one column".into());
+    }
+    let old_merges = merge_areas(old);
+    let new_merges = merge_areas(new);
+    if old_merges != new_merges {
+        let added: Vec<_> = new_merges.iter().copied().filter(|area| !old_merges.contains(area)).collect();
+        let removed: Vec<_> = old_merges.iter().copied().filter(|area| !new_merges.contains(area)).collect();
+        if added.len() == 1 {
+            let (r, c, rs, gs) = added[0];
+            return Ok(Some(TableStructure::Merge {
+                from: CellKey::new(r as u32, c as u32),
+                to: CellKey::new((r + rs - 1) as u32, (c + gs - 1) as u32),
+            }));
+        }
+        if added.is_empty() && removed.len() == 1 {
+            let (r, c, ..) = removed[0];
+            return Ok(Some(TableStructure::Split { cell: CellKey::new(r as u32, c as u32) }));
+        }
+        return Err("the merge or split change is not one structural table step".into());
+    }
+    Ok(None)
+}
+
+fn distributed(old: &[f64], new: &[f64]) -> bool {
+    if old.len() != new.len() || new.is_empty() || !new.iter().all(|value| approx(*value, new[0])) {
+        return false;
+    }
+    let old_total: f64 = old.iter().sum();
+    let new_total: f64 = new.iter().sum();
+    approx(old_total, new_total)
+}
+
+fn table_property_ops(old: &Table, new: &Table, shape: ShapeKey, ops: &mut Vec<Op>) -> Result<(), String> {
+    if old.style != new.style {
+        ops.push(Op::TableProperty { shape, change: TableProperty::Style { style: new.style.clone() } });
+    }
+    let old_options = TableOptionsValue::from(old);
+    let new_options = TableOptionsValue::from(new);
+    if old_options != new_options {
+        ops.push(Op::TableProperty { shape, change: TableProperty::Options { options: new_options } });
+    }
+    if old.cols != new.cols {
+        if distributed(&old.cols, &new.cols) {
+            ops.push(Op::TableProperty { shape, change: TableProperty::DistributeColumns });
+        } else {
+            for (index, (before, after)) in old.cols.iter().zip(&new.cols).enumerate() {
+                if before != after {
+                    ops.push(Op::TableProperty { shape, change: TableProperty::ColumnWidth { col: index as u32, width: *after } });
+                }
+            }
+        }
+    }
+    let old_heights: Vec<f64> = old.rows.iter().map(|row| row.height).collect();
+    let new_heights: Vec<f64> = new.rows.iter().map(|row| row.height).collect();
+    if old_heights != new_heights {
+        if distributed(&old_heights, &new_heights) {
+            ops.push(Op::TableProperty { shape, change: TableProperty::DistributeRows });
+        } else {
+            for (index, (before, after)) in old_heights.iter().zip(&new_heights).enumerate() {
+                if before != after {
+                    ops.push(Op::TableProperty { shape, change: TableProperty::RowHeight { row: index as u32, height: *after } });
+                }
+            }
+        }
+    }
+    let mut fills = Vec::new();
+    let mut borders = Vec::new();
+    let mut margins = Vec::new();
+    let mut aligns = Vec::new();
+    for (r, old_line) in old.rows.iter().enumerate() {
+        for (c, old_cell) in old_line.cells.iter().enumerate() {
+            let Some(new_cell) = new.cell(r, c) else { continue };
+            let cell = CellKey::new(r as u32, c as u32);
+            if old_cell.fill != new_cell.fill {
+                fills.push(CellFillValue { cell, fill: new_cell.fill.clone() });
+            }
+            if old_cell.borders != new_cell.borders || old_cell.diag_down != new_cell.diag_down || old_cell.diag_up != new_cell.diag_up {
+                borders.push(CellBordersValue {
+                    cell,
+                    borders: new_cell.borders.clone(),
+                    diag_down: new_cell.diag_down.clone(),
+                    diag_up: new_cell.diag_up.clone(),
+                });
+            }
+            if old_cell.margins != new_cell.margins {
+                margins.push(CellMarginsValue { cell, margins: new_cell.margins });
+            }
+            let anchor = (old_cell.anchor != new_cell.anchor).then(|| change(new_cell.anchor));
+            let old_align: Vec<Option<Align>> = old_cell.text.paragraphs.iter().map(|p| p.props.align).collect();
+            let new_align: Vec<Option<Align>> = new_cell.text.paragraphs.iter().map(|p| p.props.align).collect();
+            let align = if old_align != new_align {
+                if new_align.is_empty() || !new_align.iter().all(|value| *value == new_align[0]) {
+                    return Err("the cell's paragraphs do not share one final alignment".into());
+                }
+                Some(change(new_align[0]))
+            } else {
+                None
+            };
+            if anchor.is_some() || align.is_some() {
+                aligns.push(CellAlignValue { cell, anchor, align });
+            }
+        }
+    }
+    let mut push = |change: TableProperty| ops.push(Op::TableProperty { shape, change });
+    if !fills.is_empty() {
+        push(TableProperty::CellFill { cells: fills });
+    }
+    if !borders.is_empty() {
+        push(TableProperty::Borders { cells: borders });
+    }
+    if !margins.is_empty() {
+        push(TableProperty::CellMargins { cells: margins });
+    }
+    if !aligns.is_empty() {
+        push(TableProperty::CellAlign { cells: aligns });
+    }
+    Ok(())
+}
+
+fn change<T>(value: Option<T>) -> EffectChange<T> {
+    match value {
+        Some(value) => EffectChange::Set(value),
+        None => EffectChange::Clear,
+    }
+}
+
 /// A move or a resize of a top-level shape, as its final box in points. Rotation and flips are not
 /// part of the box and are [`transform_ops`]' own step, so a command that changed only those leaves
 /// the boxes equal and is described there.
@@ -301,7 +705,19 @@ fn geometry_ops(before: &Presentation, after: &Presentation, common: &[u32], ops
             let old_box = [old_box.x, old_box.y, old_box.w, old_box.h];
             let new_box = [new_box.x, new_box.y, new_box.w, new_box.h];
             if old_box != new_box {
-                ops.push(Op::ShapeGeometry { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), rect: new_box });
+                // The table's derived box change travels with the table op, not as a move.
+                let table_derived = match (&old_shape.kind, &new_shape.kind) {
+                    (ShapeKind::Table(old_table), ShapeKind::Table(new_table)) if old_table != new_table => {
+                        old_box[0] == new_box[0]
+                            && old_box[1] == new_box[1]
+                            && approx(new_box[2], new_table.width())
+                            && approx(new_box[3], new_table.height())
+                    }
+                    _ => false,
+                };
+                if !table_derived {
+                    ops.push(Op::ShapeGeometry { shape: ShapeKey::new(slide_id_from(*slide_id), old_shape.id), rect: new_box });
+                }
             }
         }
     }
@@ -480,7 +896,7 @@ fn bodies(document: &Presentation) -> BTreeMap<Body, String> {
     map
 }
 
-fn text_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+fn text_ops(before: &Presentation, after: &Presentation, common: &[u32], replaced: &BTreeSet<(u32, u32)>, ops: &mut Vec<Op>) -> Result<(), String> {
     let old = bodies(before);
     let new = bodies(after);
     // Only a body that existed before and after is an offset edit; a body the edit created came
@@ -488,6 +904,9 @@ fn text_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &m
     for (key, old_text) in &old {
         let Some(new_text) = new.get(key) else { continue };
         if !common.contains(&key.0) || old_text == new_text {
+            continue;
+        }
+        if key.2.is_some() && replaced.contains(&(key.0, key.1)) {
             continue;
         }
         let shape = ShapeKey::new(slide_id_from(key.0), deckcraft_model::ShapeId(key.1));
@@ -610,11 +1029,14 @@ fn body_at<'a>(document: &'a Presentation, key: &Body) -> Option<&'a TextBody> {
 /// formatting is uniform becomes one step naming exactly the properties that changed over it, with
 /// the final value, never a relative one. A span that includes the end mark ends at the paragraph
 /// offset, so the replica's engine formats the end mark through `ed::format` the same way.
-fn format_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) -> Result<(), String> {
+fn format_ops(before: &Presentation, after: &Presentation, common: &[u32], replaced: &BTreeSet<(u32, u32)>, ops: &mut Vec<Op>) -> Result<(), String> {
     let old = bodies(before);
     let new = bodies(after);
     for (key, old_text) in &old {
         if !common.contains(&key.0) {
+            continue;
+        }
+        if key.2.is_some() && replaced.contains(&(key.0, key.1)) {
             continue;
         }
         let Some(new_text) = new.get(key) else { continue };

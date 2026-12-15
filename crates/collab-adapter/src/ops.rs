@@ -5,7 +5,8 @@
 //! addresses one object by key. Every operation maps to a `deckcraft-engine` command in
 //! [`crate::Session::run_op`] — the adapter never edits the model itself.
 
-use deckcraft_model::style::{Glow, Gradient, Line, PatternFill, Shadow};
+use deckcraft_model::style::{Fill, Glow, Gradient, Line, PatternFill, Shadow};
+use deckcraft_model::text::{Align, Anchor};
 use deckcraft_model::{Animation, Shape, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
@@ -235,6 +236,134 @@ impl EffectsValue {
     }
 }
 
+/// A structural table edit, applied under a lock on `shape:<slide>.<shape>` because grid indices
+/// shift. The replica runs the engine's own `table.*` command, so merge normalisation, column
+/// templates and draw/erase geometry stay in the engine on both sides. Coordinates for `DrawLine`
+/// and `EraseLine` are table-local points (from the table's top-left corner).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TableStructure {
+    /// Insert an empty row before index `at` (the old row index `at`; `at == rows` appends).
+    InsertRow {
+        at: u32,
+    },
+    DeleteRow {
+        at: u32,
+    },
+    /// Insert a column at index `at` of the new table. `from_right` copies the formatting of the
+    /// column on its right (the engine's `table.insertColumnLeft`); otherwise the column on its
+    /// left (`table.insertColumnRight`). `keep_width` scales the other columns so the table keeps
+    /// its total width.
+    InsertColumn {
+        at: u32,
+        from_right: bool,
+        keep_width: bool,
+    },
+    DeleteColumn {
+        at: u32,
+    },
+    /// Merge cells `from`..`to` (inclusive rectangle, either corner order); the engine grows the
+    /// rectangle over existing merges and combines the cell text in grid order.
+    Merge {
+        from: CellKey,
+        to: CellKey,
+    },
+    Split {
+        cell: CellKey,
+    },
+    DrawLine {
+        from: [f64; 2],
+        to: [f64; 2],
+    },
+    EraseLine {
+        at: [f64; 2],
+        tol: f64,
+    },
+}
+
+/// The table style options as final booleans, using the model's field names.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TableOptionsValue {
+    pub first_row: bool,
+    pub first_col: bool,
+    pub last_row: bool,
+    pub last_col: bool,
+    pub band_row: bool,
+    pub band_col: bool,
+}
+
+impl From<&deckcraft_model::Table> for TableOptionsValue {
+    fn from(table: &deckcraft_model::Table) -> Self {
+        TableOptionsValue {
+            first_row: table.first_row,
+            first_col: table.first_col,
+            last_row: table.last_row,
+            last_col: table.last_col,
+            band_row: table.band_row,
+            band_col: table.band_col,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellFillValue {
+    pub cell: CellKey,
+    /// `None` clears the explicit fill; otherwise the final fill value (solid, gradient, pattern).
+    pub fill: Option<Fill>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellBordersValue {
+    pub cell: CellKey,
+    pub borders: [Option<Line>; 4],
+    #[serde(default)]
+    pub diag_down: Option<Line>,
+    #[serde(default)]
+    pub diag_up: Option<Line>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellMarginsValue {
+    pub cell: CellKey,
+    pub margins: Option<[f64; 4]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellAlignValue {
+    pub cell: CellKey,
+    /// Absent when the anchor did not change; `Clear` sets `None`, `Set` writes the final anchor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<EffectChange<Anchor>>,
+    /// Absent when paragraph alignment did not change; `Clear`/`Set` write every paragraph's
+    /// `align` to the final value (the engine's `table.cellAlign` applies it to all paragraphs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<EffectChange<Align>>,
+}
+
+/// A property edit on one table. Every payload carries final model values, so applying the step
+/// twice or after a concurrent property step reaches the same cells/sizes; the step is
+/// `Class::Command` on the table's own `shape:` scope and needs no lock. Cell text stays on the
+/// lock-free `cell:` body path.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TableProperty {
+    Style { style: String },
+    Options { options: TableOptionsValue },
+    CellFill { cells: Vec<CellFillValue> },
+    Borders { cells: Vec<CellBordersValue> },
+    CellMargins { cells: Vec<CellMarginsValue> },
+    CellAlign { cells: Vec<CellAlignValue> },
+    ColumnWidth { col: u32, width: f64 },
+    RowHeight { row: u32, height: f64 },
+    DistributeRows,
+    DistributeColumns,
+}
+
 /// One operation. The payload is the final model value, not a derived one: group frames, routes
 /// and autofit stay with the engine on each replica.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -338,6 +467,20 @@ pub enum Op {
     Animations {
         slide: SlideKey,
         animations: Vec<Animation>,
+    },
+    /// A structural table edit (insert/delete row or column, merge/split, draw/erase line) under
+    /// the table's own `shape:<slide>.<shape>` lock. Grid indices shift, so a structural set is
+    /// accepted only at the head.
+    TableStructure {
+        shape: ShapeKey,
+        change: TableStructure,
+    },
+    /// A table property edit (style, options, cell fill/borders/margins/align, row/column size,
+    /// distribute) carrying exact final values on the table's `shape:` scope; lock-free as a
+    /// `Class::Command`.
+    TableProperty {
+        shape: ShapeKey,
+        change: TableProperty,
     },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
@@ -463,6 +606,7 @@ impl Op {
             | Op::Notes { .. }
             | Op::Transition { .. }
             | Op::Animations { .. }
+            | Op::TableProperty { .. }
             | Op::SlideRestore { .. }
             | Op::ShapeRestore { .. }
             | Op::BodyRestore { .. } => Class::Command,
@@ -492,6 +636,8 @@ impl Op {
             | Op::TextInsert { shape, .. }
             | Op::TextDelete { shape, .. }
             | Op::TextFormat { shape, .. }
+            | Op::TableStructure { shape, .. }
+            | Op::TableProperty { shape, .. }
             | Op::CellSet { shape, .. }
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }

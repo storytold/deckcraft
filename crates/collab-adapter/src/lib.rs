@@ -67,7 +67,10 @@ pub use locks::{HeldLock, LockError, LockTable};
 pub use media::{MAX_MEDIA_BYTES, MediaBlob, MediaError, MediaFetch, MediaUrl, media_fetch};
 #[cfg(not(target_arch = "wasm32"))]
 pub use media::{MediaConnect, MediaLink, media_fetch_over};
-pub use ops::{Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, ZOrder};
+pub use ops::{
+    Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, EffectChange, EffectsValue, FillValue,
+    HistoryMove, Op, Origin, Place, RunFormat, TableOptionsValue, TableProperty, TableStructure, ZOrder,
+};
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};
 pub use session::{Applied, AppliedRecord, Session};
 pub use snapshot::{CommitSink, Snapshot, SnapshotError, load_session, save_session};

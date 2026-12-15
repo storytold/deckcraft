@@ -9348,3 +9348,48 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
 }
+
+#[test]
+fn table_cell_format_writes_exact_cell_values_and_refuses_bad_patches() {
+    let mut s = session();
+    let id = table_at(&mut s, &[280.0, 280.0], json!([["a", "b"], ["c", "d"]]));
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(10, 20, 30)));
+    let line = deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(200, 0, 0)), 2.0);
+    let fill_json = serde_json::to_value(&fill).unwrap();
+    let line_json = serde_json::to_value(&line).unwrap();
+    s.execute(
+        "table.cellFormat",
+        &json!({"id": id.0, "cells": [{
+            "cell": [0, 1],
+            "fill": fill_json,
+            "borders": [null, line_json, null, null],
+            "margins": [1.5, 2.5, 3.5, 4.5],
+            "anchor": "middle",
+            "paragraphAlign": "center"
+        }]}),
+    )
+    .unwrap();
+    let t = table_of(&s, id);
+    let cell = t.cell(0, 1).unwrap();
+    assert_eq!(cell.fill.as_ref(), Some(&fill));
+    assert_eq!(cell.borders[0], None);
+    assert_eq!(cell.borders[1], Some(line.clone()));
+    assert_eq!(cell.margins, Some([1.5, 2.5, 3.5, 4.5]));
+    assert_eq!(cell.anchor, Some(deckcraft_model::text::Anchor::Middle));
+    assert_eq!(cell.text.paragraphs[0].props.align, Some(deckcraft_model::text::Align::Center));
+
+    let before = s.doc().unwrap().doc.clone();
+    for patch in [
+        json!({"id": id.0, "cells": [{"cell": [0, 1], "fill": fill_json, "nope": true}]}),
+        json!({"id": id.0, "cells": [{"cell": [9, 0], "fill": null}]}),
+        json!({"id": id.0, "cells": []}),
+        json!({"id": id.0, "cells": [{"cell": [0, 0]}]}),
+    ] {
+        assert!(s.execute("table.cellFormat", &patch).is_err(), "{patch}");
+    }
+    assert_eq!(s.doc().unwrap().doc, before, "a refused patch changes nothing");
+
+    s.execute("table.cellFormat", &json!({"id": id.0, "cells": [{"cell": [0, 1], "fill": null, "anchor": null, "paragraphAlign": null}]})).unwrap();
+    let cell = table_of(&s, id).cell(0, 1).unwrap().clone();
+    assert!(cell.fill.is_none() && cell.anchor.is_none() && cell.text.paragraphs[0].props.align.is_none());
+}

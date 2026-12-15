@@ -1567,12 +1567,12 @@ transitions as sync units. The adapter now carries slides (insert/delete/move), 
 (insert/delete, box, rotation/flips, fill, outline, effects), text (shape and table-cell bodies with
 run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, slide playback
 settings (transition and whole animation list, since 2026-12-15), media by id, per-user undo,
-presence, roles and the transport. The surfaces still outside it are **table structure beyond cell
-text, charts, SmartArt and per-index animation/`applyAll` playback edits**. This section maps what
-the engine already owns for each (model, `.pptx` serialization, commands), what the adapter shares
-today, and what the shared `craft-libs` contract has to define before app code is written. The
-first slice named at the end (slide playback settings) is implemented; no new contract pin or
-`.github` change came with it.
+presence, roles and the transport. The surfaces still outside it are **charts, SmartArt and
+per-index animation/`applyAll` playback edits**; table structure and properties joined the shared
+vocabulary on 2026-12-15 (see the section at the end). This section maps what the engine already
+owns for each (model, `.pptx` serialization, commands), what the adapter shares today, and what the
+shared `craft-libs` contract has to define before app code is written. The first slice named at the
+end (slide playback settings) is implemented; no new contract pin or `.github` change came with it.
 
 ### Tables
 
@@ -1591,9 +1591,10 @@ first slice named at the end (slide playback settings) is implemented; no new co
   `borders`, `cellMargins`, `cellAlign`, `distributeRows`/`Columns`, `columnWidth`, `rowHeight`,
   `drawLine`, `eraseLine`; `table.selectCells` is `noundo`. Cell text is edited through the ordinary
   text commands and is already shared as `Op::CellSet`/`CellInsert`/`CellDelete`/`CellFormat`.
-- **Adapter today.** Only cell text and its run formatting (`CellKey`, lock-free `cell:` body keys
-  inside the shape's scope). Any structural table command changes `Table`/`Cell` fields outside those
-  ops, so the capture proof refuses it and the room puts its document back.
+- **Adapter today.** Cell text and its run formatting (`CellKey`, lock-free `cell:` body keys inside
+  the shape's scope) plus the table's own structure and properties since 2026-12-15:
+  `Op::TableStructure` under the table lock and `Op::TableProperty` with exact values (see "Table
+  structure and properties are shared" below).
 
 ### Charts
 
@@ -1765,3 +1766,59 @@ contract its first slide-scoped structured command without needing a new lock ki
   `transition.applyAll` remain outside; they need the list-index/scope rules named in the contract
   asks above.
 
+
+
+### Table structure and properties are shared (2026-12-15)
+
+- **Wire — structural.** `Op::TableStructure { shape, change }` carries `InsertRow { at }`,
+  `DeleteRow { at }`, `InsertColumn { at, from_right, keep_width }`, `DeleteColumn { at }`,
+  `Merge { from, to }`, `Split { cell }`, `DrawLine { from, to }` and `EraseLine { at, tol }`. It is
+  `Class::Structural` on the table's own `shape:<slide>.<shape>` scope, so a structural set is
+  accepted only under that lock and at the head version; `DrawLine`/`EraseLine` points are
+  table-local. The replica runs the engine's own `table.*` commands, so merge normalisation (the
+  engine grows an overlapping merge over the existing spans), column templates (`from_right` /
+  `keep_width`), draw/erase geometry and grid shifts are derived identically on every replica.
+  Validation refuses an out-of-range index, an impossible neighbour, a bad merge/split or a
+  non-finite point as `Invalid` without moving the version.
+- **Wire — properties.** `Op::TableProperty { shape, change }` carries exact final model values:
+  `Style`, `Options` (all six booleans), `CellFill` (per-cell `Option<Fill>`, gradient/pattern
+  included), `Borders` (four sides plus diagonals), `CellMargins` (`Option<[f64; 4]>`),
+  `CellAlign` (`EffectChange<Anchor>` and `EffectChange<Align>` for the paragraph alignment),
+  `ColumnWidth`, `RowHeight`, `DistributeRows` and `DistributeColumns`. It is `Class::Command` on
+  the same table scope (lock-free); applying a step twice or after a concurrent property step
+  reaches the same cells and sizes.
+- **Exact write.** The new engine command `table.cellFormat` (`{id, cells: [{cell, fill?,
+  borders?, diagDown?, diagUp?, margins?, anchor?, paragraphAlign?}]}`) writes those cell fields
+  exactly, with an explicit `null` clearing an optional field and an unknown key, an empty list or
+  a cell outside the table refused before anything moves. Style, options, column/row sizes and
+  distribute run the existing `table.style`, `table.options`, `table.columnWidth`,
+  `table.rowHeight` and `table.distribute*` commands.
+- **Cell text stays lock-free.** `CellSet`/`CellInsert`/`CellDelete`/`CellFormat` keep their
+  `cell:<slide>.<shape>.<row>.<col>` body ids on the lock-free path. A structural table step
+  re-seeds every cell body at the accepting version, so a same-set cell step addresses the new
+  grid, an offset authored before the step is `Stale` instead of landing on shifted cells, and a
+  cell removed by the step is `Dead`.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` derives the structural
+  row/column/merge/split edit and every property op from the before/after table diff; the pencil
+  and eraser points come from the command's own parameters converted to table-local coordinates.
+  A table-derived shape box change travels with the table op (no separate `ShapeGeometry`), and a
+  structural step owns all cell bodies of its table so the text/format diff skips them; the proof
+  still requires byte equality. The step touches the table shape image, so undo/redo restores it
+  exactly (`ShapeRestore`) and a later peer edit on the same table is `UndoConflict`.
+- **Tests.** Engine 1 unit case (`crates/engine/src/tests.rs`: exact values, clearing with `null`,
+  bad patches refused without changing the document); adapter conformance 4 cases
+  (`crates/collab-adapter/tests/conformance.rs`: wire/class/scope, lock gating + row/column shift
+  + deterministic merge grow + undo conflict, exact property values + lock-free cell text +
+  snapshot replay, invalid steps and stale pre-shift offsets); `ui-egui` 2 cases
+  (`crates/ui-egui/src/collab/live.rs`: every structural and property table command captured
+  through the proof, pencil/eraser table-local capture and convergence).
+- **Contract boundary.** The pin (`craft-live`/`craft-crdt`/`craft-live-relay` at `83724dbd`,
+  `craft-structure` at `c87184c6`) has no structured-command envelope, scope kinds, cell-range
+  address or shared inverse/restore command. Tables are therefore implemented inside the existing
+  `Class::Structural` and opaque `Body::Command` shapes — no app-local protocol layer, no new pin
+  and no `.github` change. The exact contract gap stays the ask listed above: one structured
+  command envelope with typed params, declared scope kind (a cell-range sub-key for these ops),
+  shared restore commands, and one id-minting rule.
+- **Boundary.** No application UI change and no dependency pin move. Chart data/options
+  (`table`-style exact command class) is the next format slice; the one four-crate re-pin waits
+  for craft-libs #8139/#8201/#345/#8547 to land.

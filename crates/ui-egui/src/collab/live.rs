@@ -1299,7 +1299,7 @@ mod tests {
 
     use deckcraft_collab_adapter::{
         APP, Arrange, Audience, AuthError, Authenticator, Claims, ClientMsg, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch,
-        RoomServer, Session as CollabSession, ShapeKey, Token, WireError, ZOrder,
+        RoomServer, Session as CollabSession, ShapeKey, TableProperty, TableStructure, Token, WireError, ZOrder,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -2376,5 +2376,160 @@ mod tests {
         let held = app.session.active().expect("a document").doc.slides[0].clone();
         assert_eq!(held.animations[0].preset_id, Some(2));
         assert_eq!(held.animations[0].text_build, deckcraft_model::anim::TextBuild::ByWord);
+    }
+    fn seed_table_text(app: &mut SlideApp, id: u64) {
+        app.session
+            .edit(|doc, _| {
+                let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+                if let Some(shape) = deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id as u32))
+                    && let deckcraft_model::ShapeKind::Table(table) = &mut shape.kind
+                {
+                    for (r, c, text) in [(0, 0, "A"), (0, 1, "B"), (1, 0, "C"), (1, 1, "D")] {
+                        table.cell_mut(r, c).expect("cell").text = deckcraft_model::TextBody::from_text(text);
+                    }
+                }
+                Ok(())
+            })
+            .expect("seed table text");
+    }
+
+    fn table_shape(app: &SlideApp, id: u64) -> deckcraft_model::Table {
+        let doc = app.session.active().expect("doc").doc.clone();
+        let shape = deckcraft_model::find_shape(&doc.slides[0].shapes, deckcraft_model::ShapeId(id as u32)).expect("table shape");
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Table(table) => table.clone(),
+            _ => panic!("the shape is not a table"),
+        }
+    }
+
+    fn select_cells(app: &mut SlideApp, id: u64, from: [u64; 2], to: [u64; 2]) {
+        app.session.execute("table.selectCells", &json!({"id": id, "from": from, "to": to})).expect("select cells");
+    }
+
+    /// Run one command with capture on and return the submitted set; `share_local` proves it.
+    fn captured_command(app: &mut SlideApp, command: &str, params: Value) -> Vec<Op> {
+        app.run(command, params).expect("the table command runs");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(app, &mut feed).expect("the table edit is captured and proved");
+        feed.submitted.pop().expect("one change set travels")
+    }
+
+    fn captured_cell_command(app: &mut SlideApp, id: u64, command: &str, params: Value) -> Vec<Op> {
+        select_cells(app, id, [0, 0], [0, 0]);
+        captured_command(app, command, params)
+    }
+
+    fn structure(ops: &[Op], check: impl FnOnce(&TableStructure) -> bool) -> bool {
+        matches!(ops, [Op::TableStructure { change, .. }] if check(change))
+    }
+
+    fn property(ops: &[Op], check: impl FnOnce(&TableProperty) -> bool) -> bool {
+        matches!(ops, [Op::TableProperty { change, .. }] if check(change))
+    }
+
+    #[test]
+    fn table_commands_are_captured_as_structure_and_exact_property_steps() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.table", json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 400.0, 100.0]})).expect("table");
+        let id = inserted["id"].as_u64().expect("table id");
+        let shape = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: id as u32 };
+        seed_table_text(&mut app, id);
+        app.capture_local_edits = true;
+
+        // Ribbon row/column inserts rely on the selected cell, not on command params.
+        let ops = captured_cell_command(&mut app, id, "table.insertRowBelow", json!({}));
+        assert!(structure(&ops, |change| *change == TableStructure::InsertRow { at: 1 }), "{ops:?}");
+
+        let ops = captured_cell_command(&mut app, id, "table.insertColumnRight", json!({"keepWidth": true}));
+        assert!(structure(&ops, |change| matches!(change, TableStructure::InsertColumn { at: 1, keep_width: true, .. })), "{ops:?}");
+        let table = table_shape(&app, id);
+        assert_eq!(table.n_cols(), 3);
+        assert!((table.width() - 400.0).abs() < 1e-6, "keepWidth keeps the table width");
+
+        select_cells(&mut app, id, [0, 0], [0, 1]);
+        let ops = captured_command(&mut app, "table.merge", json!({}));
+        assert!(structure(&ops, |change| matches!(change, TableStructure::Merge { .. })), "{ops:?}");
+        let ops = captured_cell_command(&mut app, id, "table.split", json!({}));
+        assert!(structure(&ops, |change| *change == TableStructure::Split { cell: deckcraft_collab_adapter::CellKey::new(0, 0) }), "{ops:?}");
+
+        let ops = captured_cell_command(&mut app, id, "table.style", json!({"style": "light1-accent2"}));
+        assert!(property(&ops, |change| matches!(change, TableProperty::Style { style } if style == "light1-accent2")), "{ops:?}");
+        let ops = captured_cell_command(&mut app, id, "table.options", json!({"headerRow": false}));
+        assert!(property(&ops, |change| matches!(change, TableProperty::Options { options } if !options.first_row && options.band_row)), "{ops:?}");
+        let ops = captured_cell_command(&mut app, id, "table.cellFill", json!({"color": "accent1"}));
+        assert!(
+            property(&ops, |change| matches!(change, TableProperty::CellFill { cells } if cells.len() == 1 && cells[0].fill.is_some())),
+            "{ops:?}"
+        );
+        let ops = captured_cell_command(&mut app, id, "table.borders", json!({"which": "outside", "color": "#FF0000", "width": 2.0}));
+        assert!(
+            property(
+                &ops,
+                |change| matches!(change, TableProperty::Borders { cells } if cells.iter().any(|cell| cell.cell == deckcraft_collab_adapter::CellKey::new(0, 0) && cell.borders.iter().all(Option::is_some)))
+            ),
+            "{ops:?}"
+        );
+        let ops = captured_cell_command(&mut app, id, "table.cellMargins", json!({"preset": "narrow"}));
+        assert!(
+            property(&ops, |change| matches!(change, TableProperty::CellMargins { cells } if cells.len() == 1 && cells[0].margins.is_some())),
+            "{ops:?}"
+        );
+        let ops = captured_cell_command(&mut app, id, "table.cellAlign", json!({"anchor": "middle"}));
+        assert!(
+            property(&ops, |change| matches!(change, TableProperty::CellAlign { cells } if cells.len() == 1 && cells[0].anchor.is_some())),
+            "{ops:?}"
+        );
+        let ops = captured_cell_command(&mut app, id, "table.cellAlign", json!({"align": "center"}));
+        assert!(
+            property(
+                &ops,
+                |change| matches!(change, TableProperty::CellAlign { cells } if cells.len() == 1 && cells[0].align.is_some() && cells[0].anchor.is_none())
+            ),
+            "{ops:?}"
+        );
+        let ops = captured_cell_command(&mut app, id, "table.rowHeight", json!({"row": 0, "height": 42.0}));
+        assert!(property(&ops, |change| matches!(change, TableProperty::RowHeight { row: 0, height } if (*height - 42.0).abs() < 1e-9)), "{ops:?}");
+        let ops = captured_cell_command(&mut app, id, "table.columnWidth", json!({"col": 1, "width": 150.0}));
+        assert!(property(&ops, |change| matches!(change, TableProperty::ColumnWidth { col: 1, width } if (*width - 150.0).abs() < 1e-9)), "{ops:?}");
+        let ops = captured_cell_command(&mut app, id, "table.distributeColumns", json!({}));
+        assert_eq!(ops, vec![Op::TableProperty { shape, change: TableProperty::DistributeColumns }]);
+
+        let ops = captured_cell_command(&mut app, id, "table.deleteRow", json!({}));
+        assert!(structure(&ops, |change| *change == TableStructure::DeleteRow { at: 0 }), "{ops:?}");
+        select_cells(&mut app, id, [0, 1], [0, 1]);
+        let ops = captured_command(&mut app, "table.deleteColumn", json!({}));
+        assert!(structure(&ops, |change| *change == TableStructure::DeleteColumn { at: 1 }), "{ops:?}");
+    }
+
+    #[test]
+    fn table_draw_and_erase_lines_are_captured_with_table_local_points() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.table", json!({"rows": 2, "cols": 2, "rect": [100.0, 100.0, 400.0, 100.0]})).expect("table");
+        let id = inserted["id"].as_u64().expect("table id");
+        let shape = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: id as u32 };
+        seed_table_text(&mut app, id);
+        app.capture_local_edits = true;
+
+        let ops = captured_command(&mut app, "table.drawLine", json!({"from": [110.0, 125.0], "to": [490.0, 125.0]}));
+        let [Op::TableStructure { shape: captured, change: TableStructure::DrawLine { from, to } }] = ops.as_slice() else {
+            panic!("a pencil gesture is one TableStructure::DrawLine step: {ops:?}");
+        };
+        assert_eq!(*captured, shape);
+        assert!((from[0] - 10.0).abs() < 1e-9 && (from[1] - 25.0).abs() < 1e-9, "{from:?}");
+        assert!((to[0] - 390.0).abs() < 1e-9 && (to[1] - 25.0).abs() < 1e-9, "{to:?}");
+
+        let ops = captured_command(&mut app, "table.eraseLine", json!({"at": [300.0, 112.0], "tol": 6.0}));
+        let [Op::TableStructure { change: TableStructure::EraseLine { at, .. }, .. }] = ops.as_slice() else {
+            panic!("an eraser click is one TableStructure::EraseLine step: {ops:?}");
+        };
+        assert!((at[0] - 200.0).abs() < 1e-9 && (at[1] - 12.0).abs() < 1e-9, "{at:?}");
+        let table = table_shape(&app, id);
+        assert_eq!(table.n_rows(), 3, "the pencil split the crossed row");
+        assert_eq!(table.cell(0, 0).unwrap().grid_span, 2, "the eraser merged the top cells");
     }
 }

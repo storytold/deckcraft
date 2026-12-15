@@ -13,9 +13,10 @@ use craft_live::{
     SessionError,
 };
 use deckcraft_collab_adapter::{
-    CellKey, ChangeSet, Class, CommitError, CommitSink, ContractSession, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op,
-    Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey,
-    SlideKey, Snapshot, adapter_role, live_role, load_session, save_session,
+    CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, Class, CommitError, CommitSink, ContractSession,
+    EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind,
+    PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, TableOptionsValue, TableProperty, TableStructure,
+    adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
@@ -3009,4 +3010,273 @@ fn playback_replays_from_a_snapshot_and_a_compacted_room() {
     compacted.apply_remote(later).expect("the compacted replica applies it");
     assert_eq!(json_of(server.document()), json_of(compacted.document()));
     assert_eq!(compacted.document().expect("document").slides[0].animations, vec![animation], "the list survives the compacted replay");
+}
+
+/// A 2x2 table whose four cells carry distinct text, so a structural row/column shift is visible.
+fn seed_table_with_text() -> Presentation {
+    let mut document = seed_table();
+    let slide = Arc::make_mut(&mut document.slides[0]);
+    let ShapeKind::Table(table) = &mut slide.shapes[0].kind else { panic!("fixture is a table") };
+    for (r, c, text) in [(0usize, 0usize, "A"), (0, 1, "B"), (1, 0, "C"), (1, 1, "D")] {
+        table.cell_mut(r, c).expect("cell").text = TextBody::from_text(text);
+    }
+    document
+}
+
+fn table_of(document: &Presentation, key: ShapeKey) -> deckcraft_model::Table {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    match &deckcraft_model::find_shape(&slide.shapes, ShapeId(key.shape)).expect("shape").kind {
+        ShapeKind::Table(table) => table.clone(),
+        _ => panic!("the fixture shape is not a table"),
+    }
+}
+
+#[test]
+fn the_table_vocabulary_round_trips_the_wire_with_its_classes_and_scopes() {
+    let shape = ShapeKey { slide: 3, shape: 9 };
+    let structural = vec![
+        Op::TableStructure { shape, change: TableStructure::InsertRow { at: 1 } },
+        Op::TableStructure { shape, change: TableStructure::InsertColumn { at: 0, from_right: true, keep_width: true } },
+        Op::TableStructure { shape, change: TableStructure::Merge { from: CellKey::new(0, 0), to: CellKey::new(1, 1) } },
+        Op::TableStructure { shape, change: TableStructure::DrawLine { from: [2.0, 3.0], to: [40.0, 3.0] } },
+        Op::TableStructure { shape, change: TableStructure::EraseLine { at: [20.0, 4.0], tol: 6.0 } },
+    ];
+    for op in &structural {
+        assert_eq!((op.class(), op.scope()), (Class::Structural, Scope::shape(shape)));
+    }
+    let value = serde_json::to_value(&structural).expect("serialise");
+    assert_eq!(value[0]["op"], "tableStructure");
+    assert_eq!(value[0]["change"]["change"], "insertRow");
+    assert_eq!(value[1]["change"]["keepWidth"], true);
+    assert_eq!(serde_json::from_value::<Vec<Op>>(value).expect("decode"), structural);
+
+    let property = vec![
+        Op::TableProperty { shape, change: TableProperty::Style { style: "light1-accent2".into() } },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::CellFill {
+                cells: vec![CellFillValue { cell: CellKey::new(0, 0), fill: Some(Fill::solid(ColorRef::rgb(Rgba::rgb(9, 9, 9)))) }],
+            },
+        },
+        Op::TableProperty { shape, change: TableProperty::ColumnWidth { col: 1, width: 120.0 } },
+        Op::TableProperty { shape, change: TableProperty::DistributeRows },
+    ];
+    for op in &property {
+        assert_eq!((op.class(), op.scope()), (Class::Command, Scope::shape(shape)));
+    }
+    let value = serde_json::to_value(&property).expect("serialise");
+    assert_eq!(value[0]["op"], "tableProperty");
+    assert_eq!(value[1]["change"]["cells"][0]["fill"]["kind"], "solid");
+    assert_eq!(value[3]["change"]["change"], "distributeRows");
+    assert_eq!(serde_json::from_value::<Vec<Op>>(value).expect("decode"), property);
+}
+
+#[test]
+fn table_structure_needs_the_table_lock_and_shifted_cells_converge() {
+    let document = seed_table_with_text();
+    let shape = table_key(&document);
+    let baseline = json_of(Some(&document));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10);
+    let insert = ChangeSet::new("alice:200", 0, "alice", vec![Op::TableStructure { shape, change: TableStructure::InsertRow { at: 1 } }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, insert.clone(), 0).expect_err("no table lock");
+    assert_eq!((refused.code, server.version()), (RejectCode::Locked, 0));
+    assert_eq!(json_of(server.document()), baseline);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("table lock");
+    server.submit_locked(Role::Editor.into(), &locks, insert.clone(), 0).expect("row insert under the lock");
+    replica.apply_remote(insert).expect("replica applies the row insert");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let table = table_of(server.document().expect("document"), shape);
+    assert_eq!(table.n_rows(), 3);
+    assert_eq!((table.cell(0, 0).unwrap().text.text(), table.cell(1, 1).unwrap().text.text()), ("A".into(), "".into()));
+    assert_eq!(table.cell(2, 1).unwrap().text.text(), "D");
+    server.verify_texts().expect("cell sequences follow the shifted grid");
+    replica.verify_texts().expect("replica cell sequences follow too");
+
+    let merge = ChangeSet::new(
+        "alice:201",
+        1,
+        "alice",
+        vec![Op::TableStructure { shape, change: TableStructure::Merge { from: CellKey::new(0, 0), to: CellKey::new(0, 1) } }],
+    );
+    server.submit_locked(Role::Editor.into(), &locks, merge.clone(), 0).expect("first merge");
+    replica.apply_remote(merge).expect("replica merge");
+    let grow = ChangeSet::new(
+        "alice:202",
+        2,
+        "alice",
+        vec![Op::TableStructure { shape, change: TableStructure::Merge { from: CellKey::new(0, 1), to: CellKey::new(1, 1) } }],
+    );
+    server.submit_locked(Role::Editor.into(), &locks, grow.clone(), 0).expect("overlapping merge grows");
+    replica.apply_remote(grow).expect("replica grows the merge");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let table = table_of(server.document().expect("document"), shape);
+    assert_eq!((table.cell(0, 0).unwrap().grid_span, table.cell(0, 0).unwrap().row_span), (2, 2));
+    assert!(table.cell(0, 1).unwrap().h_merge && table.cell(1, 1).unwrap().v_merge);
+    server.verify_texts().expect("merged cell text follows");
+
+    let before_split = json_of(server.document());
+    let split =
+        ChangeSet::new("alice:203", 3, "alice", vec![Op::TableStructure { shape, change: TableStructure::Split { cell: CellKey::new(0, 0) } }]);
+    server.submit_locked(Role::Editor.into(), &locks, split.clone(), 0).expect("split");
+    replica.apply_remote(split).expect("replica split");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    server.undo(Role::Editor.into(), "alice").expect("the split is taken back");
+    replica.apply_remote(server.journal().last().cloned().expect("undo journaled")).expect("replica undoes the split");
+    assert_eq!(json_of(server.document()), before_split);
+    let peer =
+        ChangeSet::new("bob:204", server.version(), "bob", vec![Op::TableProperty { shape, change: TableProperty::Style { style: "grid".into() } }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("a lock-free property step");
+    replica.apply_remote(peer).expect("replica property step");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer changed the same table image");
+    assert_eq!((refused.code, server.version()), (RejectCode::UndoConflict, version));
+}
+
+#[test]
+fn table_property_steps_write_exact_values_and_cell_text_stays_lock_free() {
+    let document = seed_table_with_text();
+    let shape = table_key(&document);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let gradient = Gradient {
+        stops: vec![
+            GradientStop { pos: 0.0, color: ColorRef::rgb(Rgba::rgb(255, 0, 0)) },
+            GradientStop { pos: 1.0, color: ColorRef::rgb(Rgba::rgb(0, 0, 255)) },
+        ],
+        shape: GradientShape::Linear { angle: 45.0, scaled: false },
+        flip: None,
+        rotate_with_shape: true,
+        tile: [0.0; 4],
+    };
+    let line = Line::solid(ColorRef::rgb(Rgba::rgb(10, 20, 30)), 2.5);
+    let line_two = Line::solid(ColorRef::rgb(Rgba::rgb(40, 50, 60)), 1.0);
+    let ops = vec![
+        Op::TableProperty { shape, change: TableProperty::Style { style: "light1-accent2".into() } },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::Options {
+                options: TableOptionsValue { first_row: false, first_col: true, last_row: true, last_col: false, band_row: true, band_col: true },
+            },
+        },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::CellFill {
+                cells: vec![
+                    CellFillValue { cell: CellKey::new(0, 0), fill: Some(Fill::Gradient(gradient.clone())) },
+                    CellFillValue { cell: CellKey::new(0, 1), fill: None },
+                ],
+            },
+        },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::Borders {
+                cells: vec![CellBordersValue {
+                    cell: CellKey::new(1, 1),
+                    borders: [Some(line.clone()), None, Some(line_two.clone()), None],
+                    diag_down: Some(line.clone()),
+                    diag_up: None,
+                }],
+            },
+        },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::CellMargins {
+                cells: vec![
+                    CellMarginsValue { cell: CellKey::new(1, 1), margins: Some([1.0, 2.0, 3.0, 4.0]) },
+                    CellMarginsValue { cell: CellKey::new(0, 0), margins: None },
+                ],
+            },
+        },
+        Op::TableProperty {
+            shape,
+            change: TableProperty::CellAlign {
+                cells: vec![
+                    CellAlignValue {
+                        cell: CellKey::new(0, 0),
+                        anchor: Some(EffectChange::Set(deckcraft_model::text::Anchor::Bottom)),
+                        align: Some(EffectChange::Set(deckcraft_model::text::Align::Center)),
+                    },
+                    CellAlignValue { cell: CellKey::new(1, 0), anchor: Some(EffectChange::Clear), align: Some(EffectChange::Clear) },
+                ],
+            },
+        },
+        Op::TableProperty { shape, change: TableProperty::ColumnWidth { col: 1, width: 150.0 } },
+        Op::TableProperty { shape, change: TableProperty::RowHeight { row: 0, height: 40.0 } },
+    ];
+    let step = ChangeSet::new("alice:220", 0, "alice", ops);
+    server.submit(Role::Editor.into(), step.clone()).expect("lock-free property step");
+    replica.apply_remote(step).expect("replica applies the properties");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let table = table_of(server.document().expect("document"), shape);
+    assert_eq!(table.style, "light1-accent2");
+    assert!(!table.first_row && table.first_col && table.last_row && table.band_col);
+    assert_eq!(table.cell(0, 0).unwrap().fill, Some(Fill::Gradient(gradient)));
+    assert!(table.cell(0, 1).unwrap().fill.is_none());
+    let cell = table.cell(1, 1).unwrap();
+    assert_eq!(
+        (cell.borders.clone(), cell.diag_down.clone(), cell.diag_up.clone()),
+        ([Some(line.clone()), None, Some(line_two), None], Some(line), None)
+    );
+    assert_eq!(cell.margins, Some([1.0, 2.0, 3.0, 4.0]));
+    assert!(table.cell(0, 0).unwrap().margins.is_none());
+    assert_eq!(table.cell(0, 0).unwrap().anchor, Some(deckcraft_model::text::Anchor::Bottom));
+    assert_eq!(table.cell(0, 0).unwrap().text.paragraphs[0].props.align, Some(deckcraft_model::text::Align::Center));
+    assert_eq!((table.cell(1, 0).unwrap().anchor, table.cell(1, 0).unwrap().text.paragraphs[0].props.align), (None, None));
+    assert_eq!((table.cols[1], table.rows[0].height), (150.0, 40.0));
+
+    let distribute = ChangeSet::new("alice:221", 1, "alice", vec![Op::TableProperty { shape, change: TableProperty::DistributeColumns }]);
+    server.submit(Role::Editor.into(), distribute.clone()).expect("distribute columns");
+    replica.apply_remote(distribute).expect("replica distributes");
+    let table = table_of(server.document().expect("document"), shape);
+    assert!(table.cols.iter().all(|width| (width - table.width() / 2.0).abs() < 1e-6));
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    server.verify_texts().expect("property steps keep text parity");
+
+    // Cell text is still the lock-free `cell:` path: an insert into a cell needs no table lock.
+    let text = ChangeSet::new("bob:222", server.version(), "bob", vec![Op::CellInsert { shape, cell: CellKey::new(0, 0), at: 1, text: "!".into() }]);
+    server.submit(Role::Editor.into(), text.clone()).expect("lock-free cell text");
+    replica.apply_remote(text).expect("replica applies the cell text");
+    assert_eq!(cell_text_of(server.document().expect("document"), shape, CellKey::new(0, 0)), "A!");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    server.verify_texts().expect("cell text parity");
+    let bytes = server.snapshot().encode().expect("encode");
+    let restored = Snapshot::decode(&bytes).expect("decode").restore().expect("the journal replays");
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "the table ops replay from a snapshot");
+}
+
+#[test]
+fn an_invalid_table_step_is_refused_without_moving_the_version() {
+    let document = seed_table_with_text();
+    let shape = table_key(&document);
+    let mut server = session_from(&document);
+    let baseline = json_of(server.document());
+    let cases: Vec<Vec<Op>> = vec![
+        vec![Op::TableStructure { shape, change: TableStructure::DeleteRow { at: 9 } }],
+        vec![Op::TableStructure { shape, change: TableStructure::Split { cell: CellKey::new(0, 0) } }],
+        vec![Op::TableStructure { shape, change: TableStructure::InsertColumn { at: 2, from_right: true, keep_width: false } }],
+        vec![Op::TableStructure { shape, change: TableStructure::DrawLine { from: [f64::NAN, 0.0], to: [1.0, 0.0] } }],
+        vec![Op::TableProperty { shape, change: TableProperty::CellFill { cells: Vec::new() } }],
+        vec![Op::TableProperty { shape, change: TableProperty::CellFill { cells: vec![CellFillValue { cell: CellKey::new(9, 9), fill: None }] } }],
+        vec![Op::TableProperty {
+            shape,
+            change: TableProperty::CellAlign { cells: vec![CellAlignValue { cell: CellKey::new(0, 0), anchor: None, align: None }] },
+        }],
+    ];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 230 + index), 0, "alice", ops);
+        let refused = server.submit(Role::Editor.into(), set).expect_err("the invalid table step is refused");
+        assert_eq!((refused.code, server.version()), (RejectCode::Invalid, 0), "case {index}");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A text step authored before a structural table step is stale: the grid shifted.
+    let mut locks = LockTable::new(10);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("table lock");
+    let insert = ChangeSet::new("alice:250", 0, "alice", vec![Op::TableStructure { shape, change: TableStructure::InsertRow { at: 0 } }]);
+    server.submit_locked(Role::Editor.into(), &locks, insert, 0).expect("row insert");
+    let late = ChangeSet::new("bob:251", 0, "bob", vec![Op::CellInsert { shape, cell: CellKey::new(0, 0), at: 0, text: "x".into() }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("an offset authored before the shift is stale");
+    assert_eq!((refused.code, server.version()), (RejectCode::Stale, 1));
 }
