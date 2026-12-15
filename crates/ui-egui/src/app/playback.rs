@@ -211,7 +211,8 @@ impl crate::SlideApp {
         // show started over a running one keeps its screens: the window is now on the slides'
         // screen, so choosing again would swap them and put the speaker notes in front of the
         // audience. It also keeps where the window was before the first show.
-        let running = self.show.as_ref().and_then(|s| s.screens.map(|p| (p, s.window_before)));
+        // A show in between that placed nothing still remembers them.
+        let running = self.show.as_ref().and_then(|s| s.screens.or(s.left_on).map(|p| (p, s.window_before)));
         let screens = if presenter == show::PresenterStart::Off || reading {
             None
         } else {
@@ -228,11 +229,13 @@ impl crate::SlideApp {
             show.presenter_start = presenter;
             // A show that stays in its window (browsed) has no screen to place: Presenter View
             // would open full screen over it.
+            show.window_before = running.and_then(|(_, w)| w);
             if let Some(placed) = screens.filter(|_| show::show_fills_screen(reading, &d.doc.show.show_type)) {
                 show.screens = Some(placed);
-                show.window_before = running.and_then(|(_, w)| w);
                 show.place_show = true;
                 show.place_presenter = true;
+            } else {
+                show.left_on = running.map(|(p, _)| p);
             }
             show.instance = self.show_instance;
             show.keep_cursor = self.ui.show_keep_cursor;

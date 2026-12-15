@@ -75,7 +75,12 @@ pub(crate) mod setup_show {
     fn monitor_row(app: &SlideApp) -> Param {
         let screens = app.services.screens.as_ref().and_then(|f| f()).map(|s| s.list).unwrap_or_default();
         let mut options = vec![(String::new(), tl!("Automatic").into())];
-        options.extend(screens.iter().enumerate().map(|(n, i)| (i.to_string(), crate::i18n::fmt(tl!("Display {n}"), &[("n", (n + 1).to_string().as_str())]).into())));
+        options.extend(
+            screens
+                .iter()
+                .enumerate()
+                .map(|(n, i)| (i.to_string(), crate::i18n::fmt(tl!("Display {n}"), &[("n", (n + 1).to_string().as_str())]).into())),
+        );
         let chosen = app.ui.show_display.filter(|i| screens.contains(i)).map_or_else(String::new, |i| i.to_string());
         Param::new("monitor", tl!("Slide show monitor"), ParamKind::choice(options, Some(chosen)))
             .enabled_when_in("type", ["speaker", "kiosk"])

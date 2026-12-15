@@ -71,6 +71,10 @@ pub struct Show {
     /// Where the window was (outside and inside, in points) before the slides were sent to
     /// another screen, to put it back after the show: X11 brings it back on the slides' screen.
     pub(crate) window_before: Option<(Rect, Rect)>,
+    /// The screens an earlier show of a restart chain placed, kept by a show that places none
+    /// (reading, Presenter View off, browsed): the window is still on the slides' screen, so a
+    /// later Presenter View show must take these instead of choosing again.
+    pub(crate) left_on: Option<(usize, usize)>,
     /// The windows still to be sent to `screens`: the show's on the next pass, Presenter View's
     /// once its window exists. Set at the start and by Swap Displays.
     pub(crate) place_show: bool,
@@ -251,6 +255,7 @@ impl Show {
             remote_opened: false,
             screens: None,
             window_before: None,
+            left_on: None,
             place_show: false,
             place_presenter: false,
             blank: None,

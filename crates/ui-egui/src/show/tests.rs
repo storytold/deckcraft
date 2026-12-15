@@ -2089,6 +2089,26 @@ fn a_show_started_over_a_running_one_keeps_its_screens() {
     assert_eq!(second.window_before, before, "the window still goes back to where it was before the first show");
 }
 
+/// A restart without Presenter View in between leaves the window on the slides' screen: the next
+/// Presenter View show must not take it for the presenter's.
+#[test]
+fn a_show_without_presenter_view_in_between_keeps_the_screens() {
+    let mut h = app_on_screens(vec![0, 1], 0);
+    let app = h.state_mut();
+    app.start_show(0, false);
+    let first = app.show.as_ref().unwrap().screens;
+    assert!(first.is_some());
+    let before = Some((Rect::from_min_size(pos2(5.0, 6.0), vec2(100.0, 80.0)), Rect::from_min_size(pos2(7.0, 8.0), vec2(90.0, 70.0))));
+    app.show.as_mut().unwrap().window_before = before;
+    app.services.screens = Some(Box::new(|| Some(crate::Screens { list: vec![0, 1], current: Some(1), primary: None })));
+    app.start_show(0, true);
+    assert_eq!(app.show.as_ref().unwrap().screens, None, "a reading show places nothing");
+    app.start_show(0, false);
+    let third = app.show.as_ref().unwrap();
+    assert_eq!(third.screens, first, "the same screens, not swapped");
+    assert_eq!(third.window_before, before, "the window still goes back to where it was before the first show");
+}
+
 /// A show in a window (browsed) has no screen to place: Presenter View would open full screen
 /// over it.
 #[test]
