@@ -127,6 +127,90 @@ fn offscreen_placeholder_geometry_uses_its_slide_layout() {
 }
 
 #[test]
+fn offscreen_geometry_edits_reroute_glued_connectors_without_changing_the_view() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let target = rect(&mut s, [100, 100, 100, 50]);
+    let other = rect(&mut s, [400, 300, 100, 50]);
+    let unrelated_a = rect(&mut s, [100, 500, 100, 50]);
+    let unrelated_b = rect(&mut s, [400, 500, 100, 50]);
+    let connector = s.execute("shape.connect", &json!({"from": target, "to": other})).unwrap()["id"].as_u64().unwrap();
+    let unrelated = s.execute("shape.connect", &json!({"from": unrelated_a, "to": unrelated_b})).unwrap()["id"].as_u64().unwrap();
+    let target_id = ShapeId(target as u32);
+    let connector_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, ShapeId(connector as u32)).unwrap();
+    let target_endpoint = match &connector_shape.kind {
+        deckcraft_model::ShapeKind::Connector { start: Some((id, site)), .. } if *id == target_id => (0, *site),
+        deckcraft_model::ShapeKind::Connector { end: Some((id, site)), .. } if *id == target_id => (1, *site),
+        _ => panic!("connector is not glued to the target"),
+    };
+    let point_at = |ends: (deckcraft_geom::Point, deckcraft_geom::Point), index| if index == 0 { ends.0 } else { ends.1 };
+    let endpoints_on = |s: &Session, id: u64, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        let shape = deckcraft_model::find_shape(&st.doc.slides[slide].shapes, ShapeId(id as u32)).unwrap();
+        connect::endpoints(&cmd::xfrm_of(&st.doc, &selection, shape))
+    };
+    let sites_on = |s: &Session, id: ShapeId, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        connect::sites_of(&st.doc, &selection, &st.doc.slides[slide].shapes, id).unwrap()
+    };
+    let original_endpoints = endpoints_on(&s, connector, 0);
+    let unrelated_endpoints = endpoints_on(&s, unrelated, 0);
+
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let duplicate = rect(&mut s, [40, 40, 80, 40]);
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let visible = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        deckcraft_model::find_shape_mut(&mut visible.shapes, ShapeId(duplicate as u32)).unwrap().id = target_id;
+        st.selection.shapes = vec![target_id];
+    }
+    let visible_selection = s.doc().unwrap().selection.clone();
+    let visible_x = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x;
+
+    s.execute("shape.move", &json!({"id": target, "slide": 0, "dx": 20, "dy": 30})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let moved_endpoints = endpoints_on(&s, connector, 0);
+    assert!(
+        ((point_at(moved_endpoints, target_endpoint.0) - point_at(original_endpoints, target_endpoint.0)) - deckcraft_geom::Vec2::new(20.0, 30.0))
+            .hypot()
+            < 1e-6
+    );
+    assert!((point_at(moved_endpoints, 1 - target_endpoint.0) - point_at(original_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), original_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+
+    let target_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap();
+    let bounds = target_shape.xfrm.unwrap();
+    s.execute(
+        "shape.setBounds",
+        &json!({"id": target, "slide": 0, "x": bounds.x + 15.0, "y": bounds.y + 10.0, "w": bounds.w + 20.0, "h": bounds.h + 10.0}),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let bounded_endpoints = endpoints_on(&s, connector, 0);
+    let expected_site = sites_on(&s, target_id, 0)[target_endpoint.1 as usize];
+    assert!((point_at(bounded_endpoints, target_endpoint.0) - expected_site).hypot() < 1e-6);
+    assert!((point_at(bounded_endpoints, 1 - target_endpoint.0) - point_at(moved_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), bounded_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
