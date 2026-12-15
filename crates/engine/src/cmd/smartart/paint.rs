@@ -424,7 +424,10 @@ pub(super) fn size_afresh(d: &Diagram, area: Xfrm, kids: &mut [Shape]) {
     let untouched = sizes.iter().all(|(b, now)| b == now);
     let lo = sizes.iter().map(|(b, now)| now / b).fold(0.0_f64, f64::max);
     let hi = sizes.iter().map(|(b, now)| (now + 0.5) / b).fold(f64::INFINITY, f64::min);
-    if !untouched && !(lo < hi && lo < 0.999) {
+    // A scaled size is on the half-point grid: one that is not (13.75 beside 13.5) is the user's,
+    // even where its bounds overlap the others'.
+    let on_grid = sizes.iter().all(|(_, now)| (now * 2.0).fract() == 0.0);
+    if !untouched && !(lo < hi && lo < 0.999 && on_grid) {
         return;
     }
     let scale = fresh.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
@@ -455,8 +458,11 @@ pub(super) fn size_afresh(d: &Diagram, area: Xfrm, kids: &mut [Shape]) {
                 }
             }
             kp.end_props.size = rp.end_props.size;
-            if generated(kp.props.margin_left, up.props.margin_left, true) && generated(kp.props.indent, up.props.indent, false) {
+            // Each on its own: a margin the user set leaves the indent generation's, to follow the scale.
+            if generated(kp.props.margin_left, up.props.margin_left, true) {
                 kp.props.margin_left = rp.props.margin_left;
+            }
+            if generated(kp.props.indent, up.props.indent, false) {
                 kp.props.indent = rp.props.indent;
             }
         }

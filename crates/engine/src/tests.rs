@@ -9300,6 +9300,66 @@ fn editing_a_smartart_node_to_a_long_word_shrinks_every_node_until_it_is_removed
     assert!(sizes(&s).contains(&Some(near)), "a size one point off is still the user's: {:?}", sizes(&s));
 }
 
+/// Generation rounds a shrunk size down to half a point, so a size off that grid is the user's
+/// even a quarter point from the others: a later edit leaves it (its bounds overlap theirs, and it
+/// used to be taken for a generated size and overwritten).
+#[test]
+fn editing_a_smartart_node_keeps_a_size_generation_cannot_give() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    let full = sizes(&s)[0].unwrap();
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Supercalifragilisticexpialidocious_and_more_letters_still"})).unwrap();
+    let shrunk = sizes(&s)[0].unwrap();
+    assert!(shrunk < full, "the long word shrinks the graphic: {shrunk} (was {full})");
+    let off_grid = shrunk + 0.25;
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.size", &json!({"size": off_grid})).unwrap();
+    s.execute("text.move", &json!({"to": "end"})).unwrap_or_default();
+    s.execute("text.insert", &json!({"text": "c"})).unwrap();
+    assert!(sizes(&s).contains(&Some(off_grid)), "a size off the half-point grid is the user's: {:?}", sizes(&s));
+}
+
+/// A left margin the user set on a bullet stays, and the bullet's indent, still the layout's,
+/// follows the new size on its own (the two used to be kept or replaced only together).
+#[test]
+fn editing_a_smartart_node_scales_the_indent_beside_a_margin_set_on_it() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "\tScope", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let (node, bullet) = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+            .iter()
+            .find_map(|c| c.text.as_ref().and_then(|t| t.paragraphs.iter().position(|p| p.props.indent.is_some())).map(|k| (c.id, k)))
+            .unwrap(),
+        _ => panic!("not a group"),
+    };
+    let props = |s: &Session| {
+        let p = &s.doc().unwrap().shape(node).unwrap().text.as_ref().unwrap().paragraphs[bullet].props;
+        (p.margin_left, p.indent.unwrap())
+    };
+    let indent = props(&s).1;
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), node).unwrap();
+        sh.text.as_mut().unwrap().paragraphs[bullet].props.margin_left = Some(36.0);
+    }
+    s.execute("text.edit", &json!({"id": node.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "Supercalifragilisticexpialidocious_and_more_letters_still_and_yet_more_of_them"})).unwrap();
+    let (margin, scaled) = props(&s);
+    assert_eq!(margin, Some(36.0), "the margin set on the bullet stays");
+    assert!(scaled.abs() < indent.abs(), "the indent shrinks with the text: {scaled} (was {indent})");
+}
+
 /// A paragraph indent set on a node is the user's: the sizes a later edit takes from a fresh
 /// layout leave it alone.
 #[test]
