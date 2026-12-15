@@ -45,9 +45,41 @@ pub(super) fn subscript(s: &mut Session, p: &Value) -> Result<Value> {
     format_run(s, &move |r| r.baseline = Some(if v { -0.25 } else { 0.0 }))
 }
 
+/// A typeface name from `key`: trimmed, and the length `format.fontDialog` allows.
+///
+/// Absent, as `opt_usize_param` and `id_param` read an absent key, so a call that leaves a script
+/// out keeps that typeface. Present but not a string is refused: `str_param` answers `None` to
+/// both, so `{"family": "Lato", "eastAsia": 42}` used to set the Latin typeface, leave the East
+/// Asian one alone and report success -- the one thing the caller asked for silently not done.
+fn typeface_param(p: &Value, key: &str) -> Result<Option<String>> {
+    let v = match p.get(key) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(v) => v.as_str().ok_or_else(|| bad("format.font", format!("`{key}` is not a typeface name: {v}")))?,
+    };
+    let t = v.trim();
+    if t.is_empty() || t.chars().count() > 200 {
+        return Err(bad("format.font", format!("`{key}` must be 1-200 characters")));
+    }
+    Ok(Some(t.to_string()))
+}
+
 pub(super) fn font(s: &mut Session, p: &Value) -> Result<Value> {
-    let f = str_param(p, "family").ok_or_else(|| bad("format.font", "missing `family`"))?.to_string();
-    format_run(s, &move |r| r.font = Some(f.clone()))
+    let f = typeface_param(p, "family")?.ok_or_else(|| bad("format.font", "missing `family`"))?;
+    // A run carries a typeface per script (ECMA-376 §21.1.2.3): `a:latin`, `a:ea` and `a:cs`.
+    // Setting only the Latin one leaves a CJK run drawing -- and saving -- in whatever `a:ea`
+    // named before, so the two are settable (#786). Left out, they keep their value, which is
+    // what `format.font` has always done.
+    let ea = typeface_param(p, "eastAsia")?;
+    let cs = typeface_param(p, "complexScript")?;
+    format_run(s, &move |r| {
+        r.font = Some(f.clone());
+        if let Some(v) = &ea {
+            r.font_ea = Some(v.clone());
+        }
+        if let Some(v) = &cs {
+            r.font_cs = Some(v.clone());
+        }
+    })
 }
 
 /// Runs `f` and puts the selection back as it was: regenerating a SmartArt graphic selects the
@@ -124,10 +156,13 @@ fn step(cur: f64, up: bool) -> f64 {
 
 fn grow_shrink(s: &mut Session, up: bool) -> Result<Value> {
     // A selected SmartArt graphic steps all its nodes from the size they share, as format.size
-    // sets them; a run edit would be lost when the graphic is next regenerated.
+    // sets them; a run edit would be lost when the graphic is next regenerated. Where the shown
+    // sizes differ (a title over its bullets), Increase steps from the largest and Decrease from
+    // the smallest, so the one size every node gets never moves any text the other way.
     let cmd = if up { "format.grow" } else { "format.shrink" };
     let graphic = |s: &mut Session, gid| {
-        let to = step(crate::cmd::smartart::shown_size(s, gid).unwrap_or(18.0), up);
+        let (smallest, largest) = crate::cmd::smartart::shown_sizes(s, gid).unwrap_or((18.0, 18.0));
+        let to = step(if up { largest } else { smallest }, up);
         crate::cmd::smartart::set_font_size(s, gid, Some(to), cmd)
     };
     if let Some(r) = on_graphics(s, graphic, |s| grow_shrink_runs(s, up)) {
@@ -528,28 +563,57 @@ fn font_edits(p: &Value) -> Result<FontEdits> {
 fn color_command_value(c: &deckcraft_model::ColorRef) -> Value {
     use deckcraft_model::ColorBase;
     let mut o = serde_json::Map::new();
-    for m in &c.mods {
-        if let Some(v) = m.value() {
-            o.insert(m.xml_name().to_string(), json!(v));
-        }
+    // An ordered list, so the order of the transforms and repeated ones such as `[inv, inv]` are kept.
+    if !c.mods.is_empty() {
+        o.insert("mods".into(), json!(c.mods));
     }
-    match &c.base {
-        ColorBase::Rgb { rgb } if o.is_empty() => json!(format!("#{}", rgb.hex())),
+    // `#RRGGBB`, or `#RRGGBBAA` for a color that is not opaque.
+    let hex = |c: &deckcraft_color::Rgba| if c.a == 255 { format!("#{}", c.hex()) } else { format!("#{}{:02X}", c.hex(), c.a) };
+    // A preset or system name that `color_value` does not know (kept from an opened file) is given as
+    // the color it is drawn with, so a caller that sends this `color` back gets a valid color. The
+    // Font dialog sends no `color` when its Color field is untouched, so the run keeps the stored name.
+    let base = match &c.base {
+        ColorBase::Preset { name } if !deckcraft_color::is_preset_name(name) => ColorBase::Rgb { rgb: deckcraft_color::Rgba::BLACK },
+        ColorBase::System { name, last } if !deckcraft_color::is_system_name(name) => ColorBase::Rgb { rgb: *last },
+        b => b.clone(),
+    };
+    match &base {
+        ColorBase::Rgb { rgb } if o.is_empty() => json!(hex(rgb)),
         ColorBase::Rgb { rgb } => {
-            o.insert("rgb".into(), json!(format!("#{}", rgb.hex())));
+            o.insert("rgb".into(), json!(hex(rgb)));
             Value::Object(o)
         }
         ColorBase::Scheme { slot } => {
             o.insert("scheme".into(), json!(slot.xml_name()));
             Value::Object(o)
         }
-        ColorBase::Preset { name } => json!(name),
-        ColorBase::System { last, .. } => json!(format!("#{}", last.hex())),
+        ColorBase::Preset { name } => {
+            o.insert("preset".into(), json!(name));
+            Value::Object(o)
+        }
+        ColorBase::System { name, last } => {
+            o.insert("system".into(), json!(name));
+            o.insert("last".into(), json!(hex(last)));
+            Value::Object(o)
+        }
     }
 }
 
+/// The size the Font dialog opens with for graphic `gid`: the size its text shows (the smallest,
+/// where the nodes differ), to the dialog's two decimals.
+fn graphic_dialog_size(s: &Session, gid: ShapeId) -> Option<f64> {
+    crate::cmd::smartart::shown_size(s, gid).map(|z| (z * 100.0).round() / 100.0)
+}
+
 fn font_dialog_params(s: &Session) -> Value {
-    let r = current_run(s);
+    let mut r = current_run(s);
+    // A selected SmartArt graphic has no text of its own: the dialog opens with the size its nodes show.
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    if s.doc().is_ok_and(|st| st.selection.text.is_none() && st.selection.shapes.len() == graphics.len())
+        && let Some(z) = graphics.first().and_then(|gid| graphic_dialog_size(s, *gid))
+    {
+        r.size = Some(z);
+    }
     let family =
         s.doc().ok().and_then(|st| crate::cmd::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r))).unwrap_or_default();
     let baseline = r.baseline.unwrap_or(0.0);
@@ -586,9 +650,13 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A selected SmartArt graphic: every setting of the dialog is the diagram's, like format.size and format.color
     // (size, colour) and the text look the layout applies (the rest), so it lasts across a regenerate.
-    let (size, color, look) = (edits.size, edits.color.clone(), edits.look());
+    // The dialog sends the size it opened with when the user leaves Size alone: the size the
+    // graphic already shows is no new size, so an automatically sized graphic stays automatic.
+    let (size, color, look) = (edits.size.map(|z| z.clamp(1.0, 4000.0)), edits.color.clone(), edits.look());
     let graphic = move |s: &mut Session, gid| {
-        if let Some(z) = size {
+        if let Some(z) = size
+            && graphic_dialog_size(s, gid).is_none_or(|shown| (shown - z).abs() >= 0.01)
+        {
             crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog")?;
         }
         if let Some(c) = color.clone() {
