@@ -54,7 +54,6 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     };
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
-    show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
@@ -63,6 +62,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         };
     }
     begin_show(&mut show, &doc, now);
+    show.observe_visible_frame(now, web_time::Instant::now());
     show.expire_goto(now);
     // Trigger clocks precede controls and the pointer tool, including passes showing the grid.
     show.tick_triggers(&doc, now);
