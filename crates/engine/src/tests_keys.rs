@@ -540,6 +540,22 @@ fn format_painter_paints_only_the_paragraphs_a_selection_covers() {
     assert_eq!([bulleted(&mut s, 0), bulleted(&mut s, 1), bulleted(&mut s, 2)], [false, false, true]);
 }
 
+/// `format.painterApply {id}` paints the named shape, as `{ids}` does, also while a text range
+/// is selected in another shape: the range is not what the call named.
+#[test]
+fn format_painter_apply_with_an_id_paints_that_shape_not_the_selected_range() {
+    let mut s = painter_over_bullets();
+    let text_shape = s.doc().unwrap().selection.text.as_ref().unwrap().shape.0;
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 400, 200, 60], "text": "B"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": text_shape, "at": [0, 0]})).unwrap();
+    s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 3]})).unwrap();
+    assert!(s.painter.is_some(), "the painter is still armed");
+    s.execute("format.painterApply", &json!({"id": other})).unwrap();
+    let painted = s.doc().unwrap().shape(deckcraft_model::ShapeId(other as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.bold;
+    assert_eq!(painted, Some(true), "the named shape takes the painted bold");
+    assert!(!bold_at(&mut s, (0, 0)), "the selected range is left as it was");
+}
+
 #[test]
 fn format_painter_triple_click_leaves_the_next_paragraph_alone() {
     use crate::tools::PointerKind::TripleClick;

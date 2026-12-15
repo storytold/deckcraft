@@ -91,7 +91,8 @@ pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
     if !sticky {
         s.painter = None;
     }
-    let names_shapes = p.get("ids").is_some_and(|ids| !ids.is_null()) || explicit_slide;
+    // `id` names a shape as `ids` does: `targets` reads either.
+    let names_shapes = ["ids", "id"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) || explicit_slide;
     if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && !names_shapes {
         if let Some(r) = painted.run.clone() {
             format_run(s, &move |rp| *rp = r.clone())?;
