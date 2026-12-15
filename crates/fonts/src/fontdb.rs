@@ -1284,12 +1284,24 @@ impl FontDb {
         // loaded for it.
         let system = self.system_fallback_enabled();
         let (bold, italic) = (style.contains("Bold"), style.contains("Italic"));
+        // The run's style first, then the styles under it that synthesis can bring up to it: a
+        // family whose nearest face is bolder or more slanted than the run may still have one that
+        // isn't.
+        let styles: &[&str] = match (bold, italic) {
+            (true, true) => &["Bold Italic", "Bold", "Italic", "Regular"],
+            (true, false) => &["Bold", "Regular"],
+            (false, true) => &["Italic", "Regular"],
+            (false, false) => &["Regular"],
+        };
         faces.iter().copied().find_map(|s| {
-            let face = if system { self.has_family(s).then(|| self.face(s, style)) } else { self.find(s, style) }?;
-            // The face in the run's style, as its family (not the fallback a face that fails to
-            // load comes back as), with the script's letter, and no bold or italic the run doesn't
-            // have: synthesis can add a style to a face, not take one away.
-            (face.family.eq_ignore_ascii_case(s) && face.covers(letter) && (bold || face.weight < 550.0) && (italic || !face.italic)).then_some(face)
+            styles.iter().find_map(|&wanted| {
+                let face = if system { self.has_family(s).then(|| self.face(s, wanted)) } else { self.find(s, wanted) }?;
+                // A face as its family (not the fallback a face that fails to load comes back as),
+                // with the script's letter, and no bold or italic the run doesn't have: synthesis
+                // can add a style to a face, not take one away.
+                (face.family.eq_ignore_ascii_case(s) && face.covers(letter) && (bold || face.weight < 550.0) && (italic || !face.italic))
+                    .then_some(face)
+            })
         })
     }
 
