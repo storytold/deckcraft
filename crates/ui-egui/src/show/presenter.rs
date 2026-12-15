@@ -116,6 +116,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
     // PLAN: assumed Show::presenter_viewport: Option<egui::ViewportId> (show-w4)
     if !show.presenter || show.reading {
         show.presenter_viewport = None;
+        // The window is gone: one reopened later must be placed again, not trusted with the old record (#2890).
+        show.placement_sent = None;
         return true;
     }
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
@@ -193,6 +195,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
             show.presenter = false;
             show.presenter_grid = false;
             show.presenter_viewport = None;
+            // A closed window forgets the placement it sent, so reopening during the show places again (#2890).
+            show.placement_sent = None;
         }
         if !closed && keep {
             place_windows(ui.ctx(), show, viewport);
@@ -227,8 +231,10 @@ fn place_windows(ctx: &egui::Context, show: &mut Show, presenter: Option<egui::V
     let own = if audience == 0 { 1 } else { 0 };
     ctx.send_viewport_cmd_to(presenter, egui::ViewportCommand::SetMonitor(own));
     // The audience window is fullscreen where it started; a flip sends it to the other monitor.
+    // The key names a monitor, not a place: two monitors sharing a name and size are different
+    // screens, so the comparison is the position the window host reports (#2890).
     let root = egui::ViewportId::ROOT;
-    let placed = host.monitor_of(root).is_some_and(|monitor| monitor.key == monitors[audience].key);
+    let placed = host.monitor_of(root).is_some_and(|monitor| monitor.pos_px == monitors[audience].pos_px);
     if !placed {
         ctx.send_viewport_cmd_to(root, egui::ViewportCommand::SetMonitor(audience));
     }

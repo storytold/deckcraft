@@ -113,6 +113,54 @@ fn flipping_the_screens_sends_each_window_to_the_other_monitor() {
     assert_eq!(h.state().show.as_ref().map(|show| show.placement_sent), Some(Some(1)), "the show records the new placement");
 }
 
+/// #2890: Toggling the presenter window off forgets the placement it sent, so reopening it during the
+/// same show places the windows again instead of trusting the record from the first open.
+#[test]
+fn a_reopened_presenter_window_is_placed_again() {
+    let mut h = two_monitor_show();
+    monitor_commands(&mut h, 4);
+    assert_eq!(h.state().show.as_ref().map(|show| show.placement_sent), Some(Some(0)), "the first open places the windows");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let now = h.ctx.input(|i| i.time);
+    let pixels_per_point = h.ctx.pixels_per_point();
+    let size = craft::behavior::kurbo::Size::new(doc.slide_size.width, doc.slide_size.height);
+    let scheme = ZoomScheme::PHOTOSHOP;
+    let zoom = ShowZoomInputs { size, pixels_per_point, scheme: &scheme };
+    let show = h.state_mut().show.as_mut().unwrap();
+    assert!(run_command(show, &doc, now, ShowCommands::Presenter, ShowWindow::Audience, &zoom));
+    h.run_steps(1);
+    assert_eq!(h.state().show.as_ref().map(|show| show.placement_sent), Some(None), "toggling the window off forgets the placement");
+    let show = h.state_mut().show.as_mut().unwrap();
+    assert!(run_command(show, &doc, now, ShowCommands::Presenter, ShowWindow::Audience, &zoom));
+    let sent = monitor_commands(&mut h, 4);
+    assert!(sent.values().flatten().any(|index| *index == 1), "the reopened presenter window is placed again: {sent:?}");
+}
+
+/// #2890: Two monitors reporting the same name and size are still different places. The audience
+/// window's placement compares positions, so a flip really moves it to the other monitor.
+#[test]
+fn two_monitors_of_one_name_are_told_apart_by_position() {
+    let system = Arc::new(FakeSystem::default());
+    system.set_monitors(vec![
+        Monitor::new(MonitorKey::new("Display", [1280, 800]), [0, 0], [1280, 800], 1.0),
+        Monitor::new(MonitorKey::new("Display", [1280, 800]), [1280, 0], [1280, 800], 1.0),
+    ]);
+    let mut h = harness_with(
+        Session::with_new(),
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        move |platform| platform.install.window_system = system,
+    );
+    h.state_mut().ui.presenter_view = true;
+    h.state_mut().start_show(0, false);
+    monitor_commands(&mut h, 4);
+    // Flip Screens sends the audience to the second monitor, which the audience window is not on.
+    h.state_mut().show.as_mut().expect("the show").audience_monitor = 1;
+    let sent = monitor_commands(&mut h, 2);
+    let root: &[usize] = sent.get(&egui::ViewportId::ROOT).map_or(&[], Vec::as_slice);
+    assert!(root.contains(&1), "the audience window moves to the other monitor of the same name: {sent:?}");
+}
+
 /// One display shows only slides, so the show never opens the presenter window on its own; the control
 /// bar's Presenter button reaches it there. The command opens the windowed view on the show's monitor.
 #[test]

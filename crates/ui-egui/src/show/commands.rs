@@ -258,6 +258,10 @@ pub(crate) fn run_command(
         Presenter => {
             // The presenter pass opens the window on the next frame, on the show's monitor when there is only one.
             show.presenter = !show.presenter;
+            // Toggling the window off forgets the placement it sent, so reopening during the show places again (#2890).
+            if !show.presenter {
+                show.placement_sent = None;
+            }
             None
         }
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
