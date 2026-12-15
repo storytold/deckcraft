@@ -2,6 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
+> **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-15 · **Change:** minor (progress log: SVG pictures review fixes — the SVG-only picture rewrite accepts single-quoted attributes and its per-part searches stay collected, and Remove Background clears a picture's SVG alternative; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-09 · **Change:** minor (progress log: SVG pictures draw through craft-libs' craft-svg and PPTX SVG-only pictures import; the SVG gap now covers text and embedded images) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-06 · **Change:** trivial (legacy Intel Mac startup uses craft-gpu's shared indirect-validation workaround, #2146; Apple silicon under Rosetta retains validation; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking file dialogs accept async-only hosts, preserve the target presentation's view and selection across document switches, and honor quick cancellation, #2040 / #2120; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -180,6 +181,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-12-15 | SVG pictures: review fixes from PR #2838 — the SVG-only picture rewrite accepts single-quoted attributes and its per-part searches stay collected, so a slide of self-closing or never-closing extensions no longer makes every candidate rescan the part, and Remove Background clears a picture's SVG alternative so the processed background-free PNG is not exported beside a stale one |
 | 2026-12-09 | SVG pictures draw: SVG and SVGZ render as vectors through craft-libs' craft-svg (bounded usvg/resvg) on the picture path, and PPTX SVG-only pictures (`svgBlip` with no blip `r:embed`) import their SVG; text and embedded images are not drawn |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |

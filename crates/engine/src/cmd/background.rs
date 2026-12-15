@@ -175,6 +175,10 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
                 && let ShapeKind::Picture { fill } = &mut sh.kind
             {
                 fill.media = media;
+                // The processed PNG replaces the picture, and a stale SVG alternative would
+                // still show the background just removed: exporting it back alongside the PNG
+                // leaves the saved picture with conflicting background states, so it goes.
+                fill.svg = None;
             }
         }
         Ok(())
@@ -245,5 +249,36 @@ mod tests {
         // Not a picture: refused.
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap();
         assert!(s.execute("picture.removeBackground", &json!({})).is_err());
+    }
+
+    /// A picture carrying an SVG alternative — as a PPTX import leaves one — loses it with its
+    /// background: the processed PNG replaces the raster, and the stale SVG would still show the
+    /// background just removed, so exporting it back alongside the PNG would leave the saved
+    /// picture with conflicting background states.
+    #[test]
+    fn remove_background_clears_the_original_svg_alternative() {
+        let mut png = vec![];
+        image::DynamicImage::ImageRgba8(disc()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut s = Session::with_new();
+        let r = s.execute("insert.picture", &json!({"data": base64_encode(&png), "name": "disc.png"})).unwrap();
+        let id = r["id"].as_u64().unwrap() as u32;
+        // Give the picture an SVG alternative, as a PPTX import would.
+        let svg_media = s.edit(|doc, sel| {
+            let media = doc.add_media("disc.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+            let shapes = crate::shapes_mut(doc, sel).unwrap();
+            let sh = deckcraft_model::find_shape_mut(shapes, ShapeId(id)).unwrap();
+            let ShapeKind::Picture { fill } = &mut sh.kind else { panic!("not a picture") };
+            fill.svg = Some(media);
+            Ok(media)
+        }).unwrap();
+        let svg_of = |s: &Session| match &s.doc().unwrap().shape(ShapeId(id)).unwrap().kind {
+            ShapeKind::Picture { fill } => fill.svg,
+            _ => panic!("not a picture"),
+        };
+        assert_eq!(svg_of(&s), Some(svg_media), "the alternative is in place before the command");
+        s.execute("picture.removeBackground", &json!({"ids": [id]})).unwrap();
+        assert_eq!(svg_of(&s), None, "the processed PNG replaces a picture whose SVG still shows the background");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(svg_of(&s), Some(svg_media), "undo restores the alternative");
     }
 }
