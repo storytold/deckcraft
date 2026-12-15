@@ -2,6 +2,7 @@
 //! across it, then the Table Eraser merges the cells back.
 
 use deckcraft_engine::Session;
+use egui::accesskit::Role;
 use egui::{Modifiers, PointerButton};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -76,4 +77,42 @@ fn draw_a_table_split_it_and_erase_the_border() {
     assert_eq!(t.cell(1, 0).unwrap().grid_span, 2, "{t:?}");
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(table(&h).unwrap().0.cell(1, 0).unwrap().grid_span, 1);
+}
+
+#[test]
+fn ribbon_inserts_columns_on_either_side_without_growing_the_table() {
+    for (direction, expected) in [("Left", ["A", "", "B"]), ("Right", ["A", "B", ""])] {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let response = s.execute("insert.table", &json!({"rows": 1, "cols": 2, "rect": [100, 100, 300, 40], "data": [["A", "B"]]})).unwrap();
+        let id = response["id"].as_u64().unwrap();
+        for (col, width) in [110, 190].into_iter().enumerate() {
+            s.execute("table.columnWidth", &json!({"id": id, "col": col, "width": width})).unwrap();
+        }
+        s.execute("table.selectCells", &json!({"id": id, "from": [0, 1], "to": [0, 1]})).unwrap();
+
+        let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+        h.state_mut().ui.tab = "Layout".into();
+        h.run_steps(3);
+        let (before, frame_before) = table(&h).unwrap();
+        assert_eq!(before.cols, [110.0, 190.0]);
+        assert_eq!(frame_before.w, 300.0);
+
+        let stacked_label = format!("Insert\n{direction}");
+        let plain_label = format!("Insert {direction}");
+        h.query_by_role_and_label(Role::Button, &stacked_label).unwrap_or_else(|| h.get_by_role_and_label(Role::Button, &plain_label)).click();
+        h.run_steps(3);
+
+        let (inserted, frame) = table(&h).unwrap();
+        assert_eq!(inserted.n_cols(), 3);
+        assert!((inserted.width() - before.width()).abs() < 1e-6, "{direction}: {:?}", inserted.cols);
+        assert!((frame.w - frame_before.w).abs() < 1e-6, "{direction}: {frame:?}");
+        assert_eq!(frame.x, frame_before.x);
+        for (col, text) in expected.into_iter().enumerate() {
+            assert_eq!(inserted.cell(0, col).unwrap().text.text(), text, "{direction}: column {col}");
+        }
+
+        h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(table(&h).unwrap(), (before, frame_before), "one Undo restores the {direction} insertion");
+    }
 }

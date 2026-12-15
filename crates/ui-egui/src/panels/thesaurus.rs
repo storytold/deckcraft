@@ -51,11 +51,11 @@ impl ItemSource<ThesaurusRow> for ThesaurusRows<'_> {}
 
 /// Looks up the caret word and inserts a picked synonym while text is being edited.
 pub(super) fn thesaurus(app: &mut SlideApp, ui: &mut Ui) {
-    let hint = Word::plain("Search for a word");
+    let hint = Word::plain(tl!("Search for a word"));
     TextField::new(hint, Bind::bound(&mut app.thesaurus_query)).placeholder(hint).sizing(Sizing::FillWidth).show(ui);
     let query = app.thesaurus_query.trim();
     if query.is_empty() {
-        Text::new(Word::plain("Select a word on the slide, or type one above.")).shade(Shade::Muted).show(ui);
+        Text::new(Word::plain(tl!("Select a word on the slide, or type one above."))).shade(Shade::Muted).show(ui);
         return;
     }
     let senses = deckcraft_engine::thesaurus::lookup(query);

@@ -27,23 +27,23 @@ pub(super) fn pens() -> [(Icon, &'static str, ToolKind); 5] {
 
 /// Opens the drawing tools and ink conversion groups.
 pub(crate) fn draw(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
-    row.group(RibbonGroup::new("tools", "Tools", Icon::LassoSelect.id().into()), |ui| {
+    row.group(RibbonGroup::new("tools", tl!("Tools"), Icon::LassoSelect.id().into()), |ui| {
         for (icon, label, kind) in tools() {
-            ToggleButton::command(states::tool_ref(&kind, false)).label(label).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
+            ToggleButton::command(states::tool_ref(&kind, false)).label(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    row.group(RibbonGroup::new("pens", "Pens", Icon::Pen.id().into()), |ui| {
+    row.group(RibbonGroup::new("pens", tl!("Pens"), Icon::Pen.id().into()), |ui| {
         for (icon, label, kind) in pens() {
-            ToggleButton::command(states::tool_ref(&kind, false)).label(label).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
+            ToggleButton::command(states::tool_ref(&kind, false)).label(tl!(label)).icon(icon.id()).arrangement(Arrangement::Stacked).show(ui);
         }
     });
-    row.group(RibbonGroup::new("convert", "Convert", Icon::InkToShape.id().into()), |ui| {
+    row.group(RibbonGroup::new("convert", tl!("Convert"), Icon::InkToShape.id().into()), |ui| {
         let has_ink = app.session.doc().is_ok_and(|d| d.shapes().iter().any(|s| matches!(s.kind, deckcraft_model::ShapeKind::Ink { .. })));
-        if Button::new("Ink to Shape")
+        if Button::new(tl!("Ink to Shape"))
             .icon(Icon::InkToShape.id())
             .arrangement(Arrangement::Stacked)
             .enabled(has_ink)
-            .tooltip(TooltipSpec::new("Ink to Shape: turn drawn lines, rectangles, ovals and triangles into shapes"))
+            .tooltip(TooltipSpec::new(tl!("Ink to Shape: turn drawn lines, rectangles, ovals and triangles into shapes")))
             .show(ui)
             .clicked()
         {
@@ -54,11 +54,11 @@ pub(crate) fn draw(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         for (icon, label, reason) in
             [(Icon::InkToText, "Ink to Text", "Ink to Text (coming soon)"), (Icon::InkToMath, "Ink to Math", "Ink to Math (coming soon)")]
         {
-            Button::new(label)
+            Button::new(crate::i18n::t_flat(label))
                 .icon(icon.id())
                 .arrangement(Arrangement::Stacked)
                 .enabled(false)
-                .tooltip(TooltipSpec::new(label).disabled_text(reason))
+                .tooltip(TooltipSpec::new(crate::i18n::t_flat(label)).disabled_text(tl!(reason)))
                 .show(ui);
         }
     });

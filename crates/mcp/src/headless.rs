@@ -20,9 +20,36 @@ impl Default for Headless {
     }
 }
 
-/// Hint appended to errors for methods that need a window.
-pub(crate) const NEEDS_APP: &str = "it needs the desktop app: start `deckcraft --control 7979 --control-token-file PATH` and run the MCP server \
-with `deckcraft-cli mcp --connect 7979 --control-token-file PATH`";
+/// The method the `agent_folders` tool calls: the folders this session's file commands may use.
+pub const FOLDERS_METHOD: &str = "agent.folders";
+/// What a tool that needs the window says in a session without one.
+pub const NEEDS_WINDOW: &str = "it needs the open DeckCraft window: open DeckCraft with AI agents on (ArtCraft Launcher › Settings › AI agents) \
+and run `deckcraft-cli mcp` without --headless";
+
+/// The `agent_folders` answer of a headless session confined to `roots` (`None`: not confined):
+/// `read_folder` and `write_folder`, each a path or `null`. With more than one folder of a kind
+/// (`--automation-read-root` given twice), `read_folders` / `write_folders` list them all.
+pub(crate) fn headless_folders(roots: Option<&AutomationRoots>) -> Value {
+    let Some(roots) = roots else {
+        // A session started without automation roots (`--headless` without them, or with the
+        // agents switch off) isn't confined: say so rather than claim it has no folders.
+        return json!({
+            "read_folder": null,
+            "write_folder": null,
+            "unrestricted": true,
+            "note": "This session was started without automation roots: its file commands open and save wherever the user can.",
+        });
+    };
+    let shown = |p: &std::path::Path| p.to_string_lossy().into_owned();
+    let (read, write): (Vec<String>, Vec<String>) = (roots.read_roots().map(shown).collect(), roots.write_roots().map(shown).collect());
+    let mut answer = json!({"read_folder": read.first(), "write_folder": write.first()});
+    for (key, all) in [("read_folders", &read), ("write_folders", &write)] {
+        if all.len() > 1 {
+            answer[key] = json!(all);
+        }
+    }
+    answer
+}
 
 fn s<'a>(p: &'a Value, k: &str) -> Option<&'a str> {
     p.get(k).and_then(Value::as_str)
@@ -81,7 +108,7 @@ impl Headless {
     fn exec(&mut self, id: &str, params: &Value) -> Result<Value, String> {
         let r = self.session.execute(id, params).map_err(|e| {
             let ui_only = ["app.", "view.", "window.", "ui."].iter().any(|p| id.starts_with(p));
-            if ui_only && deckcraft_engine::find_command(id).is_none() { format!("`{id}` is a UI command; {NEEDS_APP}") } else { e.to_string() }
+            if ui_only && deckcraft_engine::find_command(id).is_none() { format!("`{id}` is a UI command; {NEEDS_WINDOW}") } else { e.to_string() }
         });
         self.session.ui_requests.clear();
         r
@@ -173,7 +200,8 @@ impl Headless {
             "app.save" => self.exec("file.save", p),
             "app.export" => self.exec("file.export", p),
             "ui.inspect" => Ok(json!({"headless": true, "tool": serde_json::to_value(&self.session.tool.kind).unwrap_or_default()})),
-            m if m.starts_with("ui.") || m.starts_with("app.") => Err(format!("`{m}`: {NEEDS_APP}")),
+            FOLDERS_METHOD => Ok(headless_folders(self.roots.as_deref())),
+            m if m.starts_with("ui.") || m.starts_with("app.") => Err(format!("`{m}`: {NEEDS_WINDOW}")),
             other => Err(format!("unknown method `{other}`")),
         }
     }

@@ -108,10 +108,10 @@ pub fn show(app: &mut SlideApp, ui: &mut egui::Ui) {
                 .header(|ui, _| {
                     Bar::new("Document navigation", BarKind::Tool)
                         .trailing(|ui, _| {
-                            if Button::new("Previous").variant(Variant::GHOST).enabled(slide > 0).show(ui).clicked() {
+                            if Button::new(tl!("Previous")).variant(Variant::GHOST).enabled(slide > 0).show(ui).clicked() {
                                 delta = Some(-1);
                             }
-                            if Button::new("Next").variant(Variant::GHOST).enabled(slide + 1 < n).show(ui).clicked() {
+                            if Button::new(tl!("Next")).variant(Variant::GHOST).enabled(slide + 1 < n).show(ui).clicked() {
                                 delta = Some(1);
                             }
                         })
