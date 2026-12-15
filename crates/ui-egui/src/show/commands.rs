@@ -265,7 +265,7 @@ fn run_command_inner(
     };
     if let Some(action) = action {
         let mut empty_mic: MicSlot = None;
-        let mic_ref: &mut MicSlot = match mic.as_deref_mut() {
+        let mic_ref: &mut MicSlot = match mic {
             Some(slot) => slot,
             None => &mut empty_mic,
         };

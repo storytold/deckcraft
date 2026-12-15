@@ -628,14 +628,15 @@ fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
                     });
                     let insert_at = (!self_closing && raw.ends_with('>')).then_some(span.end - 1);
                     blips.push(Blip { insert_at, has_reference, svg_reference: None });
-                } else if uri == Some(SVG_NS) && local == "svgBlip" {
-                    if let Some(blip) = blips.last_mut() {
-                        for (key, value) in &attrs {
-                            let (ap, alocal) = split_name(key);
-                            if in_ns(namespaces.uri(ap), &REL_NS) && matches!(alocal, "embed" | "link") && !value.is_empty() {
-                                blip.svg_reference = Some((key.clone(), value.clone()));
-                                break;
-                            }
+                } else if uri == Some(SVG_NS)
+                    && local == "svgBlip"
+                    && let Some(blip) = blips.last_mut()
+                {
+                    for (key, value) in &attrs {
+                        let (ap, alocal) = split_name(key);
+                        if in_ns(namespaces.uri(ap), &REL_NS) && matches!(alocal, "embed" | "link") && !value.is_empty() {
+                            blip.svg_reference = Some((key.clone(), value.clone()));
+                            break;
                         }
                     }
                 }

@@ -208,7 +208,7 @@ fn apply_command(
             let from = show.state.slide;
             let action = show.state.goto(doc, slide);
             let mut empty: MicSlot = None;
-            let slot = mic.as_deref_mut().unwrap_or(&mut empty);
+            let slot = mic.unwrap_or(&mut empty);
             before_slide_change_with(slot, show, doc, now, &action, Some(from));
             return show.apply_with_source(action, doc, now, Some(from));
         }

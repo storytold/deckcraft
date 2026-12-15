@@ -138,6 +138,7 @@ pub fn render_blend(
 }
 
 /// [`render_blend`] with a separate recorded-ink cutoff for the departing slide.
+#[allow(clippy::too_many_arguments)]
 pub fn render_blend_with_ink(
     pres: &Presentation,
     (old, new): (usize, usize),

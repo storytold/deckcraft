@@ -1477,6 +1477,7 @@ fn resolve_take_slide(doc: &Presentation, show: &Show, index: usize) -> Result<u
     }
 }
 
+#[allow(clippy::cognitive_complexity)]
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> TakeSave {
     if !show.has_unsaved_take() || !(show.rehearse || (show.record && show.record_view.captured)) {
         return TakeSave::default();
