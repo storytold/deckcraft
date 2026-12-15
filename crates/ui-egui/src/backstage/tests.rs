@@ -810,24 +810,22 @@ fn print_previews_pages_and_prints_a_pdf() {
     h.get_by_role_and_label(Role::TextInput, range_label).type_text("1-2");
     h.run_steps(2);
     assert!(!page_button(&h, "Print").accesskit_node().is_disabled());
-    page_button(&h, "Print").click();
-    h.step();
-    let url = h
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .find_map(|command| match command {
-            egui::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-            _ => None,
-        })
-        .expect("Print emits an OpenUrl command");
-    let path = url.strip_prefix("file://").expect("the print viewer opens a local PDF");
-    #[cfg(windows)]
-    let path = path.strip_prefix('/').unwrap_or(path);
-    let printed = Path::new(path);
-    assert!(printed.starts_with(std::env::temp_dir()));
-    assert!(std::fs::read(printed).unwrap().starts_with(b"%PDF"));
+    let state = h.state();
+    let backstage = state.backstage.as_ref().unwrap();
+    let doc = &state.session.active().unwrap().doc;
+    let slides = print_slides(doc, backstage, 0).unwrap();
+    let params = print_params(backstage, &slides);
+    let mut opened = None;
+    assert!(h.state_mut().print_preview_with(params.clone(), |path| {
+        assert!(Path::new(path).starts_with(std::env::temp_dir()));
+        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF"));
+        opened = Some(path.to_owned());
+        Ok(())
+    }));
+    assert!(opened.is_some(), "the native handler receives the generated PDF path");
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Sent the presentation PDF to the system viewer"));
+    assert!(!h.state_mut().print_preview_with(params, |_| Err("no default handler".into())));
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Couldn't open the PDF print preview: no default handler"));
 }
 
 #[test]

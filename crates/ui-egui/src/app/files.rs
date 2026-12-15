@@ -293,7 +293,12 @@ impl SlideApp {
 
     /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
     #[cfg(not(target_arch = "wasm32"))]
-    fn print_preview(&mut self, mut params: Value) -> bool {
+    fn print_preview(&mut self, params: Value) -> bool {
+        self.print_preview_with(params, craft::platform::open::open_external)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn print_preview_with(&mut self, mut params: Value, open_target: impl FnOnce(&str) -> Result<(), String>) -> bool {
         let Some(title) = self.session.active().map(|d| d.title()) else {
             return false;
         };
@@ -311,11 +316,16 @@ impl SlideApp {
             o.insert("format".into(), json!("pdf"));
         }
         match self.run("file.export", params) {
-            Ok(_) => {
-                self.open_url(&format!("file:///{}", path.replace('\\', "/").trim_start_matches('/')));
-                self.set_status("Opened the presentation as a PDF to print");
-                true
-            }
+            Ok(_) => match open_target(&path) {
+                Ok(()) => {
+                    self.set_status(tl!("Sent the presentation PDF to the system viewer"));
+                    true
+                }
+                Err(e) => {
+                    self.set_status(format!("{}: {e}", tl!("Couldn't open the PDF print preview")));
+                    false
+                }
+            },
             Err(_) => {
                 self.print_previews.discard(&preview_path);
                 false
