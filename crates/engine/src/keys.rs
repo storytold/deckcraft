@@ -49,17 +49,21 @@ impl Session {
     /// `ArrowLeft`…, `Home`, `End`, `PageUp`, `PageDown`, `F5`) or a character (`b`, `]`).
     /// Returns `{handled: bool, …}`.
     pub fn key(&mut self, key: &str, mods: Mods) -> Result<Value> {
-        self.end_composition();
+        self.settle_composition();
         let editing = self.active().is_some_and(|d| d.selection.text.is_some());
         let has_shapes = self.active().is_some_and(|d| !d.selection.shapes.is_empty());
         let k = key_token(key);
         let k = k.as_str();
+        if matches!(k, "escape" | "esc") && self.cancel_point_drag() {
+            return Ok(json!({"handled": true}));
+        }
         if self.tool.drawing_freeform() && matches!(k, "enter" | "return" | "escape") {
             return self.finish_freeform(false);
         }
         if self.tool.edit_points.is_some() && matches!(k, "enter" | "return" | "escape") {
             self.tool.edit_points = None;
             self.tool.edit_vertex = None;
+            self.tool.edit_segment = None;
             return Ok(json!({"handled": true, "command": "shape.editPoints"}));
         }
         if editing && let Some((id, params)) = self.text_key(k, mods) {
@@ -70,22 +74,30 @@ impl Session {
             let r = match k {
                 "enter" | "return" => Some(self.execute("text.insert", &json!({"text": if mods.shift { "\u{b}" } else { "\n" }}))),
                 "escape" | "esc" => Some(self.execute("text.exit", &json!({}))),
-                "tab" => {
-                    // Tab at the start of a paragraph changes the list level; elsewhere it types a tab.
-                    let at_start = self.active().and_then(|d| d.selection.text.as_ref()).is_some_and(|t| t.ordered().0.1 == 0 || t.is_range());
-                    let in_cell = self.active().and_then(|d| d.selection.text.as_ref()).is_some_and(|t| t.cell.is_some());
-                    if in_cell {
-                        Some(self.next_cell(mods.shift))
-                    } else if at_start {
-                        Some(self.execute(if mods.shift { "format.outdent" } else { "format.indent" }, &json!({})))
-                    } else {
-                        Some(self.execute("text.insert", &json!({"text": "\t"})))
-                    }
-                }
+                "tab" => match self.text_tab(mods.shift) {
+                    Ok(true) => Some(Ok(Value::Null)),
+                    Ok(false) => Some(self.execute("text.insert", &json!({"text": "\t"}))),
+                    Err(error) => Some(Err(error)),
+                },
                 _ => None,
             };
             if let Some(r) = r {
                 r?;
+                return Ok(json!({"handled": true}));
+            }
+        }
+        if !editing && has_shapes && !mods.cmd && mods.shift && !mods.alt {
+            // Shift+arrow grows or shrinks a selected range of table cells.
+            let d = match k {
+                "left" => Some((0, -1)),
+                "right" => Some((0, 1)),
+                "up" => Some((-1, 0)),
+                "down" => Some((1, 0)),
+                _ => None,
+            };
+            if let Some((dr, dc)) = d
+                && crate::cmd::table::extend_selected_cells(self, dr, dc)?
+            {
                 return Ok(json!({"handled": true}));
             }
         }
@@ -156,6 +168,8 @@ impl Session {
             "end" => "End",
             "tab" => "Tab",
             "space" | " " => "Space",
+            // Ctrl+Shift+= reaches us as the shifted character, `+`; shortcuts are written with `=`.
+            "+" if mods.shift => "=",
             _ => k,
         };
         let found = crate::command_specs().iter().find(|c| c.shortcut.is_some_and(|s| shortcut_matches(s, key_name, mods))).map(|c| c.id);
@@ -247,6 +261,16 @@ impl Session {
         self.execute("text.commit", &json!({"text": text}))
     }
 
+    /// Remove text around the composition caret or selection, as an input method asks
+    /// (`ImeEvent::DeleteSurrounding`/`DeleteSurroundingBytes`). Counts are characters or UTF-8
+    /// bytes of the logical text the surrounding query publishes, so a range may cross a
+    /// paragraph mark (read as one `\n` byte) and whole scalars only are removed; out-of-range
+    /// counts are clamped. A deletion while composing stays inside the composition's single undo
+    /// step.
+    pub fn delete_surrounding(&mut self, before: usize, after: usize, bytes: bool) -> Result<Value> {
+        self.execute("text.deleteSurrounding", &json!({"before": before, "after": after, "bytes": bytes}))
+    }
+
     /// Ready to take typed `text`: editing text already, or one selected shape whose text editing
     /// starts with everything selected. False when there is nowhere to type (or nothing to type
     /// and nothing being edited).
@@ -262,6 +286,14 @@ impl Session {
         self.execute("text.edit", &json!({"id": id}))?;
         self.execute("text.selectAll", &json!({}))?;
         Ok(true)
+    }
+
+    /// Whether Tab has something to do here: text is being edited (it indents, types a tab or goes to the next table
+    /// cell), or the slide has an object after the selected one. Past the last object it has nothing left to select.
+    pub fn tab_has_work(&self) -> bool {
+        let Some(st) = self.active() else { return false };
+        let last = st.shapes().iter().rev().find(|s| !s.hidden).map(|s| s.id);
+        st.selection.text.is_some() || (last.is_some() && st.selection.shapes.first().copied() != last)
     }
 
     fn cycle_selection(&mut self, forward: bool) -> Result<()> {
@@ -283,6 +315,21 @@ impl Session {
             sel.shapes = id.into_iter().collect();
             sel.text = None;
         })
+    }
+
+    /// Tab (`back`: Shift+Tab) in edited text where it is not a tab character: in a table cell it goes to the next or
+    /// previous cell, at the start of a paragraph or over a range it changes the list level. `false` elsewhere, where
+    /// Tab types a tab.
+    pub fn text_tab(&mut self, back: bool) -> Result<bool> {
+        let Some(t) = self.active().and_then(|d| d.selection.text.clone()) else { return Ok(false) };
+        if t.cell.is_some() {
+            self.next_cell(back)?;
+        } else if t.ordered().0.1 == 0 || t.is_range() {
+            self.execute(if back { "format.outdent" } else { "format.indent" }, &json!({}))?;
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn next_cell(&mut self, back: bool) -> Result<Value> {

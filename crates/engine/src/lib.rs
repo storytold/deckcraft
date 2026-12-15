@@ -155,6 +155,11 @@ pub struct Selection {
     pub text: Option<TextSel>,
     /// Selected table cells: (table, (r0, c0), (r1, c1)).
     pub cells: Option<(ShapeId, (usize, usize), (usize, usize))>,
+    /// Slide-list range last made with Shift-click: `(anchor, end)`. A further Shift-click extends from
+    /// the anchor while the current slide is still `end`; moving to another slide drops it. Held as
+    /// slide ids, so moving, inserting or deleting slides can't make it name other slides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range_anchor: Option<(SlideId, SlideId)>,
     pub target: Target,
 }
 
@@ -163,6 +168,8 @@ pub struct HistoryEntry {
     pub label: String,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
+    /// The point type Edit Points remembered with `doc` (`ToolState::vertex_kind`).
+    pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -184,6 +191,8 @@ pub struct Interaction {
     pub label: String,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
+    /// The point type Edit Points remembered when it began.
+    pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
 
 /// Text an input method is composing (#101): its preedit sits in the edited text body, at `start`
@@ -210,11 +219,15 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
+    pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
     pub interaction: Option<Interaction>,
     pub uid: u64,
     pub title: String,
+    /// The detected format of a retained opened path, for Save's copy suggestion.
+    pub opened_format: Option<cmd::file::OpenedFileFormat>,
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
@@ -222,6 +235,18 @@ pub struct DocState {
     pub composition: Option<Composition>,
     /// Review › Compare in progress: the revised copy.
     pub compare: Option<compare::Compare>,
+    /// The last Duplicate: where it happened and each original with its copy, so duplicating the
+    /// copies again repeats how far they were moved, as in PowerPoint (#966).
+    pub last_duplicate: Option<(usize, Target, Vec<(ShapeId, ShapeId)>)>,
+    /// The list AutoFormat just started from a typed `* ` or `1. `, so Backspace right after
+    /// can put the typed text back.
+    pub auto_list: Option<cmd::text::AutoList>,
+    /// The presentation and selection between a typed character and the AutoCorrect it set off,
+    /// so the command's undo step splits in two and Undo takes back only the correction (#2184).
+    pub autocorrected: Option<(Arc<Presentation>, Selection)>,
+    /// The slide whose editor's consecutive notes changes share one undo step.
+    pub notes_run: Option<SlideId>,
+    notes_before: Option<Arc<Presentation>>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -242,13 +267,20 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },
             path,
+            powerpoint_source_directory: None,
             revision: 1,
             interaction: None,
             uid: next_uid(),
             title,
+            opened_format: None,
             missing_fonts: Vec::new(),
             composition: None,
             compare: None,
+            last_duplicate: None,
+            auto_list: None,
+            autocorrected: None,
+            notes_run: None,
+            notes_before: None,
         }
     }
     pub fn is_dirty(&self) -> bool {
@@ -266,14 +298,7 @@ impl DocState {
     }
     /// Shapes of the edited tree (current slide, or the master/layout in Slide Master view).
     pub fn shapes(&self) -> &[Shape] {
-        match self.selection.target {
-            Target::Slides => self.current_slide().map(|s| s.shapes.as_slice()).unwrap_or(&[]),
-            Target::Master { master } => self.doc.masters.get(master).map(|m| m.shapes.as_slice()).unwrap_or(&[]),
-            Target::Handout | Target::NotesMaster => page_master(&self.doc, self.selection.target).map(|m| m.shapes.as_slice()).unwrap_or(&[]),
-            Target::Layout { master, layout } => {
-                self.doc.masters.get(master).and_then(|m| m.layouts.get(layout)).map(|l| l.shapes.as_slice()).unwrap_or(&[])
-            }
-        }
+        shapes_of(&self.doc, &self.selection)
     }
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
         deckcraft_model::find_shape(self.shapes(), id)
@@ -299,6 +324,16 @@ pub fn master_page(doc: &Presentation, t: Target) -> Option<Presentation> {
     Some(p)
 }
 
+/// The edited shape tree of a presentation, read without unsharing its slide or master.
+pub fn shapes_of<'a>(doc: &'a Presentation, sel: &Selection) -> &'a [Shape] {
+    match sel.target {
+        Target::Slides => doc.slides.get(sel.slide).map(|s| s.shapes.as_slice()).unwrap_or(&[]),
+        Target::Master { master } => doc.masters.get(master).map(|m| m.shapes.as_slice()).unwrap_or(&[]),
+        Target::Handout | Target::NotesMaster => page_master(doc, sel.target).map(|m| m.shapes.as_slice()).unwrap_or(&[]),
+        Target::Layout { master, layout } => doc.masters.get(master).and_then(|m| m.layouts.get(layout)).map(|l| l.shapes.as_slice()).unwrap_or(&[]),
+    }
+}
+
 /// Mutable access to the edited shape tree of a presentation.
 pub fn shapes_mut<'a>(doc: &'a mut Presentation, sel: &Selection) -> Option<&'a mut Vec<Shape>> {
     match sel.target {
@@ -312,7 +347,7 @@ pub fn shapes_mut<'a>(doc: &'a mut Presentation, sel: &Selection) -> Option<&'a 
 }
 
 /// Engine preferences (the UI keeps its own).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Prefs {
     pub snap_to_grid: bool,
@@ -324,12 +359,15 @@ pub struct Prefs {
     pub smart_quotes: bool,
     /// AutoCorrect options (Tools ▸ AutoCorrect): fix TWo INitial CApitals, capitalize the first
     /// letter of sentences and the names of days, fix accidental cAPS lOCK, and replace 1/2, 1/4
-    /// and 3/4 with fraction characters.
+    /// and 3/4 with fraction characters; AutoFormat superscripts ordinals (1st) and starts
+    /// bulleted and numbered lists (`* `, `1. `) as you type.
     pub ac_two_initials: bool,
     pub ac_sentence_caps: bool,
     pub ac_days: bool,
     pub ac_caps_lock: bool,
     pub ac_fractions: bool,
+    pub ac_ordinals: bool,
+    pub ac_lists: bool,
     /// Your own "replace … with …" entries; they win over the built-in list.
     pub ac_entries: Vec<(String, String)>,
     /// Built-in entries you deleted.
@@ -338,6 +376,9 @@ pub struct Prefs {
     pub undo_limit: usize,
     /// Minutes between AutoRecover saves of unsaved presentations.
     pub recovery_minutes: f64,
+    /// The unit the rulers, the Format pane and the size dialogs show (Preferences); the deck
+    /// itself always stores points.
+    pub units: deckcraft_geom::Unit,
 }
 
 impl Default for Prefs {
@@ -354,11 +395,14 @@ impl Default for Prefs {
             ac_days: true,
             ac_caps_lock: true,
             ac_fractions: true,
+            ac_ordinals: true,
+            ac_lists: true,
             ac_entries: Vec::new(),
             ac_removed: Vec::new(),
             author: "Presenter".into(),
             undo_limit: 500,
             recovery_minutes: 1.0,
+            units: deckcraft_geom::Unit::Inches,
         }
     }
 }
@@ -428,19 +472,42 @@ pub struct MediaStatus {
 }
 
 /// Clipboard contents copied within the app.
+/// The theme a copy drew with. The colours and the map stay apart, as in
+/// `deckcraft_model::resolve::Ctx::color`: the map renames only `tx1`, `bg1`, `tx2` and `bg2`, and
+/// a direct `dk1` keeps the theme's colour.
+#[derive(Clone, Debug)]
+pub struct SourceTheme {
+    /// The theme's own colours, no colour map applied.
+    pub colors: deckcraft_color::ColorScheme,
+    pub color_map: Vec<(String, String)>,
+    pub fonts: deckcraft_model::theme::FontScheme,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Clipboard {
     pub shapes: Vec<Shape>,
+    /// The copied placeholders as they were, by id. `shapes` holds a slide's placeholders as
+    /// regular shapes; a paste in Slide Master view takes these, which stay placeholders.
+    pub placeholders: Vec<Shape>,
     pub slides: Vec<Slide>,
     /// Media the copied shapes/slides reference.
     pub media: Vec<deckcraft_model::MediaItem>,
     pub text: Option<deckcraft_model::TextBody>,
     pub plain: String,
-    /// The copied shapes' theme colours (colour map applied) and fonts, for Paste Special ›
-    /// Keep Source Formatting.
-    pub source_theme: Option<(deckcraft_color::ColorScheme, deckcraft_model::theme::FontScheme)>,
+    /// The theme the shapes were copied under, for Paste Special › Keep Source Formatting.
+    pub source_theme: Option<SourceTheme>,
     /// How many times the shapes were pasted (each paste offsets further).
     pub pastes: u32,
+}
+
+type TextEditTarget = (u64, usize, Target, ShapeId, Option<(usize, usize)>, bool);
+
+#[derive(Clone)]
+struct TextEditSession {
+    target: TextEditTarget,
+    before: Arc<DocState>,
+    latest: Arc<Presentation>,
+    journal_start: usize,
 }
 
 pub struct Session {
@@ -476,6 +543,10 @@ pub struct Session {
     /// Presentations a host read off the UI thread, waiting for `file.adopt` (by token).
     loaded: Vec<(u64, cmd::file::LoadedFile)>,
     next_loaded: u64,
+    /// Compositions the application settled itself (see [`Session::composition_settles`]).
+    composition_settles: u64,
+    active_generation: u64,
+    text_edit_session: Option<TextEditSession>,
 }
 
 impl Default for Session {
@@ -485,6 +556,8 @@ impl Default for Session {
 }
 
 impl Session {
+    /// Install the process panic hook and construct an empty session with default preferences,
+    /// clipboard, tool state, and no active document.
     pub fn new() -> Self {
         guard::install_panic_hook();
         Session {
@@ -507,6 +580,9 @@ impl Session {
             panics_caught: 0,
             loaded: vec![],
             next_loaded: 0,
+            composition_settles: 0,
+            active_generation: 0,
+            text_edit_session: None,
         }
     }
     /// Hand over a presentation read on another thread ([`cmd::file::read_presentation_file`]);
@@ -551,22 +627,41 @@ impl Session {
         self.active_mut().ok_or(EngineError::NoDocument)
     }
     pub fn set_active(&mut self, i: usize) {
+        let was = self.active().map(|d| d.uid);
         if i < self.docs.len() {
             self.active = Some(i);
         }
+        self.forget_vertex_kind_unless(was);
     }
     pub fn add_document(&mut self, d: DocState) -> usize {
+        let was = self.active().map(|d| d.uid);
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
+        self.forget_vertex_kind_unless(was);
         self.docs.len() - 1
     }
     pub fn close_document(&mut self, i: usize) {
+        let was = self.active().map(|d| d.uid);
         if i < self.docs.len() {
             let d = self.docs.remove(i);
             if let Some(dir) = &self.recovery_dir {
                 recovery::discard(dir, d.uid);
             }
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
+        }
+        self.forget_vertex_kind_unless(was);
+    }
+    /// The point type Edit Points remembers names a shape of the active document, and another
+    /// document can have a shape with the same id: a change of active document forgets it.
+    fn forget_vertex_kind_unless(&mut self, was: Option<u64>) {
+        if self.active().map(|d| d.uid) != was {
+            self.tool.vertex_kind = None;
+            self.active_generation = self.active_generation.wrapping_add(1);
+            self.text_edit_session = None;
+            for st in &mut self.docs {
+                st.notes_run = None;
+                st.notes_before = None;
+            }
         }
     }
     pub fn next_untitled(&mut self) -> String {
@@ -580,19 +675,50 @@ impl Session {
         self.guarded(id, |s| s.execute_unguarded(id, params))
     }
 
+    /// Resolve and run a command, settling composition first, checking eligibility, rolling back a
+    /// failed outer command, and committing the resulting undo entry or journal record.
     fn execute_unguarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.into()))?;
+        if self.depth == 0 {
+            let text_input = matches!(
+                id,
+                "text.edit"
+                    | "text.exit"
+                    | "text.insert"
+                    | "text.delete"
+                    | "text.compose"
+                    | "text.commit"
+                    | "text.deleteSurrounding"
+                    | "text.move"
+                    | "text.select"
+                    | "text.selectAll"
+                    | "text.selectWord"
+                    | "text.selectParagraph"
+            );
+            if !self.text_boundary_matches() || (!text_input && (spec.undoable || spec.journal)) {
+                self.text_edit_session = None;
+            }
+            if ((spec.undoable && id != "slide.notes") || matches!(id, "edit.undo" | "edit.redo"))
+                && let Some(st) = self.active_mut()
+            {
+                st.notes_run = None;
+                st.notes_before = None;
+            }
+        }
         // Any other edit (or a click, a key, undo) settles an input method's composition first.
         if self.depth == 0 && (spec.journal || spec.undoable) && !matches!(id, "text.compose" | "text.commit") {
-            self.end_composition();
+            self.settle_composition();
         }
         if let Err(e) = (spec.enabled)(self) {
-            let named = (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO) && (params.get("ids").is_some() || params.get("id").is_some());
+            // A command told which shapes to act on doesn't depend on what is selected.
+            let named = (e == cmd::NOTHING_SELECTED || e == cmd::SELECT_TWO || e == cmd::merge::IN_GROUP)
+                && (params.get("ids").is_some() || params.get("id").is_some());
             if !named {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
         self.depth += 1;
         let r = (spec.run)(self, params);
@@ -611,12 +737,19 @@ impl Session {
                     st.selection = sel;
                     st.revision += 1;
                 }
+                if outer {
+                    self.tool.vertex_kind = vertex_kind;
+                    if let Some(st) = self.active_mut() {
+                        st.autocorrected = None;
+                    }
+                }
                 return Err(e);
             }
         };
         if let Some(st) = self.active_mut() {
             clamp_selection(st);
         }
+        let autocorrected = if outer { self.active_mut().and_then(|st| st.autocorrected.take()) } else { None };
         if let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
@@ -624,15 +757,58 @@ impl Session {
             && spec.undoable
             && outer
         {
-            push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel });
+            let joins_notes = id == "slide.notes"
+                && st.notes_run.is_some()
+                && st.notes_before.as_ref().is_some_and(|first| st.history.undo.last().is_some_and(|e| Arc::ptr_eq(first, &e.doc)));
+            if joins_notes {
+                st.history.redo.clear();
+                if let Some(first) = &st.notes_before {
+                    st.history.costs.insert(Arc::as_ptr(first) as usize, undo_cost(first, &st.doc));
+                }
+            } else {
+                let notes_before = (id == "slide.notes" && st.notes_run.is_some()).then(|| old.clone());
+                push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone() });
+                st.notes_before = notes_before;
+                // The text as typed, before AutoCorrect changed it: its own step, undone first.
+                if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
+                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind });
+                }
+            }
         }
         if spec.journal && outer {
             self.journal.push((id.to_string(), params.clone()));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);
+                if let Some(boundary) = &mut self.text_edit_session {
+                    boundary.journal_start = boundary.journal_start.saturating_sub(1000);
+                }
             }
         }
-        Ok(r)
+        if outer {
+            self.advance_text_boundary();
+        }
+        Ok(if outer { self.with_editing(id, r) } else { r })
+    }
+
+    /// In Slide Master / layout (or handout / notes master) view the insert commands edit the
+    /// master or layout, not a slide; their answer says so with `editing: {kind, name}`, as
+    /// `slide.inspect` does. Nothing is added on slides, so those answers stay as they were.
+    fn with_editing(&self, id: &str, mut r: Value) -> Value {
+        let inserts = id.starts_with("insert.") || matches!(id, "shape.insert" | "shape.freeform" | "shape.connect" | "slide.new");
+        let (true, Some(st), Some(o)) = (inserts, self.active(), r.as_object_mut()) else { return r };
+        let doc = &st.doc;
+        let edited = match st.selection.target {
+            Target::Master { master } => doc.masters.get(master).map(|m| ("master", m.name.clone())),
+            Target::Layout { master, layout } => doc.masters.get(master).and_then(|m| m.layouts.get(layout)).map(|l| ("layout", l.name.clone())),
+            t @ (Target::Handout | Target::NotesMaster) => {
+                page_master(doc, t).map(|m| (if matches!(t, Target::Handout) { "handout" } else { "notesMaster" }, m.name.clone()))
+            }
+            Target::Slides => None,
+        };
+        if let Some((kind, name)) = edited {
+            o.entry("editing").or_insert_with(|| serde_json::json!({"kind": kind, "name": name}));
+        }
+        r
     }
 
     pub fn commands(&self) -> Vec<CommandInfo> {
@@ -641,11 +817,23 @@ impl Session {
 
     /// Mutate the active presentation (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>) -> Result<T> {
+        self.edit_with_reroute_selection(None, f)
+    }
+
+    /// Edit the active presentation while optionally routing connectors on a target selection.
+    /// The target is kept separate from the visible selection so off-screen edits can update their
+    /// glued connectors without changing the current view.
+    pub(crate) fn edit_with_reroute_selection<T>(
+        &mut self,
+        reroute_selection: Option<&Selection>,
+        f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>,
+    ) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
-        connect::reroute(&mut doc, &sel);
+        cmd::arrange::refit_groups(&st.doc, &mut doc);
+        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;
@@ -654,12 +842,37 @@ impl Session {
 
     /// Keep an input method's composition as it stands (#101): its text stays and the whole
     /// composition becomes one undo step. Nothing happens without one.
+    ///
+    /// This is also how the input method's own commit ends a composition: the platform has
+    /// already finished that one, so it must not ask for an interrupt.
     pub fn end_composition(&mut self) {
+        let vertex_kind = self.tool.vertex_kind.clone();
         let Some(st) = self.active_mut() else { return };
         let Some(c) = st.composition.take() else { return };
         if !Arc::ptr_eq(&c.before, &st.doc) {
-            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection });
+            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection, vertex_kind });
         }
+    }
+
+    /// Settle a composition because the application did something else (a click, a key, a
+    /// command, a target change) rather than because the input method committed it.
+    ///
+    /// The platform still holds its own copy of that composition, so a host must publish one
+    /// `should_interrupt_composition` for each increment of [`Self::composition_settles`]: the
+    /// backend then cancels it instead of committing its text into whatever is selected next.
+    pub fn settle_composition(&mut self) {
+        if self.active().is_some_and(|d| d.composition.is_some()) {
+            self.composition_settles = self.composition_settles.wrapping_add(1);
+        }
+        self.end_composition();
+    }
+
+    /// How many compositions the application settled itself (clicks, keys, other commands).
+    ///
+    /// A host compares this with the value it last published; every increment is one platform
+    /// composition that must be interrupted. The input method's own commits do not count.
+    pub fn composition_settles(&self) -> u64 {
+        self.composition_settles
     }
 
     /// Change only the selection (no undo step).
@@ -672,12 +885,20 @@ impl Session {
         }
         let owner = |sel: &Selection| sel.text.as_ref().map(|t| (sel.slide, sel.target, t.shape, t.cell, t.notes));
         let before = owner(&st.selection);
+        let slide_before = st.selection.slide;
         f(&doc, &mut st.selection);
         clamp_selection(st);
+        if st.selection.slide != slide_before {
+            st.notes_run = None;
+            st.notes_before = None;
+        }
         st.revision += 1;
         // A composition belongs to the text body it began in: leaving that body settles it.
         if st.composition.is_some() && owner(&st.selection) != before {
-            self.end_composition();
+            self.settle_composition();
+        }
+        if self.text_target() != self.text_edit_session.as_ref().map(|b| b.target) {
+            self.text_edit_session = None;
         }
         Ok(())
     }
@@ -714,10 +935,32 @@ fn clamp_selection(st: &mut DocState) {
 /// Default for [`History::byte_limit`].
 pub const UNDO_BYTE_BUDGET: usize = 256 << 20;
 
+/// A rough size of a text body in memory: its paragraphs and runs, at their inline struct sizes.
+fn text_cost(t: &deckcraft_model::text::TextBody) -> usize {
+    use deckcraft_model::text::{Paragraph, Run};
+    let (para, run) = (std::mem::size_of::<Paragraph>(), std::mem::size_of::<Run>());
+    t.paragraphs.iter().map(|p| para + p.runs.iter().map(|r| run + r.text.len()).sum::<usize>()).sum()
+}
+
+/// A rough size of comments in memory, replies included.
+fn comments_cost(cs: &[deckcraft_model::Comment], depth: usize) -> usize {
+    let kids = |c: &deckcraft_model::Comment| if depth < 64 { comments_cost(&c.replies, depth + 1) } else { 0 };
+    cs.iter().map(|c| 256 + c.author.len() + c.initials.len() + c.text.len() + c.date.len() + kids(c)).sum()
+}
+
+/// A rough size of a slide's own data besides its shapes: notes, comments, tags and kept XML,
+/// all copied with the slide when an edit changes it.
+fn slide_extra_cost(s: &deckcraft_model::Slide) -> usize {
+    text_cost(&s.notes)
+        + comments_cost(&s.comments, 0)
+        + s.name.len()
+        + s.tags.iter().map(|(k, v)| 48 + k.len() + v.len()).sum::<usize>()
+        + s.raw_ext.as_ref().map_or(0, String::len)
+}
+
 /// A rough size of a shape in memory: the struct, its text and kept XML, its children.
 fn shape_cost(sh: &deckcraft_model::Shape, depth: usize) -> usize {
-    let text: usize =
-        sh.text.as_ref().map_or(0, |t| t.paragraphs.iter().map(|p| 96 + p.runs.iter().map(|r| 128 + r.text.len()).sum::<usize>()).sum());
+    let text: usize = sh.text.as_ref().map_or(0, text_cost);
     let kids: usize = if depth < 64 { sh.children().iter().map(|c| shape_cost(c, depth + 1)).sum() } else { 0 };
     768 + text + sh.raw_ext.as_ref().map_or(0, String::len) + kids
 }
@@ -735,7 +978,7 @@ pub fn undo_cost(doc: &Presentation, newer: &Presentation) -> usize {
     let media: HashSet<*const Vec<u8>> = newer.media.iter().map(|m| Arc::as_ptr(&m.data)).collect();
     let mut n = 64 * doc.slides.len();
     for s in doc.slides.iter().filter(|s| !slides.contains(&Arc::as_ptr(s))) {
-        n += 512 + shapes_cost(&s.shapes);
+        n += 512 + shapes_cost(&s.shapes) + slide_extra_cost(s);
     }
     for m in doc.masters.iter().filter(|m| !masters.contains(&Arc::as_ptr(m))) {
         n += 4096 + shapes_cost(&m.shapes) + m.layouts.iter().map(|l| 512 + shapes_cost(&l.shapes)).sum::<usize>();
@@ -781,3 +1024,145 @@ mod soak_tests;
 mod tests;
 #[cfg(test)]
 mod tests_keys;
+
+/// The kind of atomic replacement in the current edited text body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextReplaceKind {
+    /// Typed input, including typed AutoCorrect.
+    Typed,
+    /// Live composition input.
+    Composing,
+    /// Committed composition input.
+    Committed,
+    /// Pasted text.
+    Pasted,
+    /// Deleted surrounding text, preserving live composition.
+    Deleted,
+}
+
+/// The actual flattened inserted range and authoritative selection after replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextReplaceResult {
+    /// The resulting inserted or marked character range.
+    pub range: std::ops::Range<usize>,
+    /// The complete authoritative text selection.
+    pub selection: TextSel,
+}
+
+impl Session {
+    /// Atomically replaces character offsets in the current flattened edited body.
+    /// Restores text, selection, composition and history on error.
+    pub fn replace_text_range(&mut self, range: std::ops::Range<usize>, text: &str, kind: TextReplaceKind) -> Result<TextReplaceResult> {
+        let before = self.doc()?.clone();
+        let boundary = self.text_edit_session.clone();
+        let journal = self.journal.clone();
+        let settles = self.composition_settles;
+        let depth = self.depth;
+        let mut output = None;
+        let result = self.guarded("text.replaceRange", |s| {
+            s.begin_text_edit_session()?;
+            // PLAN: assumed cmd::text::replace_text_range(&mut Session, Range<usize>, &str, TextReplaceKind) -> Result<TextReplaceResult> (shell-w9)
+            output = Some(cmd::text::replace_text_range(s, range, text, kind)?);
+            s.advance_text_boundary();
+            Ok(Value::Null)
+        });
+        if let Err(error) = result {
+            if let Some(st) = self.active_mut()
+                && st.uid == before.uid
+            {
+                *st = before;
+            }
+            self.depth = depth;
+            self.text_edit_session = boundary;
+            self.journal = journal;
+            self.composition_settles = settles;
+            return Err(error);
+        }
+        output.ok_or_else(|| EngineError::Internal("text.replaceRange".into(), "missing replacement result".into()))
+    }
+}
+
+impl Session {
+    /// Opens an idempotent text edit boundary for the current document and target.
+    /// Includes any original composition snapshot without adding an undo entry.
+    pub fn begin_text_edit_session(&mut self) -> Result<()> {
+        let target = self.text_target().ok_or_else(|| cmd::bad("text", cmd::NO_TEXT_POINT))?;
+        if self.text_boundary_matches() {
+            return Ok(());
+        }
+        let mut before = self.doc()?.clone();
+        let latest = before.doc.clone();
+        if let Some(composition) = before.composition.take() {
+            before.doc = composition.before;
+            before.selection = composition.before_selection;
+        }
+        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
+        Ok(())
+    }
+}
+
+impl Session {
+    /// Finishes the current text edit boundary, optionally restoring only its edits.
+    /// Never crosses a sealed document or target boundary.
+    pub fn finish_text_edit_session(&mut self, cancel: bool) -> Result<()> {
+        let matches = self.text_boundary_matches();
+        let Some(boundary) = self.text_edit_session.take() else { return Ok(()) };
+        if !matches {
+            return Ok(());
+        }
+        if !cancel {
+            self.settle_composition();
+            return Ok(());
+        }
+        if self.active().is_some_and(|st| st.composition.is_some()) {
+            self.composition_settles = self.composition_settles.wrapping_add(1);
+        }
+        let st = self.doc_mut()?;
+        if !Arc::ptr_eq(&st.doc, &boundary.before.doc) {
+            st.doc = boundary.before.doc.clone();
+            st.selection = boundary.before.selection.clone();
+            st.history = boundary.before.history.clone();
+            st.composition = boundary.before.composition.clone();
+            st.auto_list = boundary.before.auto_list.clone();
+            st.notes_run = None;
+            st.notes_before = None;
+            st.revision = st.revision.wrapping_add(1);
+            self.journal.truncate(boundary.journal_start);
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    /// Returns the generation of actual active-document transitions.
+    /// Same-active and invalid requests leave the generation unchanged.
+    pub fn active_generation(&self) -> u64 {
+        self.active_generation
+    }
+
+    fn text_target(&self) -> Option<TextEditTarget> {
+        let st = self.active()?;
+        let t = st.selection.text.as_ref()?;
+        Some((st.uid, st.selection.slide, st.selection.target, if t.notes { ShapeId::default() } else { t.shape }, t.cell, t.notes))
+    }
+
+    fn text_boundary_matches(&self) -> bool {
+        self.text_edit_session
+            .as_ref()
+            .is_some_and(|b| self.text_target() == Some(b.target) && self.active().is_some_and(|st| Arc::ptr_eq(&st.doc, &b.latest)))
+    }
+
+    fn advance_text_boundary(&mut self) {
+        let target = self.text_target();
+        let latest = self.active().map(|st| st.doc.clone());
+        if let Some(boundary) = &mut self.text_edit_session {
+            if Some(boundary.target) == target {
+                if let Some(latest) = latest {
+                    boundary.latest = latest;
+                }
+            } else {
+                self.text_edit_session = None;
+            }
+        }
+    }
+}

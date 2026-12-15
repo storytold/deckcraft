@@ -2,26 +2,52 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+/// The desktop app's agent settings (Preferences › AI Integrations), shared: plain `mcp` reads the
+/// closed-app choice and the agent folders the app saved.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../deckcraft/src/agent_settings.rs"]
+mod agent_settings;
 mod automation_args;
+/// The desktop app's settings folder, shared: the open window publishes its agent connection there.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../deckcraft/src/platform_dir.rs"]
+mod platform_dir;
 
 mod help;
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
 use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
+static STDOUT_CLOSED: AtomicBool = AtomicBool::new(false);
+
 macro_rules! outln {
     ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+        if !STDOUT_CLOSED.load(Ordering::Relaxed) && let Err(e) = stdout_line(format_args!($($arg)*)) {
             if e.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
+                STDOUT_CLOSED.store(true, Ordering::Relaxed);
+            } else {
+                eprintln!("deckcraft-cli: can't write to stdout: {e}");
+                std::process::exit(1);
             }
-            eprintln!("deckcraft-cli: can't write to stdout: {e}");
-            std::process::exit(1);
         }
     }};
+}
+
+fn stdout_line(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(unix)]
+    let mut stdout = {
+        use std::os::fd::AsFd as _;
+        std::fs::File::from(std::io::stdout().as_fd().try_clone_to_owned()?)
+    };
+    #[cfg(not(unix))]
+    let mut stdout = std::io::stdout();
+    stdout.write_all(format!("{args}\n").as_bytes())
 }
 
 fn main() -> ExitCode {
@@ -31,12 +57,26 @@ fn main() -> ExitCode {
     // subcommand receives the original `OsString`s.
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    // nightly-v1 is a desktop-only launcher protocol. Never let GUI profile arguments fall through
+    // to stable CLI/MCP directory discovery.
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--launch-profile" || arg == "--profile-root" || arg.starts_with("--launch-profile=") || arg.starts_with("--profile-root="))
+    {
+        eprintln!("nightly-v1 is supported only by the DeckCraft desktop launcher protocol");
+        return ExitCode::from(2);
+    }
     let rest = args.get(1..).unwrap_or(&[]);
     let asks_help = rest.iter().any(|a| a == "--help" || a == "-h");
     if let Some(page) = args.first().filter(|_| asks_help).and_then(|n| help::page(n)) {
         outln!("{page}");
         return ExitCode::SUCCESS;
     }
+    craft::font_catalog::app::configure(craft::font_catalog::app::AppFonts {
+        dirs: craft::font_catalog::office_font_dirs(&craft::font_catalog::FontEnv::from_process()),
+        ..Default::default()
+    });
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => match rest.first() {
             None => {
@@ -79,7 +119,7 @@ fn main() -> ExitCode {
         Some("app") => report(app(rest)),
         Some("mcp") => report(mcp(rest)),
         Some("links") => {
-            use deckcraft_engine::links::*;
+            use deckcraft_engine::links::{APP_PAGE, DISCORD, GITHUB, WEBSITE};
             outln!("Discord   {DISCORD}\nWebsite   {WEBSITE}\nApp page  {APP_PAGE}\nGitHub    {GITHUB}");
             ExitCode::SUCCESS
         }
@@ -123,8 +163,27 @@ fn open(s: &mut Session, input: Option<&str>, sample: bool) -> Result<(), String
         return deckcraft_engine::sample::open_sample(s).map_err(|e| e.to_string());
     }
     match input {
-        Some(p) => s.execute("file.open", &json!({"path": p})).map(|_| ()).map_err(|e| e.to_string()),
+        Some(p) => {
+            let opened = s.execute("file.open", &json!({"path": p})).map_err(|e| e.to_string())?;
+            warn_if_damaged(p, &opened);
+            Ok(())
+        }
         None => s.execute("file.new", &json!({})).map(|_| ()).map_err(|e| e.to_string()),
+    }
+}
+
+/// Say on stderr what a file lost on opening, so a saved copy doesn't silently miss it (#203).
+fn warn_if_damaged(path: &str, opened: &serde_json::Value) {
+    let count = |key: &str| opened.get(key).and_then(|v| v.as_array()).map_or(0, |a| a.len());
+    let (slides, media) = (count("lostSlides"), count("damagedMedia"));
+    if slides > 0 {
+        eprintln!("deckcraft-cli: warning: {path}: {slides} slide{} couldn't be read and left out", if slides == 1 { "" } else { "s" });
+    }
+    for w in opened.get("importWarnings").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|w| w.as_str()) {
+        eprintln!("deckcraft-cli: warning: {path}: {w}");
+    }
+    if media > 0 {
+        eprintln!("deckcraft-cli: warning: {path}: {media} picture or media file{} couldn't be read", if media == 1 { "" } else { "s" });
     }
 }
 
@@ -136,9 +195,13 @@ fn time_ms(runs: usize, mut f: impl FnMut() -> Result<(), String>) -> Result<(f6
         f()?;
         ms.push(t.elapsed().as_secs_f64() * 1000.0);
     }
+    Ok(summarize_ms(ms))
+}
+
+/// Summarize one population of measurements; each maximum must come from that population.
+fn summarize_ms(mut ms: Vec<f64>) -> (f64, f64) {
     ms.sort_by(f64::total_cmp);
-    let median = ms.get(ms.len() / 2).copied().unwrap_or(0.0);
-    Ok((median, ms.last().copied().unwrap_or(0.0)))
+    (ms.get(ms.len() / 2).copied().unwrap_or(0.0), ms.last().copied().unwrap_or(0.0))
 }
 
 /// Peak resident memory of this process in MiB (Linux `VmHWM`); `None` elsewhere.
@@ -198,11 +261,15 @@ fn bench(args: &[String]) -> Result<(), String> {
         ("save .deckcraft", time_ms(runs, || save_bytes(&doc, "deckcraft").map(|_| ()).map_err(e))?),
         ("save .pptx", time_ms(runs, || save_bytes(&doc, "pptx").map(|_| ()).map_err(e))?),
         ("open .pptx", time_ms(runs, || open_presentation("bench.pptx", &pptx).map(|_| ()).map_err(e))?),
-        ("export .pdf", time_ms(runs.min(3), || save_bytes(&doc, "pdf").map(|_| ()).map_err(e))?),
+        ("export .pdf", time_ms(runs, || save_bytes(&doc, "pdf").map(|_| ()).map_err(e))?),
     ];
-    let render_total: f64 = per_slide.iter().map(|m| m.0).sum();
-    let render_max = per_slide.iter().map(|m| m.1).fold(0.0, f64::max);
-    steps.insert(1, ("render all slides (1×)", (render_total, render_max)));
+    let render_all = time_ms(runs, || {
+        for i in 0..slides {
+            deckcraft_engine::render::render_slide(&doc, i, &opts);
+        }
+        Ok(())
+    })?;
+    steps.insert(1, ("render all slides (1×)", render_all));
     let peak = peak_rss_mib();
     if as_json {
         let v = json!({
@@ -250,11 +317,13 @@ fn render(args: &[String]) -> Result<(), String> {
     let mut all = false;
     let mut scale = 2.0;
     let mut edit = false;
+    let mut transparent = false;
     let mut out = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--sample" => sample = true,
+            "--transparent" => transparent = true,
             "--slide" => slide = Some(it.next().and_then(|v| v.parse().ok()).ok_or("--slide needs a number")?),
             "--all" => all = true,
             "--edit" => edit = true,
@@ -287,7 +356,7 @@ fn render(args: &[String]) -> Result<(), String> {
         std::fs::create_dir_all(&out).map_err(|e| format!("{out}: {e}"))?;
     }
     for i in list {
-        let (png, w, h) = deckcraft_engine::cmd::file::render_png(&st.doc, i, scale, edit);
+        let (png, w, h) = deckcraft_engine::cmd::file::render_png_with(&st.doc, i, scale, edit, transparent);
         let path = if all { format!("{out}/slide-{:02}.png", i + 1) } else { out.clone() };
         std::fs::write(&path, png).map_err(|e| format!("{path}: {e}"))?;
         outln!("{path} ({w}×{h})");
@@ -395,7 +464,7 @@ fn frame_paths(out: &str, ts: &[f64]) -> Result<Vec<String>, String> {
         return Ok(vec![out.to_string()]);
     }
     let p = std::path::Path::new(out);
-    let stem = p.file_stem().and_then(|x| x.to_str()).unwrap_or("frame");
+    let stem = p.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("frame");
     let mut paths: Vec<String> = Vec::with_capacity(ts.len());
     for t in ts {
         let path = p.with_file_name(format!("{stem}-t{t:.3}.png")).to_string_lossy().into_owned();
@@ -438,6 +507,69 @@ fn output_format(path: &str) -> Result<&'static str, String> {
     })
 }
 
+enum CommandSource {
+    Inline(String),
+    File(String),
+}
+
+const MAX_COMMAND_FILE_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+fn read_command_file_line(reader: &mut impl std::io::BufRead, line: &mut Vec<u8>) -> std::io::Result<bool> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(!line.is_empty());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let count = newline.unwrap_or(available.len());
+        line.len().checked_add(count).filter(|length| *length <= MAX_COMMAND_FILE_LINE_BYTES).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("command line exceeds {MAX_COMMAND_FILE_LINE_BYTES} byte limit"))
+        })?;
+        line.extend_from_slice(&available[..count]);
+        reader.consume(count + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(true);
+        }
+    }
+}
+
+/// The same command syntax and execution path for --cmd and each command-file line.
+fn run_command(s: &mut Session, command: &str, print: bool) -> Result<(), String> {
+    let (id, params) = match command.split_once('=') {
+        Some((id, j)) => (id, serde_json::from_str::<Value>(j).map_err(|e| format!("{id}: bad JSON: {e}"))?),
+        None => (command, json!({})),
+    };
+    let r = s.execute(id, &params).map_err(|e| e.to_string())?;
+    if print {
+        outln!("{id} → {r}");
+    }
+    Ok(())
+}
+
+fn run_command_file(s: &mut Session, path: &str, print: bool) -> Result<(), String> {
+    use std::io::BufReader;
+
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut reader = BufReader::new(file);
+    let mut bytes = Vec::new();
+    let mut line_number = 0usize;
+    loop {
+        line_number = line_number.checked_add(1).ok_or_else(|| format!("{path}: too many lines"))?;
+        if !read_command_file_line(&mut reader, &mut bytes).map_err(|e| format!("{path}:{line_number}: {e}"))? {
+            break;
+        }
+        let line = std::str::from_utf8(&bytes).map_err(|e| format!("{path}:{line_number}: invalid UTF-8: {e}"))?;
+        let line = if line_number == 1 { line.trim_start_matches('\u{feff}') } else { line };
+        let command = line.trim();
+        if command.is_empty() || command.starts_with('#') {
+            continue;
+        }
+        run_command(s, command, print).map_err(|e| format!("{path}:{line_number}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mut input = None;
     let mut sample = false;
@@ -451,7 +583,8 @@ fn run(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--in" => input = Some(it.next().cloned().ok_or("--in needs a file")?),
             "--sample" => sample = true,
-            "--cmd" => cmds.push(it.next().cloned().ok_or("--cmd needs COMMAND[=PARAMS]")?),
+            "--cmd" => cmds.push(CommandSource::Inline(it.next().cloned().ok_or("--cmd needs COMMAND[=PARAMS]")?)),
+            "--cmd-file" => cmds.push(CommandSource::File(it.next().cloned().ok_or("--cmd-file needs a file")?)),
             "--save" => save = Some(it.next().cloned().ok_or("--save needs a path")?),
             "--export" => export = Some(it.next().cloned().ok_or("--export needs a path")?),
             "--export-params" => {
@@ -474,14 +607,10 @@ fn run(args: &[String]) -> Result<(), String> {
     }
     let mut s = Session::new();
     open(&mut s, input.as_deref(), sample)?;
-    for c in cmds {
-        let (id, p) = match c.split_once('=') {
-            Some((id, j)) => (id.to_string(), serde_json::from_str::<Value>(j).map_err(|e| format!("{id}: bad JSON: {e}"))?),
-            None => (c.clone(), json!({})),
-        };
-        let r = s.execute(&id, &p).map_err(|e| e.to_string())?;
-        if print {
-            outln!("{id} → {r}");
+    for source in cmds {
+        match source {
+            CommandSource::Inline(command) => run_command(&mut s, &command, print)?,
+            CommandSource::File(path) => run_command_file(&mut s, &path, print)?,
         }
     }
     if let Some(p) = save {
@@ -633,16 +762,35 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn control_token(flags: ControlOptions) -> Result<String, String> {
+    let names = EnvNames::for_app("DECKCRAFT");
+    let options = ControlOptions::resolve_tokens(flags, &names).map_err(|error| error.to_string())?;
+    craft::automation::security::client_token(options.token.as_deref(), options.token_file.as_deref(), &FlagNames::default(), &names)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn app(_args: &[String]) -> Result<(), String> {
+    Err("app: connecting to a desktop app requires a native build of deckcraft-cli".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn app(args: &[String]) -> Result<(), String> {
     use deckcraft_mcp::{Backend, Remote, control_addr};
     let mut port = deckcraft_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
     let mut rest = vec![];
-    let mut it = args.iter();
+    let mut tokens = ControlOptions::default();
+    let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
-            "--port" => port = it.next().cloned().ok_or("--port needs a value")?,
-            "--method" => method = Some(it.next().cloned().ok_or("--method needs a name")?),
+            "--port" => port = it.next().ok_or("--port needs a value")?,
+            "--method" => method = Some(it.next().ok_or("--method needs a name")?),
             "--help" | "-h" => {
                 outln!("{}", help_page("app"));
                 return Ok(());
@@ -650,8 +798,14 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let mut r = Remote::connect(&control_addr(&port))
-        .map_err(|e| format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}`"))?;
+    let token = control_token(tokens)?;
+    let mut r = Remote::connect(&control_addr(&port), &token).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!("DeckCraft app on port {port} refused the control token: {e}")
+        } else {
+            format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN")
+        }
+    })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -666,20 +820,53 @@ fn app(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The stderr line `mcp --connect` prints: the flag works for one more release.
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_DEPRECATED: &str = "deckcraft-cli: --connect is deprecated and will be removed in a later release; plain `deckcraft-cli mcp` finds the open DeckCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+
+/// Plain `mcp`'s window lookup: the agent settings in the app's settings folder `dir`, the
+/// closed-app choice (`--when-closed` overrides the saved one) and the desktop app beside this CLI
+/// to start.
+#[cfg(not(target_arch = "wasm32"))]
+fn live_backend(dir: std::path::PathBuf, when_closed: Option<craft::automation::agents::WhenAppClosed>) -> deckcraft_mcp::agents::LiveBackend {
+    let mut cfg = deckcraft_mcp::agents::LiveConfig::new(dir, agent_settings::read_settings);
+    cfg.when_closed = when_closed;
+    cfg.launch = std::env::current_exe().ok().and_then(|cli| craft::automation::agents::launcher(&cli, deckcraft_mcp::agents::APP_EXE));
+    deckcraft_mcp::agents::LiveBackend::new(cfg)
+}
+
+/// `mcp`: the open DeckCraft window while the person lets agents use it (the ArtCraft Launcher's
+/// switch), found through its connection file on every tool call, otherwise a headless session
+/// (`deckcraft_mcp::agents`). `--headless`, `--sample` and the automation roots always run headless.
+/// `--connect PORT` drives an app started with `deckcraft --control PORT` (deprecated).
 fn mcp(args: &[String]) -> Result<(), String> {
     use deckcraft_engine::file_access::{self, AutomationRoots};
-    use deckcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use deckcraft_mcp::{Backend, Headless, Server};
+    #[cfg(not(target_arch = "wasm32"))]
+    use deckcraft_mcp::{Remote, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
+    let mut headless = false;
+    let mut when_closed: Option<String> = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut tokens = ControlOptions::default();
     let mut roots_args = automation_args::AutomationArgs::new(None, None);
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
         if roots_args.consume(&a, &mut it)? {
             continue;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
             "--connect" => connect = Some(it.next().ok_or("--connect needs a port or host:port")?),
             "--sample" => sample = true,
+            "--headless" => headless = true,
+            "--when-closed" => when_closed = Some(it.next().ok_or("--when-closed needs launch, headless or error")?),
+            flag if flag.starts_with("--when-closed=") => when_closed = flag.strip_prefix("--when-closed=").map(str::to_owned),
             "--help" | "-h" => {
                 outln!("{}", help_page("mcp"));
                 return Ok(());
@@ -687,14 +874,56 @@ fn mcp(args: &[String]) -> Result<(), String> {
             other => return Err(format!("unknown mcp option `{other}`")),
         }
     }
-    let roots = AutomationRoots::new(roots_args.read_root.as_deref(), roots_args.write_root.as_deref())?;
+    let roots = AutomationRoots::new(&roots_args.read_roots, &roots_args.write_roots)?;
     if roots.is_some() && connect.is_some() {
         return Err("--automation-read-root and --automation-write-root confine the in-process server; a running app is not confined by them, \
 so drop --connect (or use --connect without the roots)"
             .into());
     }
+    if headless && connect.is_some() {
+        return Err("--headless runs without a window and --connect drives one: give one of them".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let when_closed = match when_closed.as_deref() {
+        None => None,
+        Some(choice) => {
+            let parsed = craft::automation::agents::WhenAppClosed::parse(choice)
+                .ok_or_else(|| format!("--when-closed must be launch, headless or error, not `{choice}`"))?;
+            if connect.is_some() || headless || sample || roots.is_some() {
+                return Err(
+                    "--when-closed is for the open window of plain `mcp`; --connect, --headless, --sample and the automation roots never use it"
+                        .into(),
+                );
+            }
+            Some(parsed)
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    if when_closed.is_some() {
+        return Err("--when-closed needs a native build of deckcraft-cli".into());
+    }
+    // Plain `mcp`: the open window while agents may use it, found through the settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    if connect.is_none() && !headless && !sample && roots.is_none() {
+        let dir = platform_dir::platform_dir(|key| std::env::var_os(key));
+        if let Some(dir) = dir {
+            let mut server = Server::new(Box::new(live_backend(dir, when_closed)));
+            let stdin = std::io::stdin();
+            return server.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string());
+        }
+        // No settings folder (no home folder): no window can be found either.
+    }
     let backend: Box<dyn Backend> = match connect {
-        Some(c) => Box::new(Remote::connect(&control_addr(&c)).map_err(|e| format!("can't reach the app at {c}: {e}"))?),
+        Some(c) => {
+            #[cfg(target_arch = "wasm32")]
+            return Err(format!("can't connect to the app at {c}: connected MCP requires a native build of deckcraft-cli"));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                eprintln!("{CONNECT_DEPRECATED}");
+                let token = control_token(tokens)?;
+                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
+            }
+        }
         None => {
             let mut h = Headless::new();
             // `--sample` is the operator's own choice, made before the roots come into force.
@@ -704,8 +933,12 @@ so drop --connect (or use --connect without the roots)"
             if let Some(roots) = roots {
                 // Every thread of this process, not only the server's: nothing reaches past the roots.
                 file_access::confine_process(roots.clone());
-                let show = |root: Option<&std::path::Path>| root.map_or_else(|| "none".to_string(), |r| r.display().to_string());
-                eprintln!("deckcraft-cli: files confined: read root {}, write root {}", show(roots.read_root()), show(roots.write_root()));
+                let show = |roots: Vec<String>| if roots.is_empty() { "none".to_string() } else { roots.join(", ") };
+                eprintln!(
+                    "deckcraft-cli: files confined: read roots {}, write roots {}",
+                    show(roots.read_roots().map(|r| r.display().to_string()).collect()),
+                    show(roots.write_roots().map(|r| r.display().to_string()).collect())
+                );
                 h = h.with_automation_roots(Some(roots));
             }
             Box::new(h)
@@ -724,6 +957,16 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn timing_summary_keeps_median_and_max_from_one_population() {
+        let slide_medians = [8.99, 16.565];
+        let whole_deck = summarize_ms(vec![17.0, 18.0, 16.0]);
+        assert_eq!(whole_deck, (17.0, 18.0));
+        assert!(whole_deck.1 >= whole_deck.0);
+        assert!(slide_medians.iter().sum::<f64>() > whole_deck.1, "fixture must expose summing independent slide medians");
+        assert_eq!(summarize_ms(vec![]), (0.0, 0.0));
     }
 
     #[test]
@@ -759,6 +1002,21 @@ mod tests {
             assert!(e.contains(&format!("unknown option `{flag}`")), "{flag}: {e}");
             assert!(!out.exists(), "{flag}: rendered anyway");
         }
+    }
+
+    /// `render --transparent` leaves the slide background out (#784): the corner is transparent.
+    #[test]
+    fn render_transparent_leaves_the_background_out() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-cli-transparent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let alpha = |path: &std::path::Path| deckcraft_engine::render::decode_image(&std::fs::read(path).unwrap()).unwrap().get_pixel(1, 1).0[3];
+        let opaque = dir.join("opaque.png");
+        render(&args(&["--sample", "--scale", "0.25", &opaque.to_string_lossy()])).unwrap();
+        assert_eq!(alpha(&opaque), 255);
+        let clear = dir.join("clear.png");
+        render(&args(&["--sample", "--transparent", "--scale", "0.25", &clear.to_string_lossy()])).unwrap();
+        assert_eq!(alpha(&clear), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// `run --export OUT.gif --export-params JSON` and `convert IN OUT.gif` write animated GIFs.

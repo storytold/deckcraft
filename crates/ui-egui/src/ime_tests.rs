@@ -1,23 +1,15 @@
-//! #101: Korean, Japanese and Chinese in the interface: input method composition on the slide and
-//! in the notes pane (egui `Ime` events, as egui-winit sends them), and interface text drawn with
-//! real glyphs rather than boxes.
+//! Canvas input reaches the framework editor and preserves the engine's composition history.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use egui::{Event, FontId, ImeEvent};
+use egui::{Event, ImeEvent};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
 use deckcraft_engine::Session;
 
 fn harness(session: Session) -> egui_kittest::Harness<'static, SlideApp> {
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        SlideApp::new(session, Services::default()),
-    );
-    // The app keeps requesting repaints, so step frames instead of run().
+    let builder = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0));
+    let mut h = crate::test_harness::harness_with(session, Services::default(), builder, |_| {});
     h.run_steps(3);
     h
 }
@@ -35,183 +27,170 @@ fn undo_len(app: &SlideApp) -> usize {
     app.session.active().unwrap().history.undo.len()
 }
 
-/// Typing 한글 with the Korean input method in the title: each preedit replaces the last in the
-/// text box (not ㅎ ㅏ ㄴ …), is underlined, and the commit is one undo step. The input method
-/// is on while the slide's text is edited, with its window at the insertion point.
 #[test]
 fn korean_composes_in_a_slide_text_box() {
     let mut h = harness(Session::with_new());
-    assert!(h.output().platform_output.ime.is_none(), "nothing to type into: the input method stays off");
+    assert!(h.output().platform_output.ime.is_none());
     let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
+    let original = title_text(h.state());
     h.state_mut().run("text.edit", json!({"id": title})).unwrap();
     h.run_steps(2);
-    let ime = h.output().platform_output.ime.expect("the input method is on while editing");
-    let slide = h.state().slide_rect.unwrap();
-    assert!(slide.contains(ime.rect.center()), "candidate window at the insertion point {:?}, on the slide {slide:?}", ime.rect);
-    assert!(ime.rect.width() < 8.0 && ime.rect.height() > 4.0, "a caret, not the box: {:?}", ime.rect);
-    let caret0 = ime.rect;
-
-    let undo0 = undo_len(h.state());
-    for pre in ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"] {
-        h.event(preedit(pre));
+    let caret = h.output().platform_output.ime.as_ref().unwrap().cursor_rect;
+    let slide = h.state().slide_rect().unwrap();
+    assert!(slide.contains(caret.center()));
+    assert!(caret.height() > caret.width());
+    let undo = undo_len(h.state());
+    let word = "한글";
+    for text in ["ㅎ", "하", "한", "한ㄱ", "한그", word] {
+        // Only the input pass receives this preedit; a layout replay must not apply it again.
+        h.ctx.request_discard("exercise composition across layout passes");
+        h.input_mut().events.push(preedit(text));
         h.run_steps(1);
-        assert_eq!(title_text(h.state()), pre, "the preedit is shown in place, replacing the last");
-        assert_eq!(undo_len(h.state()), undo0, "no undo step while composing");
-        let st = h.state().session.active().unwrap();
-        assert!(!deckcraft_engine::cmd::text::composition_underlines(st).is_empty(), "underlined while composing");
+        assert_eq!(title_text(h.state()), text);
+        assert_eq!(undo_len(h.state()), undo);
     }
+    let advanced = h.output().platform_output.ime.as_ref().unwrap().cursor_rect;
+    assert!(advanced.center().x > caret.center().x);
+    h.ctx.request_discard("exercise commit across layout passes");
+    h.input_mut().events.push(Event::Ime(ImeEvent::Commit(word.into())));
     h.run_steps(1);
-    let ime = h.output().platform_output.ime.unwrap();
-    assert!(ime.rect.center().x > caret0.center().x, "the candidate window follows the insertion point");
-    h.event(Event::Ime(ImeEvent::Commit("한글".into())));
-    h.run_steps(2);
-    assert_eq!(title_text(h.state()), "한글");
+    assert_eq!(title_text(h.state()), word);
     assert!(h.state().session.active().unwrap().composition.is_none());
-    assert!(deckcraft_engine::cmd::text::composition_underlines(h.state().session.active().unwrap()).is_empty());
-    assert_eq!(undo_len(h.state()), undo0 + 1, "the composition is one undo step");
-
-    // Escape cancels a composition: an empty preedit, and the text is as it was.
-    h.event(preedit("ㅁ"));
-    h.event(preedit(""));
-    h.run_steps(2);
-    assert_eq!(title_text(h.state()), "한글");
-    assert_eq!(undo_len(h.state()), undo0 + 1);
-
+    assert_eq!(undo_len(h.state()), undo + 1);
     h.state_mut().run("edit.undo", json!({})).unwrap();
-    h.run_steps(1);
-    assert_eq!(title_text(h.state()), "", "one undo removes the whole word");
+    assert_eq!(title_text(h.state()), original);
 }
 
-/// Japanese conversion: the part being converted is drawn with a thicker line; a key settles a
-/// composition the input method left open.
 #[test]
 fn japanese_conversion_shows_the_active_part() {
     let mut h = harness(Session::with_new());
     let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
     h.state_mut().run("text.edit", json!({"id": title})).unwrap();
-    h.event(Event::Ime(ImeEvent::Preedit { text: "日本ご".into(), active_range_chars: Some(2..3) }));
+    // The platform composes only after a frame's output turned the input method on.
     h.run_steps(2);
-    let u = deckcraft_engine::cmd::text::composition_underlines(h.state().session.active().unwrap());
-    assert_eq!(u.iter().filter(|x| x.2).count(), 1, "{u:?}");
-    let undo0 = undo_len(h.state());
-    h.key_press(egui::Key::End);
+    assert!(h.output().platform_output.ime.is_some());
+    let undo = undo_len(h.state());
+    let converted = "日本ご";
+    h.event(Event::Ime(ImeEvent::Preedit { text: converted.into(), active_range_chars: Some(2..3) }));
     h.run_steps(1);
-    assert_eq!(title_text(h.state()), "日本ご");
+    assert_eq!(title_text(h.state()), converted);
+    assert!(h.state().session.active().unwrap().composition.is_some());
+    assert_eq!(undo_len(h.state()), undo);
+    h.key_down(egui::Key::End);
+    h.run_steps(1);
+    assert!(h.output().platform_output.ime.as_ref().unwrap().should_interrupt_composition);
     assert!(h.state().session.active().unwrap().composition.is_none());
-    assert_eq!(undo_len(h.state()), undo0 + 1);
+    assert_eq!(title_text(h.state()), converted);
+    assert_eq!(undo_len(h.state()), undo + 1);
+    h.key_up(egui::Key::End);
+    h.run_steps(1);
+    assert_eq!(undo_len(h.state()), undo + 1);
 }
 
-/// Typing on a selected (not edited) shape with an input method replaces its text, as typing does;
-/// the input method is on for it.
 #[test]
 fn composing_on_a_selected_shape_starts_editing_it() {
     let mut h = harness(Session::with_new());
-    let r = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "Old"})).unwrap();
-    let id = r["id"].as_u64().unwrap();
+    let original = "Old";
+    let id = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": original})).unwrap()["id"].clone();
     h.state_mut().run("text.exit", json!({})).unwrap();
     h.run_steps(2);
     assert!(h.state().session.active().unwrap().selection.text.is_none());
-    assert!(h.output().platform_output.ime.is_some(), "a selected shape takes typing");
-    h.event(preedit("新"));
-    h.event(Event::Ime(ImeEvent::Commit("新しい".into())));
-    h.run_steps(2);
-    let v = h.state_mut().session.execute("text.get", &json!({"id": id})).unwrap();
-    assert_eq!(v["text"], "新しい");
+    assert!(h.output().platform_output.ime.is_some());
+    let undo = undo_len(h.state());
+    let marked = "新";
+    h.ctx.request_discard("adopt the canvas composition in the editor's next pass");
+    h.input_mut().events.push(preedit(marked));
+    h.run_steps(1);
+    assert!(h.state().session.active().unwrap().selection.text.is_some());
+    let text = h.state_mut().session.execute("text.get", &json!({"id": id})).unwrap();
+    assert_eq!(text["text"], marked);
+    assert_eq!(undo_len(h.state()), undo);
+    let committed = "新しい";
+    h.event(Event::Ime(ImeEvent::Commit(committed.into())));
+    h.run_steps(1);
+    let text = h.state_mut().session.execute("text.get", &json!({"id": id})).unwrap();
+    assert_eq!(text["text"], committed);
+    assert_eq!(undo_len(h.state()), undo + 1);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let text = h.state_mut().session.execute("text.get", &json!({"id": id})).unwrap();
+    assert_eq!(text["text"], original);
 }
 
-/// The notes pane is an egui text field: composition shows in it and replaces each preedit, the
-/// candidate window is at its caret, and the notes are one undo step when it loses focus.
 #[test]
-fn korean_composes_in_the_notes_pane() {
-    let mut h = harness(Session::with_new());
-    let id = egui::Id::new("notes_edit");
-    h.ctx.memory_mut(|m| m.request_focus(id));
-    h.run_steps(2);
-    assert!(h.ctx.memory(|m| m.has_focus(id)));
-    let undo0 = undo_len(h.state());
-    for pre in ["ㄴ", "노", "놑", "노트"] {
-        h.event(preedit(pre));
+fn ime_delete_surrounding_handles_chars_bytes_and_composition_undo() {
+    for bytes in [false, true] {
+        let mut h = harness(Session::with_new());
+        let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
+        let (before, after, tail) = ("a", "🙂", "b");
+        let original = format!("{before}{after}{tail}");
+        h.state_mut().run("text.set", json!({"id": title, "text": original})).unwrap();
+        h.state_mut().run("text.edit", json!({"id": title, "at": [0, before.chars().count()]})).unwrap();
+        h.run_steps(2);
+        let undo = undo_len(h.state());
+        let marked = "한";
+        h.event(preedit(marked));
         h.run_steps(1);
-        assert_eq!(h.state().notes_buf.2.text, pre, "the preedit replaces the last one");
+        assert_eq!(title_text(h.state()), format!("{before}{marked}{after}{tail}"));
+        // In a한🙂b the trailing 2..3 goes before 0..1, leaving the mark at 0..1.
+        let deletion = if bytes {
+            ImeEvent::DeleteSurroundingBytes { before_bytes: before.len(), after_bytes: after.len() }
+        } else {
+            ImeEvent::DeleteSurrounding { before_chars: before.chars().count(), after_chars: after.chars().count() }
+        };
+        h.ctx.request_discard("exercise surrounding deletion across layout passes");
+        h.input_mut().events.push(Event::Ime(deletion));
+        h.run_steps(1);
+        assert_eq!(title_text(h.state()), format!("{marked}{tail}"));
+        assert_eq!(undo_len(h.state()), undo);
+        let committed = "한글";
+        h.event(Event::Ime(ImeEvent::Commit(committed.into())));
+        h.run_steps(1);
+        assert_eq!(title_text(h.state()), format!("{committed}{tail}"));
+        assert_eq!(undo_len(h.state()), undo + 1);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(title_text(h.state()), original);
     }
-    let ime = h.output().platform_output.ime.expect("the notes field turns the input method on");
-    let slide = h.state().slide_rect.unwrap();
-    assert!(ime.cursor_rect.min.y > slide.max.y, "candidate window at the notes caret, under the slide");
-    h.event(Event::Ime(ImeEvent::Commit("노트".into())));
-    h.run_steps(1);
-    assert_eq!(h.state().notes_buf.2.text, "노트");
-    // Focus leaves the field (Escape): the notes are committed as one step.
-    h.key_press(egui::Key::Escape);
-    h.run_steps(2);
-    let notes = h.state().session.active().unwrap().doc.slides[0].notes_text();
-    assert_eq!(notes, "노트");
-    assert_eq!(undo_len(h.state()), undo0 + 1);
-    assert!(h.ctx.fonts_mut(|f| f.has_glyphs(&FontId::proportional(13.0), "노트")) || !system_has("노트"));
-
-    // Composing, then going to another slide: the notes stay with the slide they were typed for.
-    h.state_mut().run("slide.new", json!({})).unwrap();
-    h.state_mut().run("slide.go", json!({"index": 0})).unwrap();
-    h.run_steps(2);
-    h.ctx.memory_mut(|m| m.request_focus(id));
-    h.run_steps(2);
-    h.event(Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
-    h.event(preedit("ㅇ"));
-    h.event(Event::Ime(ImeEvent::Commit("요".into())));
-    h.run_steps(1);
-    h.state_mut().run("slide.go", json!({"index": 1})).unwrap();
-    h.run_steps(2);
-    let d = h.state().session.active().unwrap();
-    assert_eq!(d.doc.slides[0].notes_text(), "노트요");
-    assert_eq!(d.doc.slides[1].notes_text(), "");
 }
 
-/// Does some font on this machine (embedded or installed) draw every letter of `s`? Machines
-/// without a Korean or Chinese font (a bare Linux runner) can't draw it in the interface either.
-fn system_has(s: &str) -> bool {
-    s.chars().filter(|c| !c.is_whitespace()).all(|c| deckcraft_fonts::FontDb::global().fallback_for(c, u32::MAX).is_some_and(|f| !f.is_color()))
-}
-
-/// #101: a Korean file name, title, notes and comments, a Japanese slide and a Chinese section are
-/// drawn with glyphs in the interface (title bar, outline, notes pane, comments), not boxes: faces
-/// that draw them are borrowed from the font database. A Latin presentation borrows nothing.
 #[test]
-fn cjk_text_in_the_interface_is_drawn_with_real_glyphs() {
-    let h = harness(Session::with_new());
-    assert!(h.state().ui_fonts.faces.is_empty(), "nothing to borrow for {:?}", h.state().session.active().unwrap().title());
+fn opening_backstage_palette_and_modal_routes_are_explicitly_ineligible() {
+    use craft::ui::runtime::env::WindowKey;
+    use craft::ui::shell::WindowDialogs;
 
-    let mut s = Session::with_new();
-    let korean = "한국어 발표 자료";
-    let japanese = "日本語のスライド";
-    let chinese = "简体中文演示文稿";
-    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
-    s.execute("text.set", &json!({"id": title, "text": japanese})).unwrap();
-    s.execute("slide.notes", &json!({"text": "발표자 노트입니다"})).unwrap();
-    s.execute("section.add", &json!({"name": chinese})).unwrap();
-    s.doc_mut().unwrap().path = Some(format!("{korean}.pptx"));
-    let mut h = harness(s);
-    h.state_mut().run("view.outline", json!({})).unwrap();
-    h.run_steps(3);
-    assert!(h.state().session.active().unwrap().title().contains(korean));
-    let mut checked = 0;
-    for text in [korean, japanese, chinese, "발표자 노트입니다"] {
-        if !system_has(text) {
-            eprintln!("skipped {text:?}: no font on this machine draws it");
-            continue;
-        }
-        for family in [FontId::proportional(13.0), crate::theme::bold(13.0)] {
-            let missing: String = text.chars().filter(|c| !c.is_whitespace() && !h.ctx.fonts_mut(|f| f.has_glyph(&family, *c))).collect();
-            assert!(missing.is_empty(), "{family:?} draws {missing:?} of {text:?} as boxes");
-        }
-        checked += 1;
-    }
-    if cfg!(windows) || cfg!(target_os = "macos") {
-        assert_eq!(checked, 4, "Windows and macOS have Korean and Chinese fonts");
-    }
-    // Text typed later (a dialog field, a new comment) is looked at too.
-    let typed = "ไทย";
-    h.event(Event::Text(typed.into()));
+    let mut h = harness(Session::with_new());
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
+    h.state_mut().run("text.edit", json!({"id": title})).unwrap();
     h.run_steps(2);
-    if system_has(typed) {
-        assert!(h.ctx.fonts_mut(|f| f.has_glyphs(&FontId::proportional(13.0), typed)));
+    let owner = h.output().platform_output.ime.as_ref().unwrap().owner;
+    for route in 0..4 {
+        match route {
+            0 => h.state_mut().opening = Some(crate::opening::Opening::for_test("deck.pptx")),
+            1 => h.state_mut().open_backstage(crate::backstage::Page::Home),
+            2 => h.state_mut().palette_open = true,
+            _ => h.state_mut().open_dialog("about", json!({})),
+        }
+        h.run_steps(2);
+        assert!(h.output().platform_output.ime.as_ref().is_none_or(|ime| ime.owner != owner), "route {route} hides the canvas owner");
+        match route {
+            0 => h.state_mut().opening = None,
+            1 => h.state_mut().close_backstage(),
+            2 => h.state_mut().palette_open = false,
+            _ => {
+                // The request id "about" opens the framework's hosted About, keyed "help.about".
+                assert!(crate::dialogs::open_keys(&h.ctx).iter().any(|key| key == "help.about"));
+                let id = crate::dialogs::top_dialog(&h.ctx).unwrap();
+                assert!(WindowDialogs::of(&h.ctx, &WindowKey::main()).with(|host| host.cancel_by_id(&h.ctx, id)));
+            }
+        }
+        // The old owner's interrupt goes out first, so the editor may publish a frame later.
+        let mut published = None;
+        for _ in 0..4 {
+            h.run_steps(1);
+            published = h.output().platform_output.ime.as_ref().map(|ime| ime.owner);
+            if published == Some(owner) {
+                break;
+            }
+        }
+        assert_eq!(published, Some(owner), "closing route {route} restores the canvas editor");
     }
 }

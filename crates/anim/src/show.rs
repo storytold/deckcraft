@@ -1,10 +1,10 @@
 //! Slide show navigation: click steps, slide order (hidden slides, custom shows, ranges), loop
 //! and automatic advance.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
-use deckcraft_model::Presentation;
 use deckcraft_model::text::{Action, Hyperlink};
+use deckcraft_model::{Presentation, SlideId};
 
 use crate::Timeline;
 use crate::interact::SlideRun;
@@ -29,18 +29,8 @@ pub enum ShowAction {
     Exit,
 }
 
-/// Can a link from a (possibly untrusted) deck be opened outside the show? Only web pages and
-/// mail: `file:`, `javascript:`, relative paths and other schemes (OS protocol handlers) are not
-/// opened on a click.
-pub fn safe_url(url: &str) -> bool {
-    let u = url.trim();
-    let Some((scheme, rest)) = u.split_once(':') else { return false };
-    match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" => rest.starts_with("//") && rest.len() > 2,
-        "mailto" => !rest.is_empty(),
-        _ => false,
-    }
-}
+// Which links the show opens on a click; PDF export writes the same ones.
+pub use deckcraft_model::text::safe_url;
 
 /// What a clicked link does in the show (`ShowState::follow`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -57,7 +47,8 @@ pub enum LinkJump {
 
 /// Where a slide show is. Besides the current position it remembers what was played on every slide
 /// the show has visited (main steps, triggered sequences), so a slide reached again by a link or
-/// the arrow keys looks the way it was left, as in PowerPoint.
+/// by going back looks the way it was left, as in PowerPoint. Going forward to a slide starts it
+/// over, so its animations play again (#2090).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct ShowState {
     /// Index into `presentation.slides`.
@@ -68,6 +59,9 @@ pub struct ShowState {
     pub playing: bool,
     /// On the end screen.
     pub ended: bool,
+    /// The current slide was reached by going back (← / Backspace), so the show plays the
+    /// transition of the slide it left, in reverse, as PowerPoint does (#1531).
+    pub backward: bool,
     /// The show has entered a slide (so `slide` and `step` are meaningful and can be saved).
     active: bool,
     /// The time of the last [`ShowState::tick`] (seconds), for the triggered animations' clocks.
@@ -83,12 +77,25 @@ pub struct ShowState {
     pub zoom: Option<(usize, usize)>,
 }
 
+/// Index of each slide by id (the first slide wins a duplicate id), so resolving a custom show
+/// costs the sum of its two lists, not their product.
+fn slide_indices(pres: &Presentation) -> HashMap<SlideId, usize> {
+    let mut map = HashMap::with_capacity(pres.slides.len());
+    for (i, s) in pres.slides.iter().enumerate() {
+        map.entry(s.id).or_insert(i);
+    }
+    map
+}
+
 /// Slide indices the show visits in order: the custom show or range from Set Up Slide Show, minus
 /// hidden slides.
 pub fn show_order(pres: &Presentation) -> Vec<usize> {
     let n = pres.slides.len();
     let base: Vec<usize> = match pres.show.custom_show.as_ref().and_then(|name| pres.custom_shows.iter().find(|c| &c.name == name)) {
-        Some(cs) => cs.slides.iter().filter_map(|id| pres.slides.iter().position(|s| s.id == *id)).collect(),
+        Some(cs) => {
+            let index = slide_indices(pres);
+            cs.slides.iter().filter_map(|id| index.get(id).copied()).collect()
+        }
         None => match pres.show.range {
             Some((a, b)) => {
                 let a = (a.max(1) as usize).saturating_sub(1);
@@ -104,16 +111,13 @@ pub fn show_order(pres: &Presentation) -> Vec<usize> {
 /// Visible slides of custom show `name`, in that show's order.
 fn custom_indices(pres: &Presentation, name: &str) -> Option<Vec<usize>> {
     let cs = pres.custom_shows.iter().find(|c| c.name == name)?;
-    let order: Vec<usize> = cs
-        .slides
-        .iter()
-        .filter_map(|id| pres.slides.iter().position(|s| s.id == *id))
-        .filter(|&i| pres.slides.get(i).is_some_and(|s| !s.hidden))
-        .collect();
+    let index = slide_indices(pres);
+    let order: Vec<usize> =
+        cs.slides.iter().filter_map(|id| index.get(id).copied()).filter(|&i| pres.slides.get(i).is_some_and(|s| !s.hidden)).collect();
     if order.is_empty() { None } else { Some(order) }
 }
 
-fn looping(pres: &Presentation) -> bool {
+pub fn looping(pres: &Presentation) -> bool {
     pres.show.loop_until_esc || pres.show.show_type == "kiosk"
 }
 
@@ -208,6 +212,7 @@ impl ShowState {
         self.active = true;
         self.slide = i;
         self.ended = false;
+        self.backward = false;
         // Time spent elsewhere never counts for this slide's triggered animations.
         self.last_now = None;
         let steps = ShowState::steps(pres, i);
@@ -222,20 +227,63 @@ impl ShowState {
         }
     }
 
+    /// Advance to slide `i`: it starts over, as if the show had not been there, so its
+    /// animations play again (#2090). Links and Back keep a slide as it was left.
+    fn enter_forward(&mut self, pres: &Presentation, i: usize) {
+        self.leave(pres);
+        self.runs.remove(&i);
+        self.enter(pres, i);
+    }
+
     fn next_index(&self, pres: &Presentation) -> Option<usize> {
-        let order = self.visit(pres);
-        match order.iter().position(|&i| i == self.slide) {
-            Some(p) => order.get(p + 1).copied(),
-            None => order.iter().copied().find(|&i| i > self.slide),
-        }
+        self.visible_step(pres, self.slide, true, 1)
     }
 
     fn prev_index(&self, pres: &Presentation) -> Option<usize> {
-        let order = self.visit(pres);
-        match order.iter().position(|&i| i == self.slide) {
-            Some(p) => p.checked_sub(1).and_then(|q| order.get(q).copied()),
-            None => order.iter().copied().rev().find(|&i| i < self.slide),
+        self.visible_step(pres, self.slide, false, 1)
+    }
+
+    /// Show the end screen without advancing a step (the pointer wheel past the last visible
+    /// slide). A later forward input leaves the show through the end screen's own handling.
+    pub fn end(&mut self) {
+        self.ended = true;
+        self.playing = false;
+    }
+
+    /// `steps` slides after (`forward`) or before `from` in this show's visible order (the custom
+    /// show or range, hidden slides skipped), without entering them; `None` when the order ends
+    /// first. The pointer wheel turns slides through this, so it skips hidden slides as ←/→ do.
+    pub fn visible_step(&self, pres: &Presentation, from: usize, forward: bool, steps: usize) -> Option<usize> {
+        self.visible_step_in(pres, from, forward, steps, false)
+    }
+
+    /// Like [`Self::visible_step`], but stops at the first/last visible slide instead of running
+    /// past it: one fast wheel gesture lands on the end slide rather than leaving the order.
+    pub fn visible_step_clamped(&self, pres: &Presentation, from: usize, forward: bool, steps: usize) -> Option<usize> {
+        self.visible_step_in(pres, from, forward, steps, true)
+    }
+
+    fn visible_step_in(&self, pres: &Presentation, from: usize, forward: bool, steps: usize, clamp: bool) -> Option<usize> {
+        if steps == 0 {
+            return None;
         }
+        let order = self.visit(pres);
+        // A `from` that is not in the order (a hidden slide opened by number) reaches the
+        // nearest visible slide in the direction, which counts as the first step.
+        let (start, used) = match order.iter().position(|&i| i == from) {
+            Some(p) => (p, 0),
+            None if forward => (order.iter().position(|&i| i > from)?, 1),
+            None => (order.iter().rposition(|&i| i < from)?, 1),
+        };
+        let rest = steps.saturating_sub(used);
+        let q = if forward {
+            if clamp { start.saturating_add(rest).min(order.len().checked_sub(1)?) } else { start.checked_add(rest)? }
+        } else if clamp {
+            start.saturating_sub(rest)
+        } else {
+            start.checked_sub(rest)?
+        };
+        order.get(q).copied()
     }
 
     /// Click / → / Space: finish the playing step, else play the next step, else go to the next slide.
@@ -267,12 +315,12 @@ impl ShowState {
         }
         match self.next_index(pres) {
             Some(i) => {
-                self.enter(pres, i);
+                self.enter_forward(pres, i);
                 ShowAction::Slide(i)
             }
             None if looping(pres) => match self.visit(pres).first() {
                 Some(&i) => {
-                    self.enter(pres, i);
+                    self.enter_forward(pres, i);
                     ShowAction::Slide(i)
                 }
                 None => {
@@ -299,7 +347,8 @@ impl ShowState {
         ShowAction::FinishStep(n)
     }
 
-    /// ← / Backspace: undo the last step, else go to the previous slide fully built.
+    /// ← / Backspace: undo the last step, else go to the previous slide fully built. An automatic
+    /// first step (With/After Previous) is part of the slide appearing, so it is never undone.
     pub fn prev(&mut self, pres: &Presentation) -> ShowAction {
         if self.ended {
             self.ended = false;
@@ -308,15 +357,19 @@ impl ShowState {
             }
             self.step = ShowState::steps(pres, self.slide);
             self.playing = false;
+            self.backward = false;
             return ShowAction::Slide(self.slide);
         }
-        if self.playing {
+        // #844: undoing the automatic first step left the slide as before it appeared, and the show
+        // played the step again at once, so Back never got past the slide.
+        let undo = if self.playing { Some(self.step) } else { self.step.checked_sub(1) };
+        let auto_first = undo == Some(0) && !pres.show.without_animation && ShowState::timeline(pres, self.slide).step_is_auto(0);
+        if let Some(k) = undo
+            && !auto_first
+        {
             self.playing = false;
-            return ShowAction::StepBack(self.step);
-        }
-        if self.step > 0 {
-            self.step -= 1;
-            return ShowAction::StepBack(self.step);
+            self.step = k;
+            return ShowAction::StepBack(k);
         }
         let target = match self.prev_index(pres) {
             Some(i) => Some(i),
@@ -333,6 +386,7 @@ impl ShowState {
                     self.step = ShowState::steps(pres, i);
                     self.playing = false;
                 }
+                self.backward = true;
                 ShowAction::Slide(i)
             }
             None => ShowAction::None,
