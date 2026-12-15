@@ -890,7 +890,7 @@ fn the_timed_fade_frame_defers_entrance_and_media_until_natural_completion() {
     let frame = |show: &mut Show, now: f64| {
         show.observe_visible_frame(now, wall);
         let mut actions = Vec::new();
-        assert!(show.queue_clock_actions(&doc, now, &mut actions));
+        assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
         assert!(actions.is_empty(), "the first entrance must still be playing at {now}, queued {actions:?}");
         let elapsed = now - show.step_start;
         show.cue_media(&doc, show.state.step, elapsed);
@@ -939,7 +939,7 @@ fn a_hidden_show_keeps_the_press_deadline_before_the_first_timed_frame() {
     show.trans.as_mut().unwrap().progress(11.95);
     assert!(show.step_start > 12.0, "the untimed visible draw still holds the entrance");
 
-    assert!(show.advance_hidden(&doc, 12.0));
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 12.0));
     assert!(show.trans.is_none());
     assert_eq!(show.step_start, 10.5, "without a timed draw, hidden playback uses the press deadline");
     assert!(show.state.playing);
@@ -963,15 +963,15 @@ fn a_bound_fade_keeps_its_deadline_when_the_show_is_hidden() {
 
     let deadline = show.step_start;
     assert_eq!(deadline, 2.5);
-    assert!(show.advance_hidden(&doc, 2.1));
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 2.1));
     assert_eq!(show.trans.as_ref().expect("hidden tick keeps the bound Fade").clock, Some(2.0));
     assert_eq!(show.step_start, deadline);
 
     show.observe_visible_frame(2.25, wall);
     assert_eq!(show.trans.as_mut().unwrap().progress(2.25), 0.5, "the visible Fade resumes from its bound clock");
-    assert!(show.advance_hidden(&doc, deadline - 0.01));
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), deadline - 0.01));
     assert!(show.trans.is_some());
-    assert!(show.advance_hidden(&doc, deadline));
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), deadline));
     assert!(show.trans.is_none(), "the hidden tick settles the Fade at the bound deadline");
     assert_eq!(show.step_start, deadline);
 }
@@ -1020,7 +1020,7 @@ fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
     let enter = show.state.next(&doc);
     assert!(show.apply(enter, &doc, 0.0));
     let initial_deadline = show.step_start;
-    assert!(show.advance_hidden(&doc, 0.006));
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 0.006));
     assert!(show.trans.is_some());
     assert!(show.media_cues.is_empty(), "a hidden tick past the authored duration is still under the Fade");
     assert_eq!(initial_deadline, 0.01);
