@@ -105,7 +105,7 @@ pub(super) fn selection_box(st: &deckcraft_engine::DocState, sh: &deckcraft_mode
     let state = BoxState::new(BoxState::from_rect(start).quad.map(|q| a * q), a * start.center());
     let rules = BoxRules::default().with_allow(BoxAllow::new(!sh.locked && !editing, false, false));
     // Shown boxes declare no gesture parts: the engine is the sole owner of transforms.
-    let control = TransformBox::new("Selection", Bind::given(state), start, 0.0)
+    let control = TransformBox::new(tl!("Selection"), Bind::given(state), start, 0.0)
         .reach(TransformReach::Shown)
         .rotate_zone(if editing { RotateZone::Band } else { RotateZone::Handle })
         .look(if editing { BoxLook::DocumentEditing } else { BoxLook::Document })

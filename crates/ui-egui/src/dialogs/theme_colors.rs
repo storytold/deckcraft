@@ -64,12 +64,16 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         })
         .companions(SchemeSlot::THEME.map(|slot| slot.xml_name()))
         .full_width();
-        ParamDialog::new("themeColors", "Create New Theme Colors", vec![colors, Param::new("schemeName", "Name", ParamKind::text("Custom"))])
-            .values(Bind::bound(fields))
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .ok_label(Label::from("Save"))
-            .footer_note("Applies to this presentation's theme colours.")
+        ParamDialog::new(
+            "themeColors",
+            tl!("Create New Theme Colors"),
+            vec![colors, Param::new("schemeName", tl!("Name"), ParamKind::text("Custom"))],
+        )
+        .values(Bind::bound(fields))
+        .layout(ParamLayout::Document)
+        .caption_column(true)
+        .ok_label(Label::from(tl!("Save")))
+        .footer_note(tl!("Applies to this presentation's theme colours."))
     })
     .held_ok()
 }

@@ -262,14 +262,16 @@ fn delete(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("slide.delete", "no such slide"));
     }
     s.edit(|doc, sel| {
+        // Count only slides that are in the deck, each once: an id that names no slide, or a
+        // repeat, deletes nothing and must not be reported as deleted.
+        let mut seen = HashSet::new();
+        let ids: Vec<SlideId> = ids.iter().copied().filter(|id| doc.slide_index(*id).is_some() && seen.insert(*id)).collect();
+        if ids.is_empty() {
+            return Err(bad("slide.delete", "no such slide"));
+        }
         let first = ids.iter().filter_map(|id| doc.slide_index(*id)).min().unwrap_or(0);
         doc.slides.retain(|x| !ids.contains(&x.id));
-        for sec in &mut doc.sections {
-            sec.slides.retain(|x| !ids.contains(x));
-        }
-        for show in &mut doc.custom_shows {
-            show.slides.retain(|x| !ids.contains(x));
-        }
+        prune_deleted_slides(doc, &ids);
         sel.slide = first.min(doc.slides.len().saturating_sub(1));
         sel.slides = doc.slides.get(sel.slide).map(|x| vec![x.id]).unwrap_or_default();
         sel.shapes.clear();
@@ -344,6 +346,22 @@ pub(crate) fn reassign_sections(doc: &mut Presentation, moved: &[SlideId], at: u
     if let Some(sec) = doc.sections.get_mut(si) {
         sec.slides.extend_from_slice(moved);
         sec.slides.sort_by_key(|x| order.get(x).copied().unwrap_or(usize::MAX));
+    }
+}
+
+/// Drops `removed` from every section and custom show, keeping the entries themselves: an
+/// emptied one stays, as deleting a slide has always left it. Shared by every path that deletes
+/// slides so the cleanups cannot drift apart.
+pub(crate) fn prune_deleted_slides(doc: &mut Presentation, removed: &[SlideId]) {
+    if removed.is_empty() {
+        return;
+    }
+    let gone: HashSet<SlideId> = removed.iter().copied().collect();
+    for sec in &mut doc.sections {
+        sec.slides.retain(|x| !gone.contains(x));
+    }
+    for show in &mut doc.custom_shows {
+        show.slides.retain(|x| !gone.contains(x));
     }
 }
 
@@ -689,13 +707,22 @@ fn section_remove(s: &mut Session, p: &Value) -> Result<Value> {
         }
         let sec = doc.sections.remove(i);
         if with_slides {
+            let current = doc.slides.get(sel.slide).map(|x| x.id);
+            let first = sec.slides.iter().filter_map(|id| doc.slide_index(*id)).min().unwrap_or(0);
             doc.slides.retain(|x| !sec.slides.contains(&x.id));
-            // As in slide.delete: the deleted slides leave every custom show and the selection.
-            for show in &mut doc.custom_shows {
-                show.slides.retain(|x| !sec.slides.contains(x));
-            }
+            // As in slide.delete: the deleted slides leave every section and custom show.
+            prune_deleted_slides(doc, &sec.slides);
             sel.slides.retain(|x| !sec.slides.contains(x));
-            sel.slide = sel.slide.min(doc.slides.len().saturating_sub(1));
+            // The current slide keeps its place by id. When it was deleted, the slide that takes its
+            // place becomes current and the selection, as after slide.delete.
+            if let Some(at) = current.and_then(|id| doc.slide_index(id)) {
+                sel.slide = at;
+            } else {
+                sel.slide = first.min(doc.slides.len().saturating_sub(1));
+                sel.slides = doc.slides.get(sel.slide).map(|x| vec![x.id]).unwrap_or_default();
+                sel.shapes.clear();
+                sel.text = None;
+            }
         } else if let Some(prev) = i.checked_sub(1).and_then(|k| doc.sections.get_mut(k)) {
             prev.slides.extend(sec.slides);
         } else if let Some(next) = doc.sections.get_mut(0) {
@@ -901,6 +928,38 @@ mod tests {
         assert!(reopened.custom_shows[2].slides.is_empty());
     }
 
+    /// Characterization: the shared cleanup must keep pruning sections and custom shows without
+    /// dropping the entries themselves. Passes before the extraction and must keep passing after.
+    #[test]
+    fn deleting_slides_prunes_sections_and_custom_shows_in_one_undo_step() {
+        let (mut s, ids) = deck(3);
+        s.execute("section.add", &json!({"name": "A", "at": 0})).expect("A");
+        s.execute("section.add", &json!({"name": "B", "at": 2})).expect("B");
+        let show = vec![deckcraft_model::SlideId(ids[0]), deckcraft_model::SlideId(ids[1]), deckcraft_model::SlideId(ids[2])];
+        s.edit(|doc, _| {
+            doc.custom_shows = vec![deckcraft_model::CustomShow { name: "Short".into(), slides: show.clone() }];
+            Ok(())
+        })
+        .expect("set custom show");
+        let sections =
+            |s: &Session| -> Vec<Vec<u32>> { s.doc().expect("doc").doc.sections.iter().map(|x| x.slides.iter().map(|id| id.0).collect()).collect() };
+
+        s.execute("slide.delete", &json!({"index": 1})).expect("delete the second slide");
+        assert_eq!(sections(&s), [vec![ids[0]], vec![ids[2]]]);
+        assert_eq!(s.doc().expect("doc").doc.sections.len(), 2, "the sections themselves stay");
+        assert_eq!(s.doc().expect("doc").doc.custom_shows[0].slides, [deckcraft_model::SlideId(ids[0]), deckcraft_model::SlideId(ids[2])]);
+
+        s.execute("slide.delete", &json!({"index": 0})).expect("delete the first slide");
+        assert_eq!(sections(&s), [vec![], vec![ids[2]]], "an emptied section stays, empty");
+        assert_eq!(s.doc().expect("doc").doc.custom_shows[0].slides, [deckcraft_model::SlideId(ids[2])]);
+
+        s.execute("edit.undo", &json!({})).expect("undo the second deletion");
+        s.execute("edit.undo", &json!({})).expect("undo the first deletion");
+        assert_eq!(order(&s), ids);
+        assert_eq!(sections(&s), [vec![ids[0], ids[1]], vec![ids[2]]]);
+        assert_eq!(s.doc().expect("doc").doc.custom_shows[0].slides, show);
+    }
+
     #[test]
     fn move_from_to_moves_one_slide() {
         let (mut s, ids) = deck(4);
@@ -988,6 +1047,44 @@ mod tests {
     }
 
     #[test]
+    fn removing_an_earlier_section_with_its_slides_keeps_the_current_slide() {
+        let (mut s, ids) = deck(5);
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        s.execute("slide.selectSlides", &json!({"ids": [ids[2]]})).expect("select C");
+
+        s.execute("section.remove", &json!({"index": 0, "slides": true})).expect("remove First and its slides");
+        let (cur, sel) = selected(&s);
+        assert_eq!(order(&s).get(cur), Some(&ids[2]), "C stays the current slide after the slides before it go");
+        assert_eq!(sel, [ids[2]], "the selection still names C");
+    }
+
+    #[test]
+    fn removing_the_current_slides_section_moves_the_selection_to_the_new_current_slide() {
+        let (mut s, ids) = deck(5);
+        s.execute("section.add", &json!({"name": "First", "at": 0})).expect("First");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("Second");
+        s.execute("slide.selectSlides", &json!({"ids": [ids[3]]})).expect("select D");
+
+        s.execute("section.remove", &json!({"index": 1, "slides": true})).expect("remove Second and its slides");
+        assert_eq!(order(&s), [ids[0], ids[1]]);
+        let (cur, sel) = selected(&s);
+        let current = *order(&s).get(cur).expect("a current slide");
+        assert_eq!(sel, [current], "as after slide.delete, the selection names the new current slide");
+    }
+
+    #[test]
+    fn delete_reports_only_slides_it_deleted() {
+        let (mut s, ids) = deck(3);
+        assert!(s.execute("slide.delete", &json!({"ids": [999_999]})).is_err(), "an id that names no slide deletes nothing");
+        assert_eq!(order(&s), ids);
+        let r = s.execute("slide.delete", &json!({"ids": [ids[1], ids[1], 999_999]})).expect("delete");
+        assert_eq!(order(&s), [ids[0], ids[2]]);
+        assert_eq!(r["deleted"], 1, "{r}");
+        assert_eq!(r["remaining"], 2, "{r}");
+    }
+
+    #[test]
     fn removing_a_section_with_its_slides_prunes_them_from_custom_shows() {
         let (mut s, ids) = deck(4);
         s.execute("section.add", &json!({"name": "A", "at": 0})).expect("A");
@@ -1004,6 +1101,8 @@ mod tests {
         assert_eq!(order(&s), [ids[0], ids[1]]);
         let st = s.doc().expect("doc");
         assert_eq!(st.doc.custom_shows[0].slides, [deckcraft_model::SlideId(ids[0])], "the deleted slides leave the custom show");
+        assert_eq!(st.doc.sections.len(), 1, "the other section stays");
+        assert_eq!(st.doc.sections[0].slides.iter().map(|x| x.0).collect::<Vec<_>>(), [ids[0], ids[1]], "the remaining section keeps its slides");
         assert!(st.selection.slides.iter().all(|x| st.doc.slide_index(*x).is_some()), "the selection names only slides of the deck");
 
         s.execute("edit.undo", &json!({})).expect("undo");

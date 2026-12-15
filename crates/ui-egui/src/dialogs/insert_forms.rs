@@ -1,14 +1,18 @@
 use crate::SlideApp;
-use craft::ui::choice::Segmented;
-use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
 use egui::Context;
 use serde_json::{Value, json};
 
 fn form(ctx: &Context, id: &'static str, title: &'static str, fields: DialogFields, rows: Vec<Param>, ok: &'static str) -> HostedParamDialog {
+    // The title and OK button are looked up each frame; the rows in the language the form opened in.
     HostedParamDialog::new(ctx, id, fields, move |fields| {
-        ParamDialog::new(id, title, rows.clone()).values(Bind::bound(fields)).layout(ParamLayout::Document).caption_column(true).ok_label(ok.into())
+        ParamDialog::new(id, crate::i18n::t(title), rows.clone())
+            .values(Bind::bound(fields))
+            .layout(ParamLayout::Document)
+            .caption_column(true)
+            .ok_label(crate::i18n::t(ok).to_owned().into())
     })
 }
 
@@ -24,8 +28,8 @@ pub(crate) mod table {
             "Insert Table",
             DialogFields::new(),
             vec![
-                Param::new("cols", "Number of columns:", ParamKind::int(Some(1), None, 5)),
-                Param::new("rows", "Number of rows:", ParamKind::int(Some(1), None, 2)),
+                Param::new("cols", tl!("Number of columns:"), ParamKind::int(Some(1), None, 5)),
+                Param::new("rows", tl!("Number of rows:"), ParamKind::int(Some(1), None, 2)),
             ],
             "Insert",
         )
@@ -48,7 +52,7 @@ pub(crate) mod comment {
             "comment",
             "New Comment",
             DialogFields::new(),
-            vec![Param::new("text", "Comment", ParamKind::text("")).multiline(4).hint("Comment").full_width()],
+            vec![Param::new("text", tl!("Comment"), ParamKind::text("")).multiline(4).hint(tl!("Comment")).full_width()],
             "Post",
         )
     }
@@ -79,10 +83,10 @@ pub(crate) mod outline {
                 Param::read_only_text(
                     "note",
                     "",
-                    "Paste or type an outline. Unindented lines become slide titles; tab-indented lines become bullets.",
+                    tl!("Paste or type an outline. Unindented lines become slide titles; tab-indented lines become bullets."),
                 )
                 .full_width(),
-                Param::new("text", "Outline", ParamKind::text("")).multiline(10).mono().hint("Outline").full_width(),
+                Param::new("text", tl!("Outline"), ParamKind::text("")).multiline(10).mono().hint(tl!("Outline")).full_width(),
             ],
             "Insert",
         )
@@ -96,7 +100,7 @@ pub(crate) mod outline {
 
 fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, target: Option<&'static str>) -> HostedParamDialog {
     let mut fields = DialogFields::from_pairs([("name", params.get("name").and_then(Value::as_str).unwrap_or_default())]);
-    let mut rows = vec![Param::new("name", "Name:", ParamKind::text(""))];
+    let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(""))];
     if let Some(key) = target {
         // The target travels with its answer, including section index zero.
         fields.set(key, FieldValue::Json(params.get(key).cloned().unwrap_or_default()));
@@ -175,8 +179,8 @@ pub(crate) mod equation {
             "Equation",
             DialogFields::new(),
             vec![
-                Param::read_only_text("note", "", "Type an equation in linear form (e.g. a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).").full_width(),
-                Param::new("eq", "Equation", ParamKind::text("")).hint("Equation").full_width(),
+                Param::read_only_text("note", "", tl!("Type an equation in linear form (e.g. a^2+b^2=c^2, x=(-b±√(b^2-4ac))/2a).")).full_width(),
+                Param::new("eq", tl!("Equation"), ParamKind::text("")).hint(tl!("Equation")).full_width(),
             ],
             "Insert",
         )
@@ -200,40 +204,36 @@ pub(crate) mod equation {
 
 /// The diagram insertion form.
 pub(crate) mod smartart {
-    use super::*;
+    use super::{Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamKind, ParamResult, SlideApp, Value, form, json};
 
-    /// Opens diagram kinds as segments alongside the item editor.
-    pub(crate) fn open(_: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        let kind = Param::custom("kind", "Graphic", |ui, fields, custom| {
-            let entries: Vec<_> = [
-                ("list", "Basic List"),
-                ("process", "Basic Process"),
-                ("cycle", "Basic Cycle"),
-                ("hierarchy", "Hierarchy"),
-                ("pyramid", "Pyramid"),
-                ("matrix", "Matrix"),
-            ]
-            .into_iter()
-            .map(|(id, label)| Entry::new(id.to_owned(), label))
-            .collect();
-            let mut value = fields.text("kind").unwrap_or("process").to_owned();
-            let shown = Segmented::new("Graphic", Bind::bound(&mut value), &entries).show(ui);
-            custom.gesture(&shown.events);
-            if !shown.events.is_empty() {
-                fields.set("kind", value);
+    /// Opens a layout gallery alongside the item editor. Picking a tile changes only the form.
+    pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
+        use crate::ribbon::diagram_thumbs::DiagramThumbs;
+        use crate::ribbon::{diagram_layout_selection, diagram_layout_tiles};
+
+        let source = app.session.active().map(|active| (active.doc.clone(), active.selection.slide));
+        let kind = Param::custom("kind", tl!("Graphic"), move |ui, fields, _| {
+            let Some((doc, slide)) = &source else { return ui.response() };
+            let pictures = DiagramThumbs::new(doc, *slide, "", "", None);
+            let current = fields.text("kind").unwrap_or("process");
+            let mut selection = diagram_layout_selection(current);
+            let shown = diagram_layout_tiles(ui, "insert.smartArt", &pictures, Bind::bound(&mut selection), 5);
+            if let Some(kind) = selection.lead.filter(|kind| *kind != current) {
+                fields.set("kind", kind);
             }
-            shown.response
+            shown.response.response
         })
-        .opens_with("process");
+        .opens_with("process")
+        .full_width();
         form(
             ctx,
             "smartart",
             "Choose a Diagram Graphic",
             DialogFields::new(),
             vec![
-                Param::read_only_text("note", "", "Pick a graphic; type one item per line.").full_width(),
+                Param::read_only_text("note", "", tl!("Pick a graphic; type one item per line.")).full_width(),
                 kind,
-                Param::new("text", "Diagram items", ParamKind::text("Plan\nBuild\nLaunch")).multiline(5).hint("Diagram items").full_width(),
+                Param::new("text", tl!("Diagram items"), ParamKind::text("Plan\nBuild\nLaunch")).multiline(5).hint(tl!("Diagram items")).full_width(),
             ],
             "Insert",
         )

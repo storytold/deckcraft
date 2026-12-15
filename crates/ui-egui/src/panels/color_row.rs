@@ -105,13 +105,16 @@ fn color_opener(app: &mut SlideApp, ui: &mut Ui, key: &str, label: &str, face: F
         Face::Word { plain, none } => (plain, none),
         Face::Chip(_) => (false, None),
     };
-    let name =
-        if plain { Label::from(Word::plain("Color")) } else { Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)])) };
-    let mut field = Field::new(label.to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
+    let name = if plain {
+        Label::from(Word::plain(tl!("Color")))
+    } else {
+        Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)]))
+    };
+    let mut field = Field::new(crate::i18n::t(label).to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
         let button = Button::new(name.clone()).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown());
         match face {
             Face::Chip(color) => button.icon(IconSpec::swatch(color)).painted(Label::Empty),
-            Face::Word { .. } => button.painted(Word::plain("Color")),
+            Face::Word { .. } => button.painted(Word::plain(tl!("Color"))),
         }
         .show(ui)
     });

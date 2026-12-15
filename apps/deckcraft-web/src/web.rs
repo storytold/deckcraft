@@ -44,6 +44,7 @@ pub fn start() {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
         let app_bridge = bridge.clone();
+        let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -72,6 +73,7 @@ pub fn start() {
                     let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
+                        .i18n(deckcraft_ui_egui::i18n::host_i18n())
                         .build();
                     let wake = cc.egui_ctx.clone();
                     let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
@@ -89,6 +91,9 @@ pub fn start() {
                         bridge.listen(cc.egui_ctx.clone());
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
+                    if hide_about_community_link {
+                        app.hide_about_community_link();
+                    }
                     app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
@@ -157,6 +162,18 @@ fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
 }
 
+/// PdfCraft-compatible flag: present values are enabled except exact `0` and lowercase `false`.
+fn query_flag(key: &str) -> bool {
+    query_flag_in(&query(), key)
+}
+
+fn query_flag_in(search: &str, key: &str) -> bool {
+    web_sys::UrlSearchParams::new_with_str(search).is_ok_and(|q| {
+        let first_value = q.has(key).then(|| q.get(key)).flatten();
+        crate::query_flag::first_value_enables(first_value.as_deref())
+    })
+}
+
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
 struct WebShell {
     app: SlideApp,
@@ -212,5 +229,49 @@ impl eframe::App for WebShell {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.app.ui(ui);
+    }
+}
+
+#[cfg(test)]
+mod wasm_smoke_tests {
+    use deckcraft_engine::Session;
+
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    // Run with wasm-bindgen-test-runner in a real browser. wasm panic=abort means a panic here
+    // would stop the test process; the hostile requests below must return Results instead.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let mut session = Session::new();
+
+        assert!(session.execute("file.new", &serde_json::json!({})).is_ok(), "a presentation must be active before shape commands");
+
+        let bad_font = session.execute("font.add", &serde_json::json!({"data": "AAAA"}));
+        assert!(bad_font.is_err(), "invalid font data must return an error");
+
+        let bad_geometry = session.execute("shape.insert", &serde_json::json!({"preset": "not-a-shape"}));
+        assert!(bad_geometry.is_err(), "unknown geometry must return an error");
+
+        let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
+        assert!(valid.is_ok(), "a valid command must still work after malformed requests");
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn embedded_flag_matches_pdfcraft_query_semantics() {
+        for (search, expected) in [
+            ("", false),
+            ("?other=1", false),
+            ("?embedded", true),
+            ("?embedded=", true),
+            ("?embedded=0", false),
+            ("?embedded=false", false),
+            ("?embedded=1", true),
+            ("?embedded=FALSE", true),
+            ("?Embedded", false),
+            ("?embedded=false&embedded=1", false),
+            ("?embedded=1&embedded=false", true),
+        ] {
+            assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
     }
 }
