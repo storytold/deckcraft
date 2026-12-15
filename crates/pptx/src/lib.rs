@@ -137,6 +137,19 @@ mod svg_ext_scan_tests {
         let fixed = super::copy_svg_refs_onto_blips(&xml).expect("the fixable ext before the fragments keeps its fix");
         assert!(fixed.contains("<a:blip r:embed=\"rId5\""), "the svgBlip's reference is copied onto the blip");
     }
+
+    /// XML allows `'` as much as `"` to delimit an attribute value, and a writer is free to
+    /// choose: an extension and its `svgBlip` quoted with single quotes still get the reference
+    /// copied onto the blip — and a blip that references an image of its own keeps it.
+    #[test]
+    fn single_quoted_attributes_are_matched() {
+        let xml = "<a:blip><a:extLst><a:ext xmlns:asvg='http://schemas.microsoft.com/office/drawing/2016/SVG/main' uri='{96DAC541-7B7A-43D3-8B79-37D633B846F1}'><asvg:svgBlip r:embed='rId5'/></a:ext></a:extLst></a:blip>";
+        let fixed = super::copy_svg_refs_onto_blips(xml).expect("the single-quoted extension matches");
+        assert!(fixed.contains("<a:blip r:embed=\"rId5\""), "the svgBlip's reference is copied onto the blip: {fixed}");
+        // The guard holds: a blip that already references an image keeps its own reference.
+        let xml = xml.replace("<a:blip>", "<a:blip r:embed=\"rId9\">");
+        assert!(super::copy_svg_refs_onto_blips(&xml).is_none(), "the blip's own reference is not replaced");
+    }
 }
 
 /// Fix SVG-only pictures in PPTX bytes: when `<a:blip>` has no `r:embed` but its
@@ -203,20 +216,24 @@ fn fix_svg_blips(bytes: &[u8]) -> Result<Vec<u8>, PptxError> {
 /// enclosing `a:blip`, which is what the DrawingML reader takes as the picture's image. PowerPoint
 /// writes an SVG picture either as a blip with an `r:embed` of its own plus an `svgBlip` fallback,
 /// or as a blip with no `r:embed` whose image only the `svgBlip` references; the latter is what
-/// this fixes. The `a:ext` and the `svgBlip` may declare namespaces inline and list their
-/// attributes in any order, so the extension's `uri` and the reference are read from inside their
-/// tags rather than matched as fixed strings. Returns the rewritten XML, or `None` when there was
-/// nothing to copy.
+/// this fixes. The `a:ext` and the `svgBlip` may declare namespaces inline, list their
+/// attributes in any order and quote their values with `"` or `'`, so the extension's `uri` is
+/// matched in either quote style and the reference is read from inside the `svgBlip`'s tag.
+/// Returns the rewritten XML, or `None` when there was nothing to copy.
 fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
     /// The element inside an SVG picture's `<a:ext>` that references the SVG.
     const SVG_BLIP: &str = "<asvg:svgBlip";
-    /// The SVG picture extension's `uri` attribute.
-    const URI: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+    /// The SVG picture extension's `uri` attribute, in either quote style: XML allows `"` or
+    /// `'` as the delimiter, and a writer is free to choose.
+    const URI_DQ: &str = "uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"";
+    const URI_SQ: &str = "uri='{96DAC541-7B7A-43D3-8B79-37D633B846F1}'";
 
     // The positions of the extension's `uri` attribute, so each candidate's check searches these
     // positions instead of rescanning its tag: a part may hold any number of `<a:ext` candidates,
     // and a rescan per candidate is quadratic in them.
-    let uris: Vec<usize> = xml.match_indices(URI).map(|(at, _)| at).collect();
+    let mut uris: Vec<usize> = xml.match_indices(URI_DQ).map(|(at, _)| at).collect();
+    uris.extend(xml.match_indices(URI_SQ).map(|(at, _)| at));
+    uris.sort_unstable();
     // (insertion position, attribute text), one per SVG-only picture, in document order.
     let mut fixes: Vec<(usize, String)> = Vec::new();
     // The first `>` at or after the previous candidate: the end of its start tag, which serves
@@ -278,27 +295,35 @@ fn copy_svg_refs_onto_blips(xml: &str) -> Option<String> {
 
 /// Whether the `<a:ext>` start tag at `at`, whose end the caller found at `tag_end`, is an SVG
 /// picture's: the tag name ends there (so `<a:extLst>` does not match) and its `uri` attribute —
-/// which may sit behind a namespace declaration, as writers are free to order attributes — is the
-/// SVG extension's. `uris` are the positions of that attribute in the part, in order.
+/// which may sit behind a namespace declaration, as writers are free to order attributes, and may
+/// be quoted with `"` or `'` — is the SVG extension's. `uris` are the positions of that attribute
+/// in the part, in order.
 fn is_svg_ext(xml: &str, at: usize, tag_end: usize, uris: &[usize]) -> bool {
     if !matches!(xml.as_bytes().get(at + "<a:ext".len()), Some(b' ') | Some(b'\t') | Some(b'\r') | Some(b'\n') | Some(b'/') | Some(b'>')) {
         return false;
     }
     // The attribute lies inside the tag when the first occurrence at or after the tag's start
-    // does not reach past its end; the pattern holds no `>`, so a start at or before the end
+    // does not reach past its end; neither pattern holds a `>`, so a start at or before the end
     // cannot reach past it.
     let first = uris.partition_point(|&uri| uri < at);
     first < uris.len() && uris[first] <= tag_end
 }
 
-/// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name, id).
+/// The `r:embed` or `r:link` relationship id in an `svgBlip` start tag, as (attribute name,
+/// id). The value's delimiter may be `"` or `'` — XML allows either — and the id runs to the
+/// quote that opened it.
 fn image_ref_attr(tag: &str) -> Option<(&'static str, &str)> {
     for name in ["r:embed", "r:link"] {
-        let pat = format!("{name}=\"");
-        if let Some(start) = tag.find(&pat) {
-            let rest = &tag[start + pat.len()..];
-            if let Some(end) = rest.find('"') {
-                let rid = &rest[..end];
+        let mut from = 0;
+        while let Some(rel) = tag[from..].find(name) {
+            let at = from + rel;
+            from = at + name.len();
+            // The `=` and the opening quote follow the name; the id ends at the same quote.
+            let Some(rest) = tag[from..].strip_prefix('=') else { continue };
+            let Some(open) = rest.as_bytes().first().copied().filter(|&b| b == b'"' || b == b'\'') else { continue };
+            let id = &rest[1..];
+            if let Some(end) = id.find(open as char) {
+                let rid = &id[..end];
                 if !rid.is_empty() {
                     return Some((name, rid));
                 }
