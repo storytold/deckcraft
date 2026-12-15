@@ -742,7 +742,8 @@ fn play_morph(
     while let Some(done) = queues.morphs.try_recv() {
         if done.key.id == plan.id {
             plan.rendering = plan.rendering.saturating_sub(1);
-            if done.key.index > plan.shown {
+            // An empty image is a render that failed: the last good frame stays on screen.
+            if done.key.index > plan.shown && done.result.size.iter().all(|&side| side > 0) {
                 plan.ready.insert(done.key.index, done.result);
             }
         }
