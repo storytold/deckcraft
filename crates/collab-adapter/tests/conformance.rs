@@ -18,8 +18,12 @@ use deckcraft_collab_adapter::{
     SlideKey, Snapshot, adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
+use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
 use deckcraft_model::style::{Dash, Glow, Gradient, GradientShape, GradientStop, Line, LineCap, Shadow};
-use deckcraft_model::{Animation, ColorRef, CustomShow, Fill, Presentation, Rgba, Section, Shape, ShapeId, ShapeKind, SlideId, TextBody, Xfrm};
+use deckcraft_model::{
+    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Fill, MediaId, Presentation, Rgba, Section, Shape, ShapeId, ShapeKind, SlideId, TextBody,
+    Transition, Xfrm,
+};
 use serde_json::json;
 
 /// A two-slide deck would hide the title-slide placeholder; seed one blank slide with a text box,
@@ -2766,4 +2770,243 @@ fn presence_round_trips_through_the_contract_and_a_viewer_may_publish() {
     let focus = snapshot.iter().find(|entry| entry.kind == "deckcraft:focus").expect("the app kind survives");
     assert_eq!(focus.payload, b"slide-2".to_vec());
     assert_eq!(room.with_session(|inner| inner.version()), 0, "presence never moves the document version");
+}
+
+/// An animation carrying every field the lossy `animation.set`/`add` commands do not rebuild.
+fn rich_animation(shape: ShapeId, trigger: Option<ShapeId>, sound: Option<MediaId>) -> Animation {
+    Animation {
+        shape,
+        class: AnimClass::Emphasis,
+        effect: "spin".into(),
+        option: "cw".into(),
+        start: AnimStart::AfterPrevious,
+        duration_ms: 750,
+        delay_ms: 25,
+        repeat: 2,
+        rewind: true,
+        text_build: TextBuild::ByWord,
+        paragraph: Some(1),
+        path: Some("M 0 0 L 0.25 0 E".into()),
+        trigger,
+        amount: Some(90.0),
+        preset_id: Some(8),
+        preset_subtype: Some(3),
+        after: Some("dim".into()),
+        sound,
+        smooth_start: 0.1,
+        smooth_end: 0.2,
+        bounce_end: 0.3,
+        auto_reverse: true,
+        ..Default::default()
+    }
+}
+
+fn rich_transition(sound: Option<MediaId>) -> Transition {
+    Transition {
+        kind: "fade".into(),
+        option: "smoothly".into(),
+        duration_ms: 1200,
+        advance_on_click: false,
+        advance_after_ms: Some(2500),
+        sound,
+        sound_loop: true,
+        stop_sound: true,
+        raw: Some("<p:transition><p:fade/></p:transition>".into()),
+    }
+}
+
+#[test]
+fn the_playback_vocabulary_round_trips_the_wire() {
+    let transition = rich_transition(Some(MediaId(3)));
+    let animation = rich_animation(ShapeId(4), Some(ShapeId(5)), Some(MediaId(3)));
+    let ops = vec![
+        Op::Transition { slide: SlideKey(7), transition: Some(transition.clone()) },
+        Op::Animations { slide: SlideKey(7), animations: vec![animation.clone()] },
+    ];
+    let value = serde_json::to_value(&ops).expect("serialise");
+    assert_eq!(value[0]["op"], "transition", "the op tag stays camelCase");
+    assert_eq!(value[0]["transition"]["raw"], "<p:transition><p:fade/></p:transition>");
+    assert_eq!(value[0]["transition"]["soundLoop"], true);
+    assert_eq!(value[0]["transition"]["stopSound"], true);
+    assert_eq!(value[0]["transition"]["advanceAfterMs"], 2500);
+    assert_eq!(value[1]["op"], "animations");
+    assert_eq!(value[1]["animations"][0]["presetId"], 8);
+    assert_eq!(value[1]["animations"][0]["presetSubtype"], 3);
+    assert_eq!(value[1]["animations"][0]["textBuild"], "byWord");
+    assert_eq!(value[1]["animations"][0]["trigger"], 5);
+    assert_eq!(value[1]["animations"][0]["sound"], 3);
+    assert_eq!(serde_json::from_value::<Vec<Op>>(value).expect("decode"), ops);
+
+    let cleared = Op::Transition { slide: SlideKey(7), transition: None };
+    let value = serde_json::to_value(&cleared).expect("serialise");
+    assert!(value["transition"].is_null(), "clearing travels as an explicit null");
+    assert_eq!(serde_json::from_value::<Op>(value).expect("decode"), cleared);
+    for op in [&cleared, &Op::Animations { slide: SlideKey(7), animations: vec![animation] }] {
+        assert_eq!(op.class(), Class::Command, "playback settings are lock-free commands");
+        assert_eq!(op.scope(), Scope::slide(SlideKey(7)), "both address the slide scope");
+    }
+}
+
+#[test]
+fn a_playback_step_converges_with_exact_fields() {
+    let mut document = seed();
+    let media = document.add_media("click.wav", "audio/wav", vec![1, 2, 3, 4]).expect("media");
+    let (slide, shape) = first_slide(&document);
+    let transition = rich_transition(Some(media));
+    let animation = rich_animation(shape.shape_id(), Some(shape.shape_id()), Some(media));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    let step = ChangeSet::new(
+        "alice:130",
+        0,
+        "alice",
+        vec![Op::Transition { slide, transition: Some(transition.clone()) }, Op::Animations { slide, animations: vec![animation.clone()] }],
+    );
+    server.submit(Role::Editor.into(), step.clone()).expect("the playback lands");
+    replica.apply_remote(step).expect("the replica applies it");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let held = server.document().expect("document").slides[0].clone();
+    assert_eq!(held.transition.as_ref(), Some(&transition), "raw XML, sound and advance flags are exact");
+    assert_eq!(held.animations, vec![animation.clone()], "preset ids, trigger, text build and sound are exact");
+
+    // An animations step leaves the transition (and its raw XML) alone; a transition step leaves
+    // the animation list alone. `null` and `[]` are explicit clears.
+    let cleared_anims = ChangeSet::new("alice:131", 1, "alice", vec![Op::Animations { slide, animations: Vec::new() }]);
+    server.submit(Role::Editor.into(), cleared_anims.clone()).expect("animations cleared");
+    replica.apply_remote(cleared_anims).expect("replica clears them");
+    assert_eq!(server.document().expect("document").slides[0].transition.as_ref(), Some(&transition), "transition untouched");
+    let restored = ChangeSet::new("bob:131", 2, "bob", vec![Op::Animations { slide, animations: vec![animation.clone()] }]);
+    server.submit(Role::Editor.into(), restored.clone()).expect("animations restored");
+    replica.apply_remote(restored).expect("replica restores them");
+    let replaced = ChangeSet::new("alice:132", 3, "alice", vec![Op::Transition { slide, transition: None }]);
+    server.submit(Role::Editor.into(), replaced.clone()).expect("transition cleared");
+    replica.apply_remote(replaced).expect("replica clears it");
+    let cleared = server.document().expect("document").slides[0].clone();
+    assert!(cleared.transition.is_none());
+    assert_eq!(cleared.animations, vec![animation], "animations survive a transition step");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+}
+
+#[test]
+fn a_playback_step_is_undoable_and_a_peer_slide_edit_conflicts() {
+    let mut document = seed();
+    let media = document.add_media("click.wav", "audio/wav", vec![1, 2, 3]).expect("media");
+    let (slide, shape) = first_slide(&document);
+    let before = json_of(Some(&document));
+    let transition = rich_transition(Some(media));
+    let animation = rich_animation(shape.shape_id(), Some(shape.shape_id()), Some(media));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let step = ChangeSet::new(
+        "alice:133",
+        0,
+        "alice",
+        vec![Op::Transition { slide, transition: Some(transition) }, Op::Animations { slide, animations: vec![animation] }],
+    );
+    server.submit(Role::Editor.into(), step.clone()).expect("the playback lands");
+    replica.apply_remote(step).expect("replica applies it");
+    let after = json_of(server.document());
+
+    server.undo(Role::Editor.into(), "alice").expect("the playback is taken back");
+    assert_eq!(json_of(server.document()), before, "undo restores the exact slide image");
+    let undo = server.journal().last().cloned().expect("the undo is journaled");
+    assert_eq!(undo.origin, Origin::Undo);
+    replica.apply_remote(undo).expect("the replica undoes it too");
+    assert_eq!(json_of(replica.document()), before);
+    server.redo(Role::Editor.into(), "alice").expect("the playback returns");
+    let redo = server.journal().last().cloned().expect("the redo is journaled");
+    assert_eq!(redo.origin, Origin::Redo);
+    replica.apply_remote(redo).expect("the replica redoes it too");
+    assert_eq!(json_of(server.document()), after);
+
+    // A peer edit on the same slide after alice's step is a crossing edit for her undo.
+    let peer = ChangeSet::new("bob:134", server.version(), "bob", vec![Op::Notes { slide, text: "peer notes".into() }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("the peer writes the slide");
+    replica.apply_remote(peer).expect("replica applies the peer edit");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer's slide edit conflicts with the step image");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert_eq!(server.version(), version, "a crossing undo moves nothing");
+}
+
+#[test]
+fn an_invalid_playback_step_is_refused_without_moving_the_version() {
+    let document = seed();
+    let (slide, shape) = first_slide(&document);
+    let shape_id = shape.shape_id();
+    let mut server = session_from(&document);
+    let baseline = json_of(server.document());
+    let cases: Vec<Vec<Op>> = vec![
+        vec![Op::Transition { slide, transition: Some(Transition { sound: Some(MediaId(999)), ..Default::default() }) }],
+        vec![Op::Animations { slide, animations: vec![Animation { shape: ShapeId(999), ..Default::default() }] }],
+        vec![Op::Animations { slide, animations: vec![Animation { shape: shape_id, trigger: Some(ShapeId(998)), ..Default::default() }] }],
+        vec![Op::Animations { slide, animations: vec![Animation { shape: shape_id, sound: Some(MediaId(997)), ..Default::default() }] }],
+        vec![Op::Animations { slide, animations: vec![Animation { shape: shape_id, ..Default::default() }; MAX_ANIMATIONS + 1] }],
+    ];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 140 + index), 0, "alice", ops);
+        let refused = server.submit(Role::Editor.into(), set).expect_err("the invalid playback is refused");
+        assert_eq!(refused.code, RejectCode::Invalid, "case {index}");
+        assert_eq!(server.version(), 0, "case {index} moves no version");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A sound id the document holds is accepted; a playback step on a deleted slide is dead.
+    let mut with_media = document.clone();
+    let media = with_media.add_media("click.wav", "audio/wav", vec![1, 2, 3]).expect("media");
+    let mut server = session_from(&with_media);
+    let known = ChangeSet::new(
+        "alice:150",
+        0,
+        "alice",
+        vec![Op::Transition { slide, transition: Some(Transition { sound: Some(media), ..Default::default() }) }],
+    );
+    server.submit(Role::Editor.into(), known).expect("a known sound id is accepted");
+    let remove = ChangeSet::new("bob:151", 1, "bob", vec![Op::SlideDelete { slide }]);
+    server.submit(Role::Editor.into(), remove).expect("the slide is deleted");
+    let late = ChangeSet::new("alice:152", 2, "alice", vec![Op::Transition { slide, transition: None }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the slide is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert_eq!(server.version(), 2, "a refused step moves no version");
+}
+
+#[test]
+fn playback_replays_from_a_snapshot_and_a_compacted_room() {
+    let mut document = seed();
+    let media = document.add_media("click.wav", "audio/wav", vec![1, 2, 3, 4]).expect("media");
+    let (slide, shape) = first_slide(&document);
+    let transition = rich_transition(Some(media));
+    let animation = rich_animation(shape.shape_id(), Some(shape.shape_id()), Some(media));
+    let mut server = session_from(&document);
+    server
+        .submit(
+            Role::Editor.into(),
+            ChangeSet::new(
+                "alice:160",
+                0,
+                "alice",
+                vec![Op::Transition { slide, transition: Some(transition.clone()) }, Op::Animations { slide, animations: vec![animation.clone()] }],
+            ),
+        )
+        .expect("the playback lands");
+
+    let snapshot = server.snapshot();
+    assert_eq!(snapshot.media, vec![media.0], "the sound travels as a media id, not bytes");
+    let bytes = snapshot.encode().expect("encode");
+    let decoded = Snapshot::decode(&bytes).expect("decode");
+    let restored = decoded.restore().expect("the journal replays onto the base");
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "the journal replays the exact playback");
+    assert_eq!(restored.document().expect("document").slides[0].transition.as_ref(), Some(&transition));
+
+    server.compact().expect("the journal folds into the base");
+    let image = server.snapshot();
+    assert_eq!(image.journal_len(), 0);
+    let mut compacted = image.restore().expect("the compacted image restores");
+    assert_eq!(json_of(compacted.document()), json_of(server.document()), "the base carries raw XML and the exact animation list");
+    let later = ChangeSet::new("bob:161", 1, "bob", vec![Op::Transition { slide, transition: None }]);
+    server.submit(Role::Editor.into(), later.clone()).expect("the later clear lands");
+    compacted.apply_remote(later).expect("the compacted replica applies it");
+    assert_eq!(json_of(server.document()), json_of(compacted.document()));
+    assert_eq!(compacted.document().expect("document").slides[0].animations, vec![animation], "the list survives the compacted replay");
 }

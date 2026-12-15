@@ -6,7 +6,7 @@
 //! [`crate::Session::run_op`] — the adapter never edits the model itself.
 
 use deckcraft_model::style::{Glow, Gradient, Line, PatternFill, Shadow};
-use deckcraft_model::{Shape, Slide, TextBody};
+use deckcraft_model::{Animation, Shape, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
 use crate::contract::{Class, Scope};
@@ -321,6 +321,24 @@ pub enum Op {
         slide: SlideKey,
         text: String,
     },
+    /// A slide's whole transition, or `None` to clear it. The value is the final model type, so
+    /// unmodelled XML (`raw`), the sound id and the advance flags travel exactly; `transition.*`
+    /// commands rebuild the value and drop `raw`. Validation refuses a sound id absent from the
+    /// document and an animation list over the cap (`Invalid`, the version does not move).
+    Transition {
+        slide: SlideKey,
+        #[serde(default)]
+        transition: Option<Transition>,
+    },
+    /// A slide's whole animation list, in order. The final model values travel exactly —
+    /// `preset_id`/`preset_subtype`, `trigger`, `text_build` and `sound` included — so a replica
+    /// never rebuilds them through `animation.set`/`add`. The list is replaced whole, the way
+    /// [`Op::Transition`] replaces the transition; every shape or trigger id must be on the slide
+    /// and the list stays under the model cap.
+    Animations {
+        slide: SlideKey,
+        animations: Vec<Animation>,
+    },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
         shape: ShapeKey,
@@ -443,6 +461,8 @@ impl Op {
             | Op::ShapeEffects { .. }
             | Op::SlideSize { .. }
             | Op::Notes { .. }
+            | Op::Transition { .. }
+            | Op::Animations { .. }
             | Op::SlideRestore { .. }
             | Op::ShapeRestore { .. }
             | Op::BodyRestore { .. } => Class::Command,
@@ -477,7 +497,7 @@ impl Op {
             | Op::CellDelete { shape, .. }
             | Op::CellFormat { shape, .. } => Scope::shape(*shape),
             Op::SlideSize { .. } => Scope::presentation(),
-            Op::Notes { slide, .. } => Scope::slide(*slide),
+            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } => Scope::slide(*slide),
             Op::SlideRestore { .. } => Scope::presentation(),
             Op::ShapeRestore { slide, .. } => Scope::slide(*slide),
             Op::BodyRestore { shape, .. } => Scope::shape(*shape),

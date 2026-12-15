@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use deckcraft_model::anim::MAX_ANIMATIONS;
 use deckcraft_model::text::TextBody;
-use deckcraft_model::{LayoutId, LayoutType, Presentation, Section, SlideId, defaults};
+use deckcraft_model::{Animation, LayoutId, LayoutType, Presentation, Section, SlideId, Transition, defaults};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, has_doc, has_slide, ok, opt_usize_param, str_param, usize_param};
@@ -52,6 +53,15 @@ pub fn specs() -> Vec<CommandSpec> {
             notes
         ),
         cmd!("slide.rename", "Rename Slide", [], None, "{name, index?}", has_slide, rename),
+        cmd!(
+            "slide.playback",
+            "Slide Playback",
+            [],
+            None,
+            "{transition?: transition | null, animations?: [animation], index?} — writes the exact slide transition and/or whole animation list (raw XML, preset ids, triggers, text build and sound kept)",
+            has_slide,
+            playback
+        ),
         cmd!("section.add", "Add Section", ["Home", "Slides", "Section"], None, "{name?, at?: slide index}", has_slide, section_add),
         cmd!("section.rename", "Rename Section", ["Home", "Slides", "Section"], None, "{index, name}", has_slide, section_rename),
         cmd!(
@@ -650,6 +660,76 @@ fn notes(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// Replace the slide's transition and/or whole animation list with the exact model values. The
+/// transitions and animation pane commands rebuild the value field by field and drop the
+/// unmodelled transition XML, preset ids, triggers, text build and sound; a shared playback step
+/// writes the value as it stands. Validation keeps a sound id absent from the document, an
+/// animation shape or trigger id not on the slide and an animation list over the cap out of the
+/// model.
+fn playback(s: &mut Session, p: &Value) -> Result<Value> {
+    let i = index_of(s, p)?;
+    let transition = match p.get("transition") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => {
+            Some(Some(serde_json::from_value::<Transition>(value.clone()).map_err(|e| bad("slide.playback", format!("invalid `transition`: {e}")))?))
+        }
+    };
+    let animations = match p.get("animations") {
+        None => None,
+        Some(value) => {
+            Some(serde_json::from_value::<Vec<Animation>>(value.clone()).map_err(|e| bad("slide.playback", format!("invalid `animations`: {e}")))?)
+        }
+    };
+    if transition.is_none() && animations.is_none() {
+        return Err(bad("slide.playback", "give `transition` or `animations`"));
+    }
+    {
+        let st = s.doc()?;
+        let slide = st.doc.slides.get(i).ok_or_else(|| bad("slide.playback", "no such slide"))?;
+        let has_media = |id: deckcraft_model::MediaId| st.doc.media.iter().any(|item| item.id == id);
+        if let Some(t) = transition.as_ref().and_then(Option::as_ref)
+            && let Some(sound) = t.sound
+            && !has_media(sound)
+        {
+            return Err(bad("slide.playback", format!("transition sound {} is not in the document", sound.0)));
+        }
+        if let Some(list) = &animations {
+            if list.len() > MAX_ANIMATIONS {
+                return Err(bad("slide.playback", format!("{} animations exceed the cap of {MAX_ANIMATIONS}", list.len())));
+            }
+            for a in list {
+                if deckcraft_model::find_shape(&slide.shapes, a.shape).is_none() {
+                    return Err(bad("slide.playback", format!("animation shape {} is not on this slide", a.shape.0)));
+                }
+                if let Some(trigger) = a.trigger
+                    && deckcraft_model::find_shape(&slide.shapes, trigger).is_none()
+                {
+                    return Err(bad("slide.playback", format!("animation trigger {} is not on this slide", trigger.0)));
+                }
+                if let Some(sound) = a.sound
+                    && !has_media(sound)
+                {
+                    return Err(bad("slide.playback", format!("animation sound {} is not in the document", sound.0)));
+                }
+            }
+        }
+    }
+    s.edit(|doc, _| {
+        if let Some(sl) = doc.slides.get_mut(i) {
+            let sl = Arc::make_mut(sl);
+            if let Some(transition) = transition {
+                sl.transition = transition;
+            }
+            if let Some(animations) = animations {
+                sl.animations = animations;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(json!({"index": i}))
+}
+
 fn rename(s: &mut Session, p: &Value) -> Result<Value> {
     let i = index_of(s, p)?;
     let name = str_param(p, "name").unwrap_or("").to_string();
@@ -1240,5 +1320,83 @@ mod tests {
         let sel = &s.doc().expect("doc").selection;
         assert!(sel.cells.is_none());
         assert_eq!(sel.target, crate::Target::Slides);
+    }
+
+    #[test]
+    fn playback_writes_the_exact_transition_and_animation_values() {
+        let mut s = Session::with_new();
+        let inserted = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100]})).expect("shape");
+        let shape = inserted["id"].as_u64().expect("id");
+        let media = s.edit(|doc, _| Ok(doc.add_media("click.wav", "audio/wav", vec![1, 2, 3]))).expect("edit").expect("media id");
+        let transition = json!({
+            "kind": "fade",
+            "option": "smoothly",
+            "durationMs": 1200,
+            "advanceOnClick": false,
+            "advanceAfterMs": 2500,
+            "sound": media.0,
+            "soundLoop": true,
+            "stopSound": true,
+            "raw": "<p:transition>kept</p:transition>"
+        });
+        let animation = json!({
+            "shape": shape,
+            "class": "entrance",
+            "effect": "fly",
+            "option": "l",
+            "start": "afterPrevious",
+            "durationMs": 800,
+            "delayMs": 50,
+            "trigger": shape,
+            "textBuild": "byWord",
+            "presetId": 2,
+            "presetSubtype": 4,
+            "sound": media.0,
+            "after": "hide"
+        });
+        s.execute("slide.playback", &json!({"index": 0, "transition": transition, "animations": [animation]})).expect("playback");
+        {
+            let doc = s.doc().expect("doc");
+            let slide = &doc.doc.slides[0];
+            let t = slide.transition.as_ref().expect("transition");
+            assert_eq!(t.raw.as_deref(), Some("<p:transition>kept</p:transition>"));
+            assert_eq!(t.sound, Some(deckcraft_model::MediaId(media.0)));
+            assert_eq!((t.kind.as_str(), t.option.as_str(), t.duration_ms), ("fade", "smoothly", 1200));
+            assert!(t.sound_loop && t.stop_sound && !t.advance_on_click);
+            let a = &slide.animations[0];
+            assert_eq!((a.preset_id, a.preset_subtype), (Some(2), Some(4)));
+            assert_eq!(a.trigger, Some(deckcraft_model::ShapeId(shape as u32)));
+            assert_eq!(a.text_build, deckcraft_model::anim::TextBuild::ByWord);
+            assert_eq!(a.sound, Some(deckcraft_model::MediaId(media.0)));
+            assert_eq!(a.after.as_deref(), Some("hide"));
+        }
+        // An animations-only step leaves the rich transition untouched, and a transition-only step
+        // leaves the animations untouched; `null` and `[]` are explicit clears.
+        s.execute("slide.playback", &json!({"index": 0, "animations": []})).expect("clear animations");
+        assert!(s.doc().expect("doc").doc.slides[0].animations.is_empty());
+        assert_eq!(s.doc().expect("doc").doc.slides[0].transition.as_ref().and_then(|t| t.raw.as_deref()), Some("<p:transition>kept</p:transition>"));
+        s.execute("slide.playback", &json!({"index": 0, "transition": null})).expect("clear transition");
+        assert!(s.doc().expect("doc").doc.slides[0].transition.is_none());
+        assert!(s.execute("slide.playback", &json!({"index": 0})).is_err(), "a step must name a field");
+    }
+
+    #[test]
+    fn playback_refuses_unknown_sounds_shapes_triggers_and_an_oversized_list() {
+        let mut s = Session::with_new();
+        let inserted = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100]})).expect("shape");
+        let shape = inserted["id"].as_u64().expect("id");
+        let before = s.doc().expect("doc").doc.clone();
+        let absent_sound = json!({"kind": "fade", "sound": 987});
+        assert!(s.execute("slide.playback", &json!({"index": 0, "transition": absent_sound})).is_err());
+        let unknown_shape = json!([{"shape": 987, "effect": "fade"}]);
+        assert!(s.execute("slide.playback", &json!({"index": 0, "animations": unknown_shape})).is_err());
+        let unknown_trigger = json!([{"shape": shape, "effect": "fade", "trigger": 987}]);
+        assert!(s.execute("slide.playback", &json!({"index": 0, "animations": unknown_trigger})).is_err());
+        let absent_sound_anim = json!([{"shape": shape, "effect": "fade", "sound": 987}]);
+        assert!(s.execute("slide.playback", &json!({"index": 0, "animations": absent_sound_anim})).is_err());
+        let too_many: Vec<_> = (0..=deckcraft_model::anim::MAX_ANIMATIONS).map(|_| json!({"shape": shape, "effect": "fade"})).collect();
+        assert!(s.execute("slide.playback", &json!({"index": 0, "animations": too_many})).is_err());
+        assert_eq!(s.doc().expect("doc").doc.slides[0].transition, before.slides[0].transition, "a refusal changes nothing");
+        assert!(s.doc().expect("doc").doc.slides[0].animations.is_empty());
     }
 }

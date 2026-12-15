@@ -2294,4 +2294,87 @@ mod tests {
         assert!(!app.presence.enabled, "the in-process pane is untouched");
         assert!(Arc::ptr_eq(&before, &app.session.active().expect("a document").doc), "the document did not move");
     }
+
+    #[test]
+    fn transition_and_animation_commands_are_captured_as_playback_steps() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 160.0, 100.0]})).expect("shape");
+        let shape = inserted["id"].as_u64().expect("shape id");
+        app.capture_local_edits = true;
+
+        app.run("transition.set", json!({"kind": "fade", "option": "smoothly", "duration": 1200, "index": 0})).expect("transition command");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the transition is captured and proved");
+        let [Op::Transition { transition: Some(transition), .. }] = feed.submitted[0].as_slice() else {
+            panic!("a transition edit is one Op::Transition step");
+        };
+        assert_eq!((transition.kind.as_str(), transition.duration_ms), ("fade", 1200));
+
+        app.run("animation.add", json!({"ids": [shape], "effect": "fly", "option": "l", "start": "afterPrevious", "duration": 800}))
+            .expect("animation command");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the animation is captured and proved");
+        let [Op::Animations { animations, .. }] = feed.submitted[0].as_slice() else {
+            panic!("an animation edit is one Op::Animations step");
+        };
+        assert_eq!(animations.len(), 1);
+        assert_eq!((animations[0].effect.as_str(), animations[0].duration_ms), ("fly", 800));
+        assert_eq!(animations[0].start, deckcraft_model::AnimStart::AfterPrevious);
+    }
+
+    #[test]
+    fn a_rich_playback_value_survives_a_later_animation_and_transition_edit() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 160.0, 100.0]})).expect("shape");
+        let shape = inserted["id"].as_u64().expect("shape id") as u32;
+        app.session
+            .edit(|doc, _| {
+                let slide = Arc::make_mut(&mut doc.slides[0]);
+                slide.transition = Some(deckcraft_model::Transition {
+                    kind: "fade".into(),
+                    option: "smoothly".into(),
+                    duration_ms: 1200,
+                    raw: Some("<p:transition>kept</p:transition>".into()),
+                    ..Default::default()
+                });
+                slide.animations = vec![deckcraft_model::Animation {
+                    shape: deckcraft_model::ShapeId(shape),
+                    trigger: Some(deckcraft_model::ShapeId(shape)),
+                    text_build: deckcraft_model::anim::TextBuild::ByWord,
+                    preset_id: Some(2),
+                    preset_subtype: Some(4),
+                    effect: "fly".into(),
+                    ..Default::default()
+                }];
+                Ok(())
+            })
+            .expect("seed the playback values");
+        app.capture_local_edits = true;
+
+        // An animation command sends only the list; the proof keeps the rich transition (raw XML).
+        app.run("animation.add", json!({"ids": [shape], "effect": "pulse"})).expect("animation command");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the animation is shared with the transition intact");
+        assert!(matches!(feed.submitted[0].as_slice(), [Op::Animations { .. }]), "only the animation list is sent");
+        let held = app.session.active().expect("a document").doc.slides[0].clone();
+        assert_eq!(held.transition.as_ref().and_then(|t| t.raw.as_deref()), Some("<p:transition>kept</p:transition>"));
+        assert_eq!(held.animations[0].preset_id, Some(2));
+
+        // A transition command sends only the transition; the rich animation list stays exact.
+        app.run("transition.set", json!({"kind": "wipe", "option": "r", "index": 0})).expect("transition command");
+        let document = app.session.active().expect("a document").doc.clone();
+        let mut feed = Recorder::new(document);
+        share_local(&mut app, &mut feed).expect("the transition is shared with the animation list intact");
+        assert!(matches!(feed.submitted[0].as_slice(), [Op::Transition { .. }]), "only the transition is sent");
+        let held = app.session.active().expect("a document").doc.slides[0].clone();
+        assert_eq!(held.animations[0].preset_id, Some(2));
+        assert_eq!(held.animations[0].text_build, deckcraft_model::anim::TextBuild::ByWord);
+    }
 }

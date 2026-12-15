@@ -1565,12 +1565,14 @@ windows install the bytes the route serves (increment 23, above). On the web the
 TASK §2 names slides, shapes, text, z-order and groups, tables, charts, media, animations and
 transitions as sync units. The adapter now carries slides (insert/delete/move), top-level shapes
 (insert/delete, box, rotation/flips, fill, outline, effects), text (shape and table-cell bodies with
-run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, media by id,
-per-user undo, presence, roles and the transport. The five surfaces still outside it are **table
-structure beyond cell text, charts, SmartArt, object animations and slide transitions**. This
-section maps what the engine already owns for each (model, `.pptx` serialization, commands), what
-the adapter shares today, and what the shared `craft-libs` contract has to define before app code
-is written. No application code changed in this pass.
+run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, slide playback
+settings (transition and whole animation list, since 2026-12-15), media by id, per-user undo,
+presence, roles and the transport. The surfaces still outside it are **table structure beyond cell
+text, charts, SmartArt and per-index animation/`applyAll` playback edits**. This section maps what
+the engine already owns for each (model, `.pptx` serialization, commands), what the adapter shares
+today, and what the shared `craft-libs` contract has to define before app code is written. The
+first slice named at the end (slide playback settings) is implemented; no new contract pin or
+`.github` change came with it.
 
 ### Tables
 
@@ -1651,8 +1653,11 @@ is written. No application code changed in this pass.
   clears triggers that point at it (`cmd/edit.rs`), duplicating a slide remaps shape ids
   (`cmd/slide.rs`); `capture_step` already turns a shape delete that touches animations into a
   history barrier so undo is refused rather than lying.
-- **Adapter today.** None of the animation-list edits are shared. Shape deletes can still change
-  the list as an engine side effect, which is why that step is a barrier.
+- **Adapter today.** The whole list is shared through `Op::Animations` (`slide:<key>`, `Class::Command`,
+  since 2026-12-15), written exactly by `slide.playback` — `preset_id`/`preset_subtype`, `trigger`,
+  `text_build` and `sound` included. Per-index commands (`add`/`remove`/`move`/`timing`/`options`)
+  are still outside the vocabulary. Shape deletes can still change the list as an engine side
+  effect, which is why that step is a barrier.
 
 ### Transitions
 
@@ -1666,8 +1671,11 @@ is written. No application code changed in this pass.
 - **Commands.** `transition.set`, `options`, `timing` (duration, onClick, after), `sound`
   (builtin/path/data/none/stopPrevious/loop), `applyAll`, query `transition.list`. They act on the
   selected slides or `index?`; `applyAll` touches every slide.
-- **Adapter today.** None; `Slide` images already carry transition and animations through
-  insert/delete/move/restore, but a transition edit itself fails the proof.
+- **Adapter today.** The whole `Option<Transition>` is shared through `Op::Transition`
+  (`slide:<key>`, `Class::Command`, since 2026-12-15), written exactly by `slide.playback`; `raw`
+  XML, sound id, loop/stop and advance flags round-trip, and a transition step leaves the animation
+  list untouched. `applyAll` stays outside. `Slide` images already carry transition and animations
+  through insert/delete/move/restore.
 
 ### Structured commands and scope locks the contract still owes
 
@@ -1730,4 +1738,30 @@ contract its first slide-scoped structured command without needing a new lock ki
   charts (~500–800, command-class data/options plus parts-by-id); SmartArt (~600–1000, structural
   diagram command with id minting). Each waits for the corresponding contract item above; none
   needs an app-local protocol.
+
+### Slide playback settings are shared (2026-12-15)
+
+- **Wire.** `Op::Transition { slide, transition: Option<Transition> }` and `Op::Animations { slide,
+  animations: Vec<Animation> }`, both `Class::Command` on `slide:<key>` like `Op::Notes`:
+  whole-value/list replacement, deterministic last-accepted-wins, no lock-table change. A sound id
+  absent from `document.media`, an animation `shape` or `trigger` id not on the slide, or an
+  animation list over `MAX_ANIMATIONS` (1000) is refused as `Invalid` without moving the version.
+- **Exact write.** The new engine command `slide.playback` (`index?`, `transition?` as a value or
+  `null` to clear, `animations?` as a list or `[]`) writes the exact fields through one
+  `Session::edit`. `raw` transition XML, `preset_id`/`preset_subtype`, `trigger`, `text_build` and
+  `sound` survive, and a transition-only step leaves the animation list untouched (and vice versa);
+  `transition.*`/`animation.set`/`add` stay lossy and are not on the shared path.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` diffs both slide fields and
+  emits the two ops; the proof requires byte equality of the replica document. The step touches
+  the slide image, so undo restores it exactly and a peer edit on the same slide is `UndoConflict`;
+  a shape delete that strips animations stays a barrier.
+- **Tests.** `crates/engine/src/cmd/slide.rs` (2 unit cases: exact values/clear and refusals
+  including the cap), `crates/collab-adapter/tests/conformance.rs` (5: wire round trip, converge
+  with rich values and independent fields, undo/redo + crossing conflict, invalid refusals + dead
+  slide, snapshot/compaction replay with sound by id), `crates/ui-egui/src/collab/live.rs` (2:
+  `transition.set`/`animation.add` capture as the two ops; a rich transition/animation list
+  survives the other field's edit through the proof).
+- **Boundary.** No new contract pin and no `.github` change. Per-index animation commands and
+  `transition.applyAll` remain outside; they need the list-index/scope rules named in the contract
+  asks above.
 

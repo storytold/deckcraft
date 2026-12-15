@@ -937,6 +937,22 @@ impl Session {
                 self.texts.replace(&notes_text_id(slide.0), &stored, accepted, Owner::Notes { slide: slide.0 });
                 Ok(())
             }
+            // A playback step replaces the whole field with the exact model value. The engine's
+            // `slide.playback` writes it as it stands (unlike `transition.*`/`animation.set`, which
+            // rebuild the value and drop raw XML, preset ids, triggers, text build and sound) and
+            // refuses an unknown sound/shape/trigger or an oversized list before touching the model.
+            Op::Transition { slide, transition } => {
+                let index = self.slide_index(*slide)?;
+                self.select_slide(index)?;
+                let value = serde_json::to_value(transition).map_err(|e| Reject::invalid(format!("transition: {e}")))?;
+                self.call("slide.playback", json!({"index": index, "transition": value}))
+            }
+            Op::Animations { slide, animations } => {
+                let index = self.slide_index(*slide)?;
+                self.select_slide(index)?;
+                let value = serde_json::to_value(animations).map_err(|e| Reject::invalid(format!("animations: {e}")))?;
+                self.call("slide.playback", json!({"index": index, "animations": value}))
+            }
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -1449,7 +1465,7 @@ impl Session {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
             Op::SlideSize { .. } => touched.push(Touch::Size),
-            Op::Notes { slide, .. } => touched.push(Touch::Slide(slide.0)),
+            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } => touched.push(Touch::Slide(slide.0)),
             _ => {}
         }
     }

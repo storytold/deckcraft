@@ -11,11 +11,12 @@
 //! The vocabulary is what the adapter models today: slides (insert, delete, move), the slide canvas
 //! size, top-level preset shapes (insert, delete, box, rotation and flips, fill — solid, gradient or
 //! pattern — outline and effects), grouping and z-order (group, ungroup and stacking moves as the
-//! adapter's `Arrange` step), speaker notes, body text (insert, delete, replace) both of a
-//! shape and of a table cell, and run formatting over a character span (`TextFormat`/`CellFormat`).
-//! The shape properties outside those steps — a picture fill (its media is local to one document), a
-//! reflection, a fill overlay, a 3-D camera or material, a custom dash or an arrowhead size — fail
-//! the proof and are refused rather than dropped.
+//! adapter's `Arrange` step), speaker notes, slide playback settings (transition and whole
+//! animation list), body text (insert, delete, replace) both of a shape and of a table cell, and
+//! run formatting over a character span (`TextFormat`/`CellFormat`). The shape properties outside
+//! those steps — a picture fill (its media is local to one document), a reflection, a fill
+//! overlay, a 3-D camera or material, a custom dash or an arrowhead size — fail the proof and are
+//! refused rather than dropped.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +48,7 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     text_ops(before, after, &common, &mut ops)?;
     format_ops(before, after, &common, &mut ops)?;
     notes_ops(before, after, &common, &mut ops)?;
+    playback_ops(before, after, &common, &mut ops);
     Ok(ops)
 }
 
@@ -645,6 +647,24 @@ fn notes_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &
         }
     }
     Ok(())
+}
+
+/// A slide's playback settings: the whole transition and the whole animation list. The model
+/// values are carried as they stand, so a `raw` transition or a preset-id/trigger/text-build/sound
+/// animation round-trips instead of being rebuilt by the lossy `transition.*`/`animation.*`
+/// commands. A value the proof cannot reproduce (a sound absent from the document, an animation on
+/// a shape not on the slide) still refuses the whole edit rather than dropping a field.
+fn playback_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        let key = SlideKey(*slide_id);
+        if old.transition != new.transition {
+            ops.push(Op::Transition { slide: key, transition: new.transition.clone() });
+        }
+        if old.animations != new.animations {
+            ops.push(Op::Animations { slide: key, animations: new.animations.clone() });
+        }
+    }
 }
 
 fn paragraph_format_ops(
