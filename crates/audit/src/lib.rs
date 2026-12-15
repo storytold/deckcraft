@@ -19,6 +19,12 @@
 //! - Duplicate ZIP part names are rejected: the reader keys entries by
 //!   name and silently keeps one copy, so the audit cross-checks the raw
 //!   central-directory count before scanning.
+//! - Part-name matching is case-insensitive (OPC part names are, ECMA-376
+//!   Part 2 §9.1.1): a `PPT/SLIDES/SLIDE1.XML` or `docProps/Core.XML` part
+//!   is scanned exactly like its lowercase spelling, percent-encoded
+//!   relationship targets resolve to the part they name, and two names
+//!   that differ only by case are duplicates. Findings always report the
+//!   spelling in the file.
 //! - A hidden slide is `show="false"` (W3C boolean) on the `p:sld` root of a
 //!   slide part (`CT_Slide`, ECMA-376 Part 1 §19.3.1.38); omitted `show` means
 //!   shown.
@@ -236,16 +242,17 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
     // Slides the presentation relationships point at, including valid slides
     // outside the conventional `ppt/slides/` directory: load them so the
     // slide scanners below see them, not just the conventional paths.
-    let slides = slide_targets(&parts)?;
-    // One set lookup per target, not a scan of all ZIP entry names per
-    // target: with many slides and many entries the scan is quadratic.
-    let name_set: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    // Relationship targets resolve to the part they name under OPC's
+    // case-insensitive, percent-encoded naming: map each target to the
+    // entry's own spelling before loading or scanning it.
+    let by_norm: BTreeMap<String, &String> = names.iter().map(|n| (normalize_part_name(n), n)).collect();
+    let slides: Vec<String> = slide_targets(&parts)?.iter().filter_map(|t| by_norm.get(&normalize_part_name(t)).map(|n| (*n).clone())).collect();
     for name in &slides {
         // The relationship type is what makes a target a slide, not its file
         // name: a valid slide part may end in uppercase `.XML` or carry no
         // extension at all (content type by `[Content_Types].xml` override),
         // and a recipient opens it through the relationship either way.
-        if !parts.contains_key(name) && name_set.contains(name.as_str()) {
+        if !parts.contains_key(name) {
             let data = read_part(&mut archive, name, &mut total, true)?;
             parts.insert(name.clone(), data);
         }
@@ -268,22 +275,59 @@ pub fn audit_bytes(bytes: &[u8]) -> Result<Vec<AuditFinding>, AuditError> {
 /// malformed package cannot pass the audit silently (fail-closed). The
 /// presence check doubles as the not-a-presentation-package gate.
 fn validate_presentation(parts: &BTreeMap<String, Vec<u8>>) -> Result<(), AuditError> {
-    let Some(xml) = parts.get("ppt/presentation.xml") else {
+    let Some((name, xml)) = part_named(parts, "ppt/presentation.xml") else {
         return Err(AuditError::Xml("ppt/presentation.xml".to_string(), "missing: not a presentation package".to_string()));
     };
-    for_each_element(xml, "ppt/presentation.xml", &mut |_| Ok(()))?;
+    for_each_element(xml, name, &mut |_| Ok(()))?;
     Ok(())
 }
 
 /// Parts the audit parses as XML. Everything else is only listed by name.
+/// Matching is on the normalized name: OPC part names are case-insensitive,
+/// so a case-variant spelling must not slip a part past the scan.
 fn is_scanned_part(name: &str) -> bool {
-    name == "ppt/presentation.xml"
-        || name == "ppt/commentAuthors.xml"
-        || name == "docProps/core.xml"
-        || name == "docProps/app.xml"
-        || name.ends_with(".rels")
-        || (name.starts_with("ppt/slides/") && name.ends_with(".xml"))
-        || (name.starts_with("ppt/comments/") && name.ends_with(".xml"))
+    let n = normalize_part_name(name);
+    n == "ppt/presentation.xml"
+        || n == "ppt/commentauthors.xml"
+        || n == "docprops/core.xml"
+        || n == "docprops/app.xml"
+        || n.ends_with(".rels")
+        || (n.starts_with("ppt/slides/") && n.ends_with(".xml"))
+        || (n.starts_with("ppt/comments/") && n.ends_with(".xml"))
+}
+
+/// The part whose normalized name is `canonical` (already normalized), with
+/// its own spelling for reporting. `None` when the package has no such part.
+fn part_named<'a>(parts: &'a BTreeMap<String, Vec<u8>>, canonical: &str) -> Option<(&'a String, &'a Vec<u8>)> {
+    parts.iter().find(|(name, _)| normalize_part_name(name) == canonical)
+}
+
+/// Canonical form of an OPC part name for comparison: percent-decoded and
+/// ASCII-lowercased (ECMA-376 Part 2 §9.1.1: part names are
+/// case-insensitive; relationship targets spell them as percent-encoded
+/// URIs). Reporting always uses the original spelling.
+fn normalize_part_name(name: &str) -> String {
+    percent_decode(name).to_ascii_lowercase()
+}
+
+/// Decode `%XX` escapes; a `%` not followed by two hex digits stays as-is.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Every non-directory entry name in the ZIP, in archive order.
@@ -316,7 +360,10 @@ fn part_names(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, bytes: &[u8]) -> Res
         let file = archive.by_index(i).map_err(|e| AuditError::Zip(e.to_string()))?;
         let name = file.name().to_string();
         if !name.ends_with('/') {
-            if !seen.insert(name.clone()) {
+            // OPC part names are case-insensitive: two entries differing
+            // only by case (or percent-encoding) name the same part, and
+            // which copy a recipient's reader opens is ambiguous.
+            if !seen.insert(normalize_part_name(&name)) {
                 return Err(AuditError::Limit(format!("duplicate ZIP entry: {name}")));
             }
             names.push(name);
@@ -437,7 +484,8 @@ fn read_part(archive: &mut zip::ZipArchive<Cursor<&[u8]>>, name: &str, total: &m
     // the applicable per-part limit, even when the name carries no `.xml`
     // suffix to infer it from (a slide identified by its relationship, not
     // its file name). Anything else keeps the general part limit.
-    let part_limit = if xml || name.ends_with(".xml") || name.ends_with(".rels") { MAX_XML_PART_BYTES } else { MAX_PART_BYTES };
+    let normalized = normalize_part_name(name);
+    let part_limit = if xml || normalized.ends_with(".xml") || normalized.ends_with(".rels") { MAX_XML_PART_BYTES } else { MAX_PART_BYTES };
     let remaining = MAX_TOTAL_BYTES.saturating_sub(*total);
     let read_limit = remaining.min(part_limit).saturating_add(1);
     let mut data = Vec::new();
@@ -734,9 +782,9 @@ const RT_IMAGE_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relatio
 /// `rId` -> resolved part name for one part's image relationships.
 fn rel_targets(parts: &BTreeMap<String, Vec<u8>>, rels_name: &str) -> Result<BTreeMap<String, String>, AuditError> {
     let mut map = BTreeMap::new();
-    let Some(xml) = parts.get(rels_name) else { return Ok(map) };
-    let source_dir = source_dir_of_rels(rels_name);
-    for_each_element(xml, rels_name, &mut |el| {
+    let Some((name, xml)) = part_named(parts, &normalize_part_name(rels_name)) else { return Ok(map) };
+    let source_dir = source_dir_of_rels(name);
+    for_each_element(xml, name, &mut |el| {
         if el.ns.as_slice() == NS_RELS
             && el.local == "Relationship"
             && attr(el, b"", "TargetMode") != Some("External")
@@ -759,8 +807,8 @@ const RT_SLIDE_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relatio
 /// it does not require the `ppt/slides/` directory.
 fn slide_targets(parts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, AuditError> {
     let mut targets: BTreeSet<String> = BTreeSet::new();
-    let Some(xml) = parts.get("ppt/_rels/presentation.xml.rels") else { return Ok(Vec::new()) };
-    for_each_element(xml, "ppt/_rels/presentation.xml.rels", &mut |el| {
+    let Some((name, xml)) = part_named(parts, "ppt/_rels/presentation.xml.rels") else { return Ok(Vec::new()) };
+    for_each_element(xml, name, &mut |el| {
         if el.ns.as_slice() == NS_RELS
             && el.local == "Relationship"
             && attr(el, b"", "TargetMode") != Some("External")
@@ -777,7 +825,13 @@ fn slide_targets(parts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<String>, Audit
 /// Slide parts to scan: conventional `ppt/slides/*.xml` parts plus any
 /// relationship-target slide, deduped and sorted.
 fn slide_parts<'a>(parts: &'a BTreeMap<String, Vec<u8>>, targets: &'a [String]) -> Vec<&'a String> {
-    let mut slides: BTreeSet<&String> = parts.keys().filter(|n| n.starts_with("ppt/slides/") && n.ends_with(".xml")).collect();
+    let mut slides: BTreeSet<&String> = parts
+        .keys()
+        .filter(|n| {
+            let n = normalize_part_name(n);
+            n.starts_with("ppt/slides/") && n.ends_with(".xml")
+        })
+        .collect();
     for target in targets {
         if let Some(name) = parts.get_key_value(target).map(|(k, _)| k) {
             slides.insert(name);
@@ -814,7 +868,13 @@ fn scan_hidden_slides(parts: &BTreeMap<String, Vec<u8>>, targets: &[String], fin
 /// Speaker notes: every `ppt/notesSlides/*.xml` part is a finding. The notes
 /// are the leak vector, whatever they say.
 fn scan_notes(names: &[String], findings: &mut Vec<AuditFinding>) {
-    let mut notes: Vec<&String> = names.iter().filter(|n| n.starts_with("ppt/notesSlides/") && n.ends_with(".xml")).collect();
+    let mut notes: Vec<&String> = names
+        .iter()
+        .filter(|n| {
+            let n = normalize_part_name(n);
+            n.starts_with("ppt/notesslides/") && n.ends_with(".xml")
+        })
+        .collect();
     notes.sort();
     for name in notes {
         findings.push(AuditFinding::new(FindingKind::NotesSlide, name.clone(), "speaker notes present".to_string()));
@@ -984,8 +1044,8 @@ fn observe_pic_child(el: &Element, embed: &mut Option<String>, crop: &mut Option
 fn scan_comments(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
     // id -> (name, initials)
     let mut authors: BTreeMap<String, (String, String)> = BTreeMap::new();
-    if let Some(xml) = parts.get("ppt/commentAuthors.xml") {
-        for_each_element(xml, "ppt/commentAuthors.xml", &mut |el| {
+    if let Some((name, xml)) = part_named(parts, "ppt/commentauthors.xml") {
+        for_each_element(xml, name, &mut |el| {
             if is_p(el.ns.as_slice())
                 && el.local == "cmAuthor"
                 && let (Some(id), Some(name)) = (attr(el, b"", "id"), attr(el, b"", "name"))
@@ -996,7 +1056,13 @@ fn scan_comments(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFind
             Ok(())
         })?;
     }
-    let mut comment_parts: Vec<&String> = parts.keys().filter(|n| n.starts_with("ppt/comments/") && n.ends_with(".xml")).collect();
+    let mut comment_parts: Vec<&String> = parts
+        .keys()
+        .filter(|n| {
+            let n = normalize_part_name(n);
+            n.starts_with("ppt/comments/") && n.ends_with(".xml")
+        })
+        .collect();
     comment_parts.sort();
     for name in comment_parts {
         let Some(xml) = parts.get(name) else { continue };
@@ -1025,12 +1091,12 @@ fn scan_comments(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFind
 
 /// `dc:creator` / `cp:lastModifiedBy` in `docProps/core.xml`.
 fn scan_core_properties(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
-    let Some(xml) = parts.get("docProps/core.xml") else { return Ok(()) };
+    let Some((name, xml)) = part_named(parts, "docprops/core.xml") else { return Ok(()) };
     for (ns, local, element) in [(NS_DC, "creator", "dc:creator"), (NS_CP, "lastModifiedBy", "cp:lastModifiedBy")] {
-        for value in texts_of(xml, "docProps/core.xml", ns, local)? {
+        for value in texts_of(xml, name, ns, local)? {
             let value = value.trim();
             if !value.is_empty() {
-                findings.push(AuditFinding::new(FindingKind::CorePropertiesAuthor, format!("docProps/core.xml <{element}>"), value.to_string()));
+                findings.push(AuditFinding::new(FindingKind::CorePropertiesAuthor, format!("{name} <{element}>"), value.to_string()));
             }
         }
     }
@@ -1040,13 +1106,13 @@ fn scan_core_properties(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<Au
 /// `Company` / `Manager` in `docProps/app.xml`: organizational, not personal,
 /// but still identifying — reported at `info` severity.
 fn scan_extended_properties(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
-    let Some(xml) = parts.get("docProps/app.xml") else { return Ok(()) };
+    let Some((name, xml)) = part_named(parts, "docprops/app.xml") else { return Ok(()) };
     for local in ["Company", "Manager"] {
         for ns in [NS_EP, NS_EP_STRICT] {
-            for value in texts_of(xml, "docProps/app.xml", ns, local)? {
+            for value in texts_of(xml, name, ns, local)? {
                 let value = value.trim();
                 if !value.is_empty() {
-                    findings.push(AuditFinding::new(FindingKind::ExtendedProperties, format!("docProps/app.xml <{local}>"), value.to_string()));
+                    findings.push(AuditFinding::new(FindingKind::ExtendedProperties, format!("{name} <{local}>"), value.to_string()));
                 }
             }
         }
@@ -1057,7 +1123,7 @@ fn scan_extended_properties(parts: &BTreeMap<String, Vec<u8>>, findings: &mut Ve
 /// Parts under `ppt/media/`: embedded audio, video or images. Reported with
 /// their part names so the sharer knows what media ships with the deck.
 fn scan_media(names: &[String], findings: &mut Vec<AuditFinding>) {
-    let mut media: Vec<&String> = names.iter().filter(|n| n.starts_with("ppt/media/")).collect();
+    let mut media: Vec<&String> = names.iter().filter(|n| normalize_part_name(n).starts_with("ppt/media/")).collect();
     media.sort();
     for name in media {
         let kind = match name.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() {
@@ -1082,21 +1148,24 @@ const RT_PACKAGE_STRICT: &str = "http://purl.oclc.org/ooxml/officeDocument/relat
 /// part may live at any valid package path — with the fixed names and
 /// directories as fallback for parts whose relationships are missing.
 fn scan_active_content(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
-    // Parts already reported, so the two passes never double-report one part.
+    // Parts already reported (by normalized name, so a case-variant
+    // spelling of one part is never double-reported), so the two passes
+    // never report one part twice.
     let mut reported: BTreeSet<String> = BTreeSet::new();
     let mut report = |kind: FindingKind, location: String, detail: &str, findings: &mut Vec<AuditFinding>| {
-        if reported.insert(location.clone()) {
+        if reported.insert(normalize_part_name(&location)) {
             findings.push(AuditFinding::new(kind, location, detail.to_string()));
         }
     };
     for name in names {
-        if name == "ppt/vbaProject.bin" {
+        let normalized = normalize_part_name(name);
+        if normalized == "ppt/vbaproject.bin" {
             report(FindingKind::VbaProject, name.clone(), "VBA macro project present", findings);
-        } else if name.starts_with("ppt/embeddings/") {
+        } else if normalized.starts_with("ppt/embeddings/") {
             report(FindingKind::OleEmbedding, name.clone(), "embedded object present", findings);
         }
     }
-    for name in names.iter().filter(|n| n.ends_with(".rels")) {
+    for name in names.iter().filter(|n| normalize_part_name(n).ends_with(".rels")) {
         let Some(xml) = parts.get(name) else { continue };
         let source_dir = source_dir_of_rels(name);
         for_each_element(xml, name, &mut |el| {
@@ -1125,18 +1194,22 @@ fn scan_active_content(names: &[String], parts: &BTreeMap<String, Vec<u8>>, find
 /// reachable parts count, so a `.rels` file inside an orphaned subtree must
 /// not rescue its targets from orphan status.
 fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &mut Vec<AuditFinding>) -> Result<(), AuditError> {
-    let name_set: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    // Reachability is tracked on normalized names (OPC part names are
+    // case-insensitive and targets are percent-encoded URIs); findings
+    // report each part's own spelling.
+    let original_by_norm: BTreeMap<String, &String> = names.iter().map(|n| (normalize_part_name(n), n)).collect();
     let mut reachable: BTreeSet<String> = BTreeSet::new();
-    reachable.insert("[Content_Types].xml".to_string());
+    reachable.insert("[content_types].xml".to_string());
     let mut stack = vec!["_rels/.rels".to_string()];
-    while let Some(rels_name) = stack.pop() {
-        if !name_set.contains(rels_name.as_str()) || !reachable.insert(rels_name.clone()) {
+    while let Some(rels_norm) = stack.pop() {
+        let Some(original) = original_by_norm.get(&rels_norm) else { continue };
+        if !reachable.insert(rels_norm) {
             continue;
         }
-        let Some(xml) = parts.get(&rels_name) else { continue };
-        let source_dir = source_dir_of_rels(&rels_name);
+        let Some(xml) = parts.get(*original) else { continue };
+        let source_dir = source_dir_of_rels(original);
         let mut targets = Vec::new();
-        for_each_element(xml, &rels_name, &mut |el| {
+        for_each_element(xml, original, &mut |el| {
             if el.ns.as_slice() == NS_RELS
                 && el.local == "Relationship"
                 && let Some(target) = attr(el, b"", "Target")
@@ -1147,16 +1220,17 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
             Ok(())
         })?;
         for target in targets {
-            if name_set.contains(target.as_str())
-                && reachable.insert(target.clone())
-                && let Some(rels) = rels_of_part(&target)
+            let target_norm = normalize_part_name(&target);
+            if let Some(original) = original_by_norm.get(&target_norm)
+                && reachable.insert(target_norm)
+                && let Some(rels) = rels_of_part(original)
             {
-                stack.push(rels);
+                stack.push(normalize_part_name(&rels));
             }
         }
     }
     for name in names {
-        if !reachable.contains(name) {
+        if !reachable.contains(&normalize_part_name(name)) {
             findings.push(AuditFinding::new(FindingKind::OrphanPart, name.clone(), "no relationship targets this part".to_string()));
         }
     }
@@ -1167,9 +1241,13 @@ fn scan_orphans(names: &[String], parts: &BTreeMap<String, Vec<u8>>, findings: &
 /// `ppt/_rels/presentation.xml.rels` describes `ppt/presentation.xml`, whose
 /// directory is `ppt`; `_rels/.rels` describes the package root.
 fn source_dir_of_rels(rels: &str) -> String {
-    let without_ext = rels.strip_suffix(".rels").unwrap_or(rels);
+    // The suffix and the `_rels` segment may be spelled in any case; ASCII
+    // case folding preserves byte length, so indices found in the folded
+    // copy slice the original safely.
+    let folded = rels.to_ascii_lowercase();
+    let without_ext = folded.strip_suffix(".rels").unwrap_or(&folded);
     match without_ext.rfind("/_rels/") {
-        Some(i) => without_ext[..i].to_string(),
+        Some(i) => rels[..i].to_string(),
         None => String::new(),
     }
 }
@@ -1178,7 +1256,7 @@ fn source_dir_of_rels(rels: &str) -> String {
 /// `ppt/slides/_rels/slide1.xml.rels`), per OPC §12.2.4. `None` for parts that
 /// have no relationships part (`[Content_Types].xml`).
 fn rels_of_part(part: &str) -> Option<String> {
-    if part == "[Content_Types].xml" {
+    if normalize_part_name(part) == "[content_types].xml" {
         return None;
     }
     let (dir, file) = match part.rfind('/') {
@@ -1194,10 +1272,12 @@ fn rels_of_part(part: &str) -> Option<String> {
 /// Resolve a relationship target against the source part's directory, lexically.
 /// Absolute targets (`/ppt/...`) resolve from the package root.
 fn resolve_target(source_dir: &str, target: &str) -> String {
+    // Targets are URIs: percent-escapes spell the part name they resolve to.
+    let target = percent_decode(target);
     let joined = if let Some(abs) = target.strip_prefix('/') {
         abs.to_string()
     } else if source_dir.is_empty() {
-        target.to_string()
+        target.clone()
     } else {
         format!("{source_dir}/{target}")
     };

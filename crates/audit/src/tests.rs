@@ -1021,3 +1021,117 @@ fn nonfinite_crop_edge_is_reported() {
         assert!(findings.iter().any(|f| f.id == "image/crop-retains-data"), "{edge}");
     }
 }
+
+#[test]
+fn case_variant_package_is_scanned_not_skipped() {
+    // OPC part names are case-insensitive: the same package spelled in
+    // uppercase must produce the same findings, reported with the file's
+    // own spelling, and no false orphans.
+    let hidden = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="{P}" show="0"><p:cSld><p:spTree/></p:cSld></p:sld>"#);
+    let bytes = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_RELS/.RELS", &root_rels()),
+        ("PPT/PRESENTATION.XML", &presentation()),
+        (
+            "PPT/_RELS/PRESENTATION.XML.RELS",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>"#,
+            ),
+        ),
+        ("PPT/SLIDES/SLIDE1.XML", &hidden.into_bytes()),
+        ("PPT/SLIDES/_RELS/SLIDE1.XML.RELS", &slide_rels("")),
+    ]);
+    let findings = findings_of(&bytes);
+    assert_eq!(ids_of(&bytes), vec!["hidden/slide".to_string()], "{findings:?}");
+    assert!(findings[0].location.contains("PPT/SLIDES/SLIDE1.XML"), "{}", findings[0].location);
+}
+
+#[test]
+fn case_variant_properties_comments_notes_media_and_vba_found() {
+    let authors = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><p:cmAuthorLst xmlns:p="{P}"><p:cmAuthor id="0" name="Quill Ramsey" initials="QR" lastIdx="1" clrIdx="0"/></p:cmAuthorLst>"#
+    );
+    let comments = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><p:cmLst xmlns:p="{P}"><p:cm authorId="0" dt="2026-03-01T10:00:00Z" idx="1"><p:pos x="0" y="0"/><p:txBody><a:t xmlns:a="{A}">Check this.</a:t></p:txBody></p:cm></p:cmLst>"#
+    );
+    let core = br#"<?xml version="1.0" encoding="UTF-8"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:creator>Quill Ramsey</dc:creator></cp:coreProperties>"#;
+    let app = br#"<?xml version="1.0" encoding="UTF-8"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Company>Quillworks Inc</Company></Properties>"#;
+    let notes = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:notes xmlns:p="{P}"><p:cSld><p:spTree/></p:cSld></p:notes>"#);
+    let bytes = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>"#,
+            ),
+        ),
+        ("ppt/slides/slide1.xml", &plain_slide()),
+        ("ppt/slides/_rels/slide1.xml.rels", &slide_rels("")),
+        ("PPT/COMMENTAUTHORS.XML", &authors.into_bytes()),
+        ("PPT/COMMENTS/COMMENT1.XML", &comments.into_bytes()),
+        ("docProps/Core.XML", core),
+        ("DOCPROPS/APP.XML", app),
+        ("PPT/NOTESSLIDES/NOTES1.XML", &notes.into_bytes()),
+        ("PPT/MEDIA/CLIP.MP4", b"fake-video-bytes"),
+        ("PPT/VBAPROJECT.BIN", b"fake-vba-bytes"),
+        ("PPT/EMBEDDINGS/OLE1.BIN", b"fake-ole-bytes"),
+    ]);
+    let ids = ids_of(&bytes);
+    for expected in [
+        "author-pii/comment",
+        "author-pii/core-properties",
+        "author-pii/extended-properties",
+        "notes/slide",
+        "media/metadata",
+        "active-content/vba",
+        "active-content/ole",
+    ] {
+        assert!(ids.iter().any(|id| id == expected), "missing {expected}: {ids:?}");
+    }
+    let findings = findings_of(&bytes);
+    assert!(findings.iter().any(|f| f.id == "author-pii/core-properties" && f.location.starts_with("docProps/Core.XML")), "{findings:?}");
+}
+
+#[test]
+fn case_variant_duplicate_names_are_rejected() {
+    // Two entries differing only by case name the same OPC part; which copy
+    // a recipient's reader opens is ambiguous, so the audit fails closed.
+    let bytes = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>"#,
+            ),
+        ),
+        ("ppt/slides/slide1.xml", &plain_slide()),
+        ("PPT/SLIDES/SLIDE1.XML", &plain_slide()),
+    ]);
+    assert!(matches!(audit_bytes(&bytes), Err(AuditError::Limit(_))));
+}
+
+#[test]
+fn percent_encoded_slide_target_is_scanned() {
+    // Relationship targets are URIs: `slide%201.xml` names the part
+    // `custom/slide 1.xml`, outside the conventional directory.
+    let hidden = format!(r#"<?xml version="1.0" encoding="UTF-8"?><p:sld xmlns:p="{P}" show="0"><p:cSld><p:spTree/></p:cSld></p:sld>"#);
+    let bytes = package(&[
+        ("[Content_Types].xml", &content_types()),
+        ("_rels/.rels", &root_rels()),
+        ("ppt/presentation.xml", &presentation()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            &pres_rels(
+                r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="../custom/slide%201.xml"/>"#,
+            ),
+        ),
+        ("custom/slide 1.xml", &hidden.into_bytes()),
+    ]);
+    let findings = findings_of(&bytes);
+    assert_eq!(ids_of(&bytes), vec!["hidden/slide".to_string()], "{findings:?}");
+    assert!(findings[0].location.contains("custom/slide 1.xml"), "{}", findings[0].location);
+}
