@@ -419,10 +419,12 @@ struct CodepointRanges(Box<[(u32, u32)]>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl CoverageIndex {
-    fn clear(&self) {
+    fn clear(&self, is_current_generation: impl Fn() -> bool) {
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.epoch = Arc::new(0);
-        state.files.clear();
+        if is_current_generation() {
+            state.epoch = Arc::new(0);
+            state.files.clear();
+        }
     }
 
     /// An unavailable or incomplete cmap is not evidence that the family lacks a glyph.
@@ -462,7 +464,10 @@ impl CoverageIndex {
     ) -> bool {
         let key = (generation, path.to_path_buf());
         let started_epoch = {
-            let state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if is_current_generation() {
+                state.files.retain(|(cached_generation, _), _| *cached_generation == generation);
+            }
             if let Some(ranges) = state.files.get(&key) {
                 return ranges_may_cover(ranges, c);
             }
@@ -470,9 +475,8 @@ impl CoverageIndex {
         };
 
         let loaded = load_ranges(path).map(Arc::new);
-        let current_before_insert = is_current_generation();
         let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if current_before_insert && Arc::ptr_eq(&state.epoch, &started_epoch) {
+        if is_current_generation() && Arc::ptr_eq(&state.epoch, &started_epoch) {
             let ranges = state.files.entry(key.clone()).or_insert(loaded).clone();
             ranges_may_cover(&ranges, c)
         } else if let Some(ranges) = state.files.get(&key) {
@@ -1078,11 +1082,11 @@ impl FontDb {
 
     /// Invalidates derived family lookups and coverage misses after catalogue changes.
     pub fn invalidate_catalog(&self) {
-        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (self.catalog.generation(), std::collections::HashSet::new());
+        let generation = self.catalog.generation();
+        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (generation, std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.coverage.clear();
+            self.coverage.clear(|| self.catalog.generation() == generation);
             self.refresh_misses(true);
         }
     }
@@ -1935,7 +1939,7 @@ mod coverage_index_tests {
             'B',
             || true,
             |_| {
-                index.clear();
+                index.clear(|| true);
                 assert!(index.paths_may_cover_with(2, [Some(path.clone())], 'B', || true, |_| Some(ranges('B', 'B'))));
                 Some(ranges('A', 'A'))
             },
