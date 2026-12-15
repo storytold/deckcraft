@@ -2,7 +2,7 @@
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
-use super::media::{media_bar_height, slide_media_bars};
+use super::media::{Under, media_bar_height, slide_media_bars};
 use super::presenter::{PresenterTimer, format_elapsed};
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
@@ -12,7 +12,7 @@ use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
-use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
+use deckcraft_anim::{Click, ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
@@ -1369,6 +1369,31 @@ fn an_armed_timer_resumes_on_the_next_click() {
     show.ended = true;
     assert!(!run_command(&mut show, &doc, 21.0, ShowCommands::Next, ShowWindow::Audience, &zoom));
     assert!(show.timer.paused(), "the click that ends the show leaves the timer paused");
+}
+
+/// #2890: The show's advancing canvas clicks share the Next command's timer decision: a paused timer
+/// armed to resume on click restarts with the click, and a click that does not advance leaves it paused.
+#[test]
+fn an_armed_timer_resumes_on_the_canvas_click() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.timer.toggle(10.0);
+    assert!(show.timer.paused());
+    show.timer.toggle_resume();
+    // The background click advances the slide and restarts the armed timer.
+    let click = show.click_slide(&doc, &Under::default(), 11.0);
+    assert!(matches!(click, Click::Show(_)), "the background click advances: {click:?}");
+    assert!(!show.timer.paused(), "the armed timer resumes on the canvas click");
+    assert!(show.timer.resume_on_click(), "the setting stays armed for later pauses");
+    // A click that does not advance — the show has ended — leaves a paused timer alone.
+    show.timer.toggle(20.0);
+    assert!(show.timer.paused());
+    show.ended = true;
+    let click = show.click_slide(&doc, &Under::default(), 21.0);
+    assert_eq!(click, Click::None, "an ended show does not advance");
+    assert!(show.timer.paused(), "a click that does not advance leaves the timer paused");
 }
 
 #[test]

@@ -605,6 +605,14 @@ impl Show {
     pub(crate) fn zoom_window(&self) -> Option<craft::behavior::kurbo::Rect> {
         self.zoomed.then(|| self.view.visible())
     }
+
+    /// A paused timer armed to resume on click restarts with this advance (#2890). The Next command
+    /// and the show's advancing canvas clicks share this one decision.
+    pub(super) fn resume_armed_timer(&mut self, now: f64) {
+        if self.timer.paused() && self.timer.resume_on_click() {
+            self.timer.toggle(now);
+        }
+    }
 }
 
 impl Show {

@@ -166,9 +166,7 @@ pub(crate) fn run_command(
                 None
             } else {
                 // A paused timer armed to resume on click restarts with this advance.
-                if show.timer.paused() && show.timer.resume_on_click() {
-                    show.timer.toggle(now);
-                }
+                show.resume_armed_timer(now);
                 Some(show.state.next(doc))
             }
         }
