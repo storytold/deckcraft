@@ -15,38 +15,38 @@ pub(crate) mod setup_show {
     /// Opens show options seeded from the deck and the cursor preference.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
         let show = app.session.active().map(|s| s.doc.show.clone()).unwrap_or_default();
-        let mut shows = vec![(String::new(), "All slides".into())];
+        let mut shows = vec![(String::new(), tl!("All slides").into())];
         if let Some(active) = app.session.active() {
             shows.extend(active.doc.custom_shows.iter().map(|show| (show.name.clone(), show.name.clone().into())));
         }
         let rows = vec![
             Param::new(
                 "type",
-                "Show type",
+                tl!("Show type"),
                 ParamKind::radio(
                     vec![
-                        ("speaker".into(), "Presented by a speaker (full screen)".into()),
-                        ("browsed".into(), "Browsed by an individual (window)".into()),
-                        ("kiosk".into(), "Browsed at a kiosk (full screen)".into()),
+                        ("speaker".into(), tl!("Presented by a speaker (full screen)").into()),
+                        ("browsed".into(), tl!("Browsed by an individual (window)").into()),
+                        ("kiosk".into(), tl!("Browsed at a kiosk (full screen)").into()),
                     ],
                     Some(show.show_type),
                 ),
             ),
-            Param::new("loop", "Loop continuously until 'Esc'", ParamKind::bool(show.loop_until_esc)),
-            Param::new("nn", "Show without narration", ParamKind::bool(show.without_narration)),
-            Param::new("na", "Show without animation", ParamKind::bool(show.without_animation)),
-            Param::new("ut", "Use timings, if present", ParamKind::bool(show.use_timings)),
-            Param::new("kc", "Keep mouse cursor visible", ParamKind::bool(app.ui.show_keep_cursor)),
-            Param::new("custom", "Slides", ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
+            Param::new("loop", tl!("Loop continuously until 'Esc'"), ParamKind::bool(show.loop_until_esc)),
+            Param::new("nn", tl!("Show without narration"), ParamKind::bool(show.without_narration)),
+            Param::new("na", tl!("Show without animation"), ParamKind::bool(show.without_animation)),
+            Param::new("ut", tl!("Use timings, if present"), ParamKind::bool(show.use_timings)),
+            Param::new("kc", tl!("Keep mouse cursor visible"), ParamKind::bool(app.ui.show_keep_cursor)),
+            Param::new("custom", tl!("Slides"), ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
             monitor_row(app),
         ];
         HostedParamDialog::new(ctx, "setupShow", DialogFields::new(), move |fields| {
-            ParamDialog::new("setupShow", "Set Up Slide Show", rows.clone())
+            ParamDialog::new("setupShow", tl!("Set Up Slide Show"), rows.clone())
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
                 .radios(RadioLayout::Column)
-                .ok_label("OK".into())
+                .ok_label(tl!("OK").into())
         })
     }
 
@@ -74,10 +74,10 @@ pub(crate) mod setup_show {
     /// opens; shown with two screens or more. A browsed show stays in its window.
     fn monitor_row(app: &SlideApp) -> Param {
         let screens = app.services.screens.as_ref().and_then(|f| f()).map(|s| s.list).unwrap_or_default();
-        let mut options = vec![(String::new(), "Automatic".into())];
-        options.extend(screens.iter().enumerate().map(|(n, i)| (i.to_string(), format!("Display {}", n + 1).into())));
+        let mut options = vec![(String::new(), tl!("Automatic").into())];
+        options.extend(screens.iter().enumerate().map(|(n, i)| (i.to_string(), crate::i18n::fmt(tl!("Display {n}"), &[("n", (n + 1).to_string().as_str())]).into())));
         let chosen = app.ui.show_display.filter(|i| screens.contains(i)).map_or_else(String::new, |i| i.to_string());
-        Param::new("monitor", "Slide show monitor", ParamKind::choice(options, Some(chosen)))
+        Param::new("monitor", tl!("Slide show monitor"), ParamKind::choice(options, Some(chosen)))
             .enabled_when_in("type", ["speaker", "kiosk"])
             .shown(screens.len() > 1)
     }
@@ -93,32 +93,33 @@ pub(crate) mod paste_special {
 
     /// Opens paste choices with reasons for formats requiring copied shapes.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        // A Word keeps its colon: the heading over the options reads "As:", as production's does.
+        // A Word keeps its colon: the heading over the options reads "As:", as production's does. Its
+        // text is the translation (Words has no catalog here, so it shows as given).
         let mut paste = Param::new(
             "as",
-            Word::plain("As:"),
+            Word::plain(crate::i18n::t("As:")),
             ParamKind::radio(
                 vec![
-                    ("destinationTheme".into(), "Use Destination Theme".into()),
-                    ("keepSource".into(), "Keep Source Formatting".into()),
-                    ("picture".into(), "Picture (PNG)".into()),
-                    ("text".into(), "Keep Text Only".into()),
+                    ("destinationTheme".into(), tl!("Use Destination Theme").into()),
+                    ("keepSource".into(), tl!("Keep Source Formatting").into()),
+                    ("picture".into(), tl!("Picture (PNG)").into()),
+                    ("text".into(), tl!("Keep Text Only").into()),
                 ],
                 Some("destinationTheme".into()),
             ),
         );
         if app.session.clipboard.shapes.is_empty() {
             paste = paste
-                .disabled_option("keepSource", "Copy shapes to keep their source formatting.")
-                .disabled_option("picture", "Copy shapes to paste them as a picture.");
+                .disabled_option("keepSource", tl!("Copy shapes to keep their source formatting."))
+                .disabled_option("picture", tl!("Copy shapes to paste them as a picture."));
         }
         HostedParamDialog::new(ctx, "pasteSpecial", DialogFields::new(), move |fields| {
-            ParamDialog::new("pasteSpecial", "Paste Special", vec![paste.clone()])
+            ParamDialog::new("pasteSpecial", tl!("Paste Special"), vec![paste.clone()])
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
                 .caption_column(true)
                 .radios(RadioLayout::Column)
-                .ok_label("OK".into())
+                .ok_label(tl!("OK").into())
         })
     }
 

@@ -81,10 +81,10 @@ pub fn decode(bytes: &Bytes) -> Result<Pcm> {
             Some(r) => r,
             None => contained(|| decode_symphonia(bytes, "mkv")),
         },
-        Container::Mp4 | Container::Unknown | Container::Mp3 if !crate::mp4guard::probe_fits(bytes) => {
-            Err(MediaError::Corrupt("the MP4's sample tables do not fit the file".into()))
+        c => {
+            crate::mp4guard::check(c, bytes)?;
+            contained(|| decode_symphonia(bytes, c.name()))
         }
-        c => contained(|| decode_symphonia(bytes, c.name())),
     }
 }
 
@@ -297,7 +297,8 @@ pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str) -> Option<(String, u32, 
 }
 
 /// Length in milliseconds of the track playback decodes, summed from its packet durations: the
-/// file is demuxed but not decoded. `None` when the demuxer reports no durations.
+/// file is demuxed but not decoded. `None` when the demuxer reports no durations. Callers must
+/// pass [`crate::mp4guard::check`] first: the demuxer reads each sample whole at its `stsz` size.
 pub(crate) fn demux_duration_ms(bytes: &Bytes, ext: &str) -> Option<u64> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());

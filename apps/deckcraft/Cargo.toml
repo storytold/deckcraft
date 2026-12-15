@@ -33,7 +33,7 @@ winresource = "0.1"
 craft-update = { workspace = true }
 rfd = { workspace = true }
 image = { workspace = true }
-cpal = "0.16"
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04" }
 # The screens a slide show and Presenter View go to (the same winit eframe runs on).
 winit = { version = "0.30", default-features = false }
 
@@ -46,3 +46,7 @@ craft = { workspace = true, features = ["platform-apple-events"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 winit = { version = "0.30", default-features = false, features = ["x11"] }
+
+# GhostBSD ships a PulseAudio server.
+[target.'cfg(target_os = "freebsd")'.dependencies]
+cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04", features = ["pulseaudio"] }

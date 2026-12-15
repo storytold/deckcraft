@@ -126,12 +126,20 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "engine.key" => {
             let Some(key) = s("key") else { return err("missing `key`") };
-            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
-                app.stop_anim_preview();
-                return ok(json!({"preview": false}));
-            }
-            if app.show.as_ref().is_some_and(|show| !show.ended) {
-                let params = json!({"key": key});
+            // While a show runs or a modal dialog is open, a physical key reaches the show or the
+            // dialog, not the session behind it, so queue the key as window input there, as `ui.key`
+            // does (#2775). Sending it to the session instead would answer `handled` for acting on
+            // the document behind the dialog (Escape exits text editing) while the dialog stays open.
+            let showing = app.show.as_ref().is_some_and(|show| !show.ended);
+            let modal = !showing && crate::dialogs::modal_open(ctx);
+            if showing || modal {
+                let mut params = json!({"key": key});
+                if modal {
+                    let mods = mods_from(p);
+                    params["shift"] = json!(mods.shift);
+                    params["alt"] = json!(mods.alt);
+                    params["command"] = json!(mods.cmd);
+                }
                 if let Some(result) = craft::automation::synthetic::input_method("ui.key", &params, &host, egui::ViewportId::ROOT, &|_, _| None) {
                     return match result {
                         Ok(()) => {
@@ -141,6 +149,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         Err(error) => err(error),
                     };
                 }
+            }
+            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
+                app.stop_anim_preview();
+                return ok(json!({"preview": false}));
             }
             wrap(app.session.key(key, mods_from(p)).map_err(|e| e.to_string()))
         }
@@ -291,6 +303,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             wrap(crate::updates_ui::offer(app, tag).map(|()| Value::Null))
         }
         "ui.prefs" => wrap(set_prefs(app, p)),
+        #[cfg(not(target_arch = "wasm32"))]
+        "app.agents" => wrap(crate::agents::command(app, p)),
+        #[cfg(target_arch = "wasm32")]
+        "app.agents" => err("agents in the open window need the desktop app"),
         "ui.iconSheet" => wrap(icon_sheet(app, ctx, p)),
         "ui.contextMenu" => wrap(open_context_menu(app, ctx, p)),
         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
@@ -388,6 +404,13 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
             Ok(params) => params,
             Err(error) => return Some(err(error)),
         };
+        // The image is written passes later, with no agent folders in force: its destination is
+        // checked now, against the folders this request runs under.
+        if let Some(path) = &params.path
+            && let Err(error) = deckcraft_engine::file_access::check_write(path)
+        {
+            return Some(err(error));
+        }
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };

@@ -140,7 +140,7 @@ impl Session {
             }
             PointerKind::Down => self.down(p, ev.mods, tol, transform_hit),
             PointerKind::Drag => self.drag(p, ev.mods, tol),
-            PointerKind::Up => self.up(p, ev.mods),
+            PointerKind::Up => self.up(p, tol),
             PointerKind::DoubleClick => {
                 let before = self.text_selection();
                 let r = self.double_click(p, tol)?;
@@ -378,7 +378,8 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
-                self.tool.drag = Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None });
+                self.tool.drag =
+                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None, deselect_on_click: None });
             }
             Some(Hit::Warp { id, index }) => {
                 let orig = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s)).unwrap_or_default();
@@ -410,7 +411,10 @@ impl Session {
             Some(Hit::Shape { id, text }) => {
                 let selected = st.selection.shapes.contains(&id);
                 let toggle = mods.shift || mods.cmd;
-                let ids: Vec<ShapeId> = if toggle {
+                // Shift also constrains a move. Keep a selected movable shape in the drag
+                // until release tells us this was a click.
+                let deselect_on_click = (selected && mods.shift && !mods.cmd && !mods.alt && st.shape(id).is_some_and(|s| !s.locked)).then_some(id);
+                let ids: Vec<ShapeId> = if toggle && deselect_on_click.is_none() {
                     let mut v = st.selection.shapes.clone();
                     if selected {
                         v.retain(|x| *x != id);
@@ -445,7 +449,7 @@ impl Session {
                     sel.cells = None;
                 })?;
                 let duplicate = mods.alt && origs.len() == ids.len();
-                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text });
+                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
                 // Format Painter applies on click.
                 if self.painter.is_some() && !toggle {
                     let _ = self.execute("format.painterApply", &json!({"ids": [id]}));
@@ -472,13 +476,16 @@ impl Session {
     }
 
     /// Handle a pointer release and finalize the active tool interaction.
-    fn up(&mut self, p: Point, mods: Mods) -> Result<Value> {
+    fn up(&mut self, p: Point, tol: f64) -> Result<Value> {
         let drag = self.tool.drag.take();
         self.tool.guides.clear();
         self.tool.sites.clear();
         self.tool.glue = None;
         let mut out = Value::Null;
         match drag {
+            Some(Drag::Move { moved: false, start, deselect_on_click: Some(id), .. }) if (p - start).hypot() < tol.max(1.0) => {
+                self.select(|_, sel| sel.shapes.retain(|shape| *shape != id))?;
+            }
             Some(Drag::Move { moved: false, enter_text: Some((id, at)), .. })
                 // Plain click on text: caret at the click (in a table, in the clicked cell).
                 if self.edit_text_at(id, at)? => {
@@ -608,7 +615,6 @@ impl Session {
         }
         // Any open interaction (move etc.) ends here.
         self.commit();
-        let _ = mods;
         Ok(out)
     }
 

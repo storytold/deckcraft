@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::backend::Backend;
-use crate::headless::NEEDS_APP;
+use crate::headless::NEEDS_WINDOW;
 
 /// The result of `tools/call`: MCP content blocks plus the `isError` flag.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,7 +60,13 @@ fn tool(name: &str, title: &str, desc: &str, schema: Value, read_only: bool) -> 
     json!({"name": name, "title": title, "description": desc, "inputSchema": schema, "annotations": {"title": title, "readOnlyHint": read_only, "openWorldHint": false}})
 }
 
-const APP_ONLY: &str = " Desktop app only (`deckcraft-cli mcp --connect PORT`).";
+/// The `agent_folders` tool's description: the suite's own words on the desktop.
+#[cfg(not(target_arch = "wasm32"))]
+const FOLDERS_DESCRIPTION: &str = craft::control::agents::FOLDERS_TOOL_DESCRIPTION;
+#[cfg(target_arch = "wasm32")]
+const FOLDERS_DESCRIPTION: &str = "Where this session opens and saves files for agents (read_folder, write_folder; null for none).";
+
+const APP_ONLY: &str = " Needs the open DeckCraft window (AI agents on in ArtCraft Launcher › Settings › AI agents).";
 
 pub fn tool_definitions() -> Vec<Value> {
     vec![
@@ -101,9 +107,16 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "open_presentation",
             "Open presentation",
-            "Open a .deckcraft or .pptx file by path.",
+            "Open a .deckcraft or .pptx file by path. A file that is already open is shown with its unsaved edits (alreadyOpen: true).",
             obj(json!({"path": string("File path")}), &["path"]),
             false,
+        ),
+        tool(
+            "list_presentations",
+            "List presentations",
+            "List the open presentations: index, title, path (null when the document has no file), dirty, active.",
+            obj(json!({}), &[]),
+            true,
         ),
         tool(
             "save_presentation",
@@ -115,11 +128,11 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "export",
             "Export",
-            "Export slides: png/jpeg (one slide, or all with all:true), pptx, deckcraft, outline text, pdf (slides, notes pages or handouts), or an animated gif of the deck (one frame per slide).",
+            "Export slides: png/jpeg (one slide, or all with all:true), pptx, deckcraft, outline text (outline, or txt with CRLF), pdf (slides, notes pages or handouts), or an animated gif of the deck (one frame per slide).",
             obj(
                 json!({
                     "path": string("Output path"),
-                    "format": {"type": "string", "enum": ["png", "jpeg", "pptx", "deckcraft", "outline", "rtf", "pdf", "gif"], "description": "Output format (default: from the path's extension)"},
+                    "format": {"type": "string", "enum": ["png", "jpeg", "pptx", "deckcraft", "outline", "txt", "rtf", "pdf", "gif"], "description": "Output format (default: from the path's extension)"},
                     "slide": int("Slide index for images"),
                     "all": boolean("All slides (images)"),
                     "scale": num("Pixels per point for images (default 2)"),
@@ -287,6 +300,7 @@ pub fn tool_definitions() -> Vec<Value> {
             obj(json!({"method": string("Method"), "params": {"type": "object"}}), &["method"]),
             false,
         ),
+        tool("agent_folders", "Agent folders", FOLDERS_DESCRIPTION, obj(json!({}), &[]), true),
     ]
 }
 
@@ -394,6 +408,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         }
         "new_presentation" => wrap(exec(b, "file.new", a)),
         "open_presentation" => wrap(exec(b, "file.open", a)),
+        "list_presentations" => wrap(exec(b, "file.list", json!({}))),
         "save_presentation" => wrap(exec(b, "file.save", a)),
         "export" => wrap(exec(b, "file.export", a)),
         "inspect_document" => wrap(b.call("document.inspect", json!({}))),
@@ -481,7 +496,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
         "type_text" => wrap(b.call("engine.text", a)),
         "screenshot" => {
             if !b.has_ui() {
-                return ToolResult::error(format!("screenshot: {NEEDS_APP}. Use render_slide to see a slide headlessly."));
+                return ToolResult::error(format!("screenshot: {NEEDS_WINDOW}. Use render_slide to see a slide headlessly."));
             }
             match b.call("ui.screenshot", json!({})) {
                 Ok(v) => match v.get("base64").and_then(Value::as_str) {
@@ -495,6 +510,7 @@ pub fn call_tool(b: &mut dyn Backend, name: &str, a: &Value) -> ToolResult {
             let Some(m) = a.get("method").and_then(Value::as_str) else { return ToolResult::error("missing `method`") };
             wrap(b.call(m, a.get("params").cloned().unwrap_or(json!({}))))
         }
+        "agent_folders" => wrap(b.call(crate::headless::FOLDERS_METHOD, json!({}))),
         other => ToolResult::error(format!("unknown tool `{other}`")),
     }
 }

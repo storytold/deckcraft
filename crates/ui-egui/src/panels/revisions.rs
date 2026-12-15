@@ -18,7 +18,7 @@ craft::ui::words! {
 // PLAN: assumed revisions::revisions(app: &mut SlideApp, ui: &mut Ui) in panels.rs dispatch (panels-w5)
 pub(super) fn revisions(app: &mut SlideApp, ui: &mut Ui) {
     let Ok(value) = app.session.execute("review.revisions", &json!({})) else {
-        Text::new(Word::plain("Compare this presentation with a revised copy from Review › Compare.")).shade(Shade::Muted).show(ui);
+        Text::new(Word::plain(tl!("Compare this presentation with a revised copy from Review › Compare."))).shade(Shade::Muted).show(ui);
         return;
     };
     let words = Env::of(ui).words::<RevisionHeadings>();
