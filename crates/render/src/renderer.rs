@@ -496,7 +496,10 @@ impl Renderer {
             }
             ShapeKind::Table(t) => {
                 // Rows grow with their text: what the cells cover, borders included.
-                let cells = table::draw(ctx, f.pres, rctx, t, m, x.w, x.h, &f.fields, f.opts.edit && f.opts.editing_text == Some(s.id));
+                let editing = f.opts.edit && f.opts.editing_text == Some(s.id);
+                let cells = table::draw(ctx, rctx, t, m, &f.fields, editing, |transform, bounds| {
+                    self.track(transform, bounds);
+                });
                 self.track(m, cells.unwrap_or(Rect::new(0.0, 0.0, x.w, x.h)).inflate(2.0, 2.0));
             }
             ShapeKind::Chart(c) => {
@@ -1101,9 +1104,10 @@ impl Renderer {
                     let pad = b.height() * 0.3;
                     self.track(tm, b.inflate(pad, pad));
                 }
+                let track_marker = |transform, bounds| self.track(transform, bounds);
                 match text_warp(rctx, s, tr).filter(|_| l.rotation == 0.0) {
-                    Some(w) => warp::draw(ctx, &l, tr, m, &st.paras, &w),
-                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation),
+                    Some(w) => warp::draw(ctx, &l, tr, m, st, &w, track_marker),
+                    None => draw_animated_layout(ctx, &l, tr, m, &st.paras, st.text_desaturation, track_marker),
                 }
             } else if f.opts.edit && s.ph.is_some() {
                 let kind = s.ph_type().unwrap_or(PhType::Body);

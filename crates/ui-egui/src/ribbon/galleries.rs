@@ -1,12 +1,14 @@
+use super::diagram_thumbs::{DiagramThumbs, thumbnails};
 use super::{SlideApp, Ui, Value, json};
 use crate::theme;
+use craft::behavior::Selection;
 use craft::ui::contract::{ActivateOn, Bind, BodyCx, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::display::{Picture, PictureSize};
 use craft::ui::list::{ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::{Glyph, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{DataColor, TypeRole, UiTokens};
-use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGridOutput, TileGroup};
 use egui::{Color32, Rect, Stroke, pos2};
 use std::sync::LazyLock;
 
@@ -83,11 +85,32 @@ pub(crate) struct LayoutPick<'a> {
 
 /// Shows diagram layouts by category, with a preview of the graphic's outline in each tooltip.
 pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, pick: LayoutPick<'_>) {
-    use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
     let LayoutPick { cmd, extra, current, style, colors, nodes } = pick;
     let Some((doc, slide)) = app.session.active().map(|active| (active.doc.clone(), active.selection.slide)) else { return };
-    let thumbs = super::diagram_thumbs::thumbnails(ui.ctx());
-    let pictures = super::diagram_thumbs::DiagramThumbs::new(&doc, slide, style, colors, nodes);
+    let pictures = DiagramThumbs::new(&doc, slide, style, colors, nodes);
+    let out = diagram_layout_tiles(ui, cmd, &pictures, Bind::given(diagram_layout_selection(current)), 20);
+    if let Some(kind) = activated(&out.response.events) {
+        let mut args = extra;
+        args["kind"] = json!(kind);
+        let _ = app.run(cmd, args);
+        cx.request_close();
+    }
+}
+
+pub(crate) fn diagram_layout_selection(kind: &str) -> Selection<&'static str> {
+    deckcraft_engine::cmd::smartart::LAYOUTS.iter().find(|(key, _)| *key == kind).map_or_else(Selection::default, |(key, _)| Selection::single(*key))
+}
+
+/// The shared layout tiles. The caller decides whether selecting a layout edits a document or a form.
+pub(crate) fn diagram_layout_tiles(
+    ui: &mut Ui,
+    salt: &str,
+    pictures: &DiagramThumbs<'_>,
+    selection: Bind<'_, Selection<&'static str>>,
+    max_rows: u16,
+) -> TileGridOutput<&'static str> {
+    use deckcraft_engine::cmd::smartart::{LAYOUTS, category};
+    let thumbs = thumbnails(ui.ctx());
     let mut layouts = Vec::new();
     let mut groups = Vec::new();
     for (cat, title) in [
@@ -109,36 +132,29 @@ pub(crate) fn smartart_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<
         }
     }
     let source = craft::behavior::keyed(&layouts, |(kind, _)| *kind).with_text(|(_, label)| (*label).into());
-    let selected = layouts.iter().find(|(kind, _)| *kind == current).map(|(kind, _)| craft::behavior::Selection::single(*kind)).unwrap_or_default();
-    let out = TileGrid::new("Diagram layouts")
-        .id_salt(cmd)
+    TileGrid::new("Diagram layouts")
+        .id_salt(salt)
         .card_columns(4)
         .aspect(DIAGRAM_TILE_ASPECT)
         .caption(CaptionPlace::Below)
         .groups(&groups)
-        .selection(Bind::given(selected))
+        .selection(selection)
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .slow_click_rename(false)
-        .max_rows(20)
+        .max_rows(max_rows)
         .show_items(ui, &source, &mut |kind, item| {
             let label = layouts.iter().find(|(name, _)| name == kind).map_or(*kind, |(_, label)| *label);
             // Layout pictures are opaque drawings on the tile: no transparency grid behind them.
-            let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, &pictures)
+            let preview = Picture::rendered(label, pictures.key(kind, true), &thumbs, pictures)
                 .aspect(ThumbAspect::new(96, 60))
                 .extent(PictureSize::Thumb(craft::ui::list::ThumbSize::Large))
                 .checker(false);
             item.tip(move |ui| {
                 preview.show(ui);
             });
-            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, &pictures).checker(false))
-        });
-    if let Some(kind) = activated(&out.response.events) {
-        let mut args = extra;
-        args["kind"] = json!(kind);
-        let _ = app.run(cmd, args);
-        cx.request_close();
-    }
+            Tile::new(label).picture(ThumbAspect::new(96, 60), Picture::rendered("", pictures.key(kind, false), &thumbs, pictures).checker(false))
+        })
 }
 
 #[derive(craft::ui::contract::MemoProps)]
@@ -485,8 +501,25 @@ fn paint_freeform_icon(p: &egui::Painter, r: Rect, name: &str, ink: Color32) {
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.3, ink)));
 }
 
-/// Shows the slide layout gallery for a command.
-pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str) {
+/// Height of one row of layout tiles: a tile and the gap below it.
+const LAYOUT_ROW_HEIGHT: f32 = 104.0;
+/// The most rows of layout tiles the gallery shows before it scrolls them itself.
+const LAYOUT_GALLERY_MAX_ROWS: u16 = 7;
+/// The menu's own padding around the gallery.
+const LAYOUT_GALLERY_PADDING: f32 = 20.0;
+/// The fewest rows worth a scroll area of their own; a smaller room leaves the scroll to the menu.
+const LAYOUT_GALLERY_MIN_ROWS: u16 = 2;
+
+/// How many rows of layout tiles fit in `room` points: `None` when too few do to give the gallery its own scroll.
+fn layout_gallery_rows(room: f32) -> Option<u16> {
+    let fit = ((room - LAYOUT_GALLERY_PADDING) / LAYOUT_ROW_HEIGHT).floor();
+    // A float to integer cast saturates; a negative or NaN room is no rows.
+    let rows = (fit.max(0.0) as u16).min(LAYOUT_GALLERY_MAX_ROWS);
+    (rows >= LAYOUT_GALLERY_MIN_ROWS).then_some(rows)
+}
+
+/// Shows the slide layout gallery for a command. `below` is the height the caller's own items take under the gallery.
+pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>, cmd: &str, below: f32) {
     use crate::thumb_source::{self, DeckThumbs, ThumbKey};
     let Some(doc) = app.session.active().map(|active| active.doc.clone()) else { return };
     let Some(master) = doc.masters.first() else { return };
@@ -494,9 +527,15 @@ pub(crate) fn layout_gallery(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_
     let thumbs = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
     let source = craft::behavior::keyed(layouts, |layout| layout.id).with_text(|layout| layout.name.as_str().into());
-    let out = TileGrid::new("Slide layouts")
-        .id_salt(cmd)
-        .natural_height(true)
+    // #2398: a template with many layouts scrolls the gallery itself, within the room the menu has
+    // left once the items below it are placed, so those items stay on screen and the wheel over the
+    // gallery reaches every layout. Where the menu has room for hardly a row, it is the only scroll owner.
+    let grid = TileGrid::new("Slide layouts").id_salt(cmd);
+    let grid = match layout_gallery_rows(cx.rect.height() - below) {
+        Some(rows) => grid.max_rows(rows),
+        None => grid.natural_height(true),
+    };
+    let out = grid
         .card_columns(4)
         .aspect(LAYOUT_TILE_ASPECT)
         .caption(CaptionPlace::Below)

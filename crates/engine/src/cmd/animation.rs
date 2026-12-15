@@ -1928,6 +1928,16 @@ mod tests {
         assert_eq!(played(&mut s, tb), both(), "one undo step brings back text and effect");
     }
 
+    #[test]
+    fn set_text_on_another_slide_keeps_the_effects_on_their_bullets() {
+        let (mut s, tb) = animated_bullets();
+        s.execute("text.exit", &json!({})).unwrap();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("text.set", &json!({"id": tb, "slide": 0, "text": "One\nThree"})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        assert_eq!(played(&mut s, tb), (vec![("zoom".into(), "Three".into())], vec!["Three".into()]));
+    }
+
     /// Changes the text box `tb`'s paragraphs directly, as a file can have them.
     fn reshape(s: &mut Session, tb: u64, f: impl FnOnce(&mut Vec<Paragraph>)) {
         s.edit(|doc, sel| {
