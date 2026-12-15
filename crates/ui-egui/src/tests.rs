@@ -110,6 +110,42 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+#[test]
+fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+    fn two_slide_outline() -> Session {
+        let mut session = Session::with_new();
+        for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
+            session.execute("slide.new", &json!({"layout": "titleAndContent", "title": title, "body": body})).unwrap();
+        }
+        session.execute("slide.delete", &json!({"index": 0})).unwrap();
+        session
+    }
+
+    let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
+    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
+    let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
+    let mut h = files_harness(two_slide_outline(), browser.clone());
+    assert!(h.state_mut().export_as("outline", json!({})));
+    h.run_steps(2);
+    let paths = downloaded(&browser);
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0].extension().unwrap(), "txt");
+    assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
+
+    let names = ["outline.TXT", "outline.md", "outline"];
+    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut h = files_harness(two_slide_outline(), desktop.clone());
+    let original = h.state().session.active().unwrap().path.clone();
+    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+        let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
+        assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
+        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+    }
+    let active = h.state().session.active().unwrap();
+    assert_eq!(active.path, original);
+    assert!(active.is_dirty());
+}
+
 /// A PNG may omit the background; JPEG remains opaque.
 #[test]
 fn web_png_export_can_leave_the_background_transparent() {
@@ -334,6 +370,42 @@ fn home_shows_the_start_screen_over_the_open_presentation() {
     harness.run_steps(2);
     assert!(!harness.state().backstage_open(), "a new presentation leaves Home");
     assert_eq!(harness.state().session.documents().len(), 2);
+}
+
+/// #2652: Ctrl+= is subscript while text is selected, but with the File view open it must not
+/// format the slide behind it.
+#[test]
+fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.edit", &json!({"id": title.0})).unwrap();
+    h.event(egui::Event::Text("Hello".into()));
+    h.run_steps(2);
+    h.state_mut().session.execute("text.selectAll", &json!({})).unwrap();
+    let baseline = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline
+    };
+    let before = baseline(&h);
+    h.state_mut().run("app.home", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().backstage_open());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    assert_eq!(baseline(&h), before, "Ctrl+= in the File view formats nothing behind it");
+
+    // The same chord subscripts the selected shape in the normal view.
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.set", &json!({"id": title.0, "text": "Hello"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [title.0]})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    let baseline =
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline;
+    assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
 }
 
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
@@ -2035,4 +2107,18 @@ fn a_drag_on_the_macos_zoom_slider_leaves_the_window_where_it_is() {
     }
     assert!(!started, "a drag on the zoom slider does not move the window");
     assert!(h.state().ui.zoom.is_some(), "a drag on the zoom slider changes the zoom");
+}
+
+#[test]
+fn a_standing_notice_survives_opening_a_file_and_yields_to_a_fresh_status() {
+    // #1305: the install-location hint was a status message, which opening the file Finder
+    // launched the app with clears.
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    let app = harness.state_mut();
+    app.set_standing_status("move me to Applications");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
+    app.set_status("Recovered 1 unsaved presentation");
+    assert_eq!(app.shown_status().as_deref(), Some("Recovered 1 unsaved presentation"));
+    app.note_recent("/tmp/talk.pptx");
+    assert_eq!(app.shown_status().as_deref(), Some("move me to Applications"));
 }
