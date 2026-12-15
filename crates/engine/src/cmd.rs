@@ -529,6 +529,16 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
 
 /// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
+    edit_shapes_inner(s, p, cmd, false, f)
+}
+
+fn edit_shapes_inner(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    reroute_target: bool,
+    f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>,
+) -> Result<Value> {
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
@@ -537,7 +547,7 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
     let target = target_selection(s, p, cmd)?;
-    s.edit(|doc, _sel| {
+    s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
             .iter()
@@ -574,7 +584,7 @@ pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&m
     if !ids.is_empty() && free.is_empty() {
         return Err(bad(cmd, "the object is locked"));
     }
-    edit_shapes(s, &with_param(p, "ids", Value::from(free)), cmd, f)
+    edit_shapes_inner(s, &with_param(p, "ids", Value::from(free)), cmd, true, f)
 }
 
 pub(crate) fn current_shapes<'a>(doc: &'a deckcraft_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<deckcraft_model::Shape>> {
