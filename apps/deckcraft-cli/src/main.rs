@@ -2,13 +2,24 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+/// The desktop app's agent settings (Preferences › AI Integrations), shared: plain `mcp` reads the
+/// closed-app choice and the agent folders the app saved.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../deckcraft/src/agent_settings.rs"]
+mod agent_settings;
 mod automation_args;
+/// The desktop app's settings folder, shared: the open window publishes its agent connection there.
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "../../deckcraft/src/platform_dir.rs"]
+mod platform_dir;
 
 mod help;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::automation::args::{ControlOptions, EnvNames, FlagNames};
 use deckcraft_engine::Session;
 use serde_json::{Value, json};
 
@@ -41,12 +52,26 @@ fn stdout_line(args: std::fmt::Arguments<'_>) -> std::io::Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // nightly-v1 is a desktop-only launcher protocol. Never let GUI profile arguments fall through
+    // to stable CLI/MCP directory discovery.
+    if args
+        .iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--launch-profile" || arg == "--profile-root" || arg.starts_with("--launch-profile=") || arg.starts_with("--profile-root="))
+    {
+        eprintln!("nightly-v1 is supported only by the DeckCraft desktop launcher protocol");
+        return ExitCode::from(2);
+    }
     let rest = args.get(1..).unwrap_or(&[]);
     let asks_help = rest.iter().any(|a| a == "--help" || a == "-h");
     if let Some(page) = args.first().filter(|_| asks_help).and_then(|n| help::page(n)) {
         outln!("{page}");
         return ExitCode::SUCCESS;
     }
+    craft::font_catalog::app::configure(craft::font_catalog::app::AppFonts {
+        dirs: craft::font_catalog::office_font_dirs(&craft::font_catalog::FontEnv::from_process()),
+        ..Default::default()
+    });
     match args.first().map(String::as_str) {
         Some("help" | "--help" | "-h") => match rest.first() {
             None => {
@@ -656,16 +681,35 @@ fn remark(args: &str) -> &str {
     after.strip_prefix('(').and_then(|n| n.strip_suffix(')')).unwrap_or(after)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn control_token(flags: ControlOptions) -> Result<String, String> {
+    let names = EnvNames::for_app("DECKCRAFT");
+    let options = ControlOptions::resolve_tokens(flags, &names).map_err(|error| error.to_string())?;
+    craft::automation::security::client_token(options.token.as_deref(), options.token_file.as_deref(), &FlagNames::default(), &names)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn app(_args: &[String]) -> Result<(), String> {
+    Err("app: connecting to a desktop app requires a native build of deckcraft-cli".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn app(args: &[String]) -> Result<(), String> {
     use deckcraft_mcp::{Backend, Remote, control_addr};
     let mut port = deckcraft_mcp::DEFAULT_PORT.to_string();
     let mut method: Option<String> = None;
     let mut rest = vec![];
-    let mut it = args.iter();
+    let mut tokens = ControlOptions::default();
+    let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
-            "--port" => port = it.next().cloned().ok_or("--port needs a value")?,
-            "--method" => method = Some(it.next().cloned().ok_or("--method needs a name")?),
+            "--port" => port = it.next().ok_or("--port needs a value")?,
+            "--method" => method = Some(it.next().ok_or("--method needs a name")?),
             "--help" | "-h" => {
                 outln!("{}", help_page("app"));
                 return Ok(());
@@ -673,8 +717,14 @@ fn app(args: &[String]) -> Result<(), String> {
             other => rest.push(other.to_string()),
         }
     }
-    let mut r = Remote::connect(&control_addr(&port))
-        .map_err(|e| format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}`"))?;
+    let token = control_token(tokens)?;
+    let mut r = Remote::connect(&control_addr(&port), &token).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::PermissionDenied {
+            format!("DeckCraft app on port {port} refused the control token: {e}")
+        } else {
+            format!("no DeckCraft app on port {port} ({e}); start it with `deckcraft --control {port}` and pass its token with --control-token-file PATH or --control-token TOKEN")
+        }
+    })?;
     let parse = |s: Option<&String>| -> Result<Value, String> {
         s.map(|j| serde_json::from_str(j).map_err(|e| format!("bad JSON: {e}"))).transpose().map(|v| v.unwrap_or(json!({})))
     };
@@ -689,20 +739,53 @@ fn app(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The stderr line `mcp --connect` prints: the flag works for one more release.
+#[cfg(not(target_arch = "wasm32"))]
+const CONNECT_DEPRECATED: &str = "deckcraft-cli: --connect is deprecated and will be removed in a later release; plain `deckcraft-cli mcp` finds the open DeckCraft window while AI agents are on in ArtCraft Launcher › Settings › AI agents";
+
+/// Plain `mcp`'s window lookup: the agent settings in the app's settings folder `dir`, the
+/// closed-app choice (`--when-closed` overrides the saved one) and the desktop app beside this CLI
+/// to start.
+#[cfg(not(target_arch = "wasm32"))]
+fn live_backend(dir: std::path::PathBuf, when_closed: Option<craft::automation::agents::WhenAppClosed>) -> deckcraft_mcp::agents::LiveBackend {
+    let mut cfg = deckcraft_mcp::agents::LiveConfig::new(dir, agent_settings::read_settings);
+    cfg.when_closed = when_closed;
+    cfg.launch = std::env::current_exe().ok().and_then(|cli| craft::automation::agents::launcher(&cli, deckcraft_mcp::agents::APP_EXE));
+    deckcraft_mcp::agents::LiveBackend::new(cfg)
+}
+
+/// `mcp`: the open DeckCraft window while the person lets agents use it (the ArtCraft Launcher's
+/// switch), found through its connection file on every tool call, otherwise a headless session
+/// (`deckcraft_mcp::agents`). `--headless`, `--sample` and the automation roots always run headless.
+/// `--connect PORT` drives an app started with `deckcraft --control PORT` (deprecated).
 fn mcp(args: &[String]) -> Result<(), String> {
     use deckcraft_engine::file_access::{self, AutomationRoots};
-    use deckcraft_mcp::{Backend, Headless, Remote, Server, control_addr};
+    use deckcraft_mcp::{Backend, Headless, Server};
+    #[cfg(not(target_arch = "wasm32"))]
+    use deckcraft_mcp::{Remote, control_addr};
     let mut connect: Option<String> = None;
     let mut sample = false;
+    let mut headless = false;
+    let mut when_closed: Option<String> = None;
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut tokens = ControlOptions::default();
     let mut roots_args = automation_args::AutomationArgs::new(None, None);
     let mut it = args.iter().cloned();
     while let Some(a) = it.next() {
         if roots_args.consume(&a, &mut it)? {
             continue;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        // PLAN: assumed ControlOptions::take_flag(&mut self, arg: &str, rest: &mut dyn Iterator<Item = String>) -> Result<bool, OptionsError> (platform-w1)
+        if tokens.take_flag(&a, &mut it).map_err(|error| error.to_string())? {
+            continue;
+        }
         match a.as_str() {
             "--connect" => connect = Some(it.next().ok_or("--connect needs a port or host:port")?),
             "--sample" => sample = true,
+            "--headless" => headless = true,
+            "--when-closed" => when_closed = Some(it.next().ok_or("--when-closed needs launch, headless or error")?),
+            flag if flag.starts_with("--when-closed=") => when_closed = flag.strip_prefix("--when-closed=").map(str::to_owned),
             "--help" | "-h" => {
                 outln!("{}", help_page("mcp"));
                 return Ok(());
@@ -716,8 +799,50 @@ fn mcp(args: &[String]) -> Result<(), String> {
 so drop --connect (or use --connect without the roots)"
             .into());
     }
+    if headless && connect.is_some() {
+        return Err("--headless runs without a window and --connect drives one: give one of them".into());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let when_closed = match when_closed.as_deref() {
+        None => None,
+        Some(choice) => {
+            let parsed = craft::automation::agents::WhenAppClosed::parse(choice)
+                .ok_or_else(|| format!("--when-closed must be launch, headless or error, not `{choice}`"))?;
+            if connect.is_some() || headless || sample || roots.is_some() {
+                return Err(
+                    "--when-closed is for the open window of plain `mcp`; --connect, --headless, --sample and the automation roots never use it"
+                        .into(),
+                );
+            }
+            Some(parsed)
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    if when_closed.is_some() {
+        return Err("--when-closed needs a native build of deckcraft-cli".into());
+    }
+    // Plain `mcp`: the open window while agents may use it, found through the settings folder.
+    #[cfg(not(target_arch = "wasm32"))]
+    if connect.is_none() && !headless && !sample && roots.is_none() {
+        let dir = platform_dir::platform_dir(|key| std::env::var_os(key));
+        if let Some(dir) = dir {
+            let mut server = Server::new(Box::new(live_backend(dir, when_closed)));
+            let stdin = std::io::stdin();
+            return server.serve(stdin.lock(), std::io::stdout()).map_err(|e| e.to_string());
+        }
+        // No settings folder (no home folder): no window can be found either.
+    }
     let backend: Box<dyn Backend> = match connect {
-        Some(c) => Box::new(Remote::connect(&control_addr(&c)).map_err(|e| format!("can't reach the app at {c}: {e}"))?),
+        Some(c) => {
+            #[cfg(target_arch = "wasm32")]
+            return Err(format!("can't connect to the app at {c}: connected MCP requires a native build of deckcraft-cli"));
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                eprintln!("{CONNECT_DEPRECATED}");
+                let token = control_token(tokens)?;
+                Box::new(Remote::connect(&control_addr(&c), &token).map_err(|e| format!("can't reach the app at {c}: {e}"))?)
+            }
+        }
         None => {
             let mut h = Headless::new();
             // `--sample` is the operator's own choice, made before the roots come into force.
