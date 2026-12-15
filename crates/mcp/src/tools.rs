@@ -465,7 +465,11 @@ fn slide_alias(tool: &str, a: &Value, to: &str) -> Result<Value, String> {
         && let Some(v) = o.remove(from)
     {
         match o.get(to) {
-            Some(other) if *other != v => return Err(format!("{tool}: `index` ({other}) and `slide` ({v}) name different slides; give one")),
+            Some(other) if *other != v => {
+                // `other` is the value under `to`, `v` the one under `from`.
+                let (index, slide) = if to == "index" { (other, &v) } else { (&v, other) };
+                return Err(format!("{tool}: `index` ({index}) and `slide` ({slide}) name different slides; give one"));
+            }
             _ => {
                 o.insert(to.to_string(), v);
             }

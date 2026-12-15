@@ -753,6 +753,18 @@ fn index_and_slide_name_the_same_slide_on_every_tool() {
     // Both given and different is a contradiction, not a silent pick.
     let r = call(&mut s, 4, "tools/call", json!({"name": "inspect_slide", "arguments": {"index": 0, "slide": 1}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
+    // The refusal gives each key the value the caller wrote for it, on the tools that take
+    // `slide` (export, render_slide) as on the one that takes `index`.
+    for name in ["inspect_slide", "render_slide", "export"] {
+        let mut args = json!({"index": 0, "slide": 1});
+        if name == "export" {
+            args["path"] = json!("unused.png");
+        }
+        let r = call(&mut s, 4, "tools/call", json!({"name": name, "arguments": args}));
+        assert_eq!(r["result"]["isError"], true, "{name}: {r}");
+        let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(text.contains("`index` (0) and `slide` (1)"), "{name}: {text}");
+    }
     let tools = call(&mut s, 5, "tools/list", json!({}));
     for name in ["inspect_slide", "export", "render_slide"] {
         let t = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == name).unwrap();
