@@ -22,6 +22,14 @@ enum FlagMode {
     Num,
 }
 
+/// Where a part sits in a compound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pos {
+    First,
+    Middle,
+    Last,
+}
+
 #[derive(Clone, Debug)]
 enum Cond {
     Any,
@@ -108,6 +116,8 @@ pub struct Dictionary {
     compound_begin: Option<Flag>,
     compound_middle: Option<Flag>,
     compound_end: Option<Flag>,
+    /// `COMPOUNDPERMITFLAG`: an affix carrying it may sit inside a compound, not only at its ends.
+    compound_permit: Option<Flag>,
     compound_min: usize,
     compound_max: usize,
 }
@@ -167,6 +177,7 @@ impl Dictionary {
                 ["COMPOUNDBEGIN", f, ..] => d.compound_begin = one_flag(Some(f), mode),
                 ["COMPOUNDMIDDLE", f, ..] => d.compound_middle = one_flag(Some(f), mode),
                 ["COMPOUNDEND", f, ..] | ["COMPOUNDLAST", f, ..] => d.compound_end = one_flag(Some(f), mode),
+                ["COMPOUNDPERMITFLAG", f, ..] => d.compound_permit = one_flag(Some(f), mode),
                 ["COMPOUNDMIN", n, ..] => d.compound_min = n.parse::<usize>().unwrap_or(3).max(1),
                 ["COMPOUNDWORDMAX", n, ..] => d.compound_max = n.parse().unwrap_or(0),
                 ["REP", n] => {
@@ -250,11 +261,26 @@ impl Dictionary {
         self.words.get(word).is_some_and(|hs| hs.iter().any(|f| self.has(f, self.forbidden)))
     }
 
+    /// An affix that may only be used inside a compound (`ONLYINCOMPOUND` among its continuation
+    /// flags): frami's zero suffixes that turn `Vor` into a compound's first part don't make `Vor`
+    /// a word of its own (#2145).
+    fn only_in_compound_affix(&self, a: &Affix) -> bool {
+        self.only_in_compound.is_some_and(|o| a.cont.contains(&o))
+    }
+
+    /// An affix that needs a further affix (`NEEDAFFIX` among its continuation flags): it can't be
+    /// the last affix of a word or of a compound part.
+    fn needs_another_affix(&self, a: &Affix) -> bool {
+        self.need_affix.is_some_and(|n| a.cont.contains(&n))
+    }
+
     /// Strip suffixes from `w` (one, or two through continuation flags); `extra` flags must also be
-    /// on the root, `cross` means the suffix must allow a prefix.
-    fn suffixed(&self, w: &[char], extra: &[Flag], cross: bool) -> bool {
+    /// on the root, `cross` means the suffix must allow a prefix. `completed`: a prefix that needs
+    /// nothing more is already on the word, so a suffix that needs another affix has it
+    /// (`work/US` with `SFX S 0 s/N` makes `unworks`, not `works`).
+    fn suffixed(&self, w: &[char], extra: &[Flag], cross: bool, completed: bool) -> bool {
         for s in &self.sfx {
-            if cross && !s.cross {
+            if (cross && !s.cross) || self.only_in_compound_affix(s) || (self.needs_another_affix(s) && !completed) {
                 continue;
             }
             let Some(stem) = strip_end(w, &s.add, &s.strip) else { continue };
@@ -269,7 +295,7 @@ impl Dictionary {
             }
             // A second suffix whose continuation allows this one (`walk/A` + `ing/B`…).
             for s2 in &self.sfx {
-                if !s.cont.is_empty() || !s2.cont.contains(&s.flag) {
+                if !s.cont.is_empty() || !s2.cont.contains(&s.flag) || self.only_in_compound_affix(s2) {
                     continue;
                 }
                 let Some(stem2) = strip_end(&stem, &s2.add, &s2.strip) else { continue };
@@ -285,24 +311,47 @@ impl Dictionary {
         false
     }
 
-    /// A root (or, for the last part, a suffixed root) carrying `flag`, as a compound part.
-    fn compound_part(&self, part: &[char], flag: Flag, last: bool) -> bool {
+    /// A root carrying `flag`, or a root with one affix, as a compound part at `pos`.
+    fn compound_part(&self, part: &[char], flag: Flag, pos: Pos) -> bool {
         let word: String = part.iter().collect();
         let ok = self.words.get(&word).is_some_and(|hs| hs.iter().any(|f| !self.has(f, self.forbidden) && f.contains(&flag)));
-        ok || (last && self.suffixed_compound_end(part, flag))
+        ok || self.affixed_compound_part(part, flag, pos)
     }
 
-    /// The last part of a compound with a suffix: the root must carry the compound `flag`.
-    fn suffixed_compound_end(&self, w: &[char], flag: Flag) -> bool {
-        self.sfx.iter().any(|s| {
-            strip_end(w, &s.add, &s.strip).is_some_and(|stem| {
-                s.cond_ok(&stem, false)
-                    && self
-                        .words
-                        .get(&stem.iter().collect::<String>())
-                        .is_some_and(|hs| hs.iter().any(|f| !self.has(f, self.forbidden) && f.contains(&flag) && f.contains(&s.flag)))
-            })
-        })
+    /// A compound part made of a root and one affix, as Hunspell reads them: a suffix ends the last
+    /// part and a prefix starts the first; anywhere else the affix needs `COMPOUNDPERMITFLAG`.
+    /// An affix that carries `NEEDAFFIX` needs a second one and doesn't count. A suffix found
+    /// through the plain compound flag whose continuation flags carry `COMPOUNDEND` may only be on
+    /// the last part. The compound `flag`
+    /// may be on the root or among the affix's continuation flags. German frami gives many first
+    /// parts their flag that way: `Vor/hij` with `SFX j 0 0/xoc` begins `Vorschlag` (#2145).
+    fn affixed_compound_part(&self, w: &[char], flag: Flag, pos: Pos) -> bool {
+        let permit = |a: &Affix| self.compound_permit.is_some_and(|p| a.cont.contains(&p));
+        // An affix that itself needs another (`NEEDAFFIX` among its continuation flags) doesn't
+        // finish a part on its own.
+        let fits = |a: &Affix, stem: &[char], suffix: bool| {
+            !self.needs_another_affix(a)
+                // Only the last part may take a suffix found through the plain compound flag whose
+                // continuation flags carry the compound end flag; the begin, middle and prefix
+                // lookups don't check it, as in Hunspell.
+                && (pos == Pos::Last || !suffix || Some(flag) != self.compound || !self.compound_end.is_some_and(|e| a.cont.contains(&e)))
+                && self.words.get(&stem.iter().collect::<String>()).is_some_and(|hs| {
+                    hs.iter().any(|f| !self.has(f, self.forbidden) && f.contains(&a.flag) && (f.contains(&flag) || a.cont.contains(&flag)))
+                })
+        };
+        let suffixed = self
+            .sfx
+            .iter()
+            // At the end of a compound, Hunspell refuses a suffix that adds letters and may only be
+            // used inside compounds; a zero-length one is accepted.
+            .filter(|s| if pos == Pos::Last { s.add.is_empty() || !self.only_in_compound_affix(s) } else { permit(s) })
+            .any(|s| strip_end(w, &s.add, &s.strip).is_some_and(|stem| s.cond_ok(&stem, false) && fits(s, &stem, true)));
+        suffixed
+            || self
+                .pfx
+                .iter()
+                .filter(|p| pos == Pos::First || permit(p))
+                .any(|p| strip_start(w, &p.add, &p.strip).is_some_and(|stem| p.cond_ok(&stem, true) && fits(p, &stem, false)))
     }
 
     /// `w` made of dictionary parts allowed in compounds (`COMPOUNDFLAG`, or the begin, middle and
@@ -323,11 +372,12 @@ impl Dictionary {
         let role = if index == 0 { self.compound_begin } else { self.compound_middle };
         for i in min..=w.len() - min {
             let (head, rest) = w.split_at(i);
-            let head_ok = [self.compound, role].into_iter().flatten().any(|f| self.compound_part(head, f, false));
+            let pos = if index == 0 { Pos::First } else { Pos::Middle };
+            let head_ok = [self.compound, role].into_iter().flatten().any(|f| self.compound_part(head, f, pos));
             if !head_ok {
                 continue;
             }
-            if [self.compound, self.compound_end].into_iter().flatten().any(|f| self.compound_part(rest, f, true)) {
+            if [self.compound, self.compound_end].into_iter().flatten().any(|f| self.compound_part(rest, f, Pos::Last)) {
                 return true;
             }
             if self.compounded(rest, index + 1, failed) {
@@ -346,22 +396,30 @@ impl Dictionary {
             return true;
         }
         let w: Vec<char> = word.chars().collect();
-        if self.suffixed(&w, &[], false) {
+        if self.suffixed(&w, &[], false, false) {
             return true;
         }
         for p in &self.pfx {
+            if self.only_in_compound_affix(p) {
+                continue;
+            }
             let Some(stem) = strip_start(&w, &p.add, &p.strip) else { continue };
             if !p.cond_ok(&stem, true) {
                 continue;
             }
-            if self.root(&stem.iter().collect::<String>(), &[p.flag], true) {
+            if !self.needs_another_affix(p) && self.root(&stem.iter().collect::<String>(), &[p.flag], true) {
                 return true;
             }
-            if p.cross && self.suffixed(&stem, &[p.flag], true) {
+            if p.cross && self.suffixed(&stem, &[p.flag], true, !self.needs_another_affix(p)) {
                 return true;
             }
         }
         self.compounded(&w, 0, &mut HashSet::new())
+    }
+
+    /// Whether `w` is entered with a `KEEPCASE` flag, so its other case forms do not pass.
+    fn keep_case(&self, w: &str) -> bool {
+        self.words.get(w).is_some_and(|hs| hs.iter().any(|f| self.has(f, self.keep_case)))
     }
 
     /// Is `word` spelt correctly? Capitalised and upper-case forms of a lower-case word pass.
@@ -383,20 +441,44 @@ impl Dictionary {
             return true;
         }
         let lower = word.to_lowercase();
-        let upper_tail = word.chars().skip(1).all(|c| !c.is_lowercase());
-        let cap_only = word.chars().next().is_some_and(char::is_uppercase) && word.chars().skip(1).all(|c| !c.is_uppercase());
-        let keep = |w: &str| self.words.get(w).is_some_and(|hs| hs.iter().any(|f| self.has(f, self.keep_case)));
-        if (cap_only || upper_tail) && !keep(&lower) && self.check_exact(&lower) {
+        let (cap_only, upper_tail) = case_forms(word);
+        if (cap_only || upper_tail) && !self.keep_case(&lower) && self.check_exact(&lower) {
             return true;
         }
         if upper_tail && !cap_only {
             let cap = capitalise(&lower);
-            if !keep(&cap) && self.check_exact(&cap) {
+            if !self.keep_case(&cap) && self.check_exact(&cap) {
                 return true;
             }
         }
         // A trailing full stop on an abbreviation (`etc.`) is part of the word in some dictionaries.
         false
+    }
+
+    /// Is `word` right where a hyphen follows it and stands for the rest of a compound
+    /// (`Arbeits-` in "Arbeits- und Sozialministerium")? A word that checks on its own is; so is
+    /// one the dictionary only lets begin a compound, such as a first part with its linking `s`
+    /// that is not a word by itself (#2546). Capitalised and upper-case forms pass as in
+    /// [`Dictionary::check`].
+    pub fn check_before_hyphen(&self, word: &str) -> bool {
+        if self.check(word) {
+            return true;
+        }
+        let word = word.replace('\u{2019}', "'");
+        let first_part = |w: &str| {
+            let chars: Vec<char> = w.chars().collect();
+            chars.len() >= self.compound_min.max(1)
+                && !self.forbidden_word(w)
+                && [self.compound, self.compound_begin].into_iter().flatten().any(|f| self.compound_part(&chars, f, Pos::First))
+        };
+        // Case forms pass the same way as in `check`: the lowercase form only for a capitalised
+        // or all-caps word, the capitalised form only for an all-caps one, and neither past a
+        // KEEPCASE entry (#2765).
+        let lower = word.to_lowercase();
+        let (cap_only, upper_tail) = case_forms(&word);
+        first_part(&word)
+            || ((cap_only || upper_tail) && !self.keep_case(&lower) && first_part(&lower))
+            || (upper_tail && !cap_only && !self.keep_case(&capitalise(&lower)) && first_part(&capitalise(&lower)))
     }
 
     fn suggestible(&self, w: &str) -> bool {
@@ -482,6 +564,14 @@ fn capitalise(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
+/// The case forms of `word` that [`Dictionary::check`] accepts for a differently-cased entry:
+/// `(capitalised only, no lowercase after the first letter)`.
+fn case_forms(word: &str) -> (bool, bool) {
+    let upper_tail = word.chars().skip(1).all(|c| !c.is_lowercase());
+    let cap_only = word.chars().next().is_some_and(char::is_uppercase) && word.chars().skip(1).all(|c| !c.is_uppercase());
+    (cap_only, upper_tail)
+}
+
 fn strip_end(w: &[char], add: &str, strip: &str) -> Option<Vec<char>> {
     let add: Vec<char> = add.chars().collect();
     if w.len() <= add.len() && strip.is_empty() || !w.ends_with(&add) {
@@ -538,7 +628,57 @@ fn valid_lang(lang: &str) -> bool {
     (1..=16).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The `.aff`/`.dic` pair for `lang` in `dirs`: the exact locale first, then any of its language.
+/// The script a language tag or a dictionary's name states, lowercased: a script subtag
+/// (`sr-Latn`, `sr_Latn_RS`) or a `@latin`/`@cyrillic` modifier (Fedora's `sr_RS@latin`). Only
+/// the scripts a dictionary is chosen by are read (Latin and Cyrillic), so another part of a name
+/// (a variant such as `de-1996`, a suffix such as `en_US-wiki`) is never taken for one.
+fn named_script(name: &str) -> Option<String> {
+    name.split(['-', '_', '@']).skip(1).find_map(|p| match p.to_ascii_lowercase().as_str() {
+        "latn" | "latin" => Some("latn".to_string()),
+        "cyrl" | "cyrillic" => Some("cyrl".to_string()),
+        _ => None,
+    })
+}
+
+/// The script of a language written in more than one, when a tag or a dictionary's name doesn't
+/// state it: Serbian is Cyrillic (`sr-RS`, and LibreOffice's and Hunspell's `sr` dictionary), its
+/// Latin dictionary says so (`sr-Latn`, `sr_Latn_RS`, `sr_RS@latin`).
+fn default_script(base: &str) -> Option<&'static str> {
+    match base {
+        "sr" => Some("cyrl"),
+        _ => None,
+    }
+}
+
+/// Another language code a language's dictionaries are filed under, and their script: Serbian
+/// Latin dictionaries are often Serbo-Croatian ones (Hunspell's `sh_RS`, `sh_YU`).
+fn alias(base: &str) -> Option<(&'static str, &'static str)> {
+    match base {
+        "sr" => Some(("sh", "latn")),
+        _ => None,
+    }
+}
+
+/// The language code a dictionary is named for (`sr_Latn_RS`, `sr-Latn` → `sr`), lowercased.
+fn stem_language(stem: &str) -> String {
+    stem.split(['-', '_', '@']).next().unwrap_or("").to_ascii_lowercase()
+}
+
+/// Is the dictionary named `stem` for text in the script of `lang` (language `base`)? A Cyrillic
+/// dictionary would flag every word of Latin text, and the other way round. The run's language tag
+/// decides, not the letters of the text. When either side's script is unknown, any dictionary of
+/// the language fits, as before.
+fn same_script(lang: &str, stem: &str, base: &str) -> bool {
+    let default = || default_script(base).map(str::to_string);
+    let aliased = alias(base).filter(|(code, _)| stem_language(stem) == *code).map(|(_, script)| script.to_string());
+    match (named_script(lang).or_else(default), named_script(stem).or(aliased).or_else(default)) {
+        (Some(want), Some(have)) => want == have,
+        _ => true,
+    }
+}
+
+/// The `.aff`/`.dic` pair for `lang` in `dirs`: the exact locale first, then any of its language
+/// (or the language its dictionaries are also filed under, [`alias`]) in the same script.
 pub fn find_in(dirs: &[PathBuf], lang: &str) -> Option<(PathBuf, PathBuf)> {
     // A language tag names a file in the dictionary folders and nothing else: no `..`, no separators.
     if !valid_lang(lang) {
@@ -550,23 +690,33 @@ pub fn find_in(dirs: &[PathBuf], lang: &str) -> Option<(PathBuf, PathBuf)> {
         (a.is_file() && b.is_file()).then_some((a, b))
     };
     for d in dirs {
-        if let Some(p) = pair(d, &full) {
+        if let Some(p) = pair(d, &full).or_else(|| pair(d, lang)) {
             return Some(p);
         }
     }
-    for d in dirs {
-        if let Some(p) = pair(d, &base) {
-            return Some(p);
-        }
-        let Ok(rd) = std::fs::read_dir(d) else { continue };
-        let mut stems: Vec<String> = rd
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter_map(|n| n.strip_suffix(".aff").map(str::to_string))
-            .filter(|n| n.to_lowercase().starts_with(&format!("{base}_")))
-            .collect();
-        stems.sort();
-        if let Some(p) = stems.iter().find_map(|s| pair(d, s)) {
-            return Some(p);
+    // The language's own dictionaries first, in every folder; then those filed under its alias
+    // (a Serbian Latin dictionary before a Serbo-Croatian one).
+    let codes = std::iter::once(base.as_str()).chain(alias(&base).map(|(code, _)| code));
+    for code in codes {
+        for d in dirs {
+            if same_script(lang, code, &base)
+                && let Some(p) = pair(d, code)
+            {
+                return Some(p);
+            }
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            // `sr_Latn_RS`, LibreOffice's `sr-Latn` and Fedora's `sr_RS@latin` all name a Serbian
+            // dictionary.
+            let mut stems: Vec<String> = rd
+                .filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .filter_map(|n| n.strip_suffix(".aff").map(str::to_string))
+                .filter(|n| stem_language(n) == code && !n.eq_ignore_ascii_case(code))
+                .filter(|n| same_script(lang, n, &base))
+                .collect();
+            stems.sort();
+            if let Some(p) = stems.iter().find_map(|s| pair(d, s)) {
+                return Some(p);
+            }
         }
     }
     None
@@ -731,6 +881,15 @@ pub struct Word {
     /// The same word twice in a row: this is the second, and deleting `cut..end` removes it with
     /// the space before it.
     pub repeated: Option<usize>,
+    /// A hyphen follows the word (`Arbeits-` in "Arbeits- und Sozialministerium", or `well` in
+    /// "well-known"), so it may be the first part of a compound: see [`word_is_correct`].
+    pub before_hyphen: bool,
+}
+
+/// Is `w` right: [`is_correct`], or, with a hyphen after it, a first part of a compound
+/// ([`Dictionary::check_before_hyphen`]).
+pub fn word_is_correct(d: &Dictionary, w: &Word) -> bool {
+    is_correct(d, &w.text) || (w.before_hyphen && d.check_before_hyphen(&w.text))
 }
 
 /// Longest language tag a word is checked in. BCP 47 tags in documents are a few bytes; a longer
@@ -786,16 +945,20 @@ pub fn paragraph_words(p: &deckcraft_model::Paragraph, default: &str) -> Vec<Wor
         if text.is_empty() || text.chars().any(|c| c.is_ascii_digit()) || !text.chars().any(char::is_alphabetic) {
             continue;
         }
+        // A hyphen right after the trimmed word ("Arbeits- und …") counts like one inside it.
+        let trailing_hyphen = chars.get(b).is_some_and(|c| c.0 == '-') && b < i;
+        let parts: Vec<&str> = text.split('-').collect();
         let mut k = a;
-        for part in text.split('-') {
+        for (pi, part) in parts.iter().enumerate() {
             let n = part.chars().count();
+            let before_hyphen = pi + 1 < parts.len() || trailing_hyphen;
             if !part.is_empty()
                 && let Some(c) = chars.get(k)
             {
                 if p.runs.get(c.1).is_some_and(|r| r.props.no_proof == Some(true)) {
                     // Marked "do not check spelling".
                 } else {
-                    out.push(Word { start: k, end: k + n, text: part.to_string(), lang: lang_of(c.1), repeated: None });
+                    out.push(Word { start: k, end: k + n, text: part.to_string(), lang: lang_of(c.1), repeated: None, before_hyphen });
                 }
             }
             k += n + 1;
@@ -833,7 +996,7 @@ pub fn misspelt(p: &deckcraft_model::Paragraph, default: &str, ignore: &[String]
         .filter(|w| !ignore.contains(&w.text.to_lowercase()))
         .filter(|w| {
             let d = dicts.entry(w.lang.clone()).or_insert_with(|| dictionary(&w.lang));
-            d.as_ref().is_some_and(|d| !is_correct(d, &w.text))
+            d.as_ref().is_some_and(|d| !word_is_correct(d, w))
         })
         .chain(repeated(p, default))
         .collect::<Vec<_>>()
@@ -973,6 +1136,141 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
     }
 
     #[test]
+    fn affixes_give_compound_parts_their_flags() {
+        // #2145, the way German frami builds compounds: the first and middle parts get their flags
+        // from zero affixes' continuation classes, not from the root, and those roots need an affix.
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDMIDDLE M\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nNEEDAFFIX N\n\
+            COMPOUNDMIN 2\nSFX j Y 1\nSFX j 0 0/BOP .\nSFX m Y 1\nSFX m 0 0/MOP .\nPFX q Y 1\nPFX q 0 0/BO .\n\
+            SFX s Y 1\nSFX s 0 e .\nSFX u Y 1\nSFX u 0 s .\nPFX v Y 1\nPFX v 0 un .\nSFX t Y 1\nSFX t 0 0/BNP .\n";
+        let dic = "8\nvor/Nj\nschlag/OEs\nwerk/Njm\nzeug/OEs\nding/Nq\nhaus/Ev\ntag/Bs\ntor/t\n";
+        let d = Dictionary::parse(aff.as_bytes(), dic.as_bytes());
+        // First part through SFX j, middle part through SFX m (it carries the permit flag), last
+        // part from its root, with or without a suffix there.
+        for w in ["vorschlag", "vorschlage", "werkzeug", "werkzeuge", "vorwerkzeug", "werkhaus", "dinghaus"] {
+            assert!(d.check(w), "{w}");
+        }
+        for w in [
+            // A NEEDAFFIX or ONLYINCOMPOUND root alone, or a part with no compound flag at all.
+            "vor",
+            "werk",
+            "schlag",
+            "hausvor",
+            "schlagzeug",
+            // A suffix on the first part without the permit flag (s), and a prefix on a later part
+            // without it (v).
+            "vorschlageschlag",
+            "werkunhaus",
+            // tag carries B but its suffix s has no permit flag; SFX t gives B but carries NEEDAFFIX.
+            "tageschlag",
+            "torhaus",
+            // Not words.
+            "vorschlagx",
+            "xvorschlag",
+        ] {
+            assert!(!d.check(w), "{w}");
+        }
+    }
+
+    #[test]
+    fn a_first_part_before_a_hyphen_may_end_in_its_linking_s() {
+        // #2546, frami's way: `arbeit` takes a compound-only linking `s` (SFX f) that makes it a
+        // first part, so "Arbeits" is no word alone but "Arbeits-" stands for a compound's start.
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nCOMPOUNDMIN 2\n\
+            SFX f Y 1\nSFX f 0 s/BOP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "4\narbeit/f\nplatz/E\nund\nsozialministerium/E\n".as_bytes());
+        assert!(d.check("Arbeitsplatz") && !d.check("Arbeits"), "the linking s only lives in compounds");
+        install("xx-HY", d);
+        let flagged =
+            |text: &str| -> Vec<String> { misspelt(&deckcraft_model::Paragraph::new(text), "xx-HY", &[]).into_iter().map(|w| w.text).collect() };
+        assert!(flagged("Arbeits- und Sozialministerium").is_empty(), "a shortened compound is right");
+        assert!(flagged("Arbeits-Platz").is_empty(), "so is a first part joined by a hyphen");
+        assert!(flagged("ARBEITS- und Sozialministerium").is_empty(), "in capitals too");
+        // Without a hyphen after it the linking form stays wrong, and a part that begins no
+        // compound stays wrong before a hyphen.
+        assert_eq!(flagged("Arbeits und Platz"), ["Arbeits"]);
+        assert_eq!(flagged("Platzs- und Arbeit"), ["Platzs"]);
+        assert_eq!(flagged("und- Platz"), Vec::<String>::new(), "a word that is right alone stays right");
+    }
+
+    /// #2765: the compound-first-part fallback uses the same case forms as `check` does, so a
+    /// mixed-case word ("ArBeits") is not saved by its lowercase compound form while the same
+    /// mixed-case word on its own is flagged. Capitalised and all-caps forms still pass.
+    #[test]
+    fn mixed_case_before_a_hyphen_gets_no_lowercase_compound_fallback() {
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nCOMPOUNDMIN 2\n\
+            SFX f Y 1\nSFX f 0 s/BOP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "4\narbeit/f\nplatz/E\nund\nsozialministerium/E\n".as_bytes());
+        assert!(d.check_before_hyphen("Arbeits"), "capitalised first part");
+        assert!(d.check_before_hyphen("ARBEITS"), "all-caps first part");
+        assert!(!d.check("ArBeits") && !d.check_before_hyphen("ArBeits"), "mixed case gets no lowercase fallback, as in check");
+        assert!(!d.check_before_hyphen("ArbeitS"), "a capital inside the word is mixed case too");
+    }
+
+    #[test]
+    fn affixes_that_need_another_or_only_live_in_compounds_follow_hunspell() {
+        // Each row as Hunspell 1.7.6 reads the same dictionary: `sun/X` and `cat/S`, `SFX S` adding
+        // the compound flag X and NEEDAFFIX (N) or ONLYINCOMPOUND (O).
+        let dict = |sfx: &str| {
+            let aff = format!("COMPOUNDFLAG X\nCOMPOUNDMIN 3\nNEEDAFFIX N\nONLYINCOMPOUND O\nSFX S Y 1\nSFX S {sfx} .\n");
+            Dictionary::parse(aff.as_bytes(), b"2\nsun/X\ncat/S\n".as_slice())
+        };
+        let rows: [(&str, &[&str], &[&str]); 4] = [
+            // An affix that needs another finishes neither a word nor a compound part.
+            ("0 s/XN", &["sun", "cat"], &["cats", "suncats", "catssun"]),
+            ("0 0/XN", &["sun", "cat"], &["suncat"]),
+            // At the end of a compound a compound-only suffix may be empty, not add letters.
+            ("0 s/XO", &["sun", "cat"], &["cats", "suncats"]),
+            ("0 0/XO", &["sun", "cat", "suncat"], &["catsun", "suncatsun"]),
+        ];
+        for (sfx, good, bad) in rows {
+            let d = dict(sfx);
+            for w in good {
+                assert!(d.check(w), "{sfx}: {w}");
+            }
+            for w in bad {
+                assert!(!d.check(w), "{sfx}: {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_prefix_completes_a_suffix_that_needs_another_affix() {
+        // As Hunspell 1.7.6 reads it: `work/US`, a suffix needing another affix (N). The prefix
+        // completes it (`unworks`); alone it doesn't (`works`); when both need another, neither
+        // completes the other.
+        for (pfx, good, bad) in
+            [("0 un", &["work", "unwork", "unworks"][..], &["works"][..]), ("0 un/N", &["work"][..], &["works", "unwork", "unworks"][..])]
+        {
+            let aff = format!("NEEDAFFIX N\nPFX U Y 1\nPFX U {pfx} .\nSFX S Y 1\nSFX S 0 s/N .\n");
+            let d = Dictionary::parse(aff.as_bytes(), b"1\nwork/US\n".as_slice());
+            for w in good {
+                assert!(d.check(w), "{pfx}: {w}");
+            }
+            for w in bad {
+                assert!(!d.check(w), "{pfx}: {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_affix_carrying_the_compound_end_flag_only_ends_a_compound() {
+        let aff = "COMPOUNDFLAG X\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nCOMPOUNDMIN 3\nSFX S Y 1\nSFX S 0 s/XEP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"2\nsun/X\ncat/S\n".as_slice());
+        assert!(d.check("suncats"));
+        assert!(d.check("cats"));
+        assert!(!d.check("catssun"));
+        // Through the begin flag, the end flag on the suffix doesn't matter: Hunspell 1.7.6
+        // accepts `catssun` here (and `cats`), and rejects `catsun`, `suncats` and `suncat`.
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nCOMPOUNDMIN 3\nSFX S Y 1\nSFX S 0 s/BEP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"2\nsun/E\ncat/S\n".as_slice());
+        assert!(d.check("catssun"));
+        assert!(d.check("cats"));
+        for w in ["catsun", "suncats", "suncat"] {
+            assert!(!d.check(w), "{w}");
+        }
+    }
+
+    #[test]
     fn overlapping_compound_roots_with_a_failing_ending_stay_cheap() {
         // Roots a..aaaaaaaa overlap, so many splits of "aaa…ab" reach the same (tail, part) state; unmemoized that is millions of searches.
         let d = Dictionary::parse(
@@ -1077,5 +1375,68 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert_eq!(stem("en-US").as_deref(), Some("en_GB"));
         assert_eq!(stem("fr-FR"), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Serbian is written in two scripts, and each finds its own dictionary: LibreOffice names
+    /// the Cyrillic one `sr` and the Latin one `sr-Latn`, Hunspell packages `sr_RS` and
+    /// `sr_Latn_RS`, Fedora `sr_RS` and `sr_RS@latin`, and Latin ones may be Serbo-Croatian
+    /// (`sh_RS`, `sh_YU`). A dictionary of the other script is never used: it would flag every word.
+    #[test]
+    fn serbian_finds_the_dictionary_of_its_script() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-dict-sr-{}", std::process::id()));
+        let stem = |names: &[&str], l: &str| {
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::create_dir_all(&dir);
+            for n in names {
+                let _ = std::fs::write(dir.join(format!("{n}.aff")), "");
+                let _ = std::fs::write(dir.join(format!("{n}.dic")), "");
+            }
+            find_in(std::slice::from_ref(&dir), l).and_then(|(a, _)| a.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        };
+        let libreoffice = ["sr", "sr-Latn"];
+        assert_eq!(stem(&libreoffice, "sr-Cyrl-RS").as_deref(), Some("sr"));
+        assert_eq!(stem(&libreoffice, "sr-RS").as_deref(), Some("sr"));
+        assert_eq!(stem(&libreoffice, "sr-Latn-RS").as_deref(), Some("sr-Latn"));
+        let hunspell = ["sr_Latn_RS", "sr_RS"];
+        assert_eq!(stem(&hunspell, "sr-Cyrl-RS").as_deref(), Some("sr_RS"));
+        assert_eq!(stem(&hunspell, "sr-Latn-RS").as_deref(), Some("sr_Latn_RS"));
+        let fedora = ["sr_RS", "sr_RS@latin"];
+        assert_eq!(stem(&fedora, "sr-Cyrl-RS").as_deref(), Some("sr_RS"));
+        assert_eq!(stem(&fedora, "sr-Latn-RS").as_deref(), Some("sr_RS@latin"));
+        assert_eq!(stem(&["sr_RS@latin"], "sr-Cyrl-RS"), None);
+        // Serbo-Croatian dictionaries are Latin: they serve Serbian Latin, never Cyrillic.
+        assert_eq!(stem(&["sh_RS"], "sr-Latn-RS").as_deref(), Some("sh_RS"));
+        assert_eq!(stem(&["sh_YU"], "sr-Latn-RS").as_deref(), Some("sh_YU"));
+        assert_eq!(stem(&["sh"], "sr-Latn-RS").as_deref(), Some("sh"));
+        assert_eq!(stem(&["sh_RS"], "sr-Cyrl-RS"), None);
+        assert_eq!(stem(&["sh_RS", "sr"], "sr-RS").as_deref(), Some("sr"));
+        // A Serbian Latin dictionary comes before a Serbo-Croatian one.
+        assert_eq!(stem(&["sh_RS", "sr-Latn"], "sr-Latn-RS").as_deref(), Some("sr-Latn"));
+        assert_eq!(stem(&["sh", "sr_RS@latin"], "sr-Latn-RS").as_deref(), Some("sr_RS@latin"));
+        // Only the other script installed: no dictionary, so no marks, rather than every word.
+        assert_eq!(stem(&["sr"], "sr-Latn-RS"), None);
+        assert_eq!(stem(&["sr-Latn"], "sr-Cyrl-RS"), None);
+        // Languages in one script are unchanged.
+        assert_eq!(stem(&["de_DE"], "de-AT").as_deref(), Some("de_DE"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The script is read from a script subtag or a `@latin`/`@cyrillic` modifier, in tags and
+    /// dictionary names alike; a variant, a region or another suffix is not a script.
+    #[test]
+    fn a_script_is_read_only_from_a_script_subtag() {
+        let script = |n| named_script(n);
+        assert_eq!(script("sr-Cyrl").as_deref(), Some("cyrl"));
+        assert_eq!(script("sr-Cyrl-RS").as_deref(), Some("cyrl"));
+        assert_eq!(script("sr-Latn").as_deref(), Some("latn"));
+        assert_eq!(script("sr_Latn_RS").as_deref(), Some("latn"));
+        assert_eq!(script("sr_RS@latin").as_deref(), Some("latn"));
+        assert_eq!(script("sr_RS@cyrillic").as_deref(), Some("cyrl"));
+        for none in ["sr", "sr-RS", "sr_RS", "de-1996", "de_DE", "en_US-wiki", "en-GB-oxendict", "zh-Hans"] {
+            assert_eq!(script(none), None, "{none}");
+        }
+        // Plain Serbian, with no script, is Cyrillic.
+        assert!(same_script("sr", "sr", "sr") && same_script("sr-RS", "sr_Cyrl_RS", "sr"));
+        assert!(!same_script("sr", "sr-Latn", "sr"));
     }
 }
