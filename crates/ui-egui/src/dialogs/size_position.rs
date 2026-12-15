@@ -36,10 +36,24 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         // whatever the selection happens to be by then. No row reads this host-only key.
         fields.set("ids", FieldValue::Json(ids.clone()));
     }
-    if let Some(uid) = app.session.active().map(|d| d.uid) {
+    if let Some(doc) = app.session.active() {
         // Shape ids repeat across presentations: the dialog must not apply target ids to another
         // document if the active one changes before OK.
-        fields.set("doc_uid", FieldValue::Json(json!(uid)));
+        fields.set("doc_uid", FieldValue::Json(json!(doc.uid)));
+        let ids: Vec<u32> = params
+            .get("ids")
+            .and_then(Value::as_array)
+            .map(|ids| ids.iter().filter_map(|id| id.as_u64().and_then(|id| u32::try_from(id).ok())).collect())
+            .unwrap_or_else(|| doc.selection.shapes.iter().map(|id| id.0).collect());
+        let xfrms: Vec<Value> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let sh = doc.shape(deckcraft_model::ShapeId(id))?;
+                let x = deckcraft_engine::cmd::xfrm_of(&doc.doc, &doc.selection, sh);
+                Some(json!([id, x.x, x.y, x.w, x.h, x.rot]))
+            })
+            .collect();
+        fields.set("open_xfrms", FieldValue::Json(Value::Array(xfrms)));
     }
     // Host-only opening values let OK send just what the user edited. Sending every field would
     // move each further target onto the first one's position and absolute size.
@@ -165,11 +179,19 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     // first one's absolute dimensions stacks them on each other; their own percentage scales keep
     // each target's ratio and position instead.
     if multiple {
-        for key in ["scaleW", "scaleH"] {
-            if (changed(key) || changed(if key == "scaleW" { "w" } else { "h" }))
-                && let Some(value) = fields.number(key)
-            {
-                params.insert(key.into(), json!(value));
+        let base = [fields.number("baseH").unwrap_or(0.0), fields.number("baseW").unwrap_or(0.0)];
+        for (i, (dimension, scale, label, _)) in DIMENSIONS.iter().enumerate() {
+            let size_changed = changed(dimension) || changed(scale);
+            if !size_changed {
+                continue;
+            }
+            if !base[i].is_finite() || base[i] <= 0.0 {
+                return Err(format!(
+                    "Changing {label} on multiple objects requires a positive opening dimension; reopen Size and Position"
+                ));
+            }
+            if let Some(value) = fields.number(scale) {
+                params.insert((*scale).into(), json!(value));
             }
         }
     } else {
@@ -183,6 +205,37 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
     }
     if params.is_empty() {
         return Ok(());
+    }
+    // Reject a stale dialog: the scaling percentages were computed from the opening geometry.
+    if let Some(FieldValue::Json(Value::Array(open))) = fields.get("open_xfrms") {
+        let Some(doc) = app.session.active() else {
+            return Err("No presentation is open; reopen Size and Position".into());
+        };
+        for entry in open {
+            let Some(values) = entry.as_array() else { continue };
+            let (Some(id), Some(x), Some(y), Some(w), Some(h), Some(rot)) = (
+                values.first().and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()),
+                values.get(1).and_then(Value::as_f64),
+                values.get(2).and_then(Value::as_f64),
+                values.get(3).and_then(Value::as_f64),
+                values.get(4).and_then(Value::as_f64),
+                values.get(5).and_then(Value::as_f64),
+            ) else {
+                continue;
+            };
+            let Some(sh) = doc.shape(deckcraft_model::ShapeId(id)) else {
+                return Err("The selected object is no longer available; reopen Size and Position".into());
+            };
+            let now = deckcraft_engine::cmd::xfrm_of(&doc.doc, &doc.selection, sh);
+            if (now.x - x).abs() > 1e-9
+                || (now.y - y).abs() > 1e-9
+                || (now.w - w).abs() > 1e-9
+                || (now.h - h).abs() > 1e-9
+                || (now.rot - rot).abs() > 1e-9
+            {
+                return Err("The selected objects changed while this dialog was open; reopen Size and Position".into());
+            }
+        }
     }
     if let Some(ids) = ids {
         params.insert("ids".into(), ids);

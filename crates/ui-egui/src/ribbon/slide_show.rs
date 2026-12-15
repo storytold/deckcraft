@@ -81,7 +81,7 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .enabled(false)
             .tooltip(TooltipSpec::new(tl!("Cameo")).disabled_text(tl!("Camera capture is not available yet")))
             .show(ui);
-        Button::command("show.record")
+        Button::command(CommandRef::with_params("show.record", json!({"from": app.show_start_index()})))
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("From Beginning"))
             .arrangement(Arrangement::Stacked)

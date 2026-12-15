@@ -569,7 +569,7 @@ fn prepare_transition(
                 t: morph.mix,
             })
             .collect();
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
+        let image = deckcraft_render::render_blend_with_ink(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts, old_ink);
         let key = FrameKey::Morph(frame.key.clone(), from);
         put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
         frame.morph = Some(key);

@@ -49,6 +49,23 @@ pub(crate) struct InkStroke {
     pub in_take: bool,
 }
 
+/// One visible live stroke with the style it was drawn with (slide points).
+#[derive(Clone, Debug)]
+pub(crate) struct LiveStroke {
+    pub points: Vec<Point>,
+    pub mode: InkMode,
+    pub color: Rgba,
+    pub width: f64,
+}
+
+/// A navigation action queued from a pass, with the slide it departs from before its state
+/// mutation overwrote the previous slide.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct QueuedAction {
+    pub action: ShowAction,
+    pub from: Option<usize>,
+}
+
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
 
 use crate::SlideApp;
@@ -99,8 +116,10 @@ pub struct Show {
     pub(crate) capturing: bool,
     /// The Record view shell's own state (clock, layout, sections, device hooks).
     pub(crate) record_view: record::RecordView,
-    /// The current take has been committed to its presentation and must not be saved again.
-    take_committed: bool,
+    /// Version of the captured take material; bumped whenever new material is captured.
+    capture_version: u64,
+    /// The capture version last committed by `save_take`, if any.
+    committed_version: Option<u64>,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
@@ -136,7 +155,9 @@ pub struct Show {
     pen: bool,
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
-    strokes: Vec<Vec<Point>>,
+    strokes: Vec<LiveStroke>,
+    /// Index in `ink_strokes` of the stroke currently being drawn, for exact release/cancel pairing.
+    ink_active: Option<usize>,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -151,6 +172,10 @@ pub struct Show {
     /// Laser samples on the current slide, and the traces saved with a take.
     laser_live: Vec<(f64, f64, u32)>,
     laser_saved: Vec<(usize, Vec<(f64, f64, u32)>)>,
+    /// A live laser segment hit its 4096-sample cap before it was stashed.
+    laser_live_cut: bool,
+    /// Slides whose laser trace lost samples to a cap.
+    laser_cut_slides: std::collections::BTreeSet<usize>,
     /// Raw narration samples by slide, encoded once when the take is saved.
     narration: Vec<(usize, u32, Vec<f32>)>,
     narration_cut: bool,
@@ -368,7 +393,8 @@ impl Show {
             record: false,
             capturing: false,
             record_view: record::RecordView::default(),
-            take_committed: false,
+            capture_version: 0,
+            committed_version: None,
             record_paused_at: None,
             pause_slide: None,
             pause_slide_start: None,
@@ -391,6 +417,7 @@ impl Show {
             pen: false,
             laser: false,
             strokes: vec![],
+            ink_active: None,
             ink_mode: InkMode::Arrow,
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
             ink_width: 2.25,
@@ -398,6 +425,8 @@ impl Show {
             recorded: vec![],
             laser_live: vec![],
             laser_saved: vec![],
+            laser_live_cut: false,
+            laser_cut_slides: Default::default(),
             narration: vec![],
             narration_cut: false,
             mic_tried: false,
@@ -492,17 +521,18 @@ impl Show {
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
-    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
+    pub(crate) fn advance_hidden(&mut self, mic: &mut MicSlot, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
         self.tick_triggers(doc, now);
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
             self.trans = None;
         }
-        let mut actions = Vec::new();
+        let mut actions: Vec<QueuedAction> = Vec::new();
         let mut keep = self.queue_clock_actions(doc, now, &mut actions);
-        for action in actions {
-            if !self.apply(action, doc, now) {
+        for queued in actions {
+            before_slide_change_with(mic, self, doc, now, &queued.action, queued.from);
+            if !self.apply_with_source(queued.action, doc, now, queued.from) {
                 keep = false;
             }
         }
@@ -515,14 +545,16 @@ impl Show {
 
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
-    fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<ShowAction>) -> bool {
+    fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<QueuedAction>) -> bool {
         let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
             let dur = self.timeline(doc).step_duration(step);
             if t_step >= dur {
-                actions.push(self.state.step_done(doc));
+                let from = self.state.slide;
+                let action = self.state.step_done(doc);
+                actions.push(QueuedAction { action, from: Some(from) });
                 self.step_end = now;
             }
         } else if self.trans.is_none() {
@@ -535,7 +567,9 @@ impl Show {
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
             if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
-                actions.push(self.state.next(doc));
+                let from = self.state.slide;
+                let action = self.state.next(doc);
+                actions.push(QueuedAction { action, from: Some(from) });
             } else if self.preview_only && cur_step >= n_steps && idle > PREVIEW_DELAY {
                 return false;
             }
@@ -605,6 +639,7 @@ impl Show {
     /// The arrow pointer: no ink and no laser dot.
     fn arrow(&mut self) {
         self.pen = false;
+        self.laser = false;
         self.ink_mode = InkMode::Arrow;
     }
 
@@ -635,15 +670,37 @@ impl Show {
     /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
     #[allow(dead_code)]
     pub(crate) fn has_unsaved_take(&self) -> bool {
-        if self.recording_preview || self.take_committed {
+        if self.recording_preview {
             return false;
         }
-        self.rehearse || (self.record && (self.capturing || self.record_view.captured))
+        let exists = self.rehearse || (self.record && (self.capturing || self.record_view.captured));
+        exists && self.committed_version != Some(self.capture_version)
     }
 
     /// Whether this show holds an unsaved take owned by the presentation `uid`.
     pub(crate) fn has_unsaved_take_for(&self, uid: u64) -> bool {
         self.doc_uid == Some(uid) && self.has_unsaved_take()
+    }
+
+    pub(crate) fn unsaved_take_version_for(&self, uid: u64) -> Option<u64> {
+        self.has_unsaved_take_for(uid).then_some(self.capture_version)
+    }
+
+    pub(crate) fn unsaved_take_identity(&self) -> Option<(u64, u64)> {
+        if self.has_unsaved_take() {
+            self.doc_uid.map(|uid| (uid, self.capture_version))
+        } else {
+            None
+        }
+    }
+
+    /// Whether a live recording show owns the shared microphone.
+    pub(crate) fn owns_microphone(&self) -> bool {
+        !self.recording_preview && (self.mic_tried || self.mic_ok) && (self.record || self.rehearse)
+    }
+
+    pub(crate) fn capture_changed(&mut self) {
+        self.capture_version = self.capture_version.wrapping_add(1);
     }
 
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
@@ -665,14 +722,18 @@ impl Show {
         self.mic_tried = false;
         self.mic_error = None;
         self.capturing = true;
-        self.take_committed = false;
+        self.capture_version = self.capture_version.wrapping_add(1);
+        self.committed_version = None;
         self.timings.clear();
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
         self.narration_cut = false;
         self.ink_strokes.clear();
+        self.ink_active = None;
         self.laser_live.clear();
+        self.laser_live_cut = false;
+        self.laser_cut_slides.clear();
     }
 
     /// Start a control-requested take through the Record view, so its status, clock and captured
@@ -696,6 +757,7 @@ impl Show {
     pub(crate) fn resume_recording(&mut self, now: f64) {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
+        self.capture_changed();
         let dt = (now - at).max(0.0);
         let held_start = self.pause_slide_start.take();
         // A visit opened during the pause (leaving and returning to the held slide) reset
@@ -730,6 +792,7 @@ impl Show {
         let secs = now - self.slide_start;
         if secs.is_finite() && secs >= 0.0 {
             self.timings.push((self.state.slide, secs));
+            self.capture_changed();
         }
     }
 
@@ -769,10 +832,12 @@ impl Show {
     fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
         let strokes = std::mem::take(&mut self.ink_strokes);
+        self.ink_active = None;
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !keep || !(w > 0.0 && h > 0.0) {
             return;
         }
+        let mut recorded = false;
         for stroke in strokes {
             if !stroke.in_take {
                 continue;
@@ -786,19 +851,34 @@ impl Show {
             }
             if pts.len() >= 2 {
                 self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
+                recorded = true;
             }
+        }
+        if recorded {
+            self.capture_changed();
         }
     }
 
     fn stash_laser(&mut self, slide: usize, keep: bool) {
         let pts = std::mem::take(&mut self.laser_live);
-        if keep && !pts.is_empty() {
-            self.laser_saved.push((slide, pts));
+        let cut = std::mem::take(&mut self.laser_live_cut);
+        if keep {
+            if cut {
+                self.laser_cut_slides.insert(slide);
+            }
+            if !pts.is_empty() {
+                self.laser_saved.push((slide, pts));
+                self.capture_changed();
+            }
         }
     }
 
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
-        if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
+        if !x.is_finite() || !y.is_finite() {
+            return;
+        }
+        if self.laser_live.len() >= 4096 {
+            self.laser_live_cut = true;
             return;
         }
         if let Some((px, py, pt)) = self.laser_live.last() {
@@ -808,6 +888,7 @@ impl Show {
             }
         }
         self.laser_live.push((x, y, t_ms));
+        self.capture_changed();
     }
 
     #[allow(dead_code)]
@@ -834,7 +915,12 @@ impl Show {
         }
     }
 
+    #[allow(dead_code)]
     fn apply(&mut self, a: ShowAction, doc: &Presentation, now: f64) -> bool {
+        self.apply_with_source(a, doc, now, None)
+    }
+
+    pub(crate) fn apply_with_source(&mut self, a: ShowAction, doc: &Presentation, now: f64, source: Option<usize>) -> bool {
         let now = self.clock(now);
         match a {
             ShowAction::PlayStep(k) => {
@@ -856,10 +942,12 @@ impl Show {
                 self.zoomed = false;
                 self.zoom_arm = false;
                 if self.rehearse || (self.record && self.capturing && !self.recording_preview) {
-                    let outgoing = self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0)).unwrap_or(self.state.slide);
+                    let outgoing =
+                        source.or_else(|| self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0))).unwrap_or(self.state.slide);
                     let secs = now - self.slide_start;
                     if secs.is_finite() && secs >= 0.0 {
                         self.timings.push((outgoing, secs));
+                        self.capture_changed();
                     }
                 }
                 let from = self.frames.shown_slide();
@@ -891,6 +979,7 @@ impl Show {
                 // The live ink was already stashed for the slide being left by the navigation
                 // hook; nothing drawn there may paint or save on the slide that arrives.
                 self.ink_strokes.clear();
+                self.ink_active = None;
                 if self.preview_only {
                     return false;
                 }
@@ -1233,17 +1322,24 @@ pub(crate) fn run_hidden_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64
 
 /// The same navigation hook for a section that holds the microphone rather than the app. A slide
 /// change drains everything the take gathered on the slide being left: narration, ink and laser.
-pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction) {
+pub(crate) fn before_slide_change_with(
+    mic: &mut MicSlot,
+    show: &mut Show,
+    doc: &Presentation,
+    now: f64,
+    action: &ShowAction,
+    from: Option<usize>,
+) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        let left = show.state.departed().unwrap_or(show.state.slide);
+        let left = from.or_else(|| show.state.departed()).unwrap_or(show.state.slide);
         take_narration(mic.as_deref_mut(), show, left, now);
         show.stash_ink(doc, left, true, now);
         show.stash_laser(left, true);
     }
 }
 
-pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction) {
-    before_slide_change_with(&mut app.services.mic, show, doc, now, action);
+pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction, from: Option<usize>) {
+    before_slide_change_with(&mut app.services.mic, show, doc, now, action, from);
 }
 
 /// Open the microphone for a live slide-show take. The Record view shows its device as on from
@@ -1292,51 +1388,67 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     let elapsed = (now - show.slide_start).max(0.0);
     let elapsed = if elapsed.is_finite() { elapsed } else { 0.0 };
     let max_keep = (rate as usize).saturating_mul(600).min(narration_sample_cap());
-    let desired_end = ((elapsed * rate as f64).round() as usize).min(max_keep);
-    let target_start = desired_end.saturating_sub(segment.len()).min(max_keep);
-    match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
-        Some((_, take_rate, kept)) if *take_rate == rate => {
-            if target_start > kept.len() {
-                kept.resize(target_start, 0.0);
-            }
-            if kept.len() > max_keep {
-                kept.truncate(max_keep);
-            }
-            let room = max_keep.saturating_sub(kept.len());
-            if segment.len() > room {
-                cut = true;
-            }
-            kept.extend(segment.into_iter().take(room));
+    // Place the segment by its uncapped interval on the slide clock, then cut only the part
+    // beyond the storage horizon; late speech must not shift earlier to fit.
+    let raw_end = elapsed * rate as f64;
+    let raw_end = if raw_end.is_finite() && raw_end > 0.0 {
+        raw_end.round().min(usize::MAX as f64) as usize
+    } else {
+        0
+    };
+    let raw_start = raw_end.saturating_sub(segment.len());
+    if raw_start >= max_keep {
+        cut = true;
+    } else {
+        let take = segment.len().min(max_keep - raw_start);
+        if take < segment.len() {
+            cut = true;
         }
-        Some(entry) => {
-            if !entry.2.is_empty() {
-                cut = true;
+        match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
+            Some((_, take_rate, kept)) if *take_rate == rate => {
+                if raw_start > kept.len() {
+                    kept.resize(raw_start, 0.0);
+                }
+                if kept.len() > max_keep {
+                    kept.truncate(max_keep);
+                }
+                let room = max_keep.saturating_sub(kept.len());
+                if take > room {
+                    cut = true;
+                }
+                kept.extend(segment[..take.min(room)].iter().copied());
             }
-            let mut kept = Vec::new();
-            if target_start > 0 {
-                kept.resize(target_start, 0.0);
+            Some(entry) => {
+                if !entry.2.is_empty() {
+                    cut = true;
+                }
+                let mut kept = Vec::new();
+                if raw_start > 0 {
+                    kept.resize(raw_start, 0.0);
+                }
+                let room = max_keep.saturating_sub(kept.len());
+                if take > room {
+                    cut = true;
+                }
+                kept.extend(segment[..take.min(room)].iter().copied());
+                *entry = (slide, rate, kept);
             }
-            let room = max_keep.saturating_sub(kept.len());
-            if segment.len() > room {
-                cut = true;
+            None => {
+                let mut kept = Vec::new();
+                if raw_start > 0 {
+                    kept.resize(raw_start, 0.0);
+                }
+                let room = max_keep.saturating_sub(kept.len());
+                if take > room {
+                    cut = true;
+                }
+                kept.extend(segment[..take.min(room)].iter().copied());
+                show.narration.push((slide, rate, kept));
             }
-            kept.extend(segment.into_iter().take(room));
-            *entry = (slide, rate, kept);
-        }
-        None => {
-            let mut kept = Vec::new();
-            if target_start > 0 {
-                kept.resize(target_start, 0.0);
-            }
-            let room = max_keep.saturating_sub(kept.len());
-            if segment.len() > room {
-                cut = true;
-            }
-            kept.extend(segment.into_iter().take(room));
-            show.narration.push((slide, rate, kept));
         }
     }
     show.narration_cut = cut;
+    show.capture_changed();
 }
 
 /// What a take's `edit.batch` did: how many commands ran, and any failures.
@@ -1361,10 +1473,11 @@ impl TakeSave {
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> TakeSave {
-    if show.take_committed || !(show.rehearse || (show.record && show.record_view.captured)) {
+    if !show.has_unsaved_take() || !(show.rehearse || (show.record && show.record_view.captured)) {
         return TakeSave::default();
     }
     let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
+    let live_recording = show.record && show.record_view.status == record::RecordStatus::Recording;
     if show.mic_tried
         && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
     {
@@ -1373,14 +1486,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     if show.record {
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
     }
-    if show.mic_tried {
-        app.stop_mic();
-        show.mic_ok = false;
-    }
     show.stash_ink(doc, show.state.slide, live, now);
     show.stash_laser(show.state.slide, live);
     if live {
         show.timings.push((show.state.slide, now - show.slide_start));
+        show.capture_changed();
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
     if show.record {
@@ -1399,7 +1509,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
     let mut cut = 0usize;
-    let mut laser_cut = 0usize;
+    let mut laser_cut_slides = show.laser_cut_slides.clone();
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
@@ -1431,7 +1541,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         for (i, mut pts) in laser_by_slide {
             if pts.len() > 4096 {
                 pts.truncate(4096);
-                laser_cut += 1;
+                laser_cut_slides.insert(i);
             }
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
@@ -1439,12 +1549,19 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
     let command_count = commands.len();
+    let batch_refused = command_count > 10_000;
+    // A live take refused at the batch limit must keep capturing: the close prompt can be
+    // cancelled and the Record view must still match the running microphone.
+    let preserve_capture = live_recording && batch_refused;
+    let capture_stopped = show.mic_tried && !preserve_capture;
+    if capture_stopped {
+        app.stop_mic();
+        show.mic_ok = false;
+    }
     let mut failed: Vec<String> = Vec::new();
     let mut ran = 0usize;
-    let mut batch_refused = false;
     if !commands.is_empty() {
-        if command_count > 10_000 {
-            batch_refused = true;
+        if batch_refused {
             failed.push("the take is larger than the 10,000-command batch limit".to_string());
         } else {
             match app.run("edit.batch", json!({"commands": commands})) {
@@ -1463,7 +1580,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let outcome = TakeSave { commands: command_count, ran, failed, refused: batch_refused };
     let total_failure = outcome.failed_totally();
     if !total_failure {
-        show.take_committed = true;
+        show.committed_version = Some(show.capture_version);
+    } else if show.record && capture_stopped && show.record_view.status == record::RecordStatus::Recording {
+        let mut rec = std::mem::take(&mut show.record_view);
+        rec.pause(show, now);
+        show.record_view = rec;
     }
     if show.record {
         let narration_limit = if cut == 0 && !show.narration_cut {
@@ -1476,6 +1597,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 MAX_NARRATION_BYTES as f64 / 1_000_000.0
             ))
         };
+        let laser_cut = laser_cut_slides.len();
         let laser_limit = (laser_cut > 0)
             .then(|| format!("the laser on {laser_cut} slide{} was cut at the 4096-sample limit", if laser_cut == 1 { "" } else { "s" }));
         let limit = match (narration_limit, laser_limit) {
@@ -1522,6 +1644,7 @@ pub(crate) fn finalize_show_take_for(app: &mut SlideApp, show: &mut Show, uid: u
     if show.doc_uid.is_some_and(|owner| owner != uid) {
         return Err("the recording belongs to another presentation".into());
     }
+    let now = show.clock(now);
     let previous = app.session.active().map(|d| d.uid);
     if previous != Some(uid) {
         let Some(index) = app.session.documents().iter().position(|d| d.uid == uid) else {

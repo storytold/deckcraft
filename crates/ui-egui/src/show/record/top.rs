@@ -181,27 +181,55 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         egui::Align2::LEFT_BOTTOM,
         status_text,
         theme::font(10.0),
-        timer::dot_color(rec.status),
+        FG,
     );
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
-    // here: the switch alone only reads unavailable.
+    // here: the switch alone only reads unavailable. Keep the visible and accessible error text
+    // high contrast and announce each new failure once.
     if let Some(e) = &show.mic_error {
-        painter.text(egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0), egui::Align2::LEFT_TOP, format!("Microphone: {e}"), theme::font(10.0), RED);
+        painter.text(
+            egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0),
+            egui::Align2::LEFT_TOP,
+            format!("{}: {e}", tl!("Microphone")),
+            theme::font(10.0),
+            FG,
+        );
     }
     let status_rect = Rect::from_min_size(row2.min, vec2(120.0, row_h));
     let status_resp = ui.interact(status_rect, ui.scope_id().with("record_capture_status"), egui::Sense::hover());
-    let status_accessible = format!("{}: {status_text}", tl!("Recording status"));
+    let status_accessible = match &show.mic_error {
+        Some(error) => format!("{}: {status_text}. {}: {error}", tl!("Recording status"), tl!("Microphone")),
+        None => format!("{}: {status_text}", tl!("Recording status")),
+    };
     status_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status_accessible.clone()));
+    if let Some(error) = &show.mic_error {
+        let error_accessible = format!("{}: {error}", tl!("Microphone"));
+        let error_rect = Rect::from_min_size(row2.min, vec2(320.0, row_h * 0.5));
+        let error_resp = ui.interact(error_rect, ui.scope_id().with("record_mic_error"), egui::Sense::hover());
+        error_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, error_accessible.clone()));
+    }
     if rec.announced_status != Some(rec.status) {
         let first = rec.announced_status.is_none();
         rec.announced_status = Some(rec.status);
         if !first {
             craft::ui::runtime::access::announce(
                 ui.ctx(),
-                format!("{} {}", tl!("Recording status"), status_label(rec.status)),
+                format!("{} {}", tl!("Recording status"), status_text),
                 craft::ui::contract::Politeness::Polite,
             );
         }
+    }
+    if let Some(error) = &show.mic_error {
+        if rec.announced_mic_error.as_deref() != Some(error.as_str()) {
+            craft::ui::runtime::access::announce(
+                ui.ctx(),
+                format!("{}: {error}", tl!("Microphone")),
+                craft::ui::contract::Politeness::Polite,
+            );
+            rec.announced_mic_error = Some(error.clone());
+        }
+    } else {
+        rec.announced_mic_error = None;
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
@@ -238,9 +266,9 @@ fn end_and_close(show: &mut Show, rec: &mut RecordView, now: f64) {
 
 fn status_label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Ready",
-        RecordStatus::Recording => "Recording",
-        RecordStatus::Paused => "Paused",
+        RecordStatus::Idle => tl!("Ready"),
+        RecordStatus::Recording => tl!("Recording"),
+        RecordStatus::Paused => tl!("Paused"),
     }
 }
 

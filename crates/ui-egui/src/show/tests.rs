@@ -1210,7 +1210,8 @@ fn show_keys_move_the_show_state_in_order() {
             assert_eq!(read(&show), *before, "{name}, presenter={presenter}: premise");
             let mut out = Out { keep: true, actions: vec![] };
             let mut cx = ToolContext::new(view.rect, None);
-            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
+            let mut mic = None;
+            let mut tool = ShowTool { show: &mut show, doc: &doc, mic: &mut mic, under: None, out: &mut out };
             for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
                 assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
             }

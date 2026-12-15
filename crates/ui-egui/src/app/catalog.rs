@@ -226,8 +226,17 @@ pub(crate) fn edit_command_of(id: &str) -> &str {
     EDIT_IDS.iter().find(|(framework, _)| *framework == id).map_or(id, |(_, engine)| *engine)
 }
 
+/// Whether Record Audio may start: an open presentation, a microphone service, and no take owning
+/// the microphone (standalone audio or a recording show).
+pub(crate) fn audio_record_enabled(app: &SlideApp) -> bool {
+    app.session.active().is_some()
+        && app.has_mic()
+        && !app.audio_recording()
+        && !app.show.as_ref().is_some_and(crate::show::Show::owns_microphone)
+}
+
 /// Publishes enabled states and the ribbon command states.
-pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
+pub fn command_states(app: &mut SlideApp) -> CommandStates {
     let mut states = CommandStates::new();
     let has_document = app.session.active().is_some();
     for row in app.session.commands() {
@@ -243,7 +252,7 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
             continue;
         }
         let enabled = if row.id == "audio.record" {
-            has_document && app.has_mic() && !app.audio_recording()
+            audio_record_enabled(app)
         } else {
             has_document || START_SCREEN.contains(&row.id)
         };

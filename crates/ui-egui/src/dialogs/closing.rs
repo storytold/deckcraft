@@ -16,9 +16,15 @@ use crate::show::Show;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    let audio_uid = if app.audio_recording() { audio_owner_uid(app) } else { None };
+    let unsaved = |app: &SlideApp, doc: &deckcraft_engine::DocState| {
+        doc.is_dirty()
+            || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid))
+            || audio_uid == Some(doc.uid)
+    };
     let uids = match scope {
-        CloseScope::Close => app.session.active().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).into_iter().collect(),
-        _ => app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect(),
+        CloseScope::Close => app.session.active().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).into_iter().collect(),
+        _ => app.session.documents().iter().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).collect(),
     };
     app.start_closing(scope, uids);
     pump(app, ctx, host);
@@ -57,10 +63,15 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     loop {
         step = match step {
             GuardStep::Save(uid) => {
-                // Save must write the recorded take too, not just the document state the show was
-                // opened over. Cancel at the question never reaches this branch, so the take stays
-                // intact until the user has chosen Save. A failed commit keeps the operation
-                // pending and asks again instead of granting Quit and losing the take.
+                // Save must write a standalone audio take and the show's recording before the
+                // document snapshot is serialized. Cancel at the question never reaches this
+                // branch, so both stay intact until the user has chosen Save. A failed commit keeps
+                // the operation pending and asks again instead of granting Quit and losing the take.
+                if let Err(reason) = finalize_audio_for(app, uid) {
+                    closing.reason = Some(reason);
+                    step = closing.guard.retry_after_failure();
+                    continue;
+                }
                 if let Err(reason) = finalize_take(app, uid, ctx.input(|input| input.time)) {
                     closing.reason = Some(reason);
                     step = closing.guard.retry_after_failure();
@@ -81,7 +92,9 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 if closing.scope != CloseScope::Close {
                     // Recovery stays until the Quit commits: a later Cancel keeps this presentation open.
                     if let Some(doc) = live_snapshot(app, uid) {
-                        closing.answered.push(Answered { uid, doc, discard: true });
+                        let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
+                        let audio = app.audio_unsaved_version_for(uid);
+                        closing.answered.push(Answered { uid, doc, discard: true, take, audio });
                     }
                     closing.guard.discarded()
                 } else if let Err(reason) = close_document(app, uid) {
@@ -114,14 +127,30 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     return;
                 }
                 // A presentation changed while the questions were open (a script, another window) gets its own
-                // question; one still in the state it was answered for is not asked again.
-                let unanswered: Vec<u64> = app
+                // question; one still in the state it was answered for is not asked again. A take or
+                // standalone audio that started after an answer is also unanswered.
+                let mut unanswered: Vec<u64> = app
                     .session
                     .documents()
                     .iter()
                     .filter(|doc| doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
                     .map(|doc| doc.uid)
                     .collect();
+                if let Some((uid, version)) = app.show.as_ref().and_then(Show::unsaved_take_identity)
+                    && app.session.documents().iter().any(|doc| doc.uid == uid)
+                    && !closing.answered.iter().any(|a| a.uid == uid && a.take == Some(version))
+                    && !unanswered.contains(&uid)
+                {
+                    unanswered.push(uid);
+                }
+                if let Some(uid) = audio_owner_uid(app)
+                    && let Some(version) = app.audio_unsaved_version_for(uid)
+                    && app.session.documents().iter().any(|doc| doc.uid == uid)
+                    && !closing.answered.iter().any(|a| a.uid == uid && a.audio == Some(version))
+                    && !unanswered.contains(&uid)
+                {
+                    unanswered.push(uid);
+                }
                 if !unanswered.is_empty() {
                     closing.guard = CloseGuard::new(CloseScope::Quit, unanswered);
                     step = closing.guard.current().copied().map_or(GuardStep::Finished, GuardStep::Ask);
@@ -165,6 +194,10 @@ struct Answered {
     doc: Arc<Presentation>,
     /// Don't Save: its recovery files go when the Quit commits.
     discard: bool,
+    /// The show take captured version answered for this document, if any.
+    take: Option<u64>,
+    /// The standalone audio generation answered for this document, if any.
+    audio: Option<u64>,
 }
 
 impl SlideApp {
@@ -190,7 +223,10 @@ impl SlideApp {
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
-        !self.session.documents().iter().any(|doc| doc.is_dirty()) && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
+        let clean = !self.session.documents().iter().any(|doc| doc.is_dirty())
+            && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
+            && !self.audio_recording();
+        clean
             || self
                 .dialogs
                 .closing
@@ -212,6 +248,17 @@ impl Closing {
 /// The take belongs to the presentation the show was opened over, even if another document is
 /// active when the closing prompt is answered. Returns an error only when nothing could be
 /// written, leaving the take in place for a retry.
+fn audio_owner_uid(app: &SlideApp) -> Option<u64> {
+    app.audio_target_uid().or_else(|| app.session.active().map(|doc| doc.uid))
+}
+
+fn finalize_audio_for(app: &mut SlideApp, uid: u64) -> Result<(), String> {
+    if app.audio_recording() && audio_owner_uid(app) == Some(uid) {
+        app.stop_audio_recording()?;
+    }
+    Ok(())
+}
+
 fn finalize_take(app: &mut SlideApp, uid: u64, now: f64) -> Result<(), String> {
     if !app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) {
         return Ok(());
@@ -242,7 +289,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 }
             } else {
                 if let Some(doc) = live {
-                    closing.answered.push(Answered { uid, doc, discard: false });
+                    closing.answered.push(Answered { uid, doc, discard: false, take: None, audio: None });
                 }
                 closing.guard.saved()
             }
@@ -263,6 +310,24 @@ fn live_snapshot(app: &SlideApp, uid: u64) -> Option<Arc<Presentation>> {
 
 fn close_document(app: &mut SlideApp, uid: u64) -> Result<(), String> {
     let Some(index) = app.session.documents().iter().position(|doc| doc.uid == uid) else { return Ok(()) };
+    if app.show.as_ref().is_some_and(|show| show.doc_uid == Some(uid)) {
+        let mic_tried = app.show.as_ref().is_some_and(|show| show.mic_tried);
+        if mic_tried {
+            app.stop_mic();
+        }
+        if let Some(show) = app.show.as_mut() {
+            show.mic_ok = false;
+            show.mic_tried = false;
+        }
+        if let Some(host) = app.services.presenter.as_mut() {
+            host.close();
+        }
+        app.media.stop_owned(crate::media::Owner::Show);
+        app.show = None;
+    }
+    if app.audio_recording() && app.audio_target_uid() == Some(uid) {
+        app.cancel_audio_recording();
+    }
     let previous = app.session.active().map(|doc| doc.uid);
     app.session.execute("window.next", &json!({"index": index})).map_err(|error| error.to_string())?;
     let result = app.session.execute("file.close", &json!({})).map(|_| ()).map_err(|error| error.to_string());

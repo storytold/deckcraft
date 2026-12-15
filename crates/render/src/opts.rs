@@ -78,6 +78,7 @@ impl From<deckcraft_anim::AnimState> for ParaState {
     }
 }
 
+#[derive(Clone)]
 pub struct RenderOpts<'a> {
     /// Pixels per point.
     pub scale: f64,

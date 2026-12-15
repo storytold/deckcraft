@@ -18,7 +18,7 @@ mod views;
 use std::sync::Arc;
 
 use deckcraft_model::Presentation;
-use egui::{Color32, CornerRadius, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Ui, pos2, vec2};
 
 use super::presenter::PresenterTimer;
 use super::render::fit;
@@ -106,6 +106,8 @@ pub(crate) struct RecordView {
     pub(super) close_confirm: bool,
     /// The last capture state announced to assistive tools.
     pub(super) announced_status: Option<RecordStatus>,
+    /// The last microphone failure announced to assistive tools.
+    pub(super) announced_mic_error: Option<String>,
     /// The clock value replaced by the last Reset, so Undo can put it back.
     /// The elapsed value a Reset replaced, and when it was taken: Undo adds the time since.
     undo_elapsed: Option<(f64, f64)>,
@@ -134,6 +136,7 @@ impl Default for RecordView {
             captured: false,
             close_confirm: false,
             announced_status: None,
+            announced_mic_error: None,
             undo_elapsed: None,
         }
     }
@@ -337,8 +340,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
-    ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
-    // The slide is drawn by the show before this call; the pane backgrounds sit around it.
+    // The slide is drawn by the show before this call; the shell background was painted under it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);

@@ -32,52 +32,63 @@ fn selected(app: &SlideApp) -> Option<(u64, u32)> {
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
 pub(crate) fn flush(app: &mut SlideApp) {
     let Some(draft) = app.ui.alt_text_draft.clone() else { return };
-    let Some(st) = app.session.active() else { return };
-    let id = deckcraft_model::ShapeId(draft.shape);
-    if st.uid != draft.uid {
-        // The document the description belongs to is gone; there is nothing left to write it to.
+    let shape = deckcraft_model::ShapeId(draft.shape);
+    let Some(target_idx) = app.session.documents().iter().position(|d| d.uid == draft.uid) else {
         app.ui.alt_text_draft = None;
-        return;
-    }
-    let Some(sh) = st.shape(id) else {
-        // The object is on a slide the user has since opened elsewhere in the document: keep the
-        // draft for the pass that is back on it, and drop it only once the object is gone.
-        if !st.doc.slides.iter().any(|sl| sl.shape(id).is_some()) {
-            app.ui.alt_text_draft = None;
-            return;
-        }
-        // Commit against the slide that actually owns the object, so a navigation does not drop
-        // the typed description.
-        if let Some(slide) = st.doc.slides.iter().position(|sl| sl.shape(id).is_some())
-            && let Some(active) = app.session.active_mut()
-        {
-            active.selection.slide = slide;
-        }
         return;
     };
-    // Only a draft typed over the description the document still holds is written: an undo or
-    // another edit wins, and a draft equal to the document's text is nothing to write.
-    if sh.descr != draft.base || draft.text == draft.base {
-        app.ui.alt_text_draft = None;
-        return;
-    }
-    // The typed description must follow the object the draft belongs to, not only the one open
-    // now. Resolve the original target by identity, so a pane that was navigated away before
-    // flushing still commits its text.
-    let target = deckcraft_model::ShapeId(draft.shape);
-    if st.shape(target).is_none() {
-        let slide = st.doc.slides.iter().position(|sl| sl.shape(target).is_some());
-        if let Some(slide) = slide
-            && let Some(active) = app.session.active_mut()
-        {
-            active.selection.slide = slide;
-        } else {
+    let slide = {
+        let doc = &app.session.documents()[target_idx];
+        let Some(sh) = doc.doc.slides.iter().find_map(|sl| sl.shape(shape)) else {
+            app.ui.alt_text_draft = None;
+            return;
+        };
+        // Only a draft typed over the description the document still holds is written: an undo or
+        // another edit wins, and a draft equal to the document's text is nothing to write.
+        if sh.descr != draft.base || draft.text == draft.base {
             app.ui.alt_text_draft = None;
             return;
         }
-    }
+        doc.doc.slides.iter().position(|sl| sl.shape(shape).is_some())
+    };
+    let Some(slide) = slide else {
+        app.ui.alt_text_draft = None;
+        return;
+    };
     app.ui.alt_text_draft = None;
-    run(app, "shape.altText", json!({ "text": draft.text, "ids": [draft.shape] }));
+    let active_before = app.session.active_index();
+    let active_selection = active_before.and_then(|i| app.session.documents().get(i).map(|d| d.selection.clone()));
+    let target_selection = app.session.documents()[target_idx].selection.clone();
+    if active_before != Some(target_idx) {
+        app.session.set_active(target_idx);
+    }
+    if let Some(doc) = app.session.active_mut() {
+        doc.selection.slide = slide;
+        doc.selection.target = deckcraft_engine::Target::Slides;
+        doc.selection.shapes = vec![shape];
+    }
+    let result = app
+        .session
+        .execute("shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] }))
+        .map(|_| ())
+        .map_err(|e| e.to_string());
+    if let Some(doc) = app.session.active_mut() {
+        doc.selection = target_selection;
+    }
+    if active_before != Some(target_idx)
+        && let Some(i) = active_before
+    {
+        app.session.set_active(i);
+    }
+    if active_before == Some(target_idx)
+        && let Some(sel) = active_selection
+        && let Some(doc) = app.session.active_mut()
+    {
+        doc.selection = sel;
+    }
+    if let Err(e) = result {
+        app.set_status(e);
+    }
 }
 
 pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {

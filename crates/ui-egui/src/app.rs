@@ -241,9 +241,20 @@ impl SlideApp {
             .as_ref()
             .filter(|show| show.has_unsaved_take())
             .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid)).map(|doc| doc.uid).collect();
-        if !dirty.is_empty() && !self.quit_allowed() {
-            if self.dialogs.closing.is_none() {
+        let audio_uid = if self.audio_recording() {
+            self.audio_target_uid().or_else(|| self.session.active().map(|doc| doc.uid))
+        } else {
+            None
+        };
+        let dirty: Vec<_> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid))
+            .map(|doc| doc.uid)
+            .collect();
+        if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {
+            if self.dialogs.closing.is_none() && !dirty.is_empty() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold

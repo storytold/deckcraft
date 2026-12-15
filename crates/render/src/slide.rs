@@ -127,16 +127,30 @@ pub fn render_slide_part(pres: &Presentation, index: usize, part: SlidePart, opt
 /// to `shapes` only.
 pub fn render_blend(
     pres: &Presentation,
-    (old, new): (usize, usize),
+    slides: (usize, usize),
     mix: f64,
     shapes: &[(Shape, bool)],
     text: &[TextMorph],
     paths: &[PathMorph],
     opts: &RenderOpts,
 ) -> Image {
+    render_blend_with_ink(pres, slides, mix, shapes, text, paths, opts, opts.ink_until_ms)
+}
+
+/// [`render_blend`] with a separate recorded-ink cutoff for the departing slide.
+pub fn render_blend_with_ink(
+    pres: &Presentation,
+    (old, new): (usize, usize),
+    mix: f64,
+    shapes: &[(Shape, bool)],
+    text: &[TextMorph],
+    paths: &[PathMorph],
+    opts: &RenderOpts,
+    old_ink_until_ms: Option<u32>,
+) -> Image {
     let (Some(a), Some(b)) = (pres.slides.get(old), pres.slides.get(new)) else { return Image::default() };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        RENDERER.with(|r| r.borrow_mut().blend(pres, (a, old), (b, new), mix, shapes, text, paths, opts))
+        RENDERER.with(|r| r.borrow_mut().blend(pres, (a, old), (b, new), mix, shapes, text, paths, opts, old_ink_until_ms))
     })) {
         Ok(img) => img,
         Err(_) => {

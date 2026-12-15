@@ -1,5 +1,5 @@
-use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::{Presentation, Show, ShowZoomInputs, Ui};
+use super::commands::{ShowCommands, ShowWindow, run_command, run_command_with_mic};
+use super::{MicSlot, Presentation, Show, ShowZoomInputs, Ui, before_slide_change_with};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
 use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
 use craft::behavior::kurbo::{Point, Rect, Size};
@@ -159,7 +159,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = viewport;
         let mut keep = true;
         for command in out {
-            if !apply_command(show, doc, now, command, &zoom) {
+            if !apply_command(show, doc, now, command, &zoom, Some(&mut app.services.mic)) {
                 keep = false;
                 break;
             }
@@ -179,11 +179,21 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
     keep
 }
 
-fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>) -> bool {
+fn apply_command(
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    command: Command,
+    zoom: &ShowZoomInputs<'_>,
+    mut mic: Option<&mut MicSlot>,
+) -> bool {
     match command {
         Command::Run { command } => {
             if let Some(command) = ShowCommands::from_ref(&CommandRef::new(command)) {
-                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
+                return match mic.as_deref_mut() {
+                    Some(mic) => run_command_with_mic(show, doc, now, command, ShowWindow::Presenter, zoom, mic),
+                    None => run_command(show, doc, now, command, ShowWindow::Presenter, zoom),
+                };
             }
         }
         Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
@@ -195,8 +205,12 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             show.blank = None;
             show.dismiss_zoom(zoom);
             show.zoom_arm = false;
+            let from = show.state.slide;
             let action = show.state.goto(doc, slide);
-            return show.apply(action, doc, now);
+            let mut empty: MicSlot = None;
+            let slot = mic.as_deref_mut().unwrap_or(&mut empty);
+            before_slide_change_with(slot, show, doc, now, &action, Some(from));
+            return show.apply_with_source(action, doc, now, Some(from));
         }
         Command::Resync => show.remote_images.resend(),
         _ => {}
@@ -221,7 +235,7 @@ fn remote_pass(
     }
     for payload in link.take() {
         if let Some(command) = Command::from_payload(&payload)
-            && !apply_command(show, doc, now, command, zoom)
+            && !apply_command(show, doc, now, command, zoom, None)
         {
             return (false, message);
         }

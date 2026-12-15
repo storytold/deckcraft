@@ -1418,105 +1418,20 @@ fn narration_ids(shapes: &[Shape]) -> Vec<(ShapeId, deckcraft_model::MediaId, Op
     out
 }
 
-fn shapes_use_media(shapes: &[Shape], id: deckcraft_model::MediaId) -> bool {
-    let mut used = false;
-    deckcraft_model::walk(shapes, &mut |sh, _| {
-        if shape_uses_media(sh, id) {
-            used = true;
-        }
-    });
-    used
-}
-
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
-    if doc.embedded_fonts.iter().any(|f| f.faces().contains(&Some(id))) {
-        return true;
-    }
-    for sl in &doc.slides {
-        if sl.transition.as_ref().is_some_and(|t| t.sound == Some(id))
-            || sl.animations.iter().any(|a| a.sound == Some(id))
-            || bg_uses(sl.background.as_ref(), id)
-            || shapes_use_media(&sl.shapes, id)
-            || notes_use_media(&sl.notes, id)
-        {
-            return true;
-        }
-    }
-    for m in &doc.masters {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-        for l in &m.layouts {
-            if bg_uses(l.background.as_ref(), id) || shapes_use_media(&l.shapes, id) {
-                return true;
-            }
-        }
-    }
-    for m in [doc.notes_master.as_ref(), doc.handout_master.as_ref()].into_iter().flatten() {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-    }
-    false
-}
-
-fn notes_use_media(notes: &deckcraft_model::text::TextBody, id: deckcraft_model::MediaId) -> bool {
     let mut used = false;
-    crate::media_refs::visit::text(notes, &mut |m: &deckcraft_model::MediaId| used |= *m == id);
-    used
-}
-
-fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
-    // A hyperlink sound (`a:snd`) is written from the media item: clearing narration must not
-    // drop the bytes out from under the surviving click/hover action.
-    if sh.click.as_ref().is_some_and(|h| h.sound == Some(id)) || sh.hover.as_ref().is_some_and(|h| h.sound == Some(id)) {
+    crate::media_refs::visit_presentation(doc, &mut |m: &deckcraft_model::MediaId| used |= *m == id);
+    if used {
         return true;
     }
-    if let Some(t) = &sh.text {
-        for p in &t.paragraphs {
-            if matches!(p.props.bullet, Some(deckcraft_model::text::Bullet::Picture { media }) if media == id) {
-                return true;
-            }
-            // A text run's own click/hover action can play a sound (`a:snd` on the run's
-            // hyperlink): the same shared-bytes rule as the shape's own actions applies.
-            if p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
-            {
-                return true;
-            }
-        }
-    }
-    if sh.cameo.as_ref().and_then(|c| c.recorded) == Some(id) {
-        return true;
-    }
-    if let ShapeKind::Table(tb) = &sh.kind {
-        // A table cell keeps its text in the row's cells, not in the shape's own body: a
-        // run-level click/hover sound (`a:snd`) there shares the media item the same way.
-        let cell_uses = tb.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.text.paragraphs.iter()).any(|p| {
-            p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
+    // The canonical visitor does not cover a Cameo's recorded clip yet.
+    let mut cameo_used = false;
+    for sl in &doc.slides {
+        deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+            cameo_used |= sh.cameo.as_ref().and_then(|c| c.recorded) == Some(id);
         });
-        if cell_uses {
-            return true;
-        }
     }
-    match &sh.kind {
-        ShapeKind::Media(c) => c.media == id || c.poster == Some(id),
-        // An artistic effect's original is still needed to change or remove the effect
-        // (and to write `a14:imgLayer` on export); dropping it breaks Reset Picture.
-        ShapeKind::Picture { fill } => fill.media == id || fill.artistic.as_ref().is_some_and(|a| a.original == id),
-        // A part and a narration clip can share one media item when their bytes are identical:
-        // both must count as users, or cleanup drops the part's bytes with the clip.
-        ShapeKind::Opaque { preview, parts, .. } => *preview == Some(id) || parts.iter().any(|(_, _, media)| *media == id),
-        ShapeKind::Model3d { media, poster } => *media == id || *poster == Some(id),
-        _ => false,
-    }
-}
-
-fn bg_uses(bg: Option<&deckcraft_model::Background>, id: deckcraft_model::MediaId) -> bool {
-    matches!(bg, Some(deckcraft_model::Background::Fill { fill: deckcraft_model::style::Fill::Picture(p) }) if p.media == id)
+    cameo_used
 }
 
 /// The slides a recording command applies to: `scope: "current"|"all"`, or the old `all: true`
@@ -1545,22 +1460,7 @@ fn shape_media_ids(sh: &Shape) -> Vec<deckcraft_model::MediaId> {
     {
         out.push(m);
     }
-    match &sh.kind {
-        ShapeKind::Media(c) => {
-            out.push(c.media);
-            out.extend(c.poster);
-        }
-        ShapeKind::Picture { fill } => out.push(fill.media),
-        ShapeKind::Opaque { preview, parts, .. } => {
-            out.extend(*preview);
-            out.extend(parts.iter().map(|(_, _, media)| *media));
-        }
-        ShapeKind::Model3d { media, poster } => {
-            out.push(*media);
-            out.extend(poster);
-        }
-        _ => {}
-    }
+    crate::media_refs::visit::shape(sh, &mut |m: &deckcraft_model::MediaId| out.push(*m));
     out
 }
 

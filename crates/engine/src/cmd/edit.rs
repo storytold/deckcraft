@@ -880,10 +880,19 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             continue;
         }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
-        // so a half-applied command never joins the batch's single undo step.
+        // so a half-applied command never joins the batch's single undo step. Commands such as
+        // `text.deleteSurrounding` that manage their own history entry must not add a child step
+        // inside a batch; the outer batch pushes the one undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let undo_len = s.active().map_or(0, |d| d.history.undo.len());
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
-        match s.execute(id, &params) {
+        let outcome = s.execute(id, &params);
+        if let Some(st) = s.active_mut()
+            && st.history.undo.len() > undo_len
+        {
+            st.history.undo.truncate(undo_len);
+        }
+        match outcome {
             Ok(v) => {
                 if id == "edit.batch" {
                     // A nested batch reports its own run count and failures: merge them so a

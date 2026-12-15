@@ -217,6 +217,7 @@ impl Renderer {
         text: &[TextMorph],
         paths: &[PathMorph],
         opts: &RenderOpts,
+        old_ink_until_ms: Option<u32>,
     ) -> Image {
         let mix = if mix.is_finite() { mix.clamp(0.0, 1.0) } else { 1.0 };
         self.render_work = 0;
@@ -225,8 +226,9 @@ impl Renderer {
         self.in_shadow_pass = false;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
         let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
+        let old_opts = RenderOpts { ink_until_ms: old_ink_until_ms, ..opts.clone() };
         if mix < 1.0 {
-            let f = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
+            let f = Frame { pres, opts: &old_opts, fields: Self::fields(pres, old.1, &old_opts) };
             self.backdrop(&mut ctx, &f, &co, old.0, view);
         }
         if mix > 0.0 {
@@ -240,7 +242,7 @@ impl Renderer {
                 ctx.pop_layer();
             }
         }
-        let fo = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
+        let fo = Frame { pres, opts: &old_opts, fields: Self::fields(pres, old.1, &old_opts) };
         let fnew = Frame { pres, opts, fields: Self::fields(pres, new.1, opts) };
         let mut drawn: Vec<ShapeId> = Vec::new();
         // Set only now: the backdrop's ids may clash with the frame's.

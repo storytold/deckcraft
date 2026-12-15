@@ -26,6 +26,21 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if id != "shape.altText" {
+            crate::panels::flush_alt_text(self);
+        }
+        if matches!(id, "show.record" | "show.preview") {
+            if self.audio_recording() {
+                let message = "Stop or cancel the audio recording first: it owns the microphone".to_string();
+                self.set_status(message.clone());
+                return Err(message);
+            }
+            if self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+                let message = "Finish the recording before starting another show".to_string();
+                self.set_status(message.clone());
+                return Err(message);
+            }
+        }
         // A take buffers ink, narration, laser and timings by slide index; deck-order changes
         // during a captured recording would move that data to another slide. Refuse structural
         // edits until the take is committed or discarded.
@@ -232,10 +247,12 @@ impl SlideApp {
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    self.start_custom_show(name, false);
+                    self.try_start_custom_show(name, false)?;
                 } else {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    self.start_show(from, false);
+                    let presenter =
+                        if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    self.try_start_show_with(from, false, presenter)?;
                 }
                 if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
@@ -360,8 +377,13 @@ impl SlideApp {
             "app.insertVideoDialog" => self.pick_and_insert("video", "insert.video"),
             "app.saveAsDialog" => self.save_as_dialog("deckcraft"),
             "app.saveAsShowDialog" => {
-                let ok = self.export_as("ppsx", json!({}));
-                return Ok(json!({"exported": ok}));
+                let outcome = self.export_copies("ppsx", json!({}), None);
+                return match outcome {
+                    SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"exported": true})),
+                    SaveOutcome::Pending => Ok(json!({"exported": false, "pending": true})),
+                    SaveOutcome::Cancelled => Err("The save was cancelled".into()),
+                    SaveOutcome::Failed(reason) => Err(reason),
+                };
             }
             "app.exportDialog" => self.open_dialog("export", p.clone()),
             "app.pasteSpecial" => self.open_dialog("pasteSpecial", p.clone()),

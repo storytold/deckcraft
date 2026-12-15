@@ -9,7 +9,6 @@ use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
-use crate::show::Show;
 
 /// The operation retained until its picker answers.
 #[derive(Clone)]
@@ -198,13 +197,20 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        crate::panels::flush_alt_text(self);
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() || self.show.as_ref().is_some_and(Show::has_unsaved_take) => {
-                self.start_closing(craft::quit::CloseScope::Close, vec![d.uid])
-            }
-            Some(_) => {
-                let _ = self.run("file.close", json!({}));
+            Some(d) => {
+                let uid = d.uid;
+                let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
+                if d.is_dirty()
+                    || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid))
+                    || audio
+                {
+                    self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
+                } else {
+                    let _ = self.run("file.close", json!({}));
+                }
             }
         }
     }
@@ -222,7 +228,7 @@ impl SlideApp {
         succeeded(&self.export_copies(fmt, extra, None))
     }
 
-    fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
+    pub(crate) fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the export snapshots the document.
         crate::panels::flush_alt_text(self);
@@ -546,7 +552,11 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
-                    self.start_show(from, false);
+                    let presenter =
+                        if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    if self.try_start_show_with(from, false, presenter).is_err() {
+                        continue;
+                    }
                     let now = self.frame_time;
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;

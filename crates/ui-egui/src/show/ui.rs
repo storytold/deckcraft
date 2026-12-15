@@ -1,11 +1,11 @@
-use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::commands::{ShowCommands, ShowWindow, run_command_with_mic};
 use super::frames::{self, ShowFrameOptions};
 use super::media::{
     media_bar_height, media_bar_seek, media_bar_target, media_bar_toggle, run_media_cues, run_pending_media, shapes_under_pointer, show_media,
 };
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
-use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
+use super::{Blank, PresenterStart, QueuedAction, Show, ShowZoomInputs, SlideApp, bars, grid, record};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
@@ -37,6 +37,7 @@ struct PagePass<'a> {
     doc_uid: u64,
     now: f64,
     room: Rect,
+    record_slide: Option<Rect>,
     zoom: ShowZoomInputs<'a>,
 }
 
@@ -46,15 +47,18 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if measure::active(&ctx) {
         return;
     }
-    let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
-        app.show = None;
+    let Some(mut show) = app.show.take() else { return };
+    let owner_uid = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid));
+    let Some((doc_uid, doc)) =
+        owner_uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone())))
+    else {
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
+        app.show = None;
         return;
     };
-    let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
@@ -86,7 +90,18 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.view = fitted;
     }
     let mut out = Out { keep: true, actions: vec![] };
-    let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let record_layout = (show.record && !show.recording_preview).then(|| record::layout(ui.max_rect(), &doc, &show.record_view));
+    if let Some(layout) = &record_layout {
+        ui.painter().rect_filled(layout.full, egui::CornerRadius::ZERO, egui::Color32::from_rgb(16, 16, 18));
+    }
+    let pass = PagePass {
+        doc: &doc,
+        doc_uid,
+        now,
+        room,
+        record_slide: record_layout.as_ref().map(|layout| layout.slide),
+        zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme },
+    };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
@@ -95,10 +110,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
+        out.keep &=
+            run_command_with_mic(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     if out.keep && !record_owns_escape(&show) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+        out.keep &= run_command_with_mic(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -110,9 +126,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
     show.last_now = now;
-    if show.record && !show.recording_preview {
-        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
-        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+    if let Some(layout) = &record_layout {
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, layout);
     }
     finish(app, show, now, out.keep);
 }
@@ -129,11 +144,13 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.grid = false;
         show.blank = None;
         show.dismiss_zoom(&p.zoom);
-        out.actions.push(show.state.goto(p.doc, index));
+        let from = show.state.slide;
+        let action = show.state.goto(p.doc, index);
+        out.actions.push(QueuedAction { action, from: Some(from) });
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = p.record_slide.unwrap_or_else(|| bars::slide_room(p.room, show.reading));
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }
 
@@ -141,7 +158,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = p.record_slide.unwrap_or_else(|| bars::slide_room(p.room, show.reading));
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;
     navigation.pinch_zooms = false;
@@ -190,13 +207,13 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
                     pass.space = Some(space);
                     pass.view = Some(show.view);
-                    run_tool(ui, show, p, out, &pass);
+                    run_tool(ui, show, p, out, &pass, &mut app.services.mic);
                     advance(app, show, p.doc_uid, p.doc, p.now, out);
                     if !show.zoomed {
                         show.view.rect = pass.rect;
@@ -291,11 +308,15 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
             show.ended = false;
             // Resume the last visible slide, even when the show ended from a hidden tail.
             let Some(target) = show.state.last_index(doc) else { continue };
-            out.actions.push(show.state.goto(doc, target));
+            let from = show.state.slide;
+            let action = show.state.goto(doc, target);
+            out.actions.push(QueuedAction { action, from: Some(from) });
             if count > 1
                 && let Some(target) = show.state.visible_step_clamped(doc, target, false, count - 1)
             {
-                out.actions.push(show.state.goto(doc, target));
+                let from = show.state.slide;
+                let action = show.state.goto(doc, target);
+                out.actions.push(QueuedAction { action, from: Some(from) });
             }
             continue;
         }
@@ -305,17 +326,25 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
             continue;
         }
         match show.state.visible_step_clamped(doc, show.state.slide, forward, count) {
-            Some(target) if target != show.state.slide => out.actions.push(show.state.goto(doc, target)),
+            Some(target) if target != show.state.slide => {
+                let from = show.state.slide;
+                let action = show.state.goto(doc, target);
+                out.actions.push(QueuedAction { action, from: Some(from) });
+            }
             Some(_) | None if forward => {
                 // A looping show wraps from its last visible slide to the first instead of ending.
                 if deckcraft_anim::looping(doc)
                     && let Some(first) = show.state.first_index(doc)
                 {
-                    out.actions.push(show.state.goto(doc, first));
+                    let from = show.state.slide;
+                    let action = show.state.goto(doc, first);
+                    out.actions.push(QueuedAction { action, from: Some(from) });
                     if count > 1
                         && let Some(target) = show.state.visible_step_clamped(doc, first, true, count - 1)
                     {
-                        out.actions.push(show.state.goto(doc, target));
+                        let from = show.state.slide;
+                        let action = show.state.goto(doc, target);
+                        out.actions.push(QueuedAction { action, from: Some(from) });
                     }
                 } else {
                     // A notch that cannot move forward shows the end screen instead of being
@@ -361,7 +390,14 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass) {
+fn run_tool(
+    ui: &mut Ui,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    out: &mut Out,
+    pass: &craft::ui::canvas::ToolPass,
+    mic: &mut super::MicSlot,
+) {
     let at = pointer::frame(ui.ctx()).pos.filter(|at| pass.rect.contains(*at)).map(|at| show.view.to_doc(at));
     let under = if !show.grid
         && !show.pen
@@ -379,7 +415,9 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new()
+            .enabled(out.keep && !show.grid)
+            .run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out })
     });
     if let Some(view) = reply.view {
         show.view = view;
@@ -404,10 +442,18 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    out: &mut Out,
+    mic: &mut super::MicSlot,
+) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
-        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+        out.keep &= run_command_with_mic(show, doc, now, command, ShowWindow::Audience, zoom, mic);
     }
 }
 
@@ -487,12 +533,14 @@ fn media_bar(
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
     if !show.started {
         show.started = true;
-        show.slide_start = now;
-        show.step_start = now;
-        // Each origin uses a visible frame time so hiding shifts every clock by the same interval.
-        show.step_end = now;
-        show.show_start = now;
-        show.timer = PresenterTimer::start(now);
+        if !show.capturing {
+            show.slide_start = now;
+            show.step_start = now;
+            // Each origin uses a visible frame time so hiding shifts every clock by the same interval.
+            show.step_end = now;
+            show.show_start = now;
+        }
+        show.timer = PresenterTimer::start(show.show_start);
         show.last_move = now;
         show.after_enter(doc, now);
     }
@@ -500,18 +548,18 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
     // A step started by this click restarts its clock before the clock is read.
-    for a in out.actions.drain(..) {
-        super::before_slide_change(app, show, doc, now, &a);
-        if !show.apply(a, doc, now) {
+    for queued in out.actions.drain(..) {
+        super::before_slide_change(app, show, doc, now, &queued.action, queued.from);
+        if !show.apply_with_source(queued.action, doc, now, queued.from) {
             out.keep = false;
         }
     }
     if !show.queue_clock_actions(doc, now, &mut out.actions) {
         out.keep = false;
     }
-    for a in std::mem::take(&mut out.actions) {
-        super::before_slide_change(app, show, doc, now, &a);
-        if !show.apply(a, doc, now) {
+    for queued in std::mem::take(&mut out.actions) {
+        super::before_slide_change(app, show, doc, now, &queued.action, queued.from);
+        if !show.apply_with_source(queued.action, doc, now, queued.from) {
             out.keep = false;
         }
     }

@@ -1,13 +1,12 @@
-use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::commands::{ShowCommands, ShowWindow, run_command_with_mic};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, InkStroke, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkStroke, LinkJump, LiveStroke, MicSlot, QueuedAction, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
 use craft::ui::canvas::{CanvasTool, NavigationOptions, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer, TurnAxis, wheel_turn};
 use craft::ui::primitives::{DataStrokeWidth, DataWidth, Draw, HAlign, PaintShape, TextRun, Wrap};
 use craft::ui::style::{DataColor, Ink, StateSet, TypeRole};
-use deckcraft_anim::ShowAction;
 use deckcraft_model::Presentation;
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use std::sync::Arc;
@@ -32,6 +31,8 @@ pub(crate) struct ShowTool<'a> {
     pub show: &'a mut Show,
     /// Document whose slide the canvas displays.
     pub doc: &'a Arc<Presentation>,
+    /// Microphone slot for draining narration on keyboard navigation.
+    pub mic: &'a mut MicSlot,
     /// This pass's animated hit targets, also used by the pointer cursor.
     pub under: Option<Under>,
     /// Actions the page applies after pointer dispatch.
@@ -43,7 +44,7 @@ pub(crate) struct Out {
     /// Whether the show should remain open.
     pub keep: bool,
     /// Navigation actions awaiting the page's clock and media handling.
-    pub actions: Vec<ShowAction>,
+    pub actions: Vec<QueuedAction>,
 }
 
 impl ShowTool<'_> {
@@ -77,13 +78,17 @@ impl ShowTool<'_> {
         } else if self.show.finish_transition(now) {
             // The wheel only finishes the slide's transition while it plays (#2084).
         } else {
-            self.out.actions.push(self.show.state.next(self.doc));
+            let from = self.show.state.slide;
+            let action = self.show.state.next(self.doc);
+            self.out.actions.push(QueuedAction { action, from: Some(from) });
         }
     }
 
     fn previous(&mut self) {
         self.show.ended = false;
-        self.out.actions.push(self.show.state.prev(self.doc));
+        let from = self.show.state.slide;
+        let action = self.show.state.prev(self.doc);
+        self.out.actions.push(QueuedAction { action, from: Some(from) });
     }
 }
 
@@ -163,18 +168,27 @@ impl CanvasTool for ShowTool<'_> {
             let now = self.time(cx);
             let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
             let mode = self.show.ink_mode;
-            self.show.strokes.push(vec![at]);
+            let color = self.show.ink_color;
+            let width = INK_WIDTH as f64 * mode.width_scale();
+            let in_take = self.show.keeps_recording();
+            self.show.strokes.push(LiveStroke { points: vec![at], mode, color, width });
             if w > 0.0 && h > 0.0 {
-                // The take keeps the stroke's tool, colour, width and draw time; the free
-                // `strokes` above are only what this pass paints.
+                // The take keeps the stroke's tool, colour, width and draw time; the visible
+                // stroke keeps the same style so changing the selected tool does not recolor it.
                 self.show.ink_strokes.push(InkStroke {
                     points: vec![pos2((at.x / w) as f32, (at.y / h) as f32)],
                     mode,
-                    color: self.show.ink_color,
-                    width: INK_WIDTH as f64 * mode.width_scale(),
+                    color,
+                    width,
                     at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
-                    in_take: self.show.keeps_recording(),
+                    in_take,
                 });
+                self.show.ink_active = Some(self.show.ink_strokes.len() - 1);
+                if in_take {
+                    self.show.capture_changed();
+                }
+            } else {
+                self.show.ink_active = None;
             }
             cx.request_repaint();
         }
@@ -188,15 +202,19 @@ impl CanvasTool for ShowTool<'_> {
         let at = self.show.view.to_doc(pointer.pos);
         if self.slide_point(at)
             && let Some(stroke) = self.show.strokes.last_mut()
-            && stroke.last() != Some(&at)
+            && stroke.points.last() != Some(&at)
         {
-            stroke.push(at);
+            stroke.points.push(at);
             let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
             if w > 0.0
                 && h > 0.0
-                && let Some(ink) = self.show.ink_strokes.last_mut()
+                && let Some(index) = self.show.ink_active
+                && let Some(ink) = self.show.ink_strokes.get_mut(index)
             {
                 ink.points.push(pos2((at.x / w) as f32, (at.y / h) as f32));
+                if ink.in_take {
+                    self.show.capture_changed();
+                }
             }
             cx.request_repaint();
         }
@@ -216,12 +234,17 @@ impl CanvasTool for ShowTool<'_> {
             return;
         }
         if self.show.pen {
-            // A press without movement leaves no ink geometry behind.
-            if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
+            // A press without movement leaves no ink geometry behind, and removes exactly the
+            // recorded point that press added.
+            let remove_recorded = self.show.strokes.last().is_some_and(|stroke| stroke.points.len() < 2);
+            if remove_recorded {
                 self.show.strokes.pop();
-                if self.show.ink_strokes.len() > self.show.strokes.len() {
-                    self.show.ink_strokes.pop();
-                }
+            }
+            if let Some(index) = self.show.ink_active.take()
+                && index < self.show.ink_strokes.len()
+                && remove_recorded
+            {
+                self.show.ink_strokes.remove(index);
             }
             return;
         }
@@ -236,8 +259,9 @@ impl CanvasTool for ShowTool<'_> {
         {
             self.show.media_cues.push((id, "pause".into()));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
+            let from = self.show.state.slide;
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
-                LinkJump::Show(action) => self.out.actions.push(action),
+                LinkJump::Show(action) => self.out.actions.push(QueuedAction { action, from: Some(from) }),
                 LinkJump::Open(url) => cx.open_url(url),
                 LinkJump::Exit => self.out.keep = false,
                 LinkJump::None => {}
@@ -275,8 +299,9 @@ impl CanvasTool for ShowTool<'_> {
             // The click only finishes the slide's transition (#2084).
         } else {
             let none = Under::default();
+            let from = self.show.state.slide;
             match self.show.click_slide(self.doc, self.under.as_ref().unwrap_or(&none), now) {
-                Click::Show(action) => self.out.actions.push(action),
+                Click::Show(action) => self.out.actions.push(QueuedAction { action, from: Some(from) }),
                 Click::Open(url) => cx.open_url(url),
                 Click::Exit => self.out.keep = false,
                 Click::Animated | Click::None => {}
@@ -288,8 +313,10 @@ impl CanvasTool for ShowTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
-            if self.show.ink_strokes.len() > self.show.strokes.len() {
-                self.show.ink_strokes.pop();
+            if let Some(index) = self.show.ink_active.take()
+                && index < self.show.ink_strokes.len()
+            {
+                self.show.ink_strokes.remove(index);
             }
             cx.request_repaint();
         }
@@ -316,7 +343,7 @@ impl CanvasTool for ShowTool<'_> {
             scheme: &scheme,
         };
         let now = self.time(cx);
-        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom);
+        self.out.keep &= run_command_with_mic(self.show, self.doc, now, command, ShowWindow::Audience, &zoom, self.mic);
         cx.request_repaint();
         true
     }
@@ -351,11 +378,22 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        let ink = DataColor::new(data_color(self.doc.show.pen_color));
         for stroke in &self.show.strokes {
-            if stroke.len() > 1 {
-                let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+            if stroke.points.len() > 1 {
+                let points = stroke.points.iter().map(|at| self.show.view.to_screen(*at)).collect();
+                let alpha = if stroke.mode == super::InkMode::Highlighter { 0.4 } else { 1.0 };
+                let color = stroke.color;
+                let ink = DataColor::new(Color32::from_rgba_unmultiplied(
+                    color.r,
+                    color.g,
+                    color.b,
+                    (f32::from(color.a) * alpha) as u8,
+                ));
+                draw.stroke(
+                    &PaintShape::Path(points),
+                    DataStrokeWidth::Data(DataWidth::points(stroke.width as f32)),
+                    ink,
+                );
             }
         }
         if self.show.laser

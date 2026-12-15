@@ -43,7 +43,8 @@ pub fn all_commands(app: &SlideApp) -> Value {
             .filter(|def| def.command.id == row.id)
             .find_map(|def| def.defaults.first().map(|binding| binding.text(&def.scope)))
             .unwrap_or_default();
-        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": true, "ui": true}));
+        let enabled = if row.id == "audio.record" { crate::app::catalog::audio_record_enabled(app) } else { true };
+        v.push(json!({"id": row.id, "label": row.label, "shortcut": shortcut, "params": row.params, "enabled": enabled, "ui": true}));
     }
     Value::Array(v)
 }
@@ -299,8 +300,25 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.quit" => {
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
-            if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
-                return err("not every presentation could be saved");
+            let save = p.get("save").and_then(Value::as_bool) == Some(true);
+            if save {
+                if app.audio_recording()
+                    && let Err(error) = app.stop_audio_recording()
+                {
+                    return err(error);
+                }
+                if app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+                    let now = ctx.input(|input| input.time);
+                    let Some(mut show) = app.show.take() else { return err("no show is running") };
+                    let result = crate::show::finalize_show_take(app, &mut show, now);
+                    app.show = Some(show);
+                    if let Err(error) = result {
+                        return err(error);
+                    }
+                }
+                if !app.save_all() {
+                    return err("not every presentation could be saved");
+                }
             }
             // An empty Quit guard records automation's decision to discard without a prompt.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
@@ -533,18 +551,18 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     };
     let (rehearse, transition_preview, presenter, record, preview) =
         (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
-    let preview = preview || transition_preview;
-    if preview && (rehearse || presenter) {
+    let any_preview = preview || transition_preview;
+    if any_preview && (rehearse || presenter) {
         return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
     }
     if record && rehearse {
         return Err("`record` cannot be combined with `rehearse`".into());
     }
-    if (record || preview) && app.audio_recording() {
+    if (record || any_preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }
 
-    let reading = flag("reading")? || preview;
+    let reading = flag("reading")? || any_preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
         return Err("no presentation open".into());
@@ -554,18 +572,18 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
     };
     if let Some(name) = custom {
-        if presenter || preview {
+        if presenter || any_preview {
             return Err("`presenter` and `transitionPreview` do not apply to a custom show".into());
         }
         if app.session.active().and_then(|document| deckcraft_anim::ShowState::play_custom(&document.doc, name)).is_none() {
             return Err(format!("custom show `{name}` has no playable slides"));
         }
-        app.start_custom_show(name, reading);
+        app.try_start_custom_show(name, reading)?;
     } else {
         let from = from
-            .unwrap_or_else(|| if preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
+            .unwrap_or_else(|| if any_preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
-        app.start_show_with(from, reading, presenter);
+        app.try_start_show_with(from, reading, presenter)?;
     }
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;

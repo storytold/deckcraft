@@ -337,6 +337,20 @@ impl MicIn for CpalIn {
     }
 }
 
+impl Drop for CpalIn {
+    fn drop(&mut self) {
+        // Signal any running or opening worker without waiting for device startup. Explicit Stop
+        // still joins a worker that has completed its start handshake.
+        if let Some(stop) = self.stop.take() {
+            let (lock, cv) = &*stop;
+            *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+            cv.notify_all();
+        }
+        self.startup = None;
+        let _ = self.worker.take();
+    }
+}
+
 impl AudioOut for CpalOut {
     fn start(&mut self, mut fill: Box<dyn FnMut(&mut [f32], usize, u32) + Send>) -> Result<(), String> {
         self.stop();
