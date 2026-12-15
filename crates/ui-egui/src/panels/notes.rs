@@ -133,11 +133,11 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let mut correction = None;
     let shown = menu.show(ui, |ui, _| {
         if let Some(from) = word.delete_from {
-            if MenuItem::new(words.delete_repeated.clone()).show(ui).ran {
+            if MenuItem::new(tl!("Delete Repeated Word")).show(ui).ran {
                 correction = Some((start + from, "".to_owned()));
             }
         } else if word.suggestions.is_empty() {
-            MenuItem::heading(words.no_suggestions.clone()).show(ui);
+            MenuItem::heading(tl!("(no spelling suggestions)")).show(ui);
         } else {
             for suggestion in &word.suggestions {
                 if MenuItem::new(words.suggestion.fill(&[("word", suggestion)])).show(ui).ran {
@@ -146,13 +146,11 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             }
         }
         Divider::horizontal().show(ui);
-        if MenuItem::new(words.ignore_all.clone()).show(ui).ran {
+        if MenuItem::new(tl!("Ignore All")).show(ui).ran {
             app.squiggles.ignore(&word.word);
         }
         if word.delete_from.is_none() {
-            MenuItem::command(CommandRef::with_params("review.addToDictionary", json!({"word": word.word})))
-                .label(words.add_to_dictionary.clone())
-                .show(ui);
+            MenuItem::command(CommandRef::with_params("review.addToDictionary", json!({"word": word.word}))).label(tl!("Add to Dictionary")).show(ui);
         }
     });
     if let Some((from, replacement)) = correction {

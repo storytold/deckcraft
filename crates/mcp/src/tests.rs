@@ -81,6 +81,17 @@ fn read_only_hints_match_what_the_tools_write() {
     }
 }
 
+/// #2576: the listing names the open presentations.
+#[test]
+fn list_presentations_names_the_open_documents() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let r = tool(&mut s, "list_presentations", json!({}));
+    let docs = r["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1, "{r}");
+    assert_eq!(docs[0]["active"], true, "{r}");
+}
+
 /// #1151: `insert_chart` takes x, y, w and h like `insert_picture` and `insert_table`.
 #[test]
 fn insert_chart_takes_a_box() {
@@ -294,14 +305,45 @@ fn export_tool_lists_pdf_and_its_options() {
 }
 
 #[test]
+fn export_tool_lists_txt_and_writes_crlf() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let export = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "export").unwrap().clone();
+    let props = &export["inputSchema"]["properties"];
+    let formats = props["format"]["enum"].as_array().unwrap();
+    for f in ["outline", "txt"] {
+        assert!(formats.iter().any(|x| x == f), "format {f}: {export}");
+    }
+    // What the schema lists is accepted: `txt` is the outline with CRLF line ends.
+    let dir = std::env::temp_dir().join(format!("deckcraft-mcp-txt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "add_slide", json!({"layout": "titleAndContent", "title": "Alpha heading", "body": "First body"}));
+    let path = dir.join("deck.txt");
+    tool(&mut s, "export", json!({"path": path.to_string_lossy(), "format": "txt"}));
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(text.contains("\r\n"), "txt must use CRLF: {text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF: {text:?}");
+    assert!(text.contains("Alpha heading"), "{text:?}");
+    // The outline reads back into the slides it was written from.
+    tool(&mut s, "open_presentation", json!({"path": path.to_string_lossy()}));
+    let reopened = tool(&mut s, "inspect_document", json!({}));
+    let titles: Vec<&str> = reopened["slides"].as_array().unwrap().iter().filter_map(|sl| sl["title"].as_str()).collect();
+    assert!(titles.contains(&"Alpha heading"), "{titles:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn export_rejects_unknown_format() {
     let mut s = Server::new(Box::new(Headless::new()));
     tool(&mut s, "new_presentation", json!({"theme": "Harbor"}));
-    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}.docx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let r = call(&mut s, 1, "tools/call", json!({"name": "export", "arguments": {"path": path.to_str().unwrap(), "format": "docx"}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
-    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("docx"), "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unknown format") && text.contains("docx"), "{text}");
     assert!(!path.exists(), "nothing may be written for an unknown format");
 }
 

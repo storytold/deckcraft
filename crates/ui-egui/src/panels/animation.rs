@@ -107,7 +107,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     }
     Divider::horizontal().show(ui);
     if anims.is_empty() {
-        Text::new("Select an object on the slide and add an animation from the Animations tab.").shade(Shade::Muted).show(ui);
+        Text::new(tl!("Select an object on the slide and add an animation from the Animations tab.")).shade(Shade::Muted).show(ui);
         return;
     }
     let seconds = animtimeline::ruler_seconds(&bars);
@@ -216,7 +216,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 ("Move Down", "animation.move", json!({"index": i, "to": i + 1})),
                 ("Remove", "animation.remove", json!({"index": i})),
             ] {
-                if MenuItem::new(label).show(ui).ran {
+                if MenuItem::new(tl!(label)).show(ui).ran {
                     app.anim_pane.picked = None;
                     run(app, command, params);
                 }

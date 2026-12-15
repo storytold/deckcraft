@@ -1,7 +1,7 @@
 use super::autocorrect::undo_auto_list;
-use super::editing::{inherited_aligns, insert_text, promote_rtl_if_needed};
+use super::editing::{inherited_aligns_in, insert_text, promote_rtl_if_needed};
 use super::ime::{composition_range, model_pos, walk_backward, walk_forward};
-use super::layout::{ctx_for, fit_text_box, layout_for, pos_param};
+use super::layout::{ctx_for, fit_text_box, fit_text_box_in, layout_for, pos_param};
 use super::{
     DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text, id_param,
     json, ok, push_undo, str_param, xfrm_of,
@@ -325,20 +325,30 @@ pub(crate) fn apply_leading_tabs(para: &mut deckcraft_model::text::Paragraph) ->
 
 pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let text = str_param(p, "text").ok_or_else(|| bad("text.set", "missing `text`"))?.to_string();
+    let slide = crate::cmd::opt_usize_param(p, "slide", "text.set")?;
     let id = match id_param(p, "id", "text.set")? {
         Some(i) => i,
+        None if slide.is_some() => return Err(bad("text.set", "`slide` requires `id`")),
         None => s.doc()?.selection.shapes.first().copied().ok_or_else(|| bad("text.set", "missing `id` (or select a shape)"))?,
     };
+    let mut target = json!({"id": id});
+    if let Some(slide) = p.get("slide") {
+        target["slide"] = slide.clone();
+    }
+    let selection = crate::cmd::target_selection(s, &target, "text.set")?;
     let cell = p.get("cell").and_then(Value::as_array).and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
-    let inherited = inherited_aligns(s, id);
-    let r = edit_shapes(s, &json!({"id": id}), "text.set", |sh| {
+    let inherited = inherited_aligns_in(s, id, &selection);
+    let r = edit_shapes(s, &target, "text.set", |sh| {
         let target = match (&mut sh.kind, cell) {
             (ShapeKind::Table(t), Some((r, c))) => t.cell_mut(r, c).map(|x| &mut x.text),
             (ShapeKind::Table(_), None) => None,
             _ => Some(sh.text.get_or_insert_with(TextBody::default)),
         };
         let Some(body) = target else { return Err(bad("text.set", "no text here (tables need `cell`)")) };
-        let keep = body.paragraphs.first().and_then(|p| p.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
+        // The first run's formatting, or for text that is still empty the formatting its end
+        // mark holds (format.* before any text lands there), so a size set before text.set survives.
+        let keep =
+            body.paragraphs.first().map(|p| p.runs.first().map(|r| r.props.clone()).unwrap_or_else(|| p.end_props.clone())).unwrap_or_default();
         let levels: Vec<(u8, deckcraft_model::text::ParaProps)> = body.paragraphs.iter().map(|p| (p.level, p.props.clone())).collect();
         let mut nb = TextBody::from_text(&text);
         for (i, para) in nb.paragraphs.iter_mut().enumerate() {
@@ -353,11 +363,20 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
             for r in &mut para.runs {
                 r.props = keep.clone();
             }
+            // The end mark keeps it too, so an empty `text` (no runs) carries the formatting to
+            // the text set next.
+            para.end_props = keep.clone();
+            // A run emptied by stripping leading tabs would shadow the end mark for the text typed next.
+            para.normalize();
         }
         body.paragraphs = nb.paragraphs;
         Ok(())
     })?;
-    fit_text_box(s, id)?;
+    if slide.is_some() {
+        fit_text_box_in(s, id, &selection)?;
+    } else {
+        fit_text_box(s, id)?;
+    }
     Ok(r)
 }
 

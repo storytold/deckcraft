@@ -23,10 +23,10 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         let ready = ["from", "to"].iter().all(|key| !fields.text(key).unwrap_or_default().trim().is_empty());
         ParamDialog::new(
             "replaceFonts",
-            "Replace Font",
+            tl!("Replace Font"),
             vec![
-                Param::new("from", "Replace", ParamKind::choice(options, Some(String::new()))),
-                Param::custom("to", "With", |ui, fields, custom| {
+                Param::new("from", tl!("Replace"), ParamKind::choice(options, Some(String::new()))),
+                Param::custom("to", tl!("With"), |ui, fields, custom| {
                     let mut family = fields.text("to").unwrap_or_default().to_owned();
                     let output = FontPicker::new("With", Bind::bound(&mut family), crate::ribbon::fonts::catalog()).show(ui);
                     custom.gesture(&output.edit.events);
@@ -42,7 +42,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         )
         .layout(ParamLayout::Document)
         .caption_column(true)
-        .ok_label("Replace".into())
+        .ok_label(tl!("Replace").into())
         .ok_enabled(ready)
         .values(Bind::bound(fields))
     })

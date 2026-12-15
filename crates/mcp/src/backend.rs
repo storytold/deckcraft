@@ -57,6 +57,12 @@ impl Remote {
 #[cfg(not(target_arch = "wasm32"))]
 impl Backend for Remote {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if method == crate::headless::FOLDERS_METHOD {
+            return Err(format!(
+                "the app at {} was started with --control, so agent folders don't apply: nothing confines the files it opens and saves",
+                self.addr
+            ));
+        }
         // Replacing an unusable connection before sending cannot replay a mutation.
         if self.client.as_ref().is_none_or(|client| !client.is_usable()) {
             self.client = None;

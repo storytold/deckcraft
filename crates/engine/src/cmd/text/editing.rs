@@ -118,10 +118,15 @@ pub(super) fn replace_selection(s: &mut Session, text: &str, props: Option<RunPr
 /// alignment for its paragraphs (its own list style, the layout's or the master's). All `false`
 /// when the shape can't be resolved (notes, a shape that is gone).
 pub(super) fn inherited_aligns(s: &Session, id: ShapeId) -> [bool; 9] {
+    let Ok(st) = s.doc() else { return [false; 9] };
+    inherited_aligns_in(s, id, &st.selection)
+}
+
+pub(super) fn inherited_aligns_in(s: &Session, id: ShapeId, selection: &crate::Selection) -> [bool; 9] {
     let mut out = [false; 9];
     let Ok(st) = s.doc() else { return out };
-    let Some(sh) = st.shape(id) else { return out };
-    let Some(ctx) = ctx_for(&st.doc, &st.selection) else { return out };
+    let Some(sh) = deckcraft_model::find_shape(crate::shapes_of(&st.doc, selection), id) else { return out };
+    let Some(ctx) = ctx_for(&st.doc, selection) else { return out };
     for (lvl, set) in out.iter_mut().enumerate() {
         let para = deckcraft_model::text::Paragraph { level: lvl as u8, ..Default::default() };
         *set = resolve::para(&ctx, sh, &para).align.is_some();

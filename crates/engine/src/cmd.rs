@@ -540,6 +540,40 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
     Ok(s.doc()?.selection.shapes.clone())
 }
 
+/// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's
+/// shape tree and never changes the session's visible slide or selection. Only the commands in
+/// [`SLIDE_TARGETED`] read `slide` as the slide to edit; for any other command `slide` means
+/// something else (a link's destination, say) and the active selection is used.
+pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    match named_slide_target(s, p, cmd)? {
+        Some(selection) => Ok(selection),
+        None => Ok(s.doc()?.selection.clone()),
+    }
+}
+
+/// The selection an explicit `slide` names for a command in [`target_selection`]'s list, `None`
+/// when the call gives no `slide` or the command reads `slide` as something else.
+pub(crate) fn named_slide_target(s: &Session, p: &Value, cmd: &str) -> Result<Option<crate::Selection>> {
+    const SLIDE_TARGETED: [&str; 5] = ["text.set", "shape.move", "shape.setBounds", "shape.fill", "format.painterApply"];
+    let st = s.doc()?;
+    if !SLIDE_TARGETED.contains(&cmd) {
+        return Ok(None);
+    }
+    let Some(slide) = opt_usize_param(p, "slide", cmd)? else { return Ok(None) };
+    let has_id = id_param(p, "id", cmd)?.is_some();
+    let has_ids = p.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
+    if !has_id && !has_ids {
+        return Err(bad(cmd, "`slide` requires `id` or non-empty `ids`"));
+    }
+    if slide >= st.doc.slides.len() {
+        return Err(bad(cmd, format!("no slide {slide}")));
+    }
+    let mut selection = st.selection.clone();
+    selection.slide = slide;
+    selection.target = crate::Target::Slides;
+    Ok(Some(selection))
+}
+
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)
 }
@@ -663,6 +697,16 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
 
 /// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
+    edit_shapes_inner(s, p, cmd, false, f)
+}
+
+fn edit_shapes_inner(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    reroute_target: bool,
+    f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>,
+) -> Result<Value> {
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
@@ -670,12 +714,39 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
+    // An explicit `slide` scopes the edit to that slide's shapes and leaves the visible slide and
+    // the selection as they are.
+    if let Some(target) = named_slide_target(s, p, cmd)? {
+        return s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
+            // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
+            let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
+                .iter()
+                .filter_map(|id| current_shapes(doc, &target).and_then(|v| deckcraft_model::find_shape(v, *id)))
+                .map(|sh| (sh.id, xfrm_of(doc, &target, sh)))
+                .collect();
+            let shapes = crate::shapes_mut(doc, &target).ok_or_else(|| bad(cmd, "no slide"))?;
+            let mut n = 0;
+            for id in &ids {
+                if let Some(sh) = deckcraft_model::find_shape_mut(shapes, *id) {
+                    if sh.xfrm.is_none() {
+                        sh.xfrm = boxes.get(id).copied();
+                    }
+                    f(sh)?;
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return Err(bad(cmd, "no such shape"));
+            }
+            Ok(Value::from(n))
+        });
+    }
     s.edit(|doc, sel| {
-        // Each id is looked for where the selection is (the current slide, or the layout or
-        // master being edited) first, then on every slide: ids are unique in the presentation,
-        // so an id from slide.inspect works from anywhere (#298). The edit makes the shape's
-        // slide current, so the window shows the change and later commands act there, and the
-        // answer says so.
+        // Without `slide`, each id is looked for where the selection is (the current slide, or the
+        // layout or master being edited) first, then on every slide: ids are unique in the
+        // presentation, so an id from slide.inspect works from anywhere (#298). The edit makes the
+        // shape's slide current, so the window shows the change and later commands act there, and
+        // the answer says so.
         let mut n = 0;
         let mut elsewhere: Vec<usize> = vec![];
         let mut missing: Option<ShapeId> = None;
@@ -740,12 +811,17 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
 /// stays put.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
+    let target = named_slide_target(s, p, cmd)?;
     let st = s.doc()?;
-    let free: Vec<u32> = ids.iter().filter(|id| !st.shape_anywhere(**id).is_some_and(|(x, _)| x.locked)).map(|id| id.0).collect();
+    let locked = |id: ShapeId| match &target {
+        Some(target) => current_shapes(&st.doc, target).and_then(|v| deckcraft_model::find_shape(v, id)).is_some_and(|x| x.locked),
+        None => st.shape_anywhere(id).is_some_and(|(x, _)| x.locked),
+    };
+    let free: Vec<u32> = ids.iter().filter(|id| !locked(**id)).map(|id| id.0).collect();
     if !ids.is_empty() && free.is_empty() {
         return Err(bad(cmd, "the object is locked"));
     }
-    edit_shapes(s, &with_param(p, "ids", Value::from(free)), cmd, f)
+    edit_shapes_inner(s, &with_param(p, "ids", Value::from(free)), cmd, true, f)
 }
 
 pub(crate) fn current_shapes<'a>(doc: &'a deckcraft_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<deckcraft_model::Shape>> {

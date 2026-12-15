@@ -36,42 +36,43 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         fields.set(key, value);
     }
     let units = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
-    let rows = vec![
-        Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false),
-        Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false),
-        Param::section("Size"),
-        Param::custom("size", "Size", move |ui, fields, context| {
-            let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
-            let mut lock = fields.bool("lock").unwrap_or(false);
-            let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
-                .captions(DIMENSIONS.map(|(_, _, caption, _)| caption))
-                .mode(LinkMode::Ratio)
-                .layout(LinkedLayout::Column)
-                .lengths(units)
-                .scales(base, DIMENSIONS.map(|(_, _, _, caption)| caption.into()))
-                .show(ui);
-            context.gesture(&output.events);
-            context.gesture(&output.link);
-            context.unparsed(output.unparsed);
-            if fields.bool("lock") != Some(lock) {
-                fields.set("lock", lock);
-            }
-            if !output.events.is_empty() {
-                couple(fields, base, sizes);
-            }
-            output.edit.response
-        })
-        .companions(["w", "h", "scaleW", "scaleH", "lock"])
-        .on_set(set_size_field)
-        .full_width(),
-        Param::new("rot", "Rotation", ParamKind::angle(rot)),
-        Param::section("Position"),
-        Param::read_only_text("origin", "", "From the top-left corner of the slide").full_width(),
-        Param::number("x", "Horizontal", x, 1.0, 2).length(units),
-        Param::number("y", "Vertical", y, 1.0, 2).length(units),
-    ];
+    // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "sizePosition", fields, move |fields| {
-        ParamDialog::command("sizePosition", "Size and Position", rows.clone()).values(Bind::bound(fields))
+        let rows = vec![
+            Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false),
+            Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false),
+            Param::section(tl!("Size")),
+            Param::custom("size", tl!("Size"), move |ui, fields, context| {
+                let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
+                let mut lock = fields.bool("lock").unwrap_or(false);
+                let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
+                    .captions(DIMENSIONS.map(|(_, _, caption, _)| caption))
+                    .mode(LinkMode::Ratio)
+                    .layout(LinkedLayout::Column)
+                    .lengths(units)
+                    .scales(base, DIMENSIONS.map(|(_, _, _, caption)| caption.into()))
+                    .show(ui);
+                context.gesture(&output.events);
+                context.gesture(&output.link);
+                context.unparsed(output.unparsed);
+                if fields.bool("lock") != Some(lock) {
+                    fields.set("lock", lock);
+                }
+                if !output.events.is_empty() {
+                    couple(fields, base, sizes);
+                }
+                output.edit.response
+            })
+            .companions(["w", "h", "scaleW", "scaleH", "lock"])
+            .on_set(set_size_field)
+            .full_width(),
+            Param::new("rot", "Rotation", ParamKind::angle(rot)),
+            Param::section(tl!("Position")),
+            Param::read_only_text("origin", "", tl!("From the top-left corner of the slide")).full_width(),
+            Param::number("x", "Horizontal", x, 1.0, 2).length(units),
+            Param::number("y", "Vertical", y, 1.0, 2).length(units),
+        ];
+        ParamDialog::command("sizePosition", tl!("Size and Position"), rows).values(Bind::bound(fields))
     })
 }
 
