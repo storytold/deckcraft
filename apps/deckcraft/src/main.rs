@@ -342,7 +342,10 @@ fn listed_monitors(cc: &eframe::CreationContext<'_>) -> Arc<dyn craft::window::s
     }
 
     let monitors = cc.winit_window().map_or_else(Vec::new, |window| {
-        let mut seen: Vec<winit::monitor::MonitorHandle> = Vec::new();
+        // The element type comes from the handles the window reports, so this names no winit type:
+        // the app only depends on winit directly on Linux X11, and Windows and macOS builds read
+        // the list through the handles eframe hands back (#2890).
+        let mut seen = Vec::new();
         let mut monitors = Vec::new();
         for handle in window.available_monitors() {
             if seen.contains(&handle) {
