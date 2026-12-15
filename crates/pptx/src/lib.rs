@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod audio;
 mod cfb;
 mod convert;
 mod read {
@@ -393,7 +394,9 @@ fn vml_index(pkg: &mut craft_opc::LazyPackage, vml: &str) -> std::collections::H
     let Ok(Some(raw)) = pkg.read_limited(vml, craft_pptx::MAX_XML_PART as u64) else {
         return out;
     };
-    let cleaned = strip_vml_conditionals(&raw);
+    // The conditional markers are ASCII only after the XML encoding has been normalized.
+    let utf8 = craft_xml::to_utf8(&raw);
+    let cleaned = strip_vml_conditionals(&utf8);
     let Ok(root) = craft_drawingml::xmlx::parse(&cleaned) else {
         return out;
     };
@@ -1033,9 +1036,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
-    check_table_caps(p)?;
-    let bytes = craft_pptx::export(&convert::pres_to_craft(p), &DeckDefaults)?;
-    patch_exported_slides(p, bytes)
+    export_as(p, "pptx")
 }
 
 /// Write a package for `ext`: `potx` (template) and `ppsx` (slide show) differ from `pptx` only in
@@ -1043,7 +1044,9 @@ pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
 pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = craft_pptx::export_as(&convert::pres_to_craft(p), &DeckDefaults, &ext)?;
+    let mut exported = convert::pres_to_craft(p);
+    audio::convert_embedded_flac(&mut exported)?;
+    let bytes = craft_pptx::export_as(&exported, &DeckDefaults, &ext)?;
     patch_exported_slides(p, bytes)
 }
 

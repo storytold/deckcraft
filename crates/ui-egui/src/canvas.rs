@@ -17,6 +17,7 @@ use egui::{Rect, Ui};
 use crate::SlideApp;
 
 pub(crate) mod context_menu;
+mod find;
 pub(crate) mod guides;
 pub(crate) mod handles;
 mod media;
@@ -96,6 +97,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
             guides::show_guides(app, ui, &space, canvas_id);
+            find::show(app, ui, &space);
             handles::show(app, ui, &space);
             ask = text_host::show_editor(app, ui, &space).and_then(|output| output.context);
             text_host::show_selection_ime(app, ui, &space);
