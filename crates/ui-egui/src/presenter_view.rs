@@ -138,6 +138,8 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                     Button::command(ShowCommands::Next).label(Word::plain("Next ▶")).show(ui);
 
                     // View controls
+                    ToggleButton::command(ShowCommands::Black).show(ui);
+                    ToggleButton::command(ShowCommands::White).show(ui);
                     ToggleButton::command(ShowCommands::Grid).show(ui);
                     ToggleButton::command(ShowCommands::Zoom).show(ui);
                     ToggleButton::command(ShowCommands::FlipScreens).show(ui);
