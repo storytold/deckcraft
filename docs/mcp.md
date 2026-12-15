@@ -146,7 +146,9 @@ id, …}` so the title or body can be set without an inspect. Shape ids are uniq
 presentation: a shape or text command given an id on another slide edits it there, makes that
 slide current and answers `{"changed": 1, "onSlides": [4], "currentSlide": 4}`; the read-only
 lookups (`shape.inspect`, `text.get`, `shape.sites`) find it anywhere, move nothing, and
-`shape.inspect` and `text.get` answer the `slide` index it is on. These work on the current slide
+`shape.inspect` and `text.get` answer the `slide` index it is on. Given `slide` as well
+(`text.set`, `shape.move`, `shape.setBounds`, `shape.fill`, `format.painterApply`), the edit is
+looked up on that slide only and the current slide and selection stay as they are. These work on the current slide
 and refuse an id on another slide, saying where the shape is and the `slide.go` that gets there:
 `text.edit` (the text cursor), `edit.delete`, `shape.connect`, `smartArt.*` and the arrange
 commands that act on several shapes together (`arrange.align`, `arrange.distribute`,

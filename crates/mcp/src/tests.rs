@@ -664,7 +664,7 @@ fn screenshot_with_a_path_answers_text_and_headless_refuses() {
     let _ = std::fs::remove_file(&path);
     let r = call(&mut s, 1, "tools/call", json!({"name": "screenshot", "arguments": {"path": path.to_string_lossy()}}));
     let msg = r["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(r["result"]["isError"] == true && msg.contains("desktop app") && msg.contains("export"), "{msg}");
+    assert!(r["result"]["isError"] == true && msg.contains("DeckCraft window") && msg.contains("export"), "{msg}");
     assert!(!path.exists(), "headless must write nothing");
     let calls = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
     let mut s = Server::new(Box::new(FakeApp { calls: calls.clone() }));
