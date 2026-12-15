@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::frames::{ShowFrameOptions, prepare};
+use super::frames::{PreviewTarget, ShowFrameOptions, prepare};
 use super::media::{Under, media_bar_height, slide_media_bars};
 use super::presenter::{PresenterTimer, format_elapsed};
 use super::render::{below_playing_video, render_frame};
@@ -1390,6 +1390,7 @@ fn an_armed_timer_resumes_on_the_canvas_click() {
     // A click that does not advance — the show has ended — leaves a paused timer alone.
     show.timer.toggle(20.0);
     assert!(show.timer.paused());
+    show.state.ended = true;
     show.ended = true;
     let click = show.click_slide(&doc, &Under::default(), 21.0);
     assert_eq!(click, Click::None, "an ended show does not advance");
@@ -1775,6 +1776,94 @@ fn the_next_preview_settles_the_current_slide_after_the_next_click() {
     assert_ne!(at(&settled, 650.0, 400.0), at(&built, 650.0, 400.0), "the second click builds the second shape");
     assert_eq!(preview.size, settled.size);
     assert_eq!(preview.pixels, settled.pixels, "the picture is the current slide settled after the next click");
+}
+
+/// #2890: The settled next picture keeps the triggered steps the audience has played: a completed
+/// triggered exit stays out of the picture while the slide still builds in.
+#[test]
+fn the_settled_preview_keeps_completed_triggers() {
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let trigger = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 150.0]})).unwrap();
+    let target = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 300.0, 200.0]})).unwrap();
+    let trigger = ShapeId(trigger["id"].as_u64().unwrap() as u32);
+    let target = ShapeId(target["id"].as_u64().unwrap() as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    // Keep only the two inserted rects (a new presentation may start with placeholders).
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 2;
+    slide.shapes.drain(..keep);
+    // The target builds in on a main click and hides on a triggered exit behind it.
+    slide.animations = vec![
+        Animation { shape: target, class: AnimClass::Entrance, ..Default::default() },
+        Animation { shape: target, class: AnimClass::Exit, trigger: Some(trigger), ..Default::default() },
+    ];
+    let doc = Arc::new(doc);
+    let size = (480, 270);
+    let tl = ShowState::timeline(&doc, 0);
+    let hidden = super::render::hidden_on_entry(&doc, 0);
+    let at = |image: &egui::ColorImage, x: f64, y: f64| {
+        let (x, y) = ((x / doc.slide_size.width * size.0 as f64) as usize, (y / doc.slide_size.height * size.1 as f64) as usize);
+        image.pixels[y * image.size[0] + x]
+    };
+    // The audience's playheads: the triggered exit has played its one step and nothing is in flight.
+    let plays = [TriggerPlay { trigger, step: 1, t: 0.0 }];
+    let stamps = [StepStamp { trigger, step: 0, at: 1 }];
+    let frame =
+        |plays: &[TriggerPlay], stamps: &[StepStamp]| render_frame(&doc, 0, tl.clone(), 1, 0.0, size, hidden.clone(), &[], 0, plays, stamps, None);
+    let without = frame(&[], &[]);
+    let with = frame(&plays, &stamps);
+    assert_ne!(at(&without, 650.0, 400.0), at(&with, 650.0, 400.0), "the completed trigger changes the picture");
+    // The settled preview job carries the same playheads into the picture.
+    let preview =
+        super::render::settled_job(doc.clone(), 0, 1, vec![(trigger, 1)], vec![(trigger, 0, 1)], size)(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, with.pixels, "the settled preview keeps the completed trigger");
+}
+
+/// #2890: The settled target carries the triggered playheads of the show, so the preview keeps the
+/// steps the audience played and refreshes when a trigger is clicked.
+#[test]
+fn the_settled_target_carries_the_played_triggers() {
+    use deckcraft_anim::HitShape;
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let trigger = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 150.0]})).unwrap();
+    let target = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 300.0, 200.0]})).unwrap();
+    let trigger = ShapeId(trigger["id"].as_u64().unwrap() as u32);
+    let target = ShapeId(target["id"].as_u64().unwrap() as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 2;
+    slide.shapes.drain(..keep);
+    slide.animations = vec![
+        Animation { shape: target, class: AnimClass::Entrance, ..Default::default() },
+        Animation { shape: target, class: AnimClass::Exit, trigger: Some(trigger), ..Default::default() },
+    ];
+    let doc = Arc::new(doc);
+    let mut show = Show::new(&doc, 0, false, false);
+    let tl = ShowState::timeline(&doc, 0);
+    // No trigger clicked yet: the settled target carries no playheads.
+    let (slide, steps, plays, stamps) = match super::presenter::preview_target(&show, &doc) {
+        Some(PreviewTarget::Settled { slide, steps, plays, stamps }) => (slide, steps, plays, stamps),
+        other => panic!("the slide still builds in: {other:?}"),
+    };
+    assert_eq!((slide, steps), (0, 1), "the settled picture is one click further");
+    assert!(plays.is_empty(), "no trigger played yet");
+    assert!(stamps.is_empty(), "no trigger clicked yet");
+    // Clicking the trigger shape plays its exit; the settled target keeps the step done.
+    let hit = HitShape { id: trigger, parent: None, is_group: false, link: None, under_pointer: true };
+    let click = show.state.click(&doc, &tl, &[hit], &|_| true, 5.0, None);
+    assert!(matches!(click, Click::Animated), "the click plays the triggered exit: {click:?}");
+    show.state.tick(&tl, 6.0);
+    let (slide, steps, plays, stamps) = match super::presenter::preview_target(&show, &doc) {
+        Some(PreviewTarget::Settled { slide, steps, plays, stamps }) => (slide, steps, plays, stamps),
+        other => panic!("the settled target: {other:?}"),
+    };
+    assert_eq!((slide, steps), (0, 1));
+    assert_eq!(plays, vec![(trigger, 1)], "the completed trigger stays in the target");
+    assert_eq!(stamps, vec![(trigger, 0, 1)], "the stamp records when the step started");
 }
 
 /// #1654: Preview on the Transitions ribbon plays the current slide's transition from the

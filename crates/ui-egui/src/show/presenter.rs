@@ -95,13 +95,20 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
 /// The presenter's "next" picture: while the current slide still builds in, the current slide settled
 /// after its next click — the next stable state the audience waits on; once it is fully built, the
 /// whole next slide. `None` at the end of the show.
-fn preview_target(show: &Show, doc: &Presentation) -> Option<PreviewTarget> {
+pub(super) fn preview_target(show: &Show, doc: &Presentation) -> Option<PreviewTarget> {
     if show.ended {
         return None;
     }
     let steps = ShowState::steps(doc, show.state.slide);
     if show.state.step < steps {
-        Some(PreviewTarget::Settled { slide: show.state.slide, steps: show.state.step + 1 })
+        // The settled picture keeps the triggered steps the audience has played, as stable playheads:
+        // the steps done and no elapsed time, so a completed triggered exit stays out (#2890).
+        Some(PreviewTarget::Settled {
+            slide: show.state.slide,
+            steps: show.state.step + 1,
+            plays: show.state.trigger_plays().into_iter().map(|play| (play.trigger, play.step)).collect(),
+            stamps: show.state.trigger_stamps().into_iter().map(|stamp| (stamp.trigger, stamp.step, stamp.at)).collect(),
+        })
     } else {
         show.state.peek_next(doc).map(PreviewTarget::Whole)
     }
@@ -135,7 +142,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         keep
     } else {
         let target = preview_target(show, doc);
-        show.frames.request_preview(ui.ctx(), Arc::clone(doc), target);
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), target.as_ref());
         let empty_notes = deckcraft_model::text::TextBody::default();
         let source = crate::thumb_source::DeckThumbs::new(Arc::clone(doc), false);
         let thumbs = crate::thumb_source::thumbnails(ui.ctx());
@@ -201,7 +208,8 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         if !closed && keep {
             place_windows(ui.ctx(), show, viewport);
         }
-        show.frames.request_preview(ui.ctx(), Arc::clone(doc), if keep && !closed { preview_target(show, doc) } else { None });
+        let target = if keep && !closed { preview_target(show, doc) } else { None };
+        show.frames.request_preview(ui.ctx(), Arc::clone(doc), target.as_ref());
         keep
     };
     if !keep {
@@ -298,7 +306,7 @@ fn remote_pass(
         }
     }
     let target = preview_target(show, doc);
-    show.frames.request_preview(ui.ctx(), Arc::clone(doc), target);
+    show.frames.request_preview(ui.ctx(), Arc::clone(doc), target.as_ref());
     if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
         update_remote_grid(show, doc);
         let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));

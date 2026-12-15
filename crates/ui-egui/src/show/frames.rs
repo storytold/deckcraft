@@ -29,6 +29,10 @@ pub(super) enum FrameKey {
         slide: usize,
         /// The settled main-step state the preview renders; `None` is the whole slide with every shape shown.
         settle: Option<usize>,
+        /// The triggered steps the settled picture keeps, as the audience's playheads (#2890).
+        plays: Vec<(ShapeId, usize)>,
+        /// When each kept triggered step was started.
+        stamps: Vec<(ShapeId, usize, u64)>,
         /// Render resolution.
         size: (u32, u32),
     },
@@ -63,16 +67,23 @@ const PREVIEW_WIDTH: f32 = 480.0;
 pub(crate) struct NextPreview;
 
 /// What the presenter's next picture shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PreviewTarget {
     /// The whole slide, every shape shown.
     Whole(usize),
     /// The slide settled after `steps` main steps: the next stable state the audience waits on.
+    /// The triggered steps the audience has played ride along, so the settled picture keeps the
+    /// shapes a completed trigger has already hidden (#2890).
     Settled {
         /// The slide rendered.
         slide: usize,
         /// Main steps fully played in the picture.
         steps: usize,
+        /// Completed steps of each triggered sequence, (trigger shape, steps played), as the
+        /// audience's playheads.
+        plays: Vec<(ShapeId, usize)>,
+        /// When each triggered step was started, (trigger shape, step, click order).
+        stamps: Vec<(ShapeId, usize, u64)>,
     },
 }
 
@@ -89,6 +100,22 @@ impl PreviewTarget {
         match self {
             Self::Whole(_) => None,
             Self::Settled { steps, .. } => Some(*steps),
+        }
+    }
+
+    /// The triggered steps the settled picture keeps, empty for a whole-slide preview.
+    fn plays(&self) -> &[(ShapeId, usize)] {
+        match self {
+            Self::Whole(_) => &[],
+            Self::Settled { plays, .. } => plays,
+        }
+    }
+
+    /// When the kept triggered steps were started, empty for a whole-slide preview.
+    fn stamps(&self) -> &[(ShapeId, usize, u64)] {
+        match self {
+            Self::Whole(_) => &[],
+            Self::Settled { stamps, .. } => stamps,
         }
     }
 }
@@ -192,11 +219,12 @@ impl ShowFrames {
     }
 
     /// Requests the latest preview; withdrawing or changing it immediately hides the previous picture.
-    pub(crate) fn request_preview(&mut self, ctx: &Context, doc: Arc<Presentation>, target: Option<PreviewTarget>) {
+    /// The target is borrowed: callers keep their own copy for the state they render next (#2890).
+    pub(crate) fn request_preview(&mut self, ctx: &Context, doc: Arc<Presentation>, target: Option<&PreviewTarget>) {
         let wanted = target.filter(|target| target.slide() < doc.slides.len()).map(|target| WantedPreview {
             size: render_size(ctx, &doc, Vec2::new(PREVIEW_WIDTH, PREVIEW_WIDTH / slide_aspect(&doc)) * ctx.pixels_per_point()),
             doc,
-            target,
+            target: target.clone(),
         });
         let unchanged =
             self.wanted.as_ref().zip(wanted.as_ref()).is_some_and(|(a, b)| Arc::ptr_eq(&a.doc, &b.doc) && a.target == b.target && a.size == b.size);
@@ -214,11 +242,13 @@ impl ShowFrames {
         let (Some(wanted), Some(queues)) = (&self.wanted, &self.queues) else { return };
         // Only prepare receives finished previews; a request must not replace one before validation.
         if self.next.is_none() && !queues.previews.contains(&NextPreview) && queues.previews.counts().finished == 0 {
-            let (doc, target, size) = (wanted.doc.clone(), wanted.target, wanted.size);
+            let (doc, target, size) = (wanted.doc.clone(), wanted.target.clone(), wanted.size);
             queues.previews.submit(NextPreview, Priority::NEAR, move |cancel| {
-                let image = match target {
-                    PreviewTarget::Whole(slide) => preview_job(doc.clone(), slide, size)(cancel),
-                    PreviewTarget::Settled { slide, steps } => settled_job(doc.clone(), slide, steps, size)(cancel),
+                let image = match &target {
+                    PreviewTarget::Whole(slide) => preview_job(doc.clone(), *slide, size)(cancel),
+                    PreviewTarget::Settled { slide, steps, plays, stamps } => {
+                        settled_job(doc.clone(), *slide, *steps, plays.clone(), stamps.clone(), size)(cancel)
+                    }
                 };
                 PreviewFrame { doc, target, image }
             });
@@ -258,6 +288,8 @@ impl ShowFrames {
                     doc: Arc::as_ptr(doc) as usize,
                     slide: wanted.target.slide(),
                     settle: wanted.target.settle(),
+                    plays: wanted.target.plays().to_vec(),
+                    stamps: wanted.target.stamps().to_vec(),
                     size: wanted.size,
                 };
                 let texture = put_frame(&store, ctx, key.clone(), done.result.doc, done.result.image);
