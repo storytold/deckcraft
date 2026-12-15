@@ -67,11 +67,7 @@ pub(crate) fn flush(app: &mut SlideApp) {
         doc.selection.target = deckcraft_engine::Target::Slides;
         doc.selection.shapes = vec![shape];
     }
-    let result = app
-        .session
-        .execute("shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] }))
-        .map(|_| ())
-        .map_err(|e| e.to_string());
+    let result = app.session.execute("shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] })).map(|_| ()).map_err(|e| e.to_string());
     if let Some(doc) = app.session.active_mut() {
         doc.selection = target_selection;
     }

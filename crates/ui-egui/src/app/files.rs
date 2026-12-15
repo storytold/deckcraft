@@ -203,10 +203,7 @@ impl SlideApp {
             Some(d) => {
                 let uid = d.uid;
                 let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
-                if d.is_dirty()
-                    || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid))
-                    || audio
-                {
+                if d.is_dirty() || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) || audio {
                     self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
                 } else {
                     let _ = self.run("file.close", json!({}));
@@ -552,8 +549,7 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
-                    let presenter =
-                        if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
                     if self.try_start_show_with(from, false, presenter).is_err() {
                         continue;
                     }

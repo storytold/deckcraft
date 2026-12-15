@@ -176,13 +176,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         ..egui::WidgetInfo::new(egui::Role::Timer)
     });
     let status_text = status_label(rec.status);
-    painter.text(
-        egui::pos2(row2.min.x + 2.0, row2.max.y - 4.0),
-        egui::Align2::LEFT_BOTTOM,
-        status_text,
-        theme::font(10.0),
-        FG,
-    );
+    painter.text(egui::pos2(row2.min.x + 2.0, row2.max.y - 4.0), egui::Align2::LEFT_BOTTOM, status_text, theme::font(10.0), FG);
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable. Keep the visible and accessible error text
     // high contrast and announce each new failure once.
@@ -221,11 +215,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     if let Some(error) = &show.mic_error {
         if rec.announced_mic_error.as_deref() != Some(error.as_str()) {
-            craft::ui::runtime::access::announce(
-                ui.ctx(),
-                format!("{}: {error}", tl!("Microphone")),
-                craft::ui::contract::Politeness::Polite,
-            );
+            craft::ui::runtime::access::announce(ui.ctx(), format!("{}: {error}", tl!("Microphone")), craft::ui::contract::Politeness::Polite);
             rec.announced_mic_error = Some(error.clone());
         }
     } else {

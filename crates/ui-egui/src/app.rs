@@ -241,11 +241,7 @@ impl SlideApp {
             .as_ref()
             .filter(|show| show.has_unsaved_take())
             .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
-        let audio_uid = if self.audio_recording() {
-            self.audio_target_uid().or_else(|| self.session.active().map(|doc| doc.uid))
-        } else {
-            None
-        };
+        let audio_uid = if self.audio_recording() { self.audio_target_uid().or_else(|| self.session.active().map(|doc| doc.uid)) } else { None };
         let dirty: Vec<_> = self
             .session
             .documents()

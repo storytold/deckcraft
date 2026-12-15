@@ -49,9 +49,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let Some(mut show) = app.show.take() else { return };
     let owner_uid = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid));
-    let Some((doc_uid, doc)) =
-        owner_uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone())))
-    else {
+    let Some((doc_uid, doc)) = owner_uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone()))) else {
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
@@ -113,8 +111,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
-        out.keep &=
-            run_command_with_mic(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
+        out.keep &= run_command_with_mic(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     if out.keep && !record_owns_escape(&show) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command_with_mic(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
@@ -393,14 +390,7 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(
-    ui: &mut Ui,
-    show: &mut Show,
-    p: &PagePass<'_>,
-    out: &mut Out,
-    pass: &craft::ui::canvas::ToolPass,
-    mic: &mut super::MicSlot,
-) {
+fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass, mic: &mut super::MicSlot) {
     let at = pointer::frame(ui.ctx()).pos.filter(|at| pass.rect.contains(*at)).map(|at| show.view.to_doc(at));
     let under = if !show.grid
         && !show.pen
@@ -418,9 +408,7 @@ fn run_tool(
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new()
-            .enabled(out.keep && !show.grid)
-            .run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out })
     });
     if let Some(view) = reply.view {
         show.view = view;

@@ -18,9 +18,7 @@ use crate::show::Show;
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
     let audio_uid = if app.audio_recording() { audio_owner_uid(app) } else { None };
     let unsaved = |app: &SlideApp, doc: &deckcraft_engine::DocState| {
-        doc.is_dirty()
-            || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid))
-            || audio_uid == Some(doc.uid)
+        doc.is_dirty() || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid)) || audio_uid == Some(doc.uid)
     };
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).into_iter().collect(),

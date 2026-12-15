@@ -383,17 +383,8 @@ impl CanvasTool for ShowTool<'_> {
                 let points = stroke.points.iter().map(|at| self.show.view.to_screen(*at)).collect();
                 let alpha = if stroke.mode == super::InkMode::Highlighter { 0.4 } else { 1.0 };
                 let color = stroke.color;
-                let ink = DataColor::new(Color32::from_rgba_unmultiplied(
-                    color.r,
-                    color.g,
-                    color.b,
-                    (f32::from(color.a) * alpha) as u8,
-                ));
-                draw.stroke(
-                    &PaintShape::Path(points),
-                    DataStrokeWidth::Data(DataWidth::points(stroke.width as f32)),
-                    ink,
-                );
+                let ink = DataColor::new(Color32::from_rgba_unmultiplied(color.r, color.g, color.b, (f32::from(color.a) * alpha) as u8));
+                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(stroke.width as f32)), ink);
             }
         }
         if self.show.laser

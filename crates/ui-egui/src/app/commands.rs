@@ -250,8 +250,7 @@ impl SlideApp {
                     self.try_start_custom_show(name, false)?;
                 } else {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    let presenter =
-                        if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
+                    let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
                     self.try_start_show_with(from, false, presenter)?;
                 }
                 if let Some(show) = self.show.as_mut() {

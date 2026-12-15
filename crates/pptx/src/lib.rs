@@ -267,11 +267,7 @@ fn collect_media_plays<'a>(e: &'a craft_xml::El, at: MediaPlayAt, out: &mut Vec<
     }
 }
 
-fn apply_media_timing(
-    timing: &craft_xml::El,
-    shapes: &mut [Shape],
-    ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>,
-) {
+fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape], ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>) {
     let mut nodes = Vec::new();
     collect_media_nodes(timing, false, &mut nodes, 0);
     for (node, deferred) in nodes {
@@ -321,11 +317,8 @@ fn apply_media_timing(
                 && f.offset == 0
                 && delay == 0
                 && let Some(spid) = c.find(craft_xml::Local("spTgt")).and_then(|t| t.attr_local("spid")).and_then(craft_xml::value::to_u32_lossy)
-                && let Some(ShapeKind::Media(clip)) = deckcraft_model::find_shape_mut(
-                    shapes,
-                    ids.get(&spid).copied().unwrap_or(deckcraft_model::ShapeId(spid)),
-                )
-                .map(|s| &mut s.kind)
+                && let Some(ShapeKind::Media(clip)) =
+                    deckcraft_model::find_shape_mut(shapes, ids.get(&spid).copied().unwrap_or(deckcraft_model::ShapeId(spid))).map(|s| &mut s.kind)
             {
                 clip.autoplay = true;
             }
@@ -512,19 +505,11 @@ const NS_ALF: &str = "http://schemas.microsoft.com/office/drawing/2021/livefeed"
 const LASER_CLR_URI: &str = "{EC167BDD-8182-4AB7-AECC-EB403E3ABB37}";
 const NS_P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
 
-const DRAWINGML_NS: [&str; 2] = [
-    "http://schemas.openxmlformats.org/drawingml/2006/main",
-    "http://purl.oclc.org/ooxml/drawingml/main",
-];
-const REL_NS: [&str; 2] = [
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-    "http://purl.oclc.org/ooxml/officeDocument/relationships",
-];
+const DRAWINGML_NS: [&str; 2] = ["http://schemas.openxmlformats.org/drawingml/2006/main", "http://purl.oclc.org/ooxml/drawingml/main"];
+const REL_NS: [&str; 2] =
+    ["http://schemas.openxmlformats.org/officeDocument/2006/relationships", "http://purl.oclc.org/ooxml/officeDocument/relationships"];
 const SVG_NS: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
-const PRESENTATIONML_NS: [&str; 2] = [
-    "http://schemas.openxmlformats.org/presentationml/2006/main",
-    "http://purl.oclc.org/ooxml/presentationml/main",
-];
+const PRESENTATIONML_NS: [&str; 2] = ["http://schemas.openxmlformats.org/presentationml/2006/main", "http://purl.oclc.org/ooxml/presentationml/main"];
 
 fn in_ns(uri: Option<&str>, namespaces: &[&str]) -> bool {
     uri.is_some_and(|u| namespaces.contains(&u))
@@ -658,7 +643,8 @@ fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
             craft_xml::Event::End { name } => {
                 let (prefix, local) = split_name(&name);
                 let uri = namespaces.uri(prefix);
-                if in_ns(uri, &DRAWINGML_NS) && local == "blip"
+                if in_ns(uri, &DRAWINGML_NS)
+                    && local == "blip"
                     && let Some(blip) = blips.pop()
                     && let Some(insert_at) = blip.insert_at
                     && !blip.has_reference
@@ -1060,11 +1046,7 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
                     if in_ns(uri, &PRESENTATIONML_NS) && local == "cSld" && c_sld_depth == Some(depth) {
                         c_sld_close = Some(span.start);
                     }
-                    if direct_ext_open
-                        && c_sld_depth.is_some_and(|d| depth == d + 1)
-                        && in_ns(uri, &PRESENTATIONML_NS)
-                        && local == "extLst"
-                    {
+                    if direct_ext_open && c_sld_depth.is_some_and(|d| depth == d + 1) && in_ns(uri, &PRESENTATIONML_NS) && local == "extLst" {
                         direct_ext_close = Some(span.start);
                         direct_ext_open = false;
                     }
@@ -1192,11 +1174,7 @@ fn patch_slide_ink(bytes: &[u8], inks: &[(u32, Vec<&deckcraft_model::InkStroke>,
 }
 
 /// Rebuild a recorded ink layer, times included, from its private extension.
-fn apply_ink_timing(
-    doc: &craft_xml::El,
-    shapes: &mut [deckcraft_model::Shape],
-    ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>,
-) {
+fn apply_ink_timing(doc: &craft_xml::El, shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashMap<u32, deckcraft_model::ShapeId>) {
     use craft_xml::Local;
     let mut rebuilt: Vec<(deckcraft_model::ShapeId, Vec<deckcraft_model::InkStroke>, bool)> = Vec::new();
     for group in doc.find_all(Local("grpSp")) {
@@ -1570,9 +1548,7 @@ fn check_ink_caps(p: &Presentation) -> Result<(), PptxError> {
         || p.notes_master.as_ref().is_some_and(|m| shapes_have_over_cap_ink(&m.shapes))
         || p.handout_master.as_ref().is_some_and(|m| shapes_have_over_cap_ink(&m.shapes));
     if over {
-        return Err(PptxError::Unsupported(
-            "an ink layer has more than 10000 strokes; export refused rather than drop strokes".into(),
-        ));
+        return Err(PptxError::Unsupported("an ink layer has more than 10000 strokes; export refused rather than drop strokes".into()));
     }
     Ok(())
 }
@@ -2055,9 +2031,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 if let Some(trace) = p.slides.get(i).and_then(|sl| sl.laser.as_ref()) {
                     patched = patch_slide_laser(&patched, trace);
                 }
-                if has_svg_media
-                    && let Some(merged) = merge_blip_ext_lists(&String::from_utf8_lossy(&patched))
-                {
+                if has_svg_media && let Some(merged) = merge_blip_ext_lists(&String::from_utf8_lossy(&patched)) {
                     patched = merged.into_bytes();
                 }
                 if patched.len() > craft_pptx::MAX_XML_PART {

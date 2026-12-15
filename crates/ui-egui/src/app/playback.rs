@@ -172,8 +172,7 @@ impl SlideApp {
         let visible = WindowHost::of(ctx).visible();
         let Some(mut show) = self.show.take() else { return };
         let owner_uid = show.doc_uid.or_else(|| self.session.active().map(|d| d.uid));
-        let Some((doc_uid, doc)) =
-            owner_uid.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone())))
+        let Some((doc_uid, doc)) = owner_uid.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid).map(|d| (uid, d.doc.clone())))
         else {
             if let Some(host) = self.services.presenter.as_mut() {
                 host.close();
@@ -238,12 +237,7 @@ impl crate::SlideApp {
 
 impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
-    pub(crate) fn try_start_show_with(
-        &mut self,
-        from: usize,
-        reading: bool,
-        presenter: crate::show::PresenterStart,
-    ) -> Result<(), String> {
+    pub(crate) fn try_start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> Result<(), String> {
         self.refuse_unsaved_show_take()?;
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);

@@ -186,9 +186,7 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
                 continue;
             }
             if !base[i].is_finite() || base[i] <= 0.0 {
-                return Err(format!(
-                    "Changing {label} on multiple objects requires a positive opening dimension; reopen Size and Position"
-                ));
+                return Err(format!("Changing {label} on multiple objects requires a positive opening dimension; reopen Size and Position"));
             }
             if let Some(value) = fields.number(scale) {
                 params.insert((*scale).into(), json!(value));

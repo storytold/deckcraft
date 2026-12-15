@@ -580,8 +580,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         }
         app.try_start_custom_show(name, reading)?;
     } else {
-        let from = from
-            .unwrap_or_else(|| if any_preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
+        let from = from.unwrap_or_else(|| {
+            if any_preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() }
+        });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
         app.try_start_show_with(from, reading, presenter)?;
     }

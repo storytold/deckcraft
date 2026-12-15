@@ -690,11 +690,7 @@ impl Show {
     }
 
     pub(crate) fn unsaved_take_identity(&self) -> Option<(u64, u64)> {
-        if self.has_unsaved_take() {
-            self.doc_uid.map(|uid| (uid, self.capture_version))
-        } else {
-            None
-        }
+        if self.has_unsaved_take() { self.doc_uid.map(|uid| (uid, self.capture_version)) } else { None }
     }
 
     /// Whether a live recording show owns the shared microphone.
@@ -1332,14 +1328,7 @@ pub(crate) fn run_hidden_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64
 
 /// The same navigation hook for a section that holds the microphone rather than the app. A slide
 /// change drains everything the take gathered on the slide being left: narration, ink and laser.
-pub(crate) fn before_slide_change_with(
-    mic: &mut MicSlot,
-    show: &mut Show,
-    doc: &Presentation,
-    now: f64,
-    action: &ShowAction,
-    from: Option<usize>,
-) {
+pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, doc: &Presentation, now: f64, action: &ShowAction, from: Option<usize>) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
         let left = from.or_else(|| show.state.departed()).unwrap_or(show.state.slide);
         take_narration(mic.as_deref_mut(), show, left, now);
@@ -1401,11 +1390,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     // Place the segment by its uncapped interval on the slide clock, then cut only the part
     // beyond the storage horizon; late speech must not shift earlier to fit.
     let raw_end = elapsed * rate as f64;
-    let raw_end = if raw_end.is_finite() && raw_end > 0.0 {
-        raw_end.round().min(usize::MAX as f64) as usize
-    } else {
-        0
-    };
+    let raw_end = if raw_end.is_finite() && raw_end > 0.0 { raw_end.round().min(usize::MAX as f64) as usize } else { 0 };
     let raw_start = raw_end.saturating_sub(segment.len());
     if raw_start >= max_keep {
         cut = true;
@@ -1484,8 +1469,7 @@ impl TakeSave {
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 fn resolve_take_slide(doc: &Presentation, show: &Show, index: usize) -> Result<usize, String> {
     if let Some(id) = show.take_slide_ids.get(&index).copied() {
-        doc.slide_index(id)
-            .ok_or_else(|| format!("the slide recorded at position {} is no longer in the presentation", index.saturating_add(1)))
+        doc.slide_index(id).ok_or_else(|| format!("the slide recorded at position {} is no longer in the presentation", index.saturating_add(1)))
     } else if index < doc.slides.len() {
         Ok(index)
     } else {
@@ -1553,8 +1537,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         commands.push(json!({"id": "transition.timing", "params": {"index": index, "after": ms}}));
     }
     let mut cut = 0usize;
-    let mut laser_cut_slides: std::collections::BTreeSet<usize> =
-        show.laser_cut_slides.iter().filter_map(|i| slide_map.get(i).copied()).collect();
+    let mut laser_cut_slides: std::collections::BTreeSet<usize> = show.laser_cut_slides.iter().filter_map(|i| slide_map.get(i).copied()).collect();
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
