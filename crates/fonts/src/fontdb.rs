@@ -1275,7 +1275,7 @@ impl FontDb {
     /// slide's text in a Mincho, Song, Batang or Naskh font keeps its look beside text in a Gothic,
     /// Hei or sans one instead of both coming out in whichever face fallback finds first. `None`
     /// when `family` is available, its name says no kind, or no face of its kind in `style` is.
-    pub fn script_stand_in(&self, family: &str, style: &str) -> Option<&'static str> {
+    pub fn script_stand_in(&self, family: &str, style: &str) -> Option<Arc<FontFace>> {
         let (letter, faces) = script_substitutes(&family.trim().to_lowercase())?;
         if self.has_family(family) {
             return None;
@@ -1283,11 +1283,13 @@ impl FontDb {
         // Where system fonts aren't fallbacks, only the faces already loaded stand in, and none is
         // loaded for it.
         let system = self.system_fallback_enabled();
-        faces.iter().copied().find(|s| {
-            let face = if system { self.has_family(s).then(|| self.face(s, style)) } else { self.find(s, style) };
+        let (bold, italic) = (style.contains("Bold"), style.contains("Italic"));
+        faces.iter().copied().find_map(|s| {
+            let face = if system { self.has_family(s).then(|| self.face(s, style)) } else { self.find(s, style) }?;
             // The face in the run's style, as its family (not the fallback a face that fails to
-            // load comes back as), with the script's letter.
-            face.is_some_and(|face| face.family.eq_ignore_ascii_case(s) && face.covers(letter))
+            // load comes back as), with the script's letter, and no bold or italic the run doesn't
+            // have: synthesis can add a style to a face, not take one away.
+            (face.family.eq_ignore_ascii_case(s) && face.covers(letter) && (bold || face.weight < 550.0) && (italic || !face.italic)).then_some(face)
         })
     }
 
