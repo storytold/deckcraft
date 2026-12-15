@@ -263,14 +263,16 @@ mod tests {
         let r = s.execute("insert.picture", &json!({"data": base64_encode(&png), "name": "disc.png"})).unwrap();
         let id = r["id"].as_u64().unwrap() as u32;
         // Give the picture an SVG alternative, as a PPTX import would.
-        let svg_media = s.edit(|doc, sel| {
-            let media = doc.add_media("disc.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
-            let shapes = crate::shapes_mut(doc, sel).unwrap();
-            let sh = deckcraft_model::find_shape_mut(shapes, ShapeId(id)).unwrap();
-            let ShapeKind::Picture { fill } = &mut sh.kind else { panic!("not a picture") };
-            fill.svg = Some(media);
-            Ok(media)
-        }).unwrap();
+        let svg_media = s
+            .edit(|doc, sel| {
+                let media = doc.add_media("disc.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                let sh = deckcraft_model::find_shape_mut(shapes, ShapeId(id)).unwrap();
+                let ShapeKind::Picture { fill } = &mut sh.kind else { panic!("not a picture") };
+                fill.svg = Some(media);
+                Ok(media)
+            })
+            .unwrap();
         let svg_of = |s: &Session| match &s.doc().unwrap().shape(ShapeId(id)).unwrap().kind {
             ShapeKind::Picture { fill } => fill.svg,
             _ => panic!("not a picture"),

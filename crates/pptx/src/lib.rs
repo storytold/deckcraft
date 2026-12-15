@@ -399,11 +399,7 @@ fn ext_closes(xml: &str) -> Vec<(usize, usize)> {
 /// A closing tag straddling `from` does not count.
 fn ext_end(closes: &[(usize, usize)], from: usize, len: usize) -> usize {
     let first = closes.partition_point(|&(start, _)| start < from);
-    if first < closes.len() {
-        closes[first].1
-    } else {
-        len
-    }
+    if first < closes.len() { closes[first].1 } else { len }
 }
 
 /// Checks `ppt/presentation.xml` for > 10,000 slide-list entries (refused instead of truncated)
