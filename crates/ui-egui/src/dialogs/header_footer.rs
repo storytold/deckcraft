@@ -7,27 +7,35 @@ use serde_json::json;
 /// Opens Header and Footer with dependent rows nested under their check boxes.
 pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_json::Value) -> HostedParamDialog {
     let hf = app.session.active().map(|st| st.doc.header_footer.clone()).unwrap_or_default();
-    let fmt_now = if hf.date_format.is_empty() { "datetime1".to_owned() } else { hf.date_format };
-    let formats = super::date_time::date_rows("en-US").into_iter().map(|(id, label)| (id.to_owned(), label.into())).collect();
-    let rows = vec![
-        Param::new("date", Word::plain("Date and time"), ParamKind::bool(hf.date)),
-        Param::new("dateText", Word::plain("Fixed date (empty = update automatically):"), ParamKind::text(hf.date_text)).under_row("date"),
-        Param::new("dateFormat", Word::plain("Format:"), ParamKind::choice(formats, Some(fmt_now.clone())))
-            .under_row("date")
-            .enabled_when("date", true)
-            .enabled_when("dateText", ""),
-        Param::new("num", Word::plain("Slide number"), ParamKind::bool(hf.slide_number)),
-        Param::new("footer", Word::plain("Footer"), ParamKind::bool(hf.footer)),
-        Param::new("footerText", Word::plain("Footer text:"), ParamKind::text(hf.footer_text)).under_row("footer"),
-        Param::new("hide", Word::plain("Don't show on title slide"), ParamKind::bool(hf.hide_on_title)),
-        Param::new("shownFormat", "", ParamKind::text(fmt_now)).shown(false),
-    ];
+    let fmt_now = if hf.date_format.is_empty() { "datetime1".to_owned() } else { hf.date_format.clone() };
+    let formats: Vec<(String, craft::ui::runtime::env::Label)> =
+        super::date_time::date_rows("en-US").into_iter().map(|(id, label)| (id.to_owned(), label.into())).collect();
+    // The rows are built on each pass, so their translated labels follow a language switch. #1488's catalog rows
+    // for the nested captions keep its two-space indent; the form indents them itself, so the spaces are trimmed.
     HostedParamDialog::new(ctx, "headerFooter", DialogFields::new(), move |fields| {
-        ParamDialog::new("headerFooter", Word::plain("Header and Footer"), rows.clone())
+        let rows = vec![
+            Param::new("date", Word::plain(tl!("Date and time")), ParamKind::bool(hf.date)),
+            Param::new(
+                "dateText",
+                Word::plain(tl!("  Fixed date (empty = update automatically):").trim_start()),
+                ParamKind::text(hf.date_text.clone()),
+            )
+            .under_row("date"),
+            Param::new("dateFormat", Word::plain(tl!("Format:")), ParamKind::choice(formats.clone(), Some(fmt_now.clone())))
+                .under_row("date")
+                .enabled_when("date", true)
+                .enabled_when("dateText", ""),
+            Param::new("num", Word::plain(tl!("Slide number")), ParamKind::bool(hf.slide_number)),
+            Param::new("footer", Word::plain(tl!("Footer")), ParamKind::bool(hf.footer)),
+            Param::new("footerText", Word::plain(tl!("  Footer text:").trim_start()), ParamKind::text(hf.footer_text.clone())).under_row("footer"),
+            Param::new("hide", Word::plain(tl!("Don't show on title slide")), ParamKind::bool(hf.hide_on_title)),
+            Param::new("shownFormat", "", ParamKind::text(fmt_now.clone())).shown(false),
+        ];
+        ParamDialog::new("headerFooter", Word::plain(tl!("Header and Footer")), rows)
             .layout(ParamLayout::Document)
             .caption_column(true)
-            .ok_label(Word::plain("Apply to All").into())
-            .extra_buttons(vec![("apply".to_owned(), FooterButton::new(Word::plain("Apply"), DialogRole::Alternative))])
+            .ok_label(Word::plain(tl!("Apply to All")).into())
+            .extra_buttons(vec![("apply".to_owned(), FooterButton::new(Word::plain(tl!("Apply")), DialogRole::Alternative))])
             .values(Bind::bound(fields))
     })
 }
