@@ -404,6 +404,7 @@ struct CoverageIndex {
 #[derive(Default)]
 struct CoverageState {
     epoch: Arc<u8>,
+    pruned_generation: Option<u64>,
     files: HashMap<(u64, std::path::PathBuf), Option<Arc<CodepointRanges>>>,
 }
 
@@ -465,8 +466,9 @@ impl CoverageIndex {
         let key = (generation, path.to_path_buf());
         let started_epoch = {
             let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if is_current_generation() {
+            if is_current_generation() && state.pruned_generation != Some(generation) {
                 state.files.retain(|(cached_generation, _), _| *cached_generation == generation);
+                state.pruned_generation = Some(generation);
             }
             if let Some(ranges) = state.files.get(&key) {
                 return ranges_may_cover(ranges, c);
@@ -1929,7 +1931,31 @@ mod coverage_index_tests {
     }
 
     #[test]
-    fn a_clear_during_coverage_read_preserves_newer_records() {
+    fn warm_hits_do_not_repeat_generation_pruning() {
+        let index = CoverageIndex::default();
+        let current = std::path::PathBuf::from("current-font.ttf");
+        let old = std::path::PathBuf::from("old-font.ttf");
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| Some(ranges('A', 'A'))));
+        index.state.lock().unwrap().files.insert((1, old.clone()), Some(Arc::new(ranges('A', 'A'))));
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| panic!("the warm cache should be used")));
+        assert!(index.state.lock().unwrap().files.contains_key(&(1, old.clone())));
+    }
+
+    #[test]
+    fn an_old_generation_read_cannot_evict_a_newer_record() {
+        let index = CoverageIndex::default();
+        let current = std::path::PathBuf::from("current-font.ttf");
+        let old = std::path::PathBuf::from("old-font.ttf");
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| Some(ranges('A', 'A'))));
+        assert!(index.paths_may_cover_with(1, [Some(old)], 'B', || false, |_| Some(ranges('A', 'A'))));
+        assert!(index.paths_may_cover_with(2, [Some(current)], 'A', || true, |_| panic!("the newer cache entry should remain")));
+    }
+
+    #[test]
+    fn a_same_generation_clear_keeps_the_reloaded_record() {
         let index = CoverageIndex::default();
         let path = std::path::PathBuf::from("rescanned-font.ttf");
 
@@ -1940,10 +1966,10 @@ mod coverage_index_tests {
             || true,
             |_| {
                 index.clear(|| true);
-                assert!(index.paths_may_cover_with(2, [Some(path.clone())], 'B', || true, |_| Some(ranges('B', 'B'))));
+                assert!(index.paths_may_cover_with(1, [Some(path.clone())], 'B', || true, |_| Some(ranges('B', 'B'))));
                 Some(ranges('A', 'A'))
             },
         ));
-        assert!(index.paths_may_cover_with(2, [Some(path)], 'B', || true, |_| panic!("the post-clear cmap should remain cached")));
+        assert!(index.paths_may_cover_with(1, [Some(path)], 'B', || true, |_| panic!("the post-clear cmap should remain cached")));
     }
 }
