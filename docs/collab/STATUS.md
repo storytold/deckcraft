@@ -2282,3 +2282,30 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   keeps refusing an unshared format edit rather than dropping it.
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded
   to the head. TASK §7/§8/§9 stay closed.
+
+## 2026-12-15 — increment 2: slide transition and animation playback shared
+
+- **Drift.** `origin/main` moved one commit (`e330d6e5`, off-screen connector rerouting:
+  `crates/engine/src/cmd.rs`, `lib.rs`, `tests.rs`); merged into `collab/integration` →
+  `a2fee316`, no conflicts, pins and `Cargo.lock` untouched.
+- **Wire and exact write.** `Op::Transition { slide, transition: Option<Transition> }` and
+  `Op::Animations { slide, animations: Vec<Animation> }` on `slide:<key>`, `Class::Command`
+  like `Notes` (whole-value/list replace, last accepted wins, no lock). New engine command
+  `slide.playback` writes the exact fields in one `Session::edit` — raw XML, preset
+  id/subtype, trigger, text build and sound survive, and each field's step leaves the other
+  untouched (`transition.*`/`animation.*` stay lossy). Validation refuses a sound id absent
+  from `document.media`, an animation shape/trigger not on the slide, or a list over
+  `MAX_ANIMATIONS` (1000) as `Invalid` without moving the version.
+- **Capture and undo.** `capture.rs` emits the two ops from the slide diff; the proof
+  requires byte equality. The step touches the slide image: undo restores it exactly, a peer
+  slide edit is `UndoConflict`; a shape delete that strips animations stays a barrier.
+- **Tests.** Engine 2 unit cases; adapter conformance 5 (wire round trip, exact converge +
+  independent fields, undo/redo + crossing conflict, refusals + dead slide,
+  snapshot/compaction replay with sound by id); `ui-egui` 2 (commands capture as the two
+  ops, rich values survive the other field's edit; without the capture ops the test fails).
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `fc0118a0` (fmt, pdf-deps,
+  clippy, test **2733 passed, 2 skipped**, doctest, assets, layers, wasm) — log
+  `../.craft/artifacts/20261215/deckcraft-gate-inc2-playback-fc0118a0.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`. Docs: `docs/collab/adapters.md`. Next: table structure
+  slice, or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
