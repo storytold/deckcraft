@@ -254,6 +254,7 @@ impl crate::SlideApp {
             show.instance = self.show_instance;
             show.doc_uid = Some(d.uid);
             show.keep_cursor = self.ui.show_keep_cursor;
+            show.remember_slide(&d.doc, from);
             self.show = Some(show);
         }
         Ok(())

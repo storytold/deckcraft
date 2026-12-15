@@ -176,6 +176,8 @@ pub struct Show {
     laser_live_cut: bool,
     /// Slides whose laser trace lost samples to a cap.
     laser_cut_slides: std::collections::BTreeSet<usize>,
+    /// Slide ids captured for take data, so a slide-order change cannot retarget a take.
+    take_slide_ids: std::collections::HashMap<usize, deckcraft_model::SlideId>,
     /// Raw narration samples by slide, encoded once when the take is saved.
     narration: Vec<(usize, u32, Vec<f32>)>,
     narration_cut: bool,
@@ -427,6 +429,7 @@ impl Show {
             laser_saved: vec![],
             laser_live_cut: false,
             laser_cut_slides: Default::default(),
+            take_slide_ids: Default::default(),
             narration: vec![],
             narration_cut: false,
             mic_tried: false,
@@ -703,6 +706,12 @@ impl Show {
         self.capture_version = self.capture_version.wrapping_add(1);
     }
 
+    pub(crate) fn remember_slide(&mut self, doc: &Presentation, index: usize) {
+        if let Some(slide) = doc.slides.get(index) {
+            self.take_slide_ids.insert(index, slide.id);
+        }
+    }
+
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
     #[allow(dead_code)]
     fn record_chrome(&self) -> bool {
@@ -937,6 +946,7 @@ impl Show {
                 self.step_end = now;
             }
             ShowAction::Slide(i) => {
+                self.remember_slide(doc, i);
                 self.ended = false;
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
@@ -1472,6 +1482,17 @@ impl TakeSave {
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
+fn resolve_take_slide(doc: &Presentation, show: &Show, index: usize) -> Result<usize, String> {
+    if let Some(id) = show.take_slide_ids.get(&index).copied() {
+        doc.slide_index(id)
+            .ok_or_else(|| format!("the slide recorded at position {} is no longer in the presentation", index.saturating_add(1)))
+    } else if index < doc.slides.len() {
+        Ok(index)
+    } else {
+        Err(format!("the slide recorded at position {} is no longer in the presentation", index.saturating_add(1)))
+    }
+}
+
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> TakeSave {
     if !show.has_unsaved_take() || !(show.rehearse || (show.record && show.record_view.captured)) {
         return TakeSave::default();
@@ -1492,12 +1513,34 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         show.timings.push((show.state.slide, now - show.slide_start));
         show.capture_changed();
     }
+    let mut source_indices: Vec<usize> = Vec::new();
+    source_indices.extend(show.timings.iter().map(|(i, _)| *i));
+    source_indices.extend(show.recorded.iter().map(|(i, ..)| *i));
+    source_indices.extend(show.narration.iter().map(|(i, ..)| *i));
+    source_indices.extend(show.laser_saved.iter().map(|(i, _)| *i));
+    source_indices.extend(show.laser_cut_slides.iter().copied());
+    source_indices.sort_unstable();
+    source_indices.dedup();
+    let mut slide_map: std::collections::HashMap<usize, usize> = Default::default();
+    for index in source_indices {
+        match resolve_take_slide(doc, show, index) {
+            Ok(slide) => {
+                slide_map.insert(index, slide);
+            }
+            Err(reason) => {
+                let outcome = TakeSave { commands: 0, ran: 0, failed: vec![reason.clone()], refused: true };
+                if show.record {
+                    app.set_status(format!("Recording could not be saved: {reason}"));
+                } else {
+                    app.set_status(format!("Slide timings could not be saved: {reason}"));
+                }
+                return outcome;
+            }
+        }
+    }
     let mut commands: Vec<serde_json::Value> = Vec::new();
     if show.record {
-        let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
-        touched.extend(show.recorded.iter().map(|(i, ..)| *i));
-        touched.extend(show.narration.iter().map(|(i, ..)| *i));
-        touched.extend(show.laser_saved.iter().map(|(i, _)| *i));
+        let mut touched: Vec<usize> = slide_map.values().copied().collect();
         touched.sort_unstable();
         touched.dedup();
         for i in touched {
@@ -1505,17 +1548,20 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
     }
     for (i, secs) in show.timings.clone() {
+        let Some(&index) = slide_map.get(&i) else { continue };
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
-        commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
+        commands.push(json!({"id": "transition.timing", "params": {"index": index, "after": ms}}));
     }
     let mut cut = 0usize;
-    let mut laser_cut_slides = show.laser_cut_slides.clone();
+    let mut laser_cut_slides: std::collections::BTreeSet<usize> =
+        show.laser_cut_slides.iter().filter_map(|i| slide_map.get(i).copied()).collect();
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
+            let Some(&index) = slide_map.get(i) else { continue };
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
             commands.push(json!({"id": "ink.stroke", "params": {
-                "index": i,
+                "index": index,
                 "points": points,
                 "width": width,
                 "color": [color.r, color.g, color.b],
@@ -1524,11 +1570,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }}));
         }
         for (i, rate, samples) in &show.narration {
+            let Some(&index) = slide_map.get(i) else { continue };
             let Some(wav) = narration_wav(*rate, samples) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
             commands.push(json!({"id": "show.narration", "params": {
-                "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
+                "index": index, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
             }}));
         }
         let lc = doc.show.laser_color;
@@ -1536,7 +1583,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         // are concatenated in recorded order before emitting one command per slide.
         let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = Default::default();
         for (i, pts) in &show.laser_saved {
-            laser_by_slide.entry(*i).or_default().extend_from_slice(pts);
+            if let Some(&index) = slide_map.get(i) {
+                laser_by_slide.entry(index).or_default().extend_from_slice(pts);
+            }
         }
         for (i, mut pts) in laser_by_slide {
             if pts.len() > 4096 {
