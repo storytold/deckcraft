@@ -9,7 +9,7 @@ const CONTAINERS: [&[u8; 4]; 11] = [b"moov", b"trak", b"mdia", b"minf", b"stbl",
 
 /// Whether symphonia can be given `b` (an MP4) without a damaged size reaching an allocation.
 pub(crate) fn tables_fit(b: &[u8]) -> bool {
-    boxes_fit(b, b.len() as u64, 0)
+    boxes_fit(b, b.len() as u64, 0, &mut 0)
 }
 
 /// Bytes symphonia's probe scans for a format marker before giving up.
@@ -52,7 +52,8 @@ fn be32(b: &[u8], at: usize) -> Option<u64> {
     b.get(at..at.checked_add(4)?).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as u64)
 }
 
-fn boxes_fit(b: &[u8], file_len: u64, depth: u32) -> bool {
+/// `samples` counts the samples the fragment runs read so far claim (`trun_fits`).
+fn boxes_fit(b: &[u8], file_len: u64, depth: u32, samples: &mut u64) -> bool {
     if depth > 16 {
         return false;
     }
@@ -67,13 +68,13 @@ fn boxes_fit(b: &[u8], file_len: u64, depth: u32) -> bool {
             return !matches!(kind, b"moov" | b"moof");
         }
         let ok = if CONTAINERS.contains(&kind) {
-            boxes_fit(bx.payload, file_len, depth + 1)
+            boxes_fit(bx.payload, file_len, depth + 1, samples)
         } else if kind == b"meta" {
             // ISO `meta` is a full box (4 bytes of version and flags first); QuickTime's is not.
             let skip = if be32(bx.payload, 0) == Some(0) { 4 } else { 0 };
-            boxes_fit(&bx.payload[skip.min(bx.payload.len())..], file_len, depth + 1)
+            boxes_fit(&bx.payload[skip.min(bx.payload.len())..], file_len, depth + 1, samples)
         } else {
-            table_fits(kind, bx.payload, file_len)
+            table_fits(kind, bx.payload, file_len, samples)
         };
         if !ok {
             return false;
@@ -83,7 +84,7 @@ fn boxes_fit(b: &[u8], file_len: u64, depth: u32) -> bool {
 }
 
 /// A sample table (a full box: version and flags, then a count and that many entries).
-fn table_fits(kind: &[u8], body: &[u8], file_len: u64) -> bool {
+fn table_fits(kind: &[u8], body: &[u8], file_len: u64, samples: &mut u64) -> bool {
     let entry = match kind {
         b"stts" | b"ctts" | b"co64" => 8,
         b"stsc" => 12,
@@ -97,7 +98,7 @@ fn table_fits(kind: &[u8], body: &[u8], file_len: u64) -> bool {
             return count <= entries.len() as u64 / 4
                 && entries.as_chunks::<4>().0.iter().take(count as usize).all(|s| u32::from_be_bytes(*s) as u64 <= file_len);
         }
-        b"trun" => return trun_fits(body, file_len),
+        b"trun" => return trun_fits(body, file_len, samples),
         b"tfhd" => return tfhd_fits(body, file_len),
         // `mvex`'s default sample size, used when a fragment run gives none.
         b"trex" => return be32(body, 16).is_some_and(|size| size <= file_len),
@@ -108,9 +109,16 @@ fn table_fits(kind: &[u8], body: &[u8], file_len: u64) -> bool {
 
 /// A track fragment run: its per-sample fields must fit the box, and every sample size it gives
 /// must fit the file (symphonia reads each sample whole at that size). A run without a size field
-/// takes the default checked in `tfhd` / `trex`.
-fn trun_fits(body: &[u8], file_len: u64) -> bool {
+/// takes the default checked in `tfhd` / `trex`. Symphonia steps through every sample a run
+/// claims, also in a run with no per-sample fields, whose count no entry bounds, and adds the
+/// counts up. A sample takes at least a byte of the file, so the runs of the whole file
+/// (`samples`, counted across calls) may claim no more samples than the file has bytes.
+fn trun_fits(body: &[u8], file_len: u64, samples: &mut u64) -> bool {
     let (Some(flags), Some(count)) = (be32(body, 0), be32(body, 4)) else { return false };
+    *samples = samples.saturating_add(count);
+    if *samples > file_len {
+        return false;
+    }
     let entry = [0x100u64, 0x200, 0x400, 0x800].iter().filter(|bit| flags & *bit != 0).count() as u64 * 4;
     let at = 8 + if flags & 0x1 != 0 { 4 } else { 0 } + if flags & 0x4 != 0 { 4 } else { 0 };
     if entry != 0 && count > body.len().saturating_sub(at) as u64 / entry {
@@ -219,5 +227,16 @@ mod tests {
         assert!(!tables_fit(&trun(0x200 | 0x100, 1, &[0, u32::MAX])), "the size follows the duration");
         assert!(tables_fit(&trun(0x200 | 0x100, 1, &[0, 1])));
         assert!(!tables_fit(&trun(0x200, u32::MAX, &[1])), "the run's entries do not fit the box");
+        assert!(!tables_fit(&trun(0, u32::MAX, &[])), "a run with no per-sample fields claims more samples than the file has bytes");
+        assert!(tables_fit(&trun(0, 4, &[])));
+
+        // Runs that each claim fewer samples than the file has bytes, but more together.
+        let runs = |count: u32| {
+            let run = mp4_box(b"trun", &[&[0; 4][..], &count.to_be_bytes()].concat());
+            mp4_with(b"moof", &mp4_box(b"traf", &[&run[..], &run, &run].concat()))
+        };
+        let len = runs(0).len() as u32;
+        assert!(!tables_fit(&runs(len / 2)), "three runs of half the file's length each");
+        assert!(tables_fit(&runs(len / 4)));
     }
 }
