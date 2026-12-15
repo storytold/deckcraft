@@ -500,13 +500,13 @@ pub(crate) fn rect_json(x: &Xfrm) -> Value {
 /// ["$sl.placeholders.title"]}` is refused instead of selecting nothing and answering ok.
 pub(crate) fn ids_param(p: &Value, key: &str) -> Result<Option<Vec<ShapeId>>> {
     let Some(a) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
-    let a = a.as_array().ok_or_else(|| bad("shape", format!("`{key}` must be a list of shape ids, not {a}")))?;
+    let a = a.as_array().ok_or_else(|| bad(CALLING_COMMAND, format!("`{key}` must be a list of shape ids, not {a}")))?;
     a.iter()
         .map(|v| {
             v.as_u64()
                 .and_then(|v| u32::try_from(v).ok())
                 .map(ShapeId)
-                .ok_or_else(|| bad("shape", format!("`{key}` entry {v} is not a shape id (an integer, as slide.inspect lists them)")))
+                .ok_or_else(|| bad(CALLING_COMMAND, format!("`{key}` entry {v} is not a shape id (an integer, as slide.inspect lists them)")))
         })
         .collect::<Result<Vec<_>>>()
         .map(Some)
@@ -534,10 +534,23 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
         }
         return Ok(ids);
     }
-    if let Some(id) = id_param(p, "id", "shape")? {
+    if let Some(id) = id_param(p, "id", CALLING_COMMAND)? {
         return Ok(vec![id]);
     }
     Ok(s.doc()?.selection.shapes.clone())
+}
+
+/// The command [`targets`] and [`ids_param`] give their refusals: they are not told which command
+/// reads the ids, so `Session::execute` puts the id of the command that ran in its place
+/// ([`for_command`]) and the refusal names the call that failed.
+pub(crate) const CALLING_COMMAND: &str = "shape";
+
+/// `e` with the command that ran in place of [`CALLING_COMMAND`].
+pub(crate) fn for_command(e: EngineError, id: &str) -> EngineError {
+    match e {
+        EngineError::BadParams { cmd, msg } if cmd == CALLING_COMMAND => EngineError::BadParams { cmd: id.into(), msg },
+        e => e,
+    }
 }
 
 /// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's

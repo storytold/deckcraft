@@ -8383,6 +8383,22 @@ fn an_ids_list_with_no_valid_id_is_refused_by_name() {
     assert!(e.contains("`ids` is empty"), "{e}");
 }
 
+/// A refused `ids` or `id` names the command that was called, not a `shape` command there isn't.
+#[test]
+fn a_refused_ids_entry_names_the_command_that_was_called() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+    for (cmd, p) in [
+        ("animation.add", json!({"effect": "fade", "ids": ["x"]})),
+        ("animation.add", json!({"effect": "fade", "ids": a})),
+        ("shape.fill", json!({"color": "#FF0000", "id": "x"})),
+        ("edit.select", json!({"ids": [1.5]})),
+    ] {
+        let e = s.execute(cmd, &p).unwrap_err().to_string();
+        assert!(e.contains(&format!("invalid parameters for `{cmd}`")), "{cmd} {p}: {e}");
+    }
+}
+
 /// slide.new takes an id for the slide and one per placeholder it adds, and no more: with the
 /// footer, date and slide number off nothing is added, so the next shape's id follows on.
 #[test]

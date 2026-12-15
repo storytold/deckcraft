@@ -779,7 +779,7 @@ impl Session {
                         st.autocorrected = None;
                     }
                 }
-                return Err(e);
+                return Err(cmd::for_command(e, id));
             }
         };
         if let Some(st) = self.active_mut() {
