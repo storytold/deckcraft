@@ -158,6 +158,74 @@ fn picture_change_accounts_for_ancestor_group_scales() {
 }
 
 #[test]
+fn picture_change_accounts_for_rotated_picture_and_unequal_group_scales() {
+    let mut s = session();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap();
+    let picture = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [260.0, 50.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [picture.0, other]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group_shape = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(group as u32)).unwrap();
+        group_shape.xfrm = Some(deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 300.0, h: 200.0, rot: 0.0, flip_h: false, flip_v: false });
+        let deckcraft_model::ShapeKind::Group { child, .. } = &mut group_shape.kind else { panic!("expected group") };
+        *child = deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 200.0, h: 100.0, rot: 0.0, flip_h: false, flip_v: false };
+        let picture_shape = deckcraft_model::find_shape_mut(&mut slide.shapes, picture).unwrap();
+        picture_shape.xfrm = Some(deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 200.0, h: 100.0, rot: 90.0, flip_h: false, flip_v: false });
+    }
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    s.execute(
+        "picture.change",
+        &json!({
+            "ids": [picture.0],
+            "name": "tall.png",
+            "data": crate::cmd::base64_encode(&tall),
+        }),
+    )
+    .unwrap();
+    let stored = s.doc().unwrap().shape(picture).unwrap().xfrm.unwrap().h;
+    assert!((stored - 533.3333333333334).abs() < 1e-6, "stored height {stored}");
+}
+
+#[test]
+fn picture_change_rejects_nonrepresentable_group_height() {
+    let mut s = session();
+    let inserted = s.execute("insert.picture", &json!({
+        "name": "wide.png",
+        "data": crate::cmd::base64_encode(&deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png()),
+        "rect": [40.0, 50.0, 200.0, 100.0],
+    })).unwrap();
+    let picture = ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [260.0, 50.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [picture.0, other]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let group_shape = deckcraft_model::find_shape_mut(&mut slide.shapes, ShapeId(group as u32)).unwrap();
+        group_shape.xfrm = Some(deckcraft_geom::Xfrm { x: 40.0, y: 50.0, w: 300.0, h: 0.0, rot: 0.0, flip_h: false, flip_v: false });
+    }
+    let tall = deckcraft_render::Image { width: 30, height: 60, pixels: vec![0, 0, 255, 255].repeat(30 * 60) }.to_png();
+    let error = s
+        .execute(
+            "picture.change",
+            &json!({
+                "ids": [picture.0],
+                "name": "tall.png",
+                "data": crate::cmd::base64_encode(&tall),
+            }),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("not representable"));
+}
+
+#[test]
 fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_view() {
     let mut s = session();
     let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();

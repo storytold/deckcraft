@@ -4,6 +4,20 @@ use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 use std::sync::Arc;
 
+fn premultiply_rgba(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks_exact(4)
+        .flat_map(|pixel| {
+            let alpha = pixel[3] as u16;
+            [
+                ((pixel[0] as u16 * alpha + 127) / 255) as u8,
+                ((pixel[1] as u16 * alpha + 127) / 255) as u8,
+                ((pixel[2] as u16 * alpha + 127) / 255) as u8,
+                pixel[3],
+            ]
+        })
+        .collect()
+}
+
 fn media_dimensions(data: &[u8]) -> Option<(usize, usize)> {
     deckcraft_render::raster_dimensions(data).map(|(w, h)| (w as usize, h as usize))
 }
@@ -12,7 +26,7 @@ fn visible_picture_image(
     media: &deckcraft_model::MediaItem,
     fill: &deckcraft_model::style::PictureFill,
     shape: &deckcraft_model::Shape,
-) -> Option<egui::ColorImage> {
+) -> Option<(egui::ColorImage, Vec<u8>)> {
     let pm = deckcraft_render::decode_for(&media.data, 8192.0, &fill.adjust)?;
     let sw = pm.width() as usize;
     let sh = pm.height() as usize;
@@ -76,7 +90,8 @@ fn visible_picture_image(
             }
         }
     }
-    Some(egui::ColorImage::from_rgba_unmultiplied([ow, oh], &rgba))
+    let color = egui::ColorImage::from_rgba_unmultiplied([ow, oh], &rgba);
+    Some((color, rgba))
 }
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
@@ -164,7 +179,7 @@ impl SlideApp {
             {
                 return;
             }
-            let Some(image) = visible_picture_image(media, fill, shape) else {
+            let Some((image, straight)) = visible_picture_image(media, fill, shape) else {
                 return;
             };
             let [width, height] = image.size;
@@ -173,12 +188,11 @@ impl SlideApp {
             if width == 0 || height == 0 || width > 16_000 || height > 16_000 || width.saturating_mul(height) > 64_000_000 {
                 return;
             }
-            let pixels: Vec<u8> = image.pixels.iter().flat_map(|color| color.to_array()).collect();
-            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels: pixels.clone() }.to_png();
-            let color = egui::ColorImage::from_rgba_unmultiplied([width, height], &pixels);
+            let pixels = premultiply_rgba(&straight);
+            let png = deckcraft_render::Image { width: width as u32, height: height as u32, pixels }.to_png();
             self.clipboard_owned_picture = Some(Arc::new(png));
             self.clipboard_owned_revision = self.session.clipboard_revision;
-            items.push(ClipItem::Image(Arc::new(color)));
+            items.push(ClipItem::Image(Arc::new(image)));
             image_added = true;
         });
         if items.is_empty() {
@@ -215,7 +229,8 @@ impl SlideApp {
                             let height = image.height as usize;
                             let pixels = width.saturating_mul(height);
                             if width > 0 && height > 0 && width <= 16_000 && height <= 16_000 && pixels <= 64_000_000 {
-                                Some(deckcraft_render::Image { width: width as u32, height: height as u32, pixels: image.rgba }.to_png())
+                                let premultiplied = premultiply_rgba(&image.rgba);
+                                Some(deckcraft_render::Image { width: width as u32, height: height as u32, pixels: premultiplied }.to_png())
                             } else {
                                 None
                             }
@@ -312,11 +327,16 @@ impl SlideApp {
 
 #[cfg(test)]
 mod tests {
-    use super::media_dimensions;
+    use super::{media_dimensions, premultiply_rgba};
 
     #[test]
     fn media_dimensions_reads_raster_header_before_decode() {
         let png = deckcraft_render::Image { width: 40, height: 20, pixels: vec![255, 0, 0, 255].repeat(40 * 20) }.to_png();
         assert_eq!(media_dimensions(&png), Some((40, 20)));
+    }
+
+    #[test]
+    fn translucent_rgba_is_premultiplied_once() {
+        assert_eq!(premultiply_rgba(&[255, 0, 0, 128]), vec![128, 0, 0, 128]);
     }
 }
