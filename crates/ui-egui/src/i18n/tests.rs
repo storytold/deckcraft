@@ -67,7 +67,7 @@ fn the_language_setting_is_auto_or_an_offered_code() {
     assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
     // A code this build doesn't offer (German saved by a release, read by a build without the
     // catalogs) is kept, and the interface follows the system meanwhile.
-    for kept in ["fr", "PT-br", "zh_Hans"] {
+    for kept in ["it", "PT-br", "zh_Hans"] {
         let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
@@ -121,7 +121,12 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    assert_eq!(codes, ["en", "de"]);
+    // French is offered when its catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    let mut expected = vec!["en", "de"];
+    if CRAFT_I18N.iter().any(|(code, ..)| *code == "fr") {
+        expected.push("fr");
+    }
+    assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some("de"), Some("de")));
     assert_eq!(app.ui.language, "de");
@@ -205,6 +210,75 @@ fn embedded_catalogs_parse_cleanly() {
             assert!(Lang::all().all(|l| l.code() != *code), "{code} is not in the language list");
         }
     }
+}
+
+/// A French catalog for the tests, in craft-i18n's format. Exact wording and plural forms are
+/// checked here, so a wording change in craft-i18n never fails a pin bump.
+const FR: &str = "@id\tlanguage.name\tFrançais
+\tInsert\tInsérer
+\tCancel\tAnnuler
+\tNew\\nSlide\tNouvelle\\ndiapositive
+\tSlide {n} of {total}\tDiapositive {n} sur {total}
+@plural\t{n} item|{n} items\t{n} élément|{n} éléments
+";
+
+/// A build that embeds craft-i18n (`CRAFT_I18N_DIR`, always so in CI and releases) must embed the
+/// French DeckCraft catalog and offer it: a checkout without `fr/deckcraft.tsv` fails here instead
+/// of silently dropping French. Without craft-i18n the interface is English only, which stays valid.
+/// The rows are checked for being used, not for their wording (see [`FR`] for that).
+#[test]
+fn an_embedded_french_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "fr"), "craft-i18n has no fr/deckcraft.tsv: French would be dropped");
+    let french = Lang::from_code("fr").expect("fr is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(french, key), "the French catalog has no row for {key:?}");
+        assert_ne!(tr(french, key), key, "{key:?} is not translated");
+    }
+    assert_ne!(tr(french, "Slide {n} of {total}"), "Slide {n} of {total}");
+    for tag in ["fr-FR", "fr-CA", "fr_BE.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(french), "{tag}");
+    }
+}
+
+/// French wording, a two-line ribbon label, a placeholder line and the plural rule that puts 0 in
+/// the singular, from a fixture.
+#[test]
+fn french_catalog_lookups_and_plurals() {
+    let french = fixture_lang("fr", FR);
+    assert_eq!(french.name(), "Français");
+    assert_eq!(tr(french, "Insert"), "Insérer");
+    assert_eq!(tr(french, "New\nSlide"), "Nouvelle\ndiapositive");
+    assert_eq!(fmt(tr(french, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositive 1 sur 8");
+    let count = |n| french.i18n().trn(french.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 élément");
+    assert_eq!(count(1), "1 élément");
+    assert_eq!(count(2), "2 éléments");
+}
+
+/// The renderer draws the placeholder prompts below the UI (#2107): the editor hands it the
+/// interface language's lookup, and a language switch re-renders the canvas.
+#[test]
+fn placeholder_prompts_follow_the_interface_language() {
+    let de = fixture_lang("de", "@id\tlanguage.name\tDeutsch\n\tClick to add title\tTitel durch Klicken hinzufügen\n");
+    set_current(de);
+    let prompts = prompts();
+    set_current(Lang::EN);
+    assert_eq!(prompts("Click to add title"), "Titel durch Klicken hinzufügen", "the language when the render started");
+    assert_eq!(prompts("Click to add text"), "Click to add text", "a prompt without a row stays English");
+
+    use_fixture("de", DE);
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(4);
+    let before = h.state().picture.canvas_renders;
+    h.run_steps(3);
+    assert_eq!(h.state().picture.canvas_renders, before, "an unchanged canvas isn't drawn again");
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().picture.canvas_renders > before, "switching the language redraws the prompts");
 }
 
 /// Buttons that set their own accessible name (Insert › Date & Time, Design › Colors) keep the
