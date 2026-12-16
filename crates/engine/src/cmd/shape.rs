@@ -675,15 +675,7 @@ mod tests {
     fn ending_a_twist_does_not_commit_a_drag() {
         let mut s = Session::with_new();
         s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10.0, 10.0, 30.0, 30.0]})).unwrap();
-        let st = s.active_mut().unwrap();
-        st.interaction = Some(crate::Interaction {
-            label: "Move".into(),
-            doc: st.doc.clone(),
-            selection: st.selection.clone(),
-            autocorrect_punctuation: st.autocorrect_punctuation.clone(),
-            autocorrect_undo: st.autocorrect_undo.clone(),
-            vertex_kind: None,
-        });
+        s.begin("Move");
         s.execute("shape.rotate", &json!({"gesture": "end", "ids": []})).unwrap();
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
     }
