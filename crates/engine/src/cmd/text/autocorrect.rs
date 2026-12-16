@@ -146,6 +146,10 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         let st = s.doc_mut()?;
         (st.autocorrect_undo.take(), st.autocorrect_punctuation.take())
     };
+    {
+        let st = s.doc_mut()?;
+        st.autocorrect_redo_punctuation = None;
+    };
     if !s.prefs.autocorrect && !(typing && s.prefs.ac_lists) {
         return Ok(());
     }
@@ -169,12 +173,12 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     }
     let st = s.doc()?;
     let typed_space = typing && line.get(end - 1) == Some(&' ');
-    let same_text_context = |before: &crate::Selection| {
-        let Some(before_text) = before.text.as_ref() else { return false };
-        before.slide == st.selection.slide
-            && before.shapes == st.selection.shapes
-            && before.cells == st.selection.cells
-            && before.target == st.selection.target
+    let same_text_context = |before: &crate::AutoCorrectPunctuation| {
+        let Some(before_text) = before.selection.text.as_ref() else { return false };
+        before.selection.slide == st.selection.slide
+            && before.selection.shapes == st.selection.shapes
+            && before.selection.cells == st.selection.cells
+            && before.selection.target == st.selection.target
             && before_text.shape == t.shape
             && before_text.cell == t.cell
             && before_text.notes == t.notes
@@ -182,16 +186,6 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
             && before_text.caret.0 == t.caret.0
             && before_text.caret.1.checked_add(1) == Some(end)
     };
-    let continuing_typed_autocorrect = typed_space
-        && end >= 2
-        && ".,;:!?".contains(line[end - 2])
-        && st.history.undo.last().is_some_and(|entry| matches!(entry.label.as_str(), "AutoCorrect" | "Type Text"))
-        && corrected_punctuation.as_ref().is_some_and(same_text_context);
-    let continuing_undone_autocorrect = typed_space
-        && end >= 2
-        && ".,;:!?".contains(line[end - 2])
-        && st.history.redo.last().is_some_and(|entry| entry.label == "AutoCorrect")
-        && undone_autocorrect.as_ref().is_some_and(same_text_context);
     let mut word_end = end - 1;
     let mut start = word_end;
     while start > 0 && line.get(start - 1).is_some_and(|c| !c.is_whitespace()) {
@@ -199,6 +193,33 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     }
     // "word," and "word." also count when the text came in one piece; a typed punctuation mark already ran AutoCorrect on the word, and an Undo of that correction stays (#2184).
     let mut word: String = line.get(start..word_end).map(|w| w.iter().collect()).unwrap_or_default();
+    let punctuation_before_trigger = end >= 2 && ".,;:!?".contains(line[end - 2]);
+    let continuing_typed_autocorrect = typed_space
+        && punctuation_before_trigger
+        && st.history.undo.last().is_some_and(|entry| matches!(entry.label.as_str(), "AutoCorrect" | "Type Text"))
+        && corrected_punctuation.as_ref().is_some_and(|before| same_text_context(before) && before.token == word);
+    let continuing_undone_autocorrect = typed_space
+        && punctuation_before_trigger
+        && st.history.redo.last().is_some_and(|entry| entry.label == "AutoCorrect")
+        && corrected_punctuation.is_none()
+        && undone_autocorrect.as_ref().is_some_and(|before| {
+            let Some(before_text) = before.text.as_ref() else { return false };
+            before.slide == st.selection.slide
+                && before.shapes == st.selection.shapes
+                && before.cells == st.selection.cells
+                && before.target == st.selection.target
+                && before_text.shape == t.shape
+                && before_text.cell == t.cell
+                && before_text.notes == t.notes
+                && before_text.anchor == before_text.caret
+                && before_text.caret.0 == t.caret.0
+                && before_text.caret.1.checked_add(1) == Some(end)
+        });
+    let continuing_punctuation = typing
+        && ".,;:!?".contains(line[end - 1])
+        && punctuation_before_trigger
+        && st.history.undo.last().is_some_and(|entry| matches!(entry.label.as_str(), "AutoCorrect" | "Type Text"))
+        && corrected_punctuation.as_ref().is_some_and(|before| same_text_context(before) && before.token == word);
     // Typing on after undoing a correction triggered by punctuation must leave that word alone.
     // Otherwise, a pasted word with punctuation can still be corrected when its following space
     // is typed (#2628).
@@ -223,6 +244,11 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         if typing && s.prefs.ac_ordinals && is_ordinal(&word) {
             return superscript_suffix(s, &t, word_end);
         }
+        if continuing_punctuation {
+            let st = s.doc_mut()?;
+            let marker = crate::autocorrect_punctuation_at(st);
+            st.autocorrect_punctuation = marker;
+        }
         return Ok(());
     };
     let delta = rep.chars().count() as isize - word.chars().count() as isize;
@@ -240,7 +266,8 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         tt.caret = c;
         tt.anchor = c;
     }
-    st.autocorrect_punctuation = (typing && ".,;:!?".contains(line[end - 1])).then(|| st.selection.clone());
+    let punctuation_marker = (typing && ".,;:!?".contains(line[end - 1])).then(|| crate::autocorrect_punctuation_at(st)).flatten();
+    st.autocorrect_punctuation = punctuation_marker;
     st.revision += 1;
     Ok(())
 }

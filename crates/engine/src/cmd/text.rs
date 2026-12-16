@@ -160,6 +160,12 @@ pub(crate) fn replace_text_range(
     if range.is_empty() && text.is_empty() && !composing {
         return Ok(crate::TextReplaceResult { range, selection });
     }
+    if kind != TextReplaceKind::Typed {
+        let st = s.doc_mut()?;
+        st.autocorrect_undo = None;
+        st.autocorrect_punctuation = None;
+        st.autocorrect_redo_punctuation = None;
+    }
     s.begin_text_edit_session()?;
     if !matches!(kind, TextReplaceKind::Composing | TextReplaceKind::Committed | TextReplaceKind::Deleted) {
         s.settle_composition();

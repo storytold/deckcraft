@@ -6083,6 +6083,19 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
 
     type_text(&mut s, "foo, ");
     assert_eq!(text(&s), "bar, ", "the space after a typed correction does not cascade");
+    type_text(&mut s, "foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "Undo then Redo preserves the corrected punctuation context");
+    type_text(&mut s, "foo,");
+    s.execute("text.move", &json!({"to": "left"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("edit.redo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "baz ,", "Redo context at another caret does not suppress a different correction");
+    type_text(&mut s, "foo,, ");
+    assert_eq!(text(&s), "bar,, ", "punctuation-only continuation keeps the correction context");
     type_text(&mut s, "foo, foo ");
     assert_eq!(text(&s), "bar, bar ", "the next word can still be corrected");
     type_text(&mut s, "foo ");

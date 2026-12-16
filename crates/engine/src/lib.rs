@@ -163,6 +163,32 @@ pub struct Selection {
     pub target: Target,
 }
 
+/// The exact text selection and trailing token a typed punctuation AutoCorrect corrected.
+#[derive(Clone, Debug)]
+pub struct AutoCorrectPunctuation {
+    pub selection: Selection,
+    pub token: String,
+}
+
+pub(crate) fn autocorrect_punctuation_at(st: &DocState) -> Option<AutoCorrectPunctuation> {
+    let selection = st.selection.clone();
+    let t = selection.text.as_ref()?;
+    if t.anchor != t.caret {
+        return None;
+    }
+    let body = cmd::text::body_of(st, t)?;
+    let line: Vec<char> = body.paragraphs.get(t.caret.0)?.text().chars().collect();
+    let end = t.caret.1;
+    if end == 0 || !".,;:!?".contains(line.get(end - 1)?) {
+        return None;
+    }
+    let mut start = end;
+    while start > 0 && !line[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    Some(AutoCorrectPunctuation { selection, token: line[start..end].iter().collect() })
+}
+
 #[derive(Clone, Debug)]
 pub struct HistoryEntry {
     pub label: String,
@@ -247,7 +273,9 @@ pub struct DocState {
     /// The selection restored by Undoing AutoCorrect, for the next typed character only (#2628).
     pub autocorrect_undo: Option<Selection>,
     /// The selection after a typed punctuation mark that AutoCorrect just changed (#3053).
-    pub autocorrect_punctuation: Option<Selection>,
+    pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
+    /// Punctuation correction context carried from Undo to a matching Redo (#3053).
+    pub autocorrect_redo_punctuation: Option<AutoCorrectPunctuation>,
     /// The slide whose editor's consecutive notes changes share one undo step.
     pub notes_run: Option<SlideId>,
     notes_before: Option<Arc<Presentation>>,
@@ -285,6 +313,7 @@ impl DocState {
             autocorrected: None,
             autocorrect_undo: None,
             autocorrect_punctuation: None,
+            autocorrect_redo_punctuation: None,
             notes_run: None,
             notes_before: None,
         }
