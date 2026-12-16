@@ -1215,8 +1215,8 @@ mod linux_print_preview_reaper_tests {
 
     impl ReapChild for FakeChild {
         fn reap(self) {
-            drop(self.wait_started.send(()));
-            drop(self.finish_wait.recv());
+            assert!(self.wait_started.send(()).is_ok());
+            assert!(self.finish_wait.recv().is_ok());
         }
     }
 
@@ -1227,7 +1227,7 @@ mod linux_print_preview_reaper_tests {
         let (result_sender, result_receiver) = mpsc::channel();
         let caller = std::thread::spawn(move || {
             let result = spawn_with_reaper(|| Ok(FakeChild { wait_started: wait_started_sender, finish_wait: finish_wait_receiver }));
-            drop(result_sender.send(result));
+            assert!(result_sender.send(result).is_ok());
         });
 
         wait_started_receiver.recv_timeout(Duration::from_secs(2))?;
@@ -1241,7 +1241,7 @@ mod linux_print_preview_reaper_tests {
     fn launch_failure_returns_without_a_child_to_reap() -> Result<(), Box<dyn std::error::Error>> {
         let (spawn_called_sender, spawn_called_receiver) = mpsc::channel();
         let result = spawn_with_reaper::<FakeChild>(move || {
-            drop(spawn_called_sender.send(()));
+            assert!(spawn_called_sender.send(()).is_ok());
             Err(std::io::Error::other("injected launch failure"))
         });
 
