@@ -6114,10 +6114,13 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
     s.execute("text.set", &json!({"id": title, "text": "adn,"})).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "and, ", "a changed word at the same selection is still corrected");
-    type_text(&mut s, "foo,");
-    s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.autocorrect", &json!({"add": ["xxfoo", "changed"]})).unwrap();
+    type_text(&mut s, "x foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "x foo,");
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().caret, (0, 6));
     s.execute("text.set", &json!({"id": title, "text": "xxfoo,"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().caret, (0, 6));
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "changed, ", "a shared suffix at the same caret is a different word");
     type_text(&mut s, "teh,");
