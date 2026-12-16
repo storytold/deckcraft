@@ -828,6 +828,20 @@ fn print_previews_pages_and_prints_a_pdf() {
     assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Couldn't open the PDF print preview: no default handler"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_print_preview_command_uses_one_absolute_pdf_argument() {
+    let relative_path = Path::new("- DeckCraft print preview.pdf");
+    let command = SlideApp::xdg_open_print_preview_command(relative_path).unwrap();
+
+    assert_eq!(command.get_program(), "xdg-open");
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args.len(), 1, "the path is passed without an option separator or shell");
+    let path = Path::new(args[0]);
+    assert!(path.is_absolute());
+    assert!(path.ends_with(relative_path));
+}
+
 #[test]
 fn print_slides_follow_the_settings() {
     let mut s = Session::with_new();

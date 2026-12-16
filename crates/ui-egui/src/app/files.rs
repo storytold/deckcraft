@@ -294,7 +294,7 @@ impl SlideApp {
     /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
     #[cfg(not(target_arch = "wasm32"))]
     fn print_preview(&mut self, params: Value) -> bool {
-        self.print_preview_with(params, craft::platform::open::open_external)
+        self.print_preview_with(params, Self::open_print_preview)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -310,7 +310,18 @@ impl SlideApp {
                 return false;
             }
         };
-        let path = preview_path.to_string_lossy().to_string();
+        #[cfg(target_os = "linux")]
+        let export_path = match std::path::absolute(&preview_path) {
+            Ok(path) => path,
+            Err(e) => {
+                self.print_previews.discard(&preview_path);
+                self.set_status(format!("Couldn't prepare a private print preview: {e}"));
+                return false;
+            }
+        };
+        #[cfg(not(target_os = "linux"))]
+        let export_path = preview_path.clone();
+        let path = export_path.to_string_lossy().to_string();
         if let Some(o) = params.as_object_mut() {
             o.insert("path".into(), json!(path));
             o.insert("format".into(), json!("pdf"));
@@ -331,6 +342,25 @@ impl SlideApp {
                 false
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn xdg_open_print_preview_command(path: &Path) -> Result<std::process::Command, String> {
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path);
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        Ok(command)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_print_preview(path: &str) -> Result<(), String> {
+        Self::xdg_open_print_preview_command(Path::new(path))?.spawn().map(|_| ()).map_err(|error| error.to_string())
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
+    fn open_print_preview(path: &str) -> Result<(), String> {
+        craft::platform::open::open_external(path)
     }
 
     /// Pick a document or outline without borrowing a platform picker closure.
