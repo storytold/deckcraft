@@ -198,7 +198,8 @@ pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
 pub fn dpi(bytes: &[u8]) -> Option<(f64, f64)> {
     // Whole dots per inch: PNGs store dots per metre, so 96 dpi reads as 95.9866.
     let ok = |d: f64| (d.is_finite() && (10.0..=10000.0).contains(&d)).then_some(d.round());
-    let be32 = |b: &[u8], i: usize| b.get(i..i + 4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
+    // `i` comes from lengths in the file, so `i + 4` could overflow where `usize` is 32 bits.
+    let be32 = |b: &[u8], i: usize| b.get(i..)?.get(..4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]));
     let be16 = |b: &[u8], i: usize| b.get(i..i + 2).map(|s| u16::from_be_bytes([s[0], s[1]]));
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         // `pHYs` must come before the image data, after any number of other chunks: walk them all
