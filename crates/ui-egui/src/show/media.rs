@@ -258,10 +258,16 @@ impl Show {
     pub(super) fn click_slide(&mut self, doc: &Presentation, under: &Under, now: f64) -> Click {
         self.timeline(doc);
         let last = self.last_viewed;
-        match &self.timeline {
+        let click = match &self.timeline {
             Some((_, tl)) => self.state.click(doc, tl, &under.shapes, &|id| under.visible(id), now, last),
             None => Click::None,
+        };
+        // An advancing click restarts a paused timer armed to resume on click, as the Next command's
+        // does; a media click, a trigger, a link open and the show's exit leave it paused (#2890).
+        if matches!(click, Click::Show(_)) {
+            self.resume_armed_timer(now);
         }
+        click
     }
 }
 

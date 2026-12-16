@@ -43,6 +43,10 @@ pub struct Show {
     pub state: ShowState,
     pub reading: bool,
     pub presenter: bool,
+    /// Which monitor index shows the audience slides (0 = first monitor). Used for flip screens.
+    pub audience_monitor: usize,
+    /// The audience monitor the windows were last placed for; `None` until the show places them.
+    pub(crate) placement_sent: Option<usize>,
     /// Preview from the Transitions/Animations tab: exits after the current slide.
     pub preview_only: bool,
     /// Play every step automatically (animation preview).
@@ -208,6 +212,8 @@ impl Show {
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
+            audience_monitor: 0,
+            placement_sent: None,
             remote_images: Default::default(),
             hold: None,
             instance: 0,
@@ -632,6 +638,14 @@ impl Show {
     /// The current zoom window in slide space.
     pub(crate) fn zoom_window(&self) -> Option<craft::behavior::kurbo::Rect> {
         self.zoomed.then(|| self.view.visible())
+    }
+
+    /// A paused timer armed to resume on click restarts with this advance (#2890). The Next command
+    /// and the show's advancing canvas clicks share this one decision.
+    pub(super) fn resume_armed_timer(&mut self, now: f64) {
+        if self.timer.paused() && self.timer.resume_on_click() {
+            self.timer.toggle(now);
+        }
     }
 }
 

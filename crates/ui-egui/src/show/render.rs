@@ -179,6 +179,32 @@ pub(super) fn preview_job(
     }
 }
 
+/// The Presenter View's picture of the current slide settled after `steps` main steps: the next
+/// stable state the audience waits on, drawn with the slide's own animation state, so shapes that
+/// build in on a later click are not shown yet. The triggered steps the audience has played stay
+/// applied — completed steps with no elapsed time, so a completed triggered exit keeps its shape
+/// out (#2890). Media hidden on entry stays hidden.
+pub(super) fn settled_job(
+    doc: std::sync::Arc<Presentation>,
+    slide: usize,
+    steps: usize,
+    plays: Vec<(ShapeId, usize)>,
+    stamps: Vec<(ShapeId, usize, u64)>,
+    size: (u32, u32),
+) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
+    move |_cancel| {
+        // Leave a core for the UI thread; wasm's renderer must remain sequential.
+        let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
+        let hidden = hidden_on_entry(&doc, slide);
+        let tl = ShowState::timeline(&doc, slide);
+        // A settled picture is stable: each kept trigger has played its steps and its next step has
+        // not started, so the playheads carry the steps done with no elapsed time.
+        let plays: Vec<TriggerPlay> = plays.into_iter().map(|(trigger, step)| TriggerPlay { trigger, step, t: 0.0 }).collect();
+        let stamps: Vec<StepStamp> = stamps.into_iter().map(|(trigger, step, at)| StepStamp { trigger, step, at }).collect();
+        render_frame(&doc, slide, tl, steps, 0.0, size, hidden, &[], threads, &plays, &stamps, None)
+    }
+}
+
 /// A transition layer as an egui mesh: [`deckcraft_anim::layer_mesh`]'s triangles (perspective
 /// cards subdivided so their pictures stay straight) with per-vertex opacity.
 pub(super) fn quad_mesh(tex: Option<egui::TextureId>, rect: Rect, l: &Layer, color: Color32) -> Mesh {

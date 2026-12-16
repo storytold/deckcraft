@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::frames::{ShowFrameOptions, prepare};
-use super::media::{media_bar_height, slide_media_bars};
-use super::presenter::PresenterTimer;
+use super::frames::{PreviewTarget, ShowFrameOptions, prepare};
+use super::media::{Under, media_bar_height, slide_media_bars};
+use super::presenter::{PresenterTimer, format_elapsed};
 use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
@@ -12,7 +12,7 @@ use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
-use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
+use deckcraft_anim::{Click, ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
@@ -1705,8 +1705,76 @@ fn presenter_timer_pauses_resets_and_notes_size_clamps() {
     t.reset(203.0);
     assert!(!t.paused());
     assert!((t.elapsed(204.0) - 1.0).abs() < 1e-9);
+    assert!(!t.resume_on_click());
+    t.toggle_resume();
+    assert!(t.resume_on_click());
+    t.toggle_resume();
+    assert!(!t.resume_on_click());
     let bad = PresenterTimer::start(f64::NAN);
     assert_eq!(bad.elapsed(f64::INFINITY), 0.0);
+}
+
+/// A paused timer armed to resume on the next click restarts with the advance, and stays armed.
+#[test]
+fn an_armed_timer_resumes_on_the_next_click() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let scheme = craft::behavior::ZoomScheme::PHOTOSHOP;
+    let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point: 1.0, scheme: &scheme };
+    let mut show = Show::new(&doc, 0, false, false);
+    show.timer.toggle(10.0);
+    assert!(show.timer.paused());
+    assert!(run_command(&mut show, &doc, 11.0, ShowCommands::Next, ShowWindow::Audience, &zoom));
+    assert!(show.timer.paused(), "an unarmed click leaves the timer paused");
+    assert!(run_command(&mut show, &doc, 12.0, ShowCommands::TimerResume, ShowWindow::Audience, &zoom));
+    assert!(show.timer.resume_on_click());
+    assert!(run_command(&mut show, &doc, 13.0, ShowCommands::Next, ShowWindow::Audience, &zoom));
+    assert!(!show.timer.paused(), "the armed timer resumes on the next click");
+    assert!(show.timer.resume_on_click(), "the setting stays armed for later pauses");
+    // The click that ends the show does not resume a paused timer.
+    show.timer.toggle(20.0);
+    assert!(show.timer.paused());
+    show.ended = true;
+    assert!(!run_command(&mut show, &doc, 21.0, ShowCommands::Next, ShowWindow::Audience, &zoom));
+    assert!(show.timer.paused(), "the click that ends the show leaves the timer paused");
+}
+
+/// #2890: The show's advancing canvas clicks share the Next command's timer decision: a paused timer
+/// armed to resume on click restarts with the click, and a click that does not advance leaves it paused.
+#[test]
+fn an_armed_timer_resumes_on_the_canvas_click() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.timer.toggle(10.0);
+    assert!(show.timer.paused());
+    show.timer.toggle_resume();
+    // The background click advances the slide and restarts the armed timer.
+    let click = show.click_slide(&doc, &Under::default(), 11.0);
+    assert!(matches!(click, Click::Show(_)), "the background click advances: {click:?}");
+    assert!(!show.timer.paused(), "the armed timer resumes on the canvas click");
+    assert!(show.timer.resume_on_click(), "the setting stays armed for later pauses");
+    // A click that does not advance — the show has ended — leaves a paused timer alone.
+    show.timer.toggle(20.0);
+    assert!(show.timer.paused());
+    show.state.ended = true;
+    show.ended = true;
+    let click = show.click_slide(&doc, &Under::default(), 21.0);
+    assert_eq!(click, Click::None, "an ended show does not advance");
+    assert!(show.timer.paused(), "a click that does not advance leaves the timer paused");
+}
+
+#[test]
+fn presenter_time_shows_hours_only_once_they_matter() {
+    assert_eq!(format_elapsed(0.0), "00:00");
+    assert_eq!(format_elapsed(59.4), "00:59");
+    assert_eq!(format_elapsed(60.0), "01:00");
+    assert_eq!(format_elapsed(3599.9), "59:59");
+    assert_eq!(format_elapsed(3600.0), "1:00:00");
+    assert_eq!(format_elapsed(3661.0), "1:01:01");
+    assert_eq!(format_elapsed(f64::NAN), "00:00");
 }
 
 #[test]
@@ -2034,6 +2102,137 @@ fn the_next_preview_shows_the_shapes_that_build_in() {
     let entry = super::render::prefetch_job(doc.clone(), 1, (w as u32, h as u32))(&craft::host::queue::Cancel::default());
     assert_eq!(inside(&entry), entry.pixels[0], "the slide enters without its shape");
     assert_ne!(inside(&preview), preview.pixels[0], "the preview shows the shape that builds in");
+}
+
+/// The presenter's Next picture is the state the audience waits on: while the current slide still
+/// builds in, it shows the current slide settled after the next click — not the whole next slide.
+#[test]
+fn the_next_preview_settles_the_current_slide_after_the_next_click() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let a = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 300.0, 200.0]})).unwrap();
+    session.execute("animation.set", &json!({"effect": "fade", "duration": 500, "ids": [a["id"]]})).unwrap();
+    let b = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 300.0, 200.0]})).unwrap();
+    session.execute("animation.set", &json!({"effect": "fade", "duration": 500, "ids": [b["id"]]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    assert_eq!(ShowState::steps(&doc, 0), 2, "two clicks build the slide");
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1100.0, 700.0)), |_| {});
+    let ctx = harness.ctx.clone();
+    let host = harness.state().host.clone();
+    let mut show = Show::new(&doc, 0, false, true);
+    initialize_inline_frames(&mut show, &ctx, &host);
+    harness.state_mut().show = Some(show);
+    for _ in 0..60 {
+        harness.state_mut().show.as_mut().unwrap().frames.run_inline(16);
+        harness.step();
+        if harness.state().show.as_ref().unwrap().frames.next_texture().is_some() {
+            break;
+        }
+    }
+    let preview = harness.state().show.as_ref().unwrap().frames.next_source(&ctx).expect("the preview lands").image.clone();
+    let [w, h] = preview.size;
+    let size = (w as u32, h as u32);
+    let tl = ShowState::timeline(&doc, 0);
+    let hidden = super::render::hidden_on_entry(&doc, 0);
+    let frame = |step: usize| render_frame(&doc, 0, tl.clone(), step, 0.0, size, hidden.clone(), &[], 0, &[], &[], None);
+    let (entry, settled, built) = (frame(0), frame(1), frame(2));
+    let at = |image: &egui::ColorImage, x: f64, y: f64| {
+        let (x, y) = ((x / doc.slide_size.width * w as f64) as usize, (y / doc.slide_size.height * h as f64) as usize);
+        image.pixels[y * image.size[0] + x]
+    };
+    // The two clicks build distinguishable states, so the picture's step is observable.
+    assert_ne!(at(&entry, 250.0, 200.0), at(&settled, 250.0, 200.0), "the first click builds the first shape");
+    assert_eq!(at(&settled, 650.0, 400.0), at(&entry, 650.0, 400.0), "the second shape stays out until its own click");
+    assert_ne!(at(&settled, 650.0, 400.0), at(&built, 650.0, 400.0), "the second click builds the second shape");
+    assert_eq!(preview.size, settled.size);
+    assert_eq!(preview.pixels, settled.pixels, "the picture is the current slide settled after the next click");
+}
+
+/// #2890: The settled next picture keeps the triggered steps the audience has played: a completed
+/// triggered exit stays out of the picture while the slide still builds in.
+#[test]
+fn the_settled_preview_keeps_completed_triggers() {
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let trigger = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 150.0]})).unwrap();
+    let target = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 300.0, 200.0]})).unwrap();
+    let trigger = ShapeId(trigger["id"].as_u64().unwrap() as u32);
+    let target = ShapeId(target["id"].as_u64().unwrap() as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    // Keep only the two inserted rects (a new presentation may start with placeholders).
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 2;
+    slide.shapes.drain(..keep);
+    // The target builds in on a main click and hides on a triggered exit behind it.
+    slide.animations = vec![
+        Animation { shape: target, class: AnimClass::Entrance, ..Default::default() },
+        Animation { shape: target, class: AnimClass::Exit, trigger: Some(trigger), ..Default::default() },
+    ];
+    let doc = Arc::new(doc);
+    let size = (480, 270);
+    let tl = ShowState::timeline(&doc, 0);
+    let hidden = super::render::hidden_on_entry(&doc, 0);
+    let at = |image: &egui::ColorImage, x: f64, y: f64| {
+        let (x, y) = ((x / doc.slide_size.width * size.0 as f64) as usize, (y / doc.slide_size.height * size.1 as f64) as usize);
+        image.pixels[y * image.size[0] + x]
+    };
+    // The audience's playheads: the triggered exit has played its one step and nothing is in flight.
+    let plays = [TriggerPlay { trigger, step: 1, t: 0.0 }];
+    let stamps = [StepStamp { trigger, step: 0, at: 1 }];
+    let frame =
+        |plays: &[TriggerPlay], stamps: &[StepStamp]| render_frame(&doc, 0, tl.clone(), 1, 0.0, size, hidden.clone(), &[], 0, plays, stamps, None);
+    let without = frame(&[], &[]);
+    let with = frame(&plays, &stamps);
+    assert_ne!(at(&without, 650.0, 400.0), at(&with, 650.0, 400.0), "the completed trigger changes the picture");
+    // The settled preview job carries the same playheads into the picture.
+    let preview =
+        super::render::settled_job(doc.clone(), 0, 1, vec![(trigger, 1)], vec![(trigger, 0, 1)], size)(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, with.pixels, "the settled preview keeps the completed trigger");
+}
+
+/// #2890: The settled target carries the triggered playheads of the show, so the preview keeps the
+/// steps the audience played and refreshes when a trigger is clicked.
+#[test]
+fn the_settled_target_carries_the_played_triggers() {
+    use deckcraft_anim::HitShape;
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut session = deckcraft_engine::Session::with_new();
+    let trigger = session.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 100.0, 200.0, 150.0]})).unwrap();
+    let target = session.execute("shape.insert", &json!({"preset": "rect", "rect": [500.0, 300.0, 300.0, 200.0]})).unwrap();
+    let trigger = ShapeId(trigger["id"].as_u64().unwrap() as u32);
+    let target = ShapeId(target["id"].as_u64().unwrap() as u32);
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 2;
+    slide.shapes.drain(..keep);
+    slide.animations = vec![
+        Animation { shape: target, class: AnimClass::Entrance, ..Default::default() },
+        Animation { shape: target, class: AnimClass::Exit, trigger: Some(trigger), ..Default::default() },
+    ];
+    let doc = Arc::new(doc);
+    let mut show = Show::new(&doc, 0, false, false);
+    let tl = ShowState::timeline(&doc, 0);
+    // No trigger clicked yet: the settled target carries no playheads.
+    let (slide, steps, plays, stamps) = match super::presenter::preview_target(&show, &doc) {
+        Some(PreviewTarget::Settled { slide, steps, plays, stamps }) => (slide, steps, plays, stamps),
+        other => panic!("the slide still builds in: {other:?}"),
+    };
+    assert_eq!((slide, steps), (0, 1), "the settled picture is one click further");
+    assert!(plays.is_empty(), "no trigger played yet");
+    assert!(stamps.is_empty(), "no trigger clicked yet");
+    // Clicking the trigger shape plays its exit; the settled target keeps the step done.
+    let hit = HitShape { id: trigger, parent: None, is_group: false, link: None, under_pointer: true };
+    let click = show.state.click(&doc, &tl, &[hit], &|_| true, 5.0, None);
+    assert!(matches!(click, Click::Animated), "the click plays the triggered exit: {click:?}");
+    show.state.tick(&tl, 6.0);
+    let (slide, steps, plays, stamps) = match super::presenter::preview_target(&show, &doc) {
+        Some(PreviewTarget::Settled { slide, steps, plays, stamps }) => (slide, steps, plays, stamps),
+        other => panic!("the settled target: {other:?}"),
+    };
+    assert_eq!((slide, steps), (0, 1));
+    assert_eq!(plays, vec![(trigger, 1)], "the completed trigger stays in the target");
+    assert_eq!(stamps, vec![(trigger, 0, 1)], "the stamp records when the step started");
 }
 
 /// #1654: Preview on the Transitions ribbon plays the current slide's transition from the

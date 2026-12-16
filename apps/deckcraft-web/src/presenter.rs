@@ -148,6 +148,7 @@ impl PopupApp {
             ended: snapshot.ended,
             elapsed: snapshot.elapsed,
             paused: snapshot.paused,
+            timer_resume: snapshot.timer_resume,
             notes: &snapshot.notes,
             notes_px: snapshot.notes_px,
             blank: match snapshot.blank.as_deref() {

@@ -20,7 +20,14 @@ pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
 }
 
 /// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
+/// Hides controls while the presenter window is open (controls move to that window).
 pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now: f64) {
+    // Hide the audience controls while the presenter window is open - they're in that window instead.
+    // A show whose presenter window never opened (a blocked popup, a host without viewports) keeps its controls.
+    if show.presenter && show.presenter_viewport.is_some() {
+        return;
+    }
+
     if show.reading {
         let rect = Rect::from_min_max(pos2(room.min.x, slide_room(room, true).max.y), room.max);
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.reading.bar").max_rect(rect));
@@ -59,6 +66,7 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now
                 ToggleButton::command(ShowCommands::White).label(Word::plain("White")).show(ui);
                 ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui);
                 ToggleButton::command(ShowCommands::Zoom).show(ui);
+                ToggleButton::command(ShowCommands::Presenter).label(Word::plain(tl!("Presenter"))).show(ui);
                 Button::command(ShowCommands::End).label(Word::plain("End")).show(ui);
             },
         );
