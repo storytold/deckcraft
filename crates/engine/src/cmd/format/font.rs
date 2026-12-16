@@ -608,13 +608,17 @@ fn graphic_dialog_size(s: &Session, gid: ShapeId) -> Option<f64> {
     crate::cmd::smartart::shown_size(s, gid).map(|z| (z * 100.0).round() / 100.0)
 }
 
+/// The size the Font dialog opens with when only SmartArt graphics are selected: the first one's.
+fn dialog_size_for_graphics(s: &Session) -> Option<f64> {
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    let only = s.doc().is_ok_and(|st| st.selection.text.is_none() && st.selection.shapes.len() == graphics.len());
+    graphics.first().filter(|_| only).and_then(|gid| graphic_dialog_size(s, *gid))
+}
+
 fn font_dialog_params(s: &Session) -> Value {
     let mut r = current_run(s);
     // A selected SmartArt graphic has no text of its own: the dialog opens with the size its nodes show.
-    let graphics = crate::cmd::smartart::selected_graphics(s);
-    if s.doc().is_ok_and(|st| st.selection.text.is_none() && st.selection.shapes.len() == graphics.len())
-        && let Some(z) = graphics.first().and_then(|gid| graphic_dialog_size(s, *gid))
-    {
+    if let Some(z) = dialog_size_for_graphics(s) {
         r.size = Some(z);
     }
     let family =
@@ -655,7 +659,11 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     // (size, colour) and the text look the layout applies (the rest), so it lasts across a regenerate.
     // The dialog sends the size it opened with when the user leaves Size alone: the size the
     // graphic already shows is no new size, so an automatically sized graphic stays automatic.
-    let (size, color, look) = (edits.size.map(|z| z.clamp(1.0, 4000.0)), edits.color.clone(), edits.look());
+    // With several graphics selected it opened with the first one's size, which is no new size
+    // for any of them.
+    let opened = dialog_size_for_graphics(s);
+    let size = edits.size.map(|z| z.clamp(1.0, 4000.0)).filter(|z| opened.is_none_or(|o| (o - z).abs() >= 0.01));
+    let (color, look) = (edits.color.clone(), edits.look());
     let graphic = move |s: &mut Session, gid| {
         if let Some(z) = size
             && graphic_dialog_size(s, gid).is_none_or(|shown| (shown - z).abs() >= 0.01)

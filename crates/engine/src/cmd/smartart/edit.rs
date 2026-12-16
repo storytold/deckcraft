@@ -43,6 +43,7 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
 /// [`share_after_edit`] on the document `d` itself; whether the graphic's shapes were replaced.
 fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool {
     let Some(list) = crate::shapes_mut(d, sel) else { return false };
+    let above = super::paint::stretch_above(list, gid);
     let Some((ShapeKind::Group { children, child }, Some(group))) = deckcraft_model::find_shape(list, gid).map(|g| (g.kind.clone(), g.xfrm)) else {
         return false;
     };
@@ -56,7 +57,8 @@ fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool 
         }
     });
     let Some(ctx) = crate::cmd::text::ctx_for(d, sel) else { return false };
-    super::paint::share_shrink(&ctx, &mut kids, super::paint::child_scale(&group, &child));
+    let own = super::paint::child_scale(&group, &child);
+    super::paint::share_shrink(&ctx, &mut kids, (above.0 * own.0, above.1 * own.1));
     drop(ctx);
     if let Some(list) = crate::shapes_mut(d, sel)
         && let Some(g) = deckcraft_model::find_shape_mut(list, gid)
@@ -82,22 +84,21 @@ pub(crate) fn shown_size(s: &Session, gid: ShapeId) -> Option<f64> {
 pub(crate) fn shown_sizes(s: &Session, gid: ShapeId) -> Option<(f64, f64)> {
     let st = s.doc().ok()?;
     let g = st.shape(gid)?;
-    // The size layout draws: it clamps a set size the same way.
+    // The set size as layout draws it (it clamps the same way): what shows where no text can be
+    // measured. The drawing is measured even at a set size, since a size set since then on some
+    // text of a node is what that node shows.
     let set = g.diagram.as_ref().and_then(|d| d.font_size).filter(|z| z.is_finite() && *z > 0.0).map(|z| z.clamp(1.0, 4000.0));
-    if !g.diagram.as_ref().is_some_and(|d| d.imported)
-        && let Some(z) = set
-    {
-        return Some((z, z));
-    }
     let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection)?;
     // The sizes of the lines the text layout puts down, so what the renderer draws. Each shape is
-    // measured in the box it has on the slide: stretched by every group above it, a nested group
-    // of an imported drawing as much as the graphic's own.
+    // measured in the box it has on the slide: stretched by every group above it, a group the
+    // graphic is in and a nested group of an imported drawing as much as the graphic's own.
+    let above = current_shapes(&st.doc, &st.selection).map_or((1.0, 1.0), |l| super::paint::stretch_above(l, gid));
     let mut shown: Option<(f64, f64)> = None;
-    super::paint::each_shape(std::slice::from_ref(g), (1.0, 1.0), 0, &mut |sh, stretch| {
+    super::paint::each_shape(std::slice::from_ref(g), above, 0, &mut |sh, stretch| {
         if let Some(l) = super::paint::laid_out(&ctx, sh, stretch) {
             for line in l.lines.iter().filter(|ln| ln.size > 0.0) {
-                shown = Some(shown.map_or((line.size, line.size), |(lo, hi)| (lo.min(line.size), hi.max(line.size))));
+                let (least, most) = (line.size, line.size_max.max(line.size));
+                shown = Some(shown.map_or((least, most), |(lo, hi)| (lo.min(least), hi.max(most))));
             }
         }
     });
@@ -145,7 +146,9 @@ fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Di
         let out = f(&mut d)?;
         normalize(&mut d.nodes);
         d.imported = false;
-        let kids = regenerate(cmd, doc, sel, &d, child, g.xfrm.map_or((1.0, 1.0), |x| super::paint::child_scale(&x, &child)))?;
+        let above = current_shapes(doc, sel).map_or((1.0, 1.0), |l| super::paint::stretch_above(l, gid));
+        let own = g.xfrm.map_or((1.0, 1.0), |x| super::paint::child_scale(&x, &child));
+        let kids = regenerate(cmd, doc, sel, &d, child, (above.0 * own.0, above.1 * own.1))?;
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
