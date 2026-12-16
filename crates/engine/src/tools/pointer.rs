@@ -206,7 +206,10 @@ impl Session {
             && let Some(i) = st.interaction.take()
             && !Arc::ptr_eq(&i.doc, &st.doc)
         {
-            crate::push_undo(st, HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, vertex_kind: i.vertex_kind });
+            crate::push_undo(
+                st,
+                HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, autocorrect_punctuation: None, vertex_kind: i.vertex_kind },
+            );
         }
     }
 

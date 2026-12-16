@@ -52,19 +52,17 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     let (from, to) = if redo { (&mut st.history.redo, &mut st.history.undo) } else { (&mut st.history.undo, &mut st.history.redo) };
     let Some(e) = from.pop() else { return ok() };
     let autocorrect_undo = (!redo && e.label == "AutoCorrect").then(|| e.selection.clone());
-    let autocorrect_redo = if !redo && matches!(e.label.as_str(), "AutoCorrect" | "Type Text") { st.autocorrect_punctuation.clone() } else { None };
-    let autocorrect_punctuation = if redo && matches!(e.label.as_str(), "AutoCorrect" | "Type Text") {
-        st.autocorrect_redo_punctuation.take()
-    } else {
-        st.autocorrect_redo_punctuation = None;
-        None
-    };
-    to.push(HistoryEntry { label: e.label.clone(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind });
+    to.push(HistoryEntry {
+        label: e.label.clone(),
+        doc: st.doc.clone(),
+        selection: st.selection.clone(),
+        autocorrect_punctuation: st.autocorrect_punctuation.clone(),
+        vertex_kind,
+    });
     st.doc = e.doc;
     st.selection = e.selection;
     st.autocorrect_undo = autocorrect_undo;
-    st.autocorrect_punctuation = autocorrect_punctuation;
-    st.autocorrect_redo_punctuation = autocorrect_redo;
+    st.autocorrect_punctuation = e.autocorrect_punctuation;
     st.interaction = None;
     // A later shape can get an undone copy's id: Duplicate starts over with the usual offset.
     st.last_duplicate = None;

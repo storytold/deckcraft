@@ -157,6 +157,7 @@ pub(crate) fn replace_text_range(
     let to = flat_pos(body, range.end).ok_or_else(invalid)?;
     let old_text = (kind == TextReplaceKind::Typed).then(|| body.text());
     let composing = st.composition.is_some();
+    let before_autocorrect_punctuation = st.autocorrect_punctuation.clone();
     if range.is_empty() && text.is_empty() && !composing {
         return Ok(crate::TextReplaceResult { range, selection });
     }
@@ -164,7 +165,6 @@ pub(crate) fn replace_text_range(
         let st = s.doc_mut()?;
         st.autocorrect_undo = None;
         st.autocorrect_punctuation = None;
-        st.autocorrect_redo_punctuation = None;
     }
     s.begin_text_edit_session()?;
     if !matches!(kind, TextReplaceKind::Composing | TextReplaceKind::Committed | TextReplaceKind::Deleted) {
@@ -197,7 +197,16 @@ pub(crate) fn replace_text_range(
                     _ => "text.insert",
                 };
                 let label = super::find_command(command).ok_or_else(|| bad("text.replaceRange", "the edit command is not registered"))?.label;
-                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind });
+                push_undo(
+                    st,
+                    HistoryEntry {
+                        label: label.into(),
+                        doc: before,
+                        selection: before_selection,
+                        autocorrect_punctuation: before_autocorrect_punctuation,
+                        vertex_kind,
+                    },
+                );
             }
         }
     }

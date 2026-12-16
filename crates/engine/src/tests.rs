@@ -6083,6 +6083,10 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
 
     type_text(&mut s, "foo, ");
     assert_eq!(text(&s), "bar, ", "the space after a typed correction does not cascade");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "bar,", "Undo restores the pre-space punctuation context");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "retyping the undone space does not cascade");
     type_text(&mut s, "foo,");
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("edit.redo", &json!({})).unwrap();
@@ -6102,6 +6106,11 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
     assert_eq!(text(&s), "bar ", "an ordinary typed space still corrects");
     type_through_editor(&mut s, "foo, ");
     assert_eq!(text(&s), "bar, ", "the actual editor Typed path also corrects only once");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "bar,", "editor Undo restores its pre-space punctuation context");
+    let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+    s.replace_text_range(at..at, " ", crate::TextReplaceKind::Typed).unwrap();
+    assert_eq!(text(&s), "bar, ", "retyping through the editor path does not cascade");
     s.execute("text.autocorrect", &json!({"add": ["foo", "longer"]})).unwrap();
     s.execute("text.autocorrect", &json!({"add": ["longer", "baz"]})).unwrap();
     type_text(&mut s, "foo, ");

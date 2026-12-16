@@ -194,6 +194,8 @@ pub struct HistoryEntry {
     pub label: String,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
+    /// AutoCorrect punctuation context belonging to this exact document snapshot.
+    pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
     /// The point type Edit Points remembered with `doc` (`ToolState::vertex_kind`).
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
@@ -237,6 +239,8 @@ pub struct Composition {
     /// The presentation and selection before the composition began.
     pub before: Arc<Presentation>,
     pub before_selection: Selection,
+    /// AutoCorrect punctuation context before the composition began.
+    pub before_autocorrect_punctuation: Option<AutoCorrectPunctuation>,
 }
 
 #[derive(Clone, Debug)]
@@ -274,8 +278,6 @@ pub struct DocState {
     pub autocorrect_undo: Option<Selection>,
     /// The selection after a typed punctuation mark that AutoCorrect just changed (#3053).
     pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
-    /// Punctuation correction context carried from Undo to a matching Redo (#3053).
-    pub autocorrect_redo_punctuation: Option<AutoCorrectPunctuation>,
     /// The slide whose editor's consecutive notes changes share one undo step.
     pub notes_run: Option<SlideId>,
     notes_before: Option<Arc<Presentation>>,
@@ -313,7 +315,6 @@ impl DocState {
             autocorrected: None,
             autocorrect_undo: None,
             autocorrect_punctuation: None,
-            autocorrect_redo_punctuation: None,
             notes_run: None,
             notes_before: None,
         }
@@ -752,7 +753,7 @@ impl Session {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
-        let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.autocorrect_punctuation.clone()));
         let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
         self.depth += 1;
@@ -764,12 +765,13 @@ impl Session {
                 // A command made of several edits can fail after some of them went through; the
                 // outermost one puts the presentation back, so a failed command changes nothing.
                 if outer
-                    && let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
+                    && let (Some((uid, old, sel, punctuation)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
                     && !Arc::ptr_eq(&old, &st.doc)
                 {
                     st.doc = old;
                     st.selection = sel;
+                    st.autocorrect_punctuation = punctuation;
                     st.revision += 1;
                 }
                 if outer {
@@ -785,7 +787,7 @@ impl Session {
             clamp_selection(st);
         }
         let autocorrected = if outer { self.active_mut().and_then(|st| st.autocorrected.take()) } else { None };
-        if let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, sel, punctuation)), Some(st)) = (before, self.active_mut())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()
@@ -802,11 +804,20 @@ impl Session {
                 }
             } else {
                 let notes_before = (id == "slide.notes" && st.notes_run.is_some()).then(|| old.clone());
-                push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone() });
+                push_undo(
+                    st,
+                    HistoryEntry {
+                        label: spec.label.to_string(),
+                        doc: old,
+                        selection: sel,
+                        autocorrect_punctuation: punctuation,
+                        vertex_kind: vertex_kind.clone(),
+                    },
+                );
                 st.notes_before = notes_before;
                 // The text as typed, before AutoCorrect changed it: its own step, undone first.
                 if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
-                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind });
+                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, autocorrect_punctuation: None, vertex_kind });
                 }
             }
         }
@@ -885,7 +896,16 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         let Some(c) = st.composition.take() else { return };
         if !Arc::ptr_eq(&c.before, &st.doc) {
-            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection, vertex_kind });
+            push_undo(
+                st,
+                HistoryEntry {
+                    label: "Type Text".into(),
+                    doc: c.before,
+                    selection: c.before_selection,
+                    autocorrect_punctuation: c.before_autocorrect_punctuation,
+                    vertex_kind,
+                },
+            );
         }
     }
 

@@ -146,10 +146,6 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         let st = s.doc_mut()?;
         (st.autocorrect_undo.take(), st.autocorrect_punctuation.take())
     };
-    {
-        let st = s.doc_mut()?;
-        st.autocorrect_redo_punctuation = None;
-    };
     if !s.prefs.autocorrect && !(typing && s.prefs.ac_lists) {
         return Ok(());
     }
