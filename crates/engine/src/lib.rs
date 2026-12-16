@@ -246,6 +246,8 @@ pub struct DocState {
     pub autocorrected: Option<(Arc<Presentation>, Selection)>,
     /// The selection restored by Undoing AutoCorrect, for the next typed character only (#2628).
     pub autocorrect_undo: Option<Selection>,
+    /// The selection after a typed punctuation mark that AutoCorrect just changed (#3053).
+    pub autocorrect_punctuation: Option<Selection>,
     /// The slide whose editor's consecutive notes changes share one undo step.
     pub notes_run: Option<SlideId>,
     notes_before: Option<Arc<Presentation>>,
@@ -282,6 +284,7 @@ impl DocState {
             auto_list: None,
             autocorrected: None,
             autocorrect_undo: None,
+            autocorrect_punctuation: None,
             notes_run: None,
             notes_before: None,
         }

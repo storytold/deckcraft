@@ -6052,6 +6052,56 @@ fn typed_space_corrects_a_pasted_word_with_trailing_punctuation() {
     assert_eq!(text(&s), "The, ", "Redo reapplies the correction");
 }
 
+/// #3053: a typed punctuation correction must not cascade through a second custom entry when
+/// the next typed character is a space, while pasted punctuation still gets one correction.
+#[test]
+fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text = |s: &Session| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    let type_text = |s: &mut Session, value: &str| {
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        for c in value.chars() {
+            s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+        }
+    };
+    let type_through_editor = |s: &mut Session, value: &str| {
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+        for c in value.chars() {
+            let at = s.doc().unwrap().selection.text.as_ref().unwrap().caret.1;
+            s.replace_text_range(at..at, &c.to_string(), crate::TextReplaceKind::Typed).unwrap();
+        }
+    };
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "bar, ", "the space after a typed correction does not cascade");
+    type_text(&mut s, "foo, foo ");
+    assert_eq!(text(&s), "bar, bar ", "the next word can still be corrected");
+    type_text(&mut s, "foo ");
+    assert_eq!(text(&s), "bar ", "an ordinary typed space still corrects");
+    type_through_editor(&mut s, "foo, ");
+    assert_eq!(text(&s), "bar, ", "the actual editor Typed path also corrects only once");
+    s.execute("text.autocorrect", &json!({"add": ["foo", "longer"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["longer", "baz"]})).unwrap();
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "longer, ", "the follow-up guard uses the corrected caret after a length change");
+
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    s.replace_text_range(0..0, "foo,", crate::TextReplaceKind::Pasted).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "longer, ", "pasted punctuation still gets one correction");
+}
+
 #[test]
 fn autocorrect_superscripts_ordinals_as_you_type() {
     let mut s = session();
