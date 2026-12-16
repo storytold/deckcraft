@@ -333,7 +333,7 @@ impl SlideApp {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(crate) fn xdg_open_print_preview_command(path: &Path) -> Result<std::process::Command, String> {
         let path = std::path::absolute(path).map_err(|error| error.to_string())?;
         let mut command = std::process::Command::new("xdg-open");
@@ -342,13 +342,13 @@ impl SlideApp {
         Ok(command)
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     fn open_print_preview(path: &str) -> Result<(), String> {
         let mut command = Self::xdg_open_print_preview_command(Path::new(path))?;
         spawn_with_reaper(move || command.spawn())
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "linux", target_os = "freebsd"))))]
     fn open_print_preview(path: &str) -> Result<(), String> {
         craft::platform::open::open_external(path)
     }
@@ -1170,19 +1170,19 @@ fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String 
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 trait ReapChild: Send + 'static {
     fn reap(self);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 impl ReapChild for std::process::Child {
     fn reap(mut self) {
         drop(self.wait());
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 fn spawn_with_reaper<C: ReapChild>(spawn: impl FnOnce() -> std::io::Result<C> + Send + 'static) -> Result<(), String> {
     let (result_sender, result_receiver) = std::sync::mpsc::sync_channel(1);
     let reaper = std::thread::Builder::new()
@@ -1201,8 +1201,8 @@ fn spawn_with_reaper<C: ReapChild>(spawn: impl FnOnce() -> std::io::Result<C> + 
     result_receiver.recv().map_err(|_| "The PDF viewer launcher stopped before reporting a result".to_owned())?
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod linux_print_preview_reaper_tests {
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod xdg_open_print_preview_reaper_tests {
     use std::sync::mpsc::{self, Receiver, Sender};
     use std::time::Duration;
 

@@ -819,7 +819,7 @@ fn print_previews_pages_and_prints_a_pdf() {
     assert!(h.state_mut().print_preview_with(params.clone(), |path| {
         assert!(Path::new(path).starts_with(std::env::temp_dir()));
         assert!(std::fs::read(path).unwrap().starts_with(b"%PDF"));
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let command = SlideApp::xdg_open_print_preview_command(Path::new(path)).unwrap();
             let args: Vec<_> = command.get_args().collect();
@@ -835,9 +835,9 @@ fn print_previews_pages_and_prints_a_pdf() {
     assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Couldn't open the PDF print preview: no default handler"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
 #[test]
-fn linux_print_preview_command_uses_one_absolute_pdf_argument() {
+fn xdg_open_print_preview_command_uses_one_absolute_pdf_argument() {
     let relative_path = Path::new("- DeckCraft print preview.pdf");
     let command = SlideApp::xdg_open_print_preview_command(relative_path).unwrap();
 
