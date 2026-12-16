@@ -142,6 +142,7 @@ pub fn correct_word(prefs: &crate::Prefs, word: &str, sentence_start: bool, typi
 
 /// After a space or punctuation, correct the word just typed.
 pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
+    let undone_autocorrect = s.doc_mut()?.autocorrect_undo.take();
     if !s.prefs.autocorrect && !(typing && s.prefs.ac_lists) {
         return Ok(());
     }
@@ -173,22 +174,27 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     // Typing on after undoing a correction triggered by punctuation must leave that word alone.
     // Otherwise, a pasted word with punctuation can still be corrected when its following space
     // is typed (#2628).
-    let continuing_undone_autocorrect = typing
+    let typed_space = typing && line.get(end - 1) == Some(&' ');
+    let continuing_undone_autocorrect = typed_space
         && end >= 2
-        && line.get(end - 1) == Some(&' ')
         && ".,;:!?".contains(line[end - 2])
         && st.history.redo.last().is_some_and(|entry| {
             entry.label == "AutoCorrect"
-                && entry.selection.text.as_ref().is_some_and(|before| {
-                    before.shape == t.shape
-                        && before.cell == t.cell
-                        && before.notes == t.notes
-                        && before.anchor == before.caret
-                        && before.caret.0 == t.caret.0
-                        && before.caret.1.checked_add(1) == Some(end)
+                && undone_autocorrect.as_ref().is_some_and(|before| {
+                    let Some(before_text) = before.text.as_ref() else { return false };
+                    before.slide == st.selection.slide
+                        && before.shapes == st.selection.shapes
+                        && before.cells == st.selection.cells
+                        && before.target == st.selection.target
+                        && before_text.shape == t.shape
+                        && before_text.cell == t.cell
+                        && before_text.notes == t.notes
+                        && before_text.anchor == before_text.caret
+                        && before_text.caret.0 == t.caret.0
+                        && before_text.caret.1.checked_add(1) == Some(end)
                 })
         });
-    if !continuing_undone_autocorrect && replacement(&s.prefs, &word).is_none() {
+    if (!typing || typed_space) && !continuing_undone_autocorrect && replacement(&s.prefs, &word).is_none() {
         let trimmed = word.trim_end_matches(|c: char| ".,;:!?".contains(c));
         if !trimmed.is_empty() && trimmed.len() < word.len() && !word.ends_with("...") {
             word_end -= word.chars().count() - trimmed.chars().count();

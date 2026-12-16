@@ -6004,6 +6004,29 @@ fn undo_takes_back_only_the_autocorrect() {
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "hello, ", "the space after the comma leaves the undone word alone");
+
+    // A length-changing correction and a no-history caret move must still use the selection
+    // restored by Undo, not the corrected-side selection recorded for Redo.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "realy,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    assert_eq!(text(&s), "Really,");
+    s.execute("text.move", &json!({"to": "left"})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "realy, ", "Undo restores the pre-correction context after a caret move");
+
+    // A second typed punctuation mark keeps its prior behavior and does not trim/re-correct.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "realy,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "."})).unwrap();
+    assert_eq!(text(&s), "realy,.");
 }
 
 /// #2628: a typed space corrects punctuation that arrived with pasted text, with Undo and Redo
