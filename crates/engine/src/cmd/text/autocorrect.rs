@@ -209,13 +209,12 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     };
     let undone_punctuation_run = undone_autocorrect.as_ref().is_some_and(|before| {
         let Some(before_text) = before.selection.text.as_ref() else { return false };
-        let start = before_text.caret.1;
-        let token_start = start.checked_sub(before.token.chars().count());
+        let saved_caret = before_text.caret.1;
         same_undone_context(before)
-            && start > 0
-            && ".,;:!?".contains(line[start - 1])
-            && token_start.and_then(|from| line.get(from..start)).is_some_and(|chars| chars.iter().collect::<String>() == before.token)
-            && line.get(start..(end - if typed_space { 1 } else { 0 })).is_some_and(|chars| chars.iter().all(|c| ".,;:!?".contains(*c)))
+            && saved_caret > 0
+            && ".,;:!?".contains(line[saved_caret - 1])
+            && line.get(start..saved_caret).is_some_and(|chars| chars.iter().collect::<String>() == before.token)
+            && line.get(saved_caret..(end - if typed_space { 1 } else { 0 })).is_some_and(|chars| chars.iter().all(|c| ".,;:!?".contains(*c)))
     });
     let continuing_undone_autocorrect = typed_space && punctuation_before_trigger && corrected_punctuation.is_none() && undone_punctuation_run;
     let continuing_undone_punctuation = typing && ".,;:!?".contains(line[end - 1]) && corrected_punctuation.is_none() && undone_punctuation_run;
