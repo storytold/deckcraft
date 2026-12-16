@@ -1,15 +1,18 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-15 · **Change:** minor (accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-15 · **Change:** minor (placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 DeckCraft's interface is shown in English or German. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
-UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from `CRAFT_I18N_DIR` at
-the commit in `craft-i18n.rev`, and a build without it is English only. The interface follows the
+UI is drawn (`tl!`, `crates/ui-egui/src/i18n.rs`); `build.rs` embeds them from the checkout in
+`CRAFT_I18N_DIR` (`craft-i18n.rev` names the commit to use; no workflow here sets
+`CRAFT_I18N_DIR`, so a build has to point at a checkout at that commit itself), and a build without it is English only. The interface follows the
 system language (#15), or Preferences › Interface language and `app.language` (`auto`, `en`,
 `de`). Command ids, engine labels returned to scripts, the control channel, the CLI and MCP stay
-English. Still English: slide placeholder prompts (drawn by the renderer), status messages from the
-engine, the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
+English. The placeholder prompts on slides (`Click to add title`) are drawn in the interface
+language too where the catalog has them: the renderer takes the UI's lookup
+(`RenderOpts::prompt`, #2107); the wiring covers every generated prompt, but only `Click to add text` has a German row in the pinned catalog so far; `Click to add title`, `Click to add subtitle`, the icon prompts and `Click to add first slide` show English until craft-i18n has them, so the placeholder catalog is not complete (French is not offered here). Still English:
+status messages from the engine, the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
 (Ukrainian) and the language PRs listed in storytold/craft-i18n#48, which can now land as
 catalog-only PRs there. Dimension score: **~15% ready** (estimated: English complete, German
 mostly, slide-text script
@@ -77,6 +80,7 @@ A dictionary of the other script would flag every word, so it is never used.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
+| 2026-11-13 | minor | Placeholder prompts on slides follow the interface language (#2107); score unchanged until the catalogs have the rows |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |
 | 2026-10-24 | minor | Local 0.37 candidate adds an opt-in native LXGW WenKai Lite glyph fallback and CJK interface-test coverage. This records local implementation only: managed tests, formatting, clippy, wasm-size and native GUI qualification remain pending. Browser font budget and uniform Chinese typography are unchanged. |

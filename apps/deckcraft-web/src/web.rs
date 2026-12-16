@@ -46,6 +46,7 @@ pub fn start() {
         let presenter_disabled =
             bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
+        let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -98,6 +99,9 @@ pub fn start() {
                     } else {
                         crate::presenter::opener(&cc.egui_ctx)
                     };
+                    if hide_about_community_link {
+                        app.hide_about_community_link();
+                    }
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -163,6 +167,18 @@ fn query_param(key: &str) -> Option<String> {
 /// `?author=` is free text.
 fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
+}
+
+/// PdfCraft-compatible flag: present values are enabled except exact `0` and lowercase `false`.
+fn query_flag(key: &str) -> bool {
+    query_flag_in(&query(), key)
+}
+
+fn query_flag_in(search: &str, key: &str) -> bool {
+    web_sys::UrlSearchParams::new_with_str(search).is_ok_and(|q| {
+        let first_value = q.has(key).then(|| q.get(key)).flatten();
+        crate::query_flag::first_value_enables(first_value.as_deref())
+    })
 }
 
 /// Opens the embedding page's files before app logic and reports dirtiness afterwards.
@@ -245,5 +261,24 @@ mod wasm_smoke_tests {
 
         let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
         assert!(valid.is_ok(), "a valid command must still work after malformed requests");
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn embedded_flag_matches_pdfcraft_query_semantics() {
+        for (search, expected) in [
+            ("", false),
+            ("?other=1", false),
+            ("?embedded", true),
+            ("?embedded=", true),
+            ("?embedded=0", false),
+            ("?embedded=false", false),
+            ("?embedded=1", true),
+            ("?embedded=FALSE", true),
+            ("?Embedded", false),
+            ("?embedded=false&embedded=1", false),
+            ("?embedded=1&embedded=false", true),
+        ] {
+            assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
     }
 }
