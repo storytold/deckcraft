@@ -179,7 +179,7 @@ pub(crate) fn autocorrect_punctuation_at(st: &DocState) -> Option<AutoCorrectPun
     let body = cmd::text::body_of(st, t)?;
     let line: Vec<char> = body.paragraphs.get(t.caret.0)?.text().chars().collect();
     let end = t.caret.1;
-    if end == 0 || !".,;:!?".contains(line.get(end - 1)?) {
+    if end == 0 || !".,;:!?".contains(*line.get(end - 1)?) {
         return None;
     }
     let mut start = end;
