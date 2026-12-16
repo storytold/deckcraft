@@ -290,6 +290,19 @@ pub(super) fn each_shape(shapes: &[Shape], stretch: (f64, f64), depth: usize, f:
     }
 }
 
+/// The stretch the groups above shape `id` give its box on the slide (1 for a shape of the slide
+/// itself, and where `id` is not under `shapes`): a graphic inside an ordinary group is drawn at
+/// that group's scale.
+pub(super) fn stretch_above(shapes: &[Shape], id: super::ShapeId) -> (f64, f64) {
+    let mut found = (1.0, 1.0);
+    each_shape(shapes, (1.0, 1.0), 0, &mut |sh, k| {
+        if sh.id == id {
+            found = k;
+        }
+    });
+    found
+}
+
 /// Every shape under `shapes`, those of nested groups too, to change.
 pub(super) fn each_shape_mut(shapes: &mut [Shape], depth: usize, f: &mut impl FnMut(&mut Shape)) {
     for sh in shapes {
