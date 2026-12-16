@@ -88,9 +88,6 @@ pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
         crate::cmd::targets(s, p)?;
     }
     let Some((painted, sticky)) = s.painter.clone() else { return Err(bad("format.painterApply", "pick formatting with the Format Painter first")) };
-    if !sticky {
-        s.painter = None;
-    }
     let names_shapes = ids_param(p, "ids").is_some() || explicit_slide;
     if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && !names_shapes {
         if let Some(r) = painted.run.clone() {
@@ -108,12 +105,19 @@ pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
+        if !sticky {
+            s.painter = None;
+        }
         return ok();
     }
-    edit_shapes(s, p, "format.painterApply", |sh| {
+    let applied = edit_shapes(s, p, "format.painterApply", |sh| {
         apply_painted(sh, &painted);
         Ok(())
-    })
+    });
+    if applied.is_ok() && !sticky {
+        s.painter = None;
+    }
+    applied
 }
 
 pub(super) fn state(s: &mut Session, _p: &Value) -> Result<Value> {

@@ -116,6 +116,8 @@ fn painter_apply_by_id_works_after_the_selection_is_cleared() {
     s.execute("edit.select", &json!({"ids": [source]})).unwrap();
     s.execute("format.painter", &json!({})).unwrap();
     s.execute("edit.select", &json!({"ids": []})).unwrap();
+    // A refused apply (it names no target shapes) leaves the nonsticky painter armed for a retry.
+    assert!(s.execute("format.painterApply", &json!({"ids": []})).is_err());
     s.execute("format.painterApply", &json!({"ids": [target], "slide": 0})).unwrap();
     let shapes = &s.doc().unwrap().doc.slides[0].shapes;
     assert_eq!(
