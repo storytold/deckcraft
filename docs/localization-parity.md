@@ -16,7 +16,7 @@ engine, the native macOS menu bar and some dialog choice lists. Other requests: 
 in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
 (see below). Dimension score: **~18% ready** (estimated: English complete, German and French
 mostly, slide-text script
-support partly there), **40–75 h** to parity plus native-speaker review.
+support partly there), **43–78 h** to parity plus native-speaker review.
 
 ## How the numbers are measured
 
