@@ -196,6 +196,8 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// AutoCorrect punctuation context belonging to this exact document snapshot.
     pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
+    /// Selection context that keeps a just-undone AutoCorrect from immediately repeating.
+    pub autocorrect_undo: Option<Selection>,
     /// The point type Edit Points remembered with `doc` (`ToolState::vertex_kind`).
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
@@ -241,6 +243,8 @@ pub struct Composition {
     pub before_selection: Selection,
     /// AutoCorrect punctuation context before the composition began.
     pub before_autocorrect_punctuation: Option<AutoCorrectPunctuation>,
+    /// AutoCorrect Undo context before the composition began.
+    pub before_autocorrect_undo: Option<Selection>,
 }
 
 #[derive(Clone, Debug)]
@@ -753,7 +757,8 @@ impl Session {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
-        let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.autocorrect_punctuation.clone()));
+        let before =
+            self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.autocorrect_punctuation.clone(), d.autocorrect_undo.clone()));
         let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
         self.depth += 1;
@@ -765,13 +770,14 @@ impl Session {
                 // A command made of several edits can fail after some of them went through; the
                 // outermost one puts the presentation back, so a failed command changes nothing.
                 if outer
-                    && let (Some((uid, old, sel, punctuation)), Some(st)) = (before, self.active_mut())
+                    && let (Some((uid, old, sel, punctuation, autocorrect_undo)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
                     && !Arc::ptr_eq(&old, &st.doc)
                 {
                     st.doc = old;
                     st.selection = sel;
                     st.autocorrect_punctuation = punctuation;
+                    st.autocorrect_undo = autocorrect_undo;
                     st.revision += 1;
                 }
                 if outer {
@@ -787,7 +793,7 @@ impl Session {
             clamp_selection(st);
         }
         let autocorrected = if outer { self.active_mut().and_then(|st| st.autocorrected.take()) } else { None };
-        if let (Some((uid, old, sel, punctuation)), Some(st)) = (before, self.active_mut())
+        if let (Some((uid, old, sel, punctuation, autocorrect_undo)), Some(st)) = (before, self.active_mut())
             && st.uid == uid
             && !Arc::ptr_eq(&old, &st.doc)
             && st.interaction.is_none()
@@ -811,13 +817,24 @@ impl Session {
                         doc: old,
                         selection: sel,
                         autocorrect_punctuation: punctuation,
+                        autocorrect_undo,
                         vertex_kind: vertex_kind.clone(),
                     },
                 );
                 st.notes_before = notes_before;
                 // The text as typed, before AutoCorrect changed it: its own step, undone first.
                 if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
-                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, autocorrect_punctuation: None, vertex_kind });
+                    push_undo(
+                        st,
+                        HistoryEntry {
+                            label: "AutoCorrect".into(),
+                            doc,
+                            selection,
+                            autocorrect_punctuation: None,
+                            autocorrect_undo: None,
+                            vertex_kind,
+                        },
+                    );
                 }
             }
         }
@@ -903,6 +920,7 @@ impl Session {
                     doc: c.before,
                     selection: c.before_selection,
                     autocorrect_punctuation: c.before_autocorrect_punctuation,
+                    autocorrect_undo: c.before_autocorrect_undo,
                     vertex_kind,
                 },
             );
@@ -1173,6 +1191,8 @@ impl Session {
             self.composition_settles = self.composition_settles.wrapping_add(1);
         }
         let st = self.doc_mut()?;
+        st.autocorrect_punctuation = boundary.before.autocorrect_punctuation.clone();
+        st.autocorrect_undo = boundary.before.autocorrect_undo.clone();
         if !Arc::ptr_eq(&st.doc, &boundary.before.doc) {
             st.doc = boundary.before.doc.clone();
             st.selection = boundary.before.selection.clone();

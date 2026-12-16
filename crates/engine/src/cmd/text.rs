@@ -158,10 +158,11 @@ pub(crate) fn replace_text_range(
     let old_text = (kind == TextReplaceKind::Typed).then(|| body.text());
     let composing = st.composition.is_some();
     let before_autocorrect_punctuation = st.autocorrect_punctuation.clone();
+    let before_autocorrect_undo = st.autocorrect_undo.clone();
     if range.is_empty() && text.is_empty() && !composing {
         return Ok(crate::TextReplaceResult { range, selection });
     }
-    if kind != TextReplaceKind::Typed {
+    if !matches!(kind, TextReplaceKind::Typed | TextReplaceKind::Composing | TextReplaceKind::Committed) {
         let st = s.doc_mut()?;
         st.autocorrect_undo = None;
         st.autocorrect_punctuation = None;
@@ -204,6 +205,7 @@ pub(crate) fn replace_text_range(
                         doc: before,
                         selection: before_selection,
                         autocorrect_punctuation: before_autocorrect_punctuation,
+                        autocorrect_undo: before_autocorrect_undo,
                         vertex_kind,
                     },
                 );

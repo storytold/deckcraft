@@ -57,11 +57,12 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
         doc: st.doc.clone(),
         selection: st.selection.clone(),
         autocorrect_punctuation: st.autocorrect_punctuation.clone(),
+        autocorrect_undo: st.autocorrect_undo.clone(),
         vertex_kind,
     });
     st.doc = e.doc;
     st.selection = e.selection;
-    st.autocorrect_undo = autocorrect_undo;
+    st.autocorrect_undo = if !redo && e.label == "AutoCorrect" { autocorrect_undo } else { e.autocorrect_undo };
     st.autocorrect_punctuation = e.autocorrect_punctuation;
     st.interaction = None;
     // A later shape can get an undone copy's id: Duplicate starts over with the usual offset.

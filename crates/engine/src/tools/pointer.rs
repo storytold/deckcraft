@@ -208,7 +208,14 @@ impl Session {
         {
             crate::push_undo(
                 st,
-                HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, autocorrect_punctuation: None, vertex_kind: i.vertex_kind },
+                HistoryEntry {
+                    label: i.label,
+                    doc: i.doc,
+                    selection: i.selection,
+                    autocorrect_punctuation: None,
+                    autocorrect_undo: None,
+                    vertex_kind: i.vertex_kind,
+                },
             );
         }
     }
