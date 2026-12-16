@@ -208,6 +208,7 @@ impl SlideApp {
             align_to: None,
             doc_window: None,
             sorter: Default::default(),
+            math_atlas: Default::default(),
             recent_checked: HashMap::new(),
             pending_files: Vec::new(),
             host_start: None,

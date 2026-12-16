@@ -191,13 +191,12 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Button::command("insert.slideNumber").icon(Icon::SlideNumber.id()).arrangement(Arrangement::Stacked).show(ui);
     });
     row.group(RibbonGroup::new("symbols", tl!("Symbols"), Icon::Symbol.id().into()), |ui| {
-        for (id, icon, label) in [("equation", Icon::Equation, "Equation"), ("symbol", Icon::Symbol, "Symbol")] {
-            Button::command(CommandRef::with_params("app.dialog", json!({"id": id})))
-                .label(tl!(label))
-                .icon(icon.id())
-                .arrangement(Arrangement::Stacked)
-                .show(ui);
-        }
+        super::equation::insert_button(app, ui);
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "symbol"})))
+            .label(tl!("Symbol"))
+            .icon(Icon::Symbol.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
     });
     row.group(RibbonGroup::new("media", tl!("Media"), Icon::Video.id().into()), |ui| {
         Button::command("app.insertVideoDialog").label(tl!("Video")).icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);
