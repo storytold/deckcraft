@@ -1,3 +1,4 @@
+use super::symbol::symbol_fallback_char;
 use super::{
     Affinity, Align, Anchor, Arc, AutoFit, BodyProps, Bullet, Caps, Cell, Ctx, Dash, Deco, DecoLine, FontDb, FontFace, GlyphRun, LINE_PITCH,
     MoveMode, NoFields, Opts, ParaProps, Point, Pos, Rect, Rgba, SUB_SUPER, Shape, Spacing, Strike, TextBody, TextLayout, break_opportunities,
@@ -673,6 +674,35 @@ fn just_low_stretches_arabic_with_kashida() {
 }
 
 #[test]
+fn thai_distributed_spreads_space_between_clusters() {
+    let db = FontDb::global();
+    if !db.cascade(&['\u{0E01}'], &[db.face("Inter", "Regular")], "Regular").covers('\u{0E01}') {
+        eprintln!("skipped: no Thai face available");
+        return;
+    }
+    // Thai has no spaces between words, so spreading the slack over spaces leaves the line
+    // ragged; thaiDist spreads it between the clusters instead.
+    let text = "ภาษาไทยไม่เว้นวรรคระหว่างคำจึงกระจายช่องว่างระหว่างตัวอักษรแทน";
+    let (p, sh) = bidi_setup(vec![Run::new(text)], 200.0, false, Align::ThaiDistributed);
+    let l = lay(&p, &sh, 200.0, 600.0);
+    let (p, sh) = bidi_setup(vec![Run::new(text)], 200.0, false, Align::Left);
+    let plain = lay(&p, &sh, 200.0, 600.0);
+    assert!(l.lines.len() >= 2);
+    let (first, base) = (&l.lines[0], &plain.lines[0]);
+    assert_eq!((first.start, first.end), (base.start, base.end));
+    let w = l.inner.width();
+    assert!((first.extent.1 - first.extent.0 - w).abs() < 0.5, "first line fills the box: {:?} vs {w}", first.extent);
+    // Each cluster (vowel and tone marks stay on their letter) gains the same width.
+    let stops: Vec<usize> = (0..first.boundary.len()).filter(|&k| first.boundary[k]).chain([first.boundary.len()]).collect();
+    let gains: Vec<f64> = stops.windows(2).map(|s| (first.caret_x[s[1]] - first.caret_x[s[0]]) - (base.caret_x[s[1]] - base.caret_x[s[0]])).collect();
+    let (lo, hi) = gains[..gains.len() - 1].iter().fold((f64::MAX, f64::MIN), |(a, b), g| (a.min(*g), b.max(*g)));
+    assert!(lo > 0.0 && hi - lo < 1e-6, "even gaps between clusters: {gains:?}");
+    // The last line isn't stretched.
+    let last = l.lines.last().unwrap();
+    assert!((last.extent.0 - l.inner.x0).abs() < 0.5 && last.extent.1 - last.extent.0 < w - 1.0, "{:?}", last.extent);
+}
+
+#[test]
 fn wrapped_rtl_lines_break_in_logical_order() {
     let text = "واحد اثنان ثلاثة أربعة خمسة ستة سبعة ثمانية تسعة عشرة";
     let (p, sh) = bidi_setup(vec![Run::new(text)], 160.0, true, Align::Right);
@@ -1259,6 +1289,17 @@ fn symbol_unicode_table_covers_the_adobe_encoding() {
     ] {
         assert_eq!(symbol_unicode(code), None, "CUS code 0x{code:02X} has no standard Unicode remap");
     }
+}
+
+#[test]
+fn symbol_fallback_does_not_draw_fragment_codes_as_ascii() {
+    // 0x60 is the Symbol font's radical-extender fragment: it has no standard Unicode
+    // character, so the fallback must leave it unmapped instead of drawing it as the
+    // grave accent at its ASCII code. The ASCII codes either side still pass through
+    // as themselves, and a table code still takes its real Unicode character.
+    assert_eq!(symbol_fallback_char('\u{F060}', Some("Symbol")), None);
+    assert_eq!(symbol_fallback_char('\u{F03C}', Some("Symbol")), Some('<'));
+    assert_eq!(symbol_fallback_char('\u{F061}', Some("Symbol")), Some('\u{03B1}'));
 }
 
 #[test]

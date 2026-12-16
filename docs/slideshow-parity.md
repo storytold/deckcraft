@@ -1,6 +1,6 @@
 # Slide show and presenter view: parity with PowerPoint
 
-> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-07 · **Change:** minor (integrated transition previews and their completion-repaint regression with shared-canvas rendering, hidden audio and grouped video visibility, #1655, #1659, #1668) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-12-16 · **Change:** minor (integrated automatic previews with main's shared show clocks, input and media pipeline, #1655) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
@@ -45,6 +45,10 @@ editor's slide selection; normal shows retain their animation click sequence.
 Reading mode requests a new frame when drawing clears the completed transition, so the next
 clock check closes the preview without waiting for mouse movement or other input. Transition-only
 previews have no extra idle deadline; autoplay animation previews retain their separate timing.
+Both the ribbon gallery and its expanded gallery, as well as Effect Options, follow the automatic
+preview preference. Preferences applies that toggle live and Cancel restores its opening value.
+The shared show clock and media synchronizer keep the same transition-only policy in visible and
+hidden passes; ordinary shows retain their audio-aware departure timing.
 
 ## Presenter view
 
@@ -88,6 +92,7 @@ Reading View in a window with navigation: present (checklist row done).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-16 | minor | Merged main's shared show/input/media pipeline while preserving gallery and Effect Options auto-preview, preference rollback, editor selection and transition-only completion; adapted preview regressions to the shared media synchronizer and clock |
 | 2026-12-07 | minor | Integrated automatic transition previews with the shared-canvas show renderer; retained autonomous completion repaint, transition-only media isolation, selection preservation and main's hidden/grouped-media regressions (#1655, #1659, #1668) |
 | 2026-12-06 | minor | Live grouped video redraws shapes above it in descendant drawing order, retaining group transforms and inherited styles; captions above the group and siblings above the video stay visible (#1668) |
 | 2026-11-30 | minor | Hide During Show audio stays hidden while playing, including inside groups; pointer hits and media bars share the current frame's hidden state. Loading and paused videos remain targetable for resume; presenter previews and transition textures hide entry-hidden media (#1659, #1668) |
