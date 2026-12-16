@@ -344,7 +344,8 @@ impl SlideApp {
 
     #[cfg(target_os = "linux")]
     fn open_print_preview(path: &str) -> Result<(), String> {
-        Self::xdg_open_print_preview_command(Path::new(path))?.spawn().map(|_| ()).map_err(|error| error.to_string())
+        let mut command = Self::xdg_open_print_preview_command(Path::new(path))?;
+        spawn_with_reaper(move || command.spawn())
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(target_os = "linux")))]
@@ -1167,4 +1168,85 @@ pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static
 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
+
+#[cfg(target_os = "linux")]
+trait ReapChild: Send + 'static {
+    fn reap(self);
+}
+
+#[cfg(target_os = "linux")]
+impl ReapChild for std::process::Child {
+    fn reap(mut self) {
+        drop(self.wait());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn_with_reaper<C: ReapChild>(spawn: impl FnOnce() -> std::io::Result<C> + Send + 'static) -> Result<(), String> {
+    let (result_sender, result_receiver) = std::sync::mpsc::sync_channel(1);
+    let reaper = std::thread::Builder::new()
+        .name("deckcraft-print-preview".into())
+        .spawn(move || match spawn() {
+            Ok(child) => {
+                drop(result_sender.send(Ok(())));
+                child.reap();
+            }
+            Err(error) => {
+                drop(result_sender.send(Err(error.to_string())));
+            }
+        })
+        .map_err(|error| format!("Couldn't start the PDF viewer launcher: {error}"))?;
+    drop(reaper);
+    result_receiver.recv().map_err(|_| "The PDF viewer launcher stopped before reporting a result".to_owned())?
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_print_preview_reaper_tests {
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Duration;
+
+    use super::{ReapChild, spawn_with_reaper};
+
+    struct FakeChild {
+        wait_started: Sender<()>,
+        finish_wait: Receiver<()>,
+    }
+
+    impl ReapChild for FakeChild {
+        fn reap(self) {
+            drop(self.wait_started.send(()));
+            drop(self.finish_wait.recv());
+        }
+    }
+
+    #[test]
+    fn spawn_result_returns_before_child_wait_finishes() -> Result<(), Box<dyn std::error::Error>> {
+        let (wait_started_sender, wait_started_receiver) = mpsc::channel();
+        let (finish_wait_sender, finish_wait_receiver) = mpsc::channel();
+        let (result_sender, result_receiver) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let result = spawn_with_reaper(|| Ok(FakeChild { wait_started: wait_started_sender, finish_wait: finish_wait_receiver }));
+            drop(result_sender.send(result));
+        });
+
+        wait_started_receiver.recv_timeout(Duration::from_secs(2))?;
+        assert!(result_receiver.recv_timeout(Duration::from_secs(2))?.is_ok());
+        finish_wait_sender.send(())?;
+        assert!(caller.join().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn launch_failure_returns_without_a_child_to_reap() -> Result<(), Box<dyn std::error::Error>> {
+        let (spawn_called_sender, spawn_called_receiver) = mpsc::channel();
+        let result = spawn_with_reaper::<FakeChild>(move || {
+            drop(spawn_called_sender.send(()));
+            Err(std::io::Error::other("injected launch failure"))
+        });
+
+        spawn_called_receiver.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(result, Err("injected launch failure".into()));
+        Ok(())
+    }
 }
