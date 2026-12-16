@@ -197,7 +197,7 @@ pub struct HistoryEntry {
     /// AutoCorrect punctuation context belonging to this exact document snapshot.
     pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
     /// Selection context that keeps a just-undone AutoCorrect from immediately repeating.
-    pub autocorrect_undo: Option<Selection>,
+    pub autocorrect_undo: Option<AutoCorrectPunctuation>,
     /// The point type Edit Points remembered with `doc` (`ToolState::vertex_kind`).
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }
@@ -244,7 +244,7 @@ pub struct Composition {
     /// AutoCorrect punctuation context before the composition began.
     pub before_autocorrect_punctuation: Option<AutoCorrectPunctuation>,
     /// AutoCorrect Undo context before the composition began.
-    pub before_autocorrect_undo: Option<Selection>,
+    pub before_autocorrect_undo: Option<AutoCorrectPunctuation>,
 }
 
 #[derive(Clone, Debug)]
@@ -279,7 +279,7 @@ pub struct DocState {
     /// so the command's undo step splits in two and Undo takes back only the correction (#2184).
     pub autocorrected: Option<(Arc<Presentation>, Selection)>,
     /// The selection restored by Undoing AutoCorrect, for the next typed character only (#2628).
-    pub autocorrect_undo: Option<Selection>,
+    pub autocorrect_undo: Option<AutoCorrectPunctuation>,
     /// The selection after a typed punctuation mark that AutoCorrect just changed (#3053).
     pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
     /// The slide whose editor's consecutive notes changes share one undo step.

@@ -51,7 +51,7 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     let st = s.doc_mut()?;
     let (from, to) = if redo { (&mut st.history.redo, &mut st.history.undo) } else { (&mut st.history.undo, &mut st.history.redo) };
     let Some(e) = from.pop() else { return ok() };
-    let autocorrect_undo = (!redo && e.label == "AutoCorrect").then(|| e.selection.clone());
+    let undo_autocorrect = !redo && e.label == "AutoCorrect";
     to.push(HistoryEntry {
         label: e.label.clone(),
         doc: st.doc.clone(),
@@ -62,7 +62,7 @@ fn restore(s: &mut Session, redo: bool) -> Result<Value> {
     });
     st.doc = e.doc;
     st.selection = e.selection;
-    st.autocorrect_undo = if !redo && e.label == "AutoCorrect" { autocorrect_undo } else { e.autocorrect_undo };
+    st.autocorrect_undo = if undo_autocorrect { crate::autocorrect_punctuation_at(st) } else { e.autocorrect_undo };
     st.autocorrect_punctuation = e.autocorrect_punctuation;
     st.interaction = None;
     // A later shape can get an undone copy's id: Duplicate starts over with the usual offset.

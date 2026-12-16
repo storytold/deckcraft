@@ -194,12 +194,12 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         && punctuation_before_trigger
         && st.history.undo.last().is_some_and(|entry| matches!(entry.label.as_str(), "AutoCorrect" | "Type Text"))
         && corrected_punctuation.as_ref().is_some_and(|before| same_text_context(before) && before.token == word);
-    let same_undone_context = |before: &crate::Selection| {
-        let Some(before_text) = before.text.as_ref() else { return false };
-        before.slide == st.selection.slide
-            && before.shapes == st.selection.shapes
-            && before.cells == st.selection.cells
-            && before.target == st.selection.target
+    let same_undone_context = |before: &crate::AutoCorrectPunctuation| {
+        let Some(before_text) = before.selection.text.as_ref() else { return false };
+        before.selection.slide == st.selection.slide
+            && before.selection.shapes == st.selection.shapes
+            && before.selection.cells == st.selection.cells
+            && before.selection.target == st.selection.target
             && before_text.shape == t.shape
             && before_text.cell == t.cell
             && before_text.notes == t.notes
@@ -208,11 +208,13 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
             && before_text.caret.1 < end
     };
     let undone_punctuation_run = undone_autocorrect.as_ref().is_some_and(|before| {
-        let Some(before_text) = before.text.as_ref() else { return false };
+        let Some(before_text) = before.selection.text.as_ref() else { return false };
         let start = before_text.caret.1;
+        let token_start = start.checked_sub(before.token.chars().count());
         same_undone_context(before)
             && start > 0
             && ".,;:!?".contains(line[start - 1])
+            && token_start.and_then(|from| line.get(from..start)).is_some_and(|chars| chars.iter().collect::<String>() == before.token)
             && line.get(start..(end - if typed_space { 1 } else { 0 })).is_some_and(|chars| chars.iter().all(|c| ".,;:!?".contains(*c)))
     });
     let continuing_undone_autocorrect = typed_space && punctuation_before_trigger && corrected_punctuation.is_none() && undone_punctuation_run;

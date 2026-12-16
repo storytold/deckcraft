@@ -120,6 +120,8 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let before_doc = st.doc.clone();
     let before_sel = st.selection.clone();
+    let before_autocorrect_punctuation = st.autocorrect_punctuation.clone();
+    let before_autocorrect_undo = st.autocorrect_undo.clone();
     let composing = st.composition.is_some();
     let vertex_kind = s.tool.vertex_kind.clone();
     edit_text(s, |body, t| {
@@ -152,8 +154,8 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
                 label: "Delete Text".into(),
                 doc: before_doc,
                 selection: before_sel,
-                autocorrect_punctuation: None,
-                autocorrect_undo: None,
+                autocorrect_punctuation: before_autocorrect_punctuation,
+                autocorrect_undo: before_autocorrect_undo,
                 vertex_kind,
             },
         );
