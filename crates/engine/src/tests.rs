@@ -9490,6 +9490,103 @@ fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_when_its_size_
     assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, Some(opened + 2.0));
 }
 
+/// Two sizes on one line (a 20 pt run beside a 14 pt run): Increase Font Size steps from the
+/// larger, so the 20 pt text does not shrink (the line used to report only its smallest size).
+#[test]
+fn grow_on_a_smartart_graphic_steps_from_the_largest_run_on_a_line() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::None);
+                let mut second = t.paragraphs[0].runs[0].clone();
+                second.props.size = Some(14.0);
+                t.paragraphs[0].runs[0].props.size = Some(20.0);
+                t.paragraphs[0].runs.push(second);
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(24.0), "20 pt is the largest size shown, so Increase gives 24");
+}
+
+/// A size set on some text of a node after the graphic's own size was set is what the node shows:
+/// Increase Font Size on the graphic steps from it and does not shrink it to the graphic's size
+/// plus a step.
+#[test]
+fn grow_on_a_sized_smartart_graphic_counts_a_larger_size_set_on_a_node() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 18})).unwrap();
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.size", &json!({"size": 40})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().any(|r| r.0 == Some(40.0)), "the node's text is 40 pt");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+    assert!(z > 40.0, "Increase steps from the 40 pt the node shows, not from the graphic's 18: {z}");
+}
+
+/// Two automatic graphics that show different sizes, selected together: the Font dialog opens with
+/// the first one's size, and leaving Size alone sets no size on either (the second used to be
+/// fixed at the first one's size).
+#[test]
+fn the_font_dialog_leaves_two_automatic_smartart_graphics_automatic_when_its_size_is_unchanged() {
+    let mut s = session();
+    let long: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
+    let a = s.execute("insert.smartArt", &json!({"kind": "process", "items": long})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let shown = |s: &Session, g: u64| crate::cmd::smartart::shown_size(s, ShapeId(g as u32)).unwrap();
+    assert!(shown(&s, a) < shown(&s, b), "the crowded graphic shows smaller text");
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    let opened = match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+        other => panic!("no font dialog: {other:?}"),
+    };
+    s.execute("format.fontDialog", &json!({"size": opened, "italic": true})).unwrap();
+    let set = |s: &Session, g: u64| s.doc().unwrap().shape(ShapeId(g as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!((set(&s, a), set(&s, b)), (None, None), "the unchanged size is set on neither graphic");
+    s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+    assert_eq!((set(&s, a), set(&s, b)), (Some(opened + 2.0), Some(opened + 2.0)), "a changed size is set on both");
+}
+
+/// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
+/// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
+#[test]
+fn the_shown_size_of_a_smartart_graphic_counts_the_groups_above_it() {
+    let mut s = session();
+    let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
+    let g = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60]})).unwrap()["id"].as_u64().unwrap();
+    let outer = s.execute("arrange.group", &json!({"ids": [g, b]})).unwrap()["id"].as_u64().unwrap();
+    let full = crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(outer as u32)).unwrap();
+        let x = sh.xfrm.as_mut().unwrap();
+        x.w *= 0.25;
+        x.h *= 0.25;
+    }
+    let small = crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap();
+    assert!(small < full, "the quarter-size group shrinks the text drawn: {small} (was {full})");
+}
+
 #[test]
 fn unsupported_save_paths_are_refused_and_write_nothing() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ext-{}", std::process::id()));

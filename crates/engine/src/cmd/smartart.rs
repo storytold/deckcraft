@@ -282,7 +282,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["SmartArt Design", "Create Graphic"],
             None,
             "{id?, size: pt|null} → {id, fontSize} (one size for every node's text, as PowerPoint sizes a graphic's text alike; null sizes it automatically again, all nodes alike; format.size with the graphic selected does the same)",
-            has_selection,
+            has_diagram,
             font_size
         ),
         cmd!(
