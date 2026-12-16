@@ -727,6 +727,35 @@ fn a_moved_group_on_a_duplicated_slide_still_pairs() {
 }
 
 #[test]
+fn a_merged_group_records_its_children_departing_partners() {
+    // #2837 review: a merged pair stands for both of its shapes and only the arriving one is in
+    // the frame, so the group's children fade between the two slides' displayed states like the
+    // group does. Each child records the departing child it stands for, matched by position: the
+    // merged content compares equal in traversal order even though the slides' ids differ.
+    let p = deckcraft_model::defaults::new_presentation(None);
+    let group = |root: u32, child: u32, x: f64| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 100.0, 300.0, 200.0)),
+        kind: deckcraft_model::ShapeKind::Group {
+            children: vec![Shape { id: ShapeId(child), ..shape(child, "Child 1") }, Shape { id: ShapeId(child + 1), ..shape(child + 1, "Child 2") }],
+            child: Xfrm::new(0.0, 0.0, 1.0, 1.0),
+        },
+        ..Default::default()
+    };
+    let mut a = Slide::default();
+    let mut b = Slide::default();
+    a.shapes = vec![group(1, 2, 100.0)];
+    b.shapes = vec![group(10, 11, 250.0)];
+    let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
+    assert_eq!(f.shapes.len(), 1, "the duplicated group merges into one frame shape");
+    let stands_for = |original: u32| f.sources.iter().find(|s| s.original == ShapeId(original)).and_then(|s| s.merged);
+    assert_eq!(stands_for(10), Some(ShapeId(1)), "the group stands for the departing group");
+    assert_eq!(stands_for(11), Some(ShapeId(2)), "the first child stands for the departing first child");
+    assert_eq!(stands_for(12), Some(ShapeId(3)), "the second child stands for the departing second child");
+}
+
+#[test]
 fn morph_uses_paired_shapes_for_connector_endpoints() {
     use deckcraft_model::ShapeKind;
 
