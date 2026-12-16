@@ -6030,11 +6030,12 @@ fn undo_takes_back_only_the_autocorrect() {
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "realy,. ", "a second punctuation mark keeps the undone correction from repeating on space");
 
-    s.execute("text.selectAll", &json!({})).unwrap();
-    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
-    s.replace_text_range(0..0, "realy,", crate::TextReplaceKind::Pasted).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "realy,.");
+    let chars = text(&s).chars().count();
+    s.replace_text_range(0..chars, "realy,", crate::TextReplaceKind::Pasted).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
-    assert_eq!(text(&s), "really, ", "pasted text clears the undone context and remains eligible for correction");
+    assert_eq!(text(&s), "Really, ", "pasted text clears the undone context and remains eligible for correction");
 }
 
 /// #2628: a typed space corrects punctuation that arrived with pasted text, with Undo and Redo
