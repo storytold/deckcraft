@@ -310,18 +310,7 @@ impl SlideApp {
                 return false;
             }
         };
-        #[cfg(target_os = "linux")]
-        let export_path = match std::path::absolute(&preview_path) {
-            Ok(path) => path,
-            Err(e) => {
-                self.print_previews.discard(&preview_path);
-                self.set_status(format!("Couldn't prepare a private print preview: {e}"));
-                return false;
-            }
-        };
-        #[cfg(not(target_os = "linux"))]
-        let export_path = preview_path.clone();
-        let path = export_path.to_string_lossy().to_string();
+        let path = preview_path.to_string_lossy().to_string();
         if let Some(o) = params.as_object_mut() {
             o.insert("path".into(), json!(path));
             o.insert("format".into(), json!("pdf"));

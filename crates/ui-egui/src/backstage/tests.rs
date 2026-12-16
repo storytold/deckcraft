@@ -819,6 +819,13 @@ fn print_previews_pages_and_prints_a_pdf() {
     assert!(h.state_mut().print_preview_with(params.clone(), |path| {
         assert!(Path::new(path).starts_with(std::env::temp_dir()));
         assert!(std::fs::read(path).unwrap().starts_with(b"%PDF"));
+        #[cfg(target_os = "linux")]
+        {
+            let command = SlideApp::xdg_open_print_preview_command(Path::new(path)).unwrap();
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(args.len(), 1);
+            assert_eq!(Path::new(args[0]), std::path::absolute(Path::new(path)).unwrap());
+        }
         opened = Some(path.to_owned());
         Ok(())
     }));
