@@ -1,5 +1,6 @@
 # File-format parity with PowerPoint
 
+> **Last reviewed:** 2026-12-16 · **Last updated:** 2026-12-16 · **Change:** trivial (PR #1962: preserve extension-safe save completion across the current main integration; cover deferred tickets and corrected bare-name outline expectations; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (PR #1962: native Linux Save As / PDF export collision and fully typed retry evidence; documentation-only merge conflict resolution, no behavior or parity-score change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-09 · **Last updated:** 2026-11-09 · **Change:** minor (Save As and Export append the chosen extension to bare names and atomically refuse replacement of extension-adjusted destinations; parity scores unchanged; previous: trivial, a slide whose relationship is missing is reported in `lostSlides`; previous: minor (cell anchorCtr, vertOverflow/horzOverflow, compatLnSpc, normalizeH, thaiDist, table rtl, run altLang and reflection transforms round-trip; Reuse Slides brings referenced custom table styles; previous: minor (native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: seven owned PPTX corpus files, embedded fonts, EMF/WMF clip regions, threaded comments (#70), chart trendlines and workbooks (#335), SmartArt written as a diagram, tags and custom XML kept, picture export DPI; duplicated rows and headers folded; previous: trivial, lines in scaled groups, #233))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-20 · **Change:** trivial (WMF scale and offset mapping records place sub-pictures, #2069; previous: minor, empty notes slides are preserved on save and reopen, #2025; previous: minor, PowerPoint 97–2003 `.ppt`/`.pot`/`.pps` import; previous: trivial, a slide whose relationship is missing is reported in `lostSlides`; previous: minor (cell anchorCtr, vertOverflow/horzOverflow, compatLnSpc, normalizeH, thaiDist, table rtl, run altLang and reflection transforms round-trip; Reuse Slides brings referenced custom table styles; previous: minor (native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: seven owned PPTX corpus files, embedded fonts, EMF/WMF clip regions, threaded comments (#70), chart trendlines and workbooks (#335), SmartArt written as a diagram, tags and custom XML kept, picture export DPI; duplicated rows and headers folded; previous: trivial, lines in scaled groups, #233))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -55,6 +56,16 @@ Browser-host saves retain their existing service-managed names and completion co
 On Unix, both create-only and replacement commits also attempt to sync the parent directory
 after committing the already-synced bytes. Directory syncing is best effort: a failure does not
 turn a successful commit into a reported save failure.
+
+The deferred native ticket follows the same rule: it saves the captured document, even if the
+user edits it or switches presentations before the answer arrives. A refused adjusted destination
+does not adopt that path or mark those edits saved. The regression covers a held Save As ticket,
+the original snapshot, collision refusal, a fully typed host-service retry, and a held PDF export
+whose destination appears while the picker is open.
+Outline exports choose line endings after extension completion: a bare `outline` becomes
+`outline.txt` with CRLF, while a deliberately typed `outline.md` retains LF. The outline regression
+checks the real adjusted output in an exclusively owned temporary directory, not the scripted
+host's unextended path.
 
 ### Native save-extension evidence (PR #1962, 2026-11-30)
 

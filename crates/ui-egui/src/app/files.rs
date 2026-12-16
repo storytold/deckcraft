@@ -1001,7 +1001,21 @@ impl SlideApp {
                 tickets.push(ticket);
             }
         } else {
-            let ticket = self.host.files().pick(request(suggested));
+            let mut request = request(suggested);
+            if source.document_snapshot().is_some()
+                && let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid)
+                && let Some(origin) = &doc.powerpoint_source_directory
+            {
+                let directory = doc
+                    .path
+                    .as_deref()
+                    .filter(|path| presentation_save_format(path).is_some())
+                    .and_then(|path| std::path::absolute(path).ok())
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| origin.clone());
+                request = request.directory(directory);
+            }
+            let ticket = self.host.files().pick(request);
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
@@ -1227,6 +1241,86 @@ mod save_extension_tests {
         assert!(session.execute("file.saveAs", &serde_json::json!({"path": second, "createNew": second_new})).is_err());
         assert_eq!(std::fs::read(&first).unwrap(), bytes);
         assert!(session.active().unwrap().is_dirty(), "the refused second save remains unsaved");
+    }
+
+    /// Delayed native tickets retain the captured document and the adjusted-path write policy.
+    #[test]
+    fn deferred_save_and_export_keep_extension_safety_and_the_captured_snapshot() {
+        use super::*;
+        use craft::host::ScriptedFiles;
+
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("deferred-save-extension-test", "owned.txt").unwrap();
+        let dir = owned.parent().unwrap();
+        let bare = dir.join("Quarterly");
+        let full = bare.with_extension("pptx");
+        let files = Arc::new(ScriptedFiles::held());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder(),
+            move |platform| platform.host = platform.host.clone().with_files(installed),
+        );
+        let app = h.state_mut();
+        app.run("slide.new", json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let snapshot = app.session.active().unwrap().doc.clone();
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        app.run("slide.new", json!({})).unwrap();
+        let edited = app.session.active().unwrap().doc.clone();
+        app.run("file.new", json!({})).unwrap();
+        let viewing = app.session.active().unwrap().uid;
+        files.answer_to(ticket, Picked::Saved { path: bare.clone(), file_type: None });
+        app.take_file_answers();
+        app.take_file_answers();
+        assert!(!bare.exists());
+        assert_eq!(app.session.active().unwrap().uid, viewing);
+        let original = app.session.documents().iter().find(|doc| doc.uid == uid).unwrap();
+        assert_eq!(original.path.as_deref(), full.to_str());
+        assert!(original.is_dirty());
+        assert!(Arc::ptr_eq(&original.doc, &edited));
+        assert!(Arc::ptr_eq(&original.saved_doc, &snapshot));
+        let bytes = std::fs::read(&full).unwrap();
+        let loaded = deckcraft_engine::cmd::file::loaded_file(full.to_str().unwrap(), &bytes).unwrap();
+        assert_eq!(loaded.doc.slides.len(), snapshot.slides.len());
+
+        let index = app.session.documents().iter().position(|doc| doc.uid == uid).unwrap();
+        app.session.set_active(index);
+        let collision_bare = dir.join("Existing");
+        let collision_full = collision_bare.with_extension("pptx");
+        std::fs::write(&collision_full, b"existing presentation").unwrap();
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        files.answer_to(ticket, Picked::Saved { path: collision_bare, file_type: None });
+        app.take_file_answers();
+        assert_eq!(std::fs::read(&full).unwrap(), bytes);
+        assert_eq!(std::fs::read(&collision_full).unwrap(), b"existing presentation");
+        assert_eq!(app.session.active().unwrap().path.as_deref(), full.to_str(), "a refusal never adopts the other path");
+        assert!(Arc::ptr_eq(&app.session.active().unwrap().saved_doc, &snapshot));
+        assert!(app.status.as_ref().is_some_and(|(message, _)| message.contains("already exists")));
+        assert!(app.session.active().unwrap().is_dirty());
+
+        // A fully typed retry uses the installed host's replacement contract.
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        files.answer_to(ticket, Picked::Saved { path: collision_full.clone(), file_type: None });
+        app.take_file_answers();
+        assert!(files.file(&collision_full).is_some());
+        assert_eq!(app.session.active().unwrap().path.as_deref(), collision_full.to_str());
+        assert!(!app.session.active().unwrap().is_dirty());
+
+        app.run("slide.new", json!({})).unwrap();
+        assert!(!app.export_as("pdf", json!({})), "the held export is pending");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        let pdf = bare.with_extension("pdf");
+        std::fs::write(&pdf, b"another export completed while the picker was open").unwrap();
+        files.answer_to(ticket, Picked::Saved { path: bare, file_type: None });
+        app.take_file_answers();
+        assert_eq!(std::fs::read(&pdf).unwrap(), b"another export completed while the picker was open");
+        assert_eq!(app.session.active().unwrap().path.as_deref(), collision_full.to_str());
+        assert!(app.session.active().unwrap().is_dirty());
     }
 
     #[test]

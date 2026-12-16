@@ -132,14 +132,22 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     assert_eq!(paths[0].extension().unwrap(), "txt");
     assert_eq!(browser.file(&paths[0]).unwrap().as_slice(), crlf);
 
-    let names = ["outline.TXT", "outline.md", "outline"];
-    let desktop = Arc::new(ScriptedFiles::answering(names.map(|name| Picked::Saved { path: name.into(), file_type: None })));
+    let mut cleanup = craft::platform::temp::TempFiles::default();
+    let owned = cleanup.create("outline-extension-test", "owned.txt").unwrap();
+    let bare = owned.parent().unwrap().join("outline");
+    let names = [std::path::PathBuf::from("outline.TXT"), std::path::PathBuf::from("outline.md"), bare.clone()];
+    let desktop = Arc::new(ScriptedFiles::answering(names.iter().map(|path| Picked::Saved { path: path.clone(), file_type: None })));
     let mut h = files_harness(two_slide_outline(), desktop.clone());
     let original = h.state().session.active().unwrap().path.clone();
-    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), lf.as_slice()]) {
+    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), crlf.as_slice()]) {
         let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
         assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
-        assert_eq!(desktop.file(std::path::Path::new(name)).unwrap().as_slice(), expected);
+        if name == bare {
+            assert!(!bare.exists(), "a bare name is completed before choosing the outline encoding");
+            assert_eq!(std::fs::read(bare.with_extension("txt")).unwrap().as_slice(), expected);
+        } else {
+            assert_eq!(desktop.file(&name).unwrap().as_slice(), expected);
+        }
     }
     let active = h.state().session.active().unwrap();
     assert_eq!(active.path, original);
