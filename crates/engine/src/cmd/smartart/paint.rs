@@ -4,6 +4,7 @@ use super::{
     Align, AutoFit, ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Gradient, GradientShape, GradientStop, Line, MAX_LEVEL,
     Paragraph, SchemeSlot, Shadow, Shape, ShapeStyle, TextBody, Xfrm,
 };
+use deckcraft_geom::Affine;
 use deckcraft_model::RunProps;
 use deckcraft_model::text::RunKind;
 
@@ -221,15 +222,9 @@ pub(super) fn layout_items(d: &Diagram, area: Xfrm) -> Vec<Item> {
     v
 }
 
-/// How much a resized graphic stretches its children on the slide: the group's box over its child
-/// space, per axis (1 where the child space is empty).
-pub(super) fn child_scale(group: &Xfrm, child: &Xfrm) -> (f64, f64) {
-    let k = |g: f64, c: f64| if c.abs() > 1e-9 && (g / c).is_finite() && (g / c).abs() > 1e-9 { (g / c).abs() } else { 1.0 };
-    (k(group.w, child.w), k(group.h, child.h))
-}
-
 /// The text of `sh` laid out as the renderer draws it (None: no text or no box): in the box the
-/// shape has on the slide, its own size stretched by the group's `scale` ([`child_scale`]).
+/// shape has on the slide, its own size stretched by `scale`, what the groups above it make of its
+/// width and height ([`each_shape`]).
 pub(super) fn laid_out(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, scale: (f64, f64)) -> Option<deckcraft_text::TextLayout> {
     let body = sh.text.as_ref()?;
     let x = sh.xfrm?;
@@ -252,14 +247,17 @@ pub(super) fn fitted(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, scale:
 ///
 /// The shapes of nested groups count like the others (an imported drawing may group a node's
 /// shapes), each measured in the box it has on the slide.
-pub(super) fn share_shrink(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &mut [Shape], stretch: (f64, f64)) {
+///
+/// `space` is the transform the shapes are drawn under: their group's, with every group above it
+/// ([`child_space`]).
+pub(super) fn share_shrink(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &mut [Shape], space: Affine) {
     // The tightest fit down a box, and the rule layout_items applies at generation, against the
     // displayed widths: a word an edit made too long for its line breaks mid-word without
     // overflowing down, so it shrinks every node. A run with no size of its own is measured at the
     // size it inherits, as the text layout draws it.
     let mut fit: Option<(f64, f64)> = None;
     let mut words = 1.0_f64;
-    each_shape(shapes, stretch, 0, &mut |sh, k| {
+    each_shape(shapes, space, 0, &mut |sh, k| {
         let Some(f) = fitted(ctx, sh, k) else { return };
         if fit.is_none_or(|best| f.0 < best.0) {
             fit = Some(f);
@@ -283,31 +281,52 @@ pub(super) fn share_shrink(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &mut
 /// How deep the groups of a graphic's drawing are followed.
 const MAX_DEPTH: usize = 64;
 
-/// Every shape under `shapes`, those of nested groups too, with the stretch its box has on the
-/// slide: `stretch` (the graphic's) times the scale of every group above it.
-pub(super) fn each_shape(shapes: &[Shape], stretch: (f64, f64), depth: usize, f: &mut impl FnMut(&Shape, (f64, f64))) {
+/// The transform group `g`, itself drawn under `parent`, draws its children under, as the renderer
+/// composes it: its box over its child space, with its rotation and flips.
+fn inside(parent: Affine, g: &Shape) -> Affine {
+    match (&g.kind, g.xfrm) {
+        (super::ShapeKind::Group { child, .. }, Some(x)) => {
+            parent * deckcraft_geom::group_child_affine(&x, deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h))
+        }
+        _ => parent,
+    }
+}
+
+/// Every shape under `shapes`, those of nested groups too, with the stretch its text box has on
+/// the slide along its width and height. `parent` is the transform `shapes` are drawn under; the
+/// stretch is what the renderer takes from the shape's composed transform
+/// (`deckcraft_render::text_scale`), so a rotation between a scaled group and the shape counts.
+pub(super) fn each_shape(shapes: &[Shape], parent: Affine, depth: usize, f: &mut impl FnMut(&Shape, (f64, f64))) {
     for sh in shapes {
-        f(sh, stretch);
-        if let super::ShapeKind::Group { children, child } = &sh.kind
-            && depth < MAX_DEPTH
-        {
-            let own = sh.xfrm.map_or((1.0, 1.0), |x| child_scale(&x, child));
-            each_shape(children, (stretch.0 * own.0, stretch.1 * own.1), depth + 1, f);
+        f(sh, deckcraft_render::text_scale(sh.xfrm.map_or(parent, |x| parent * x.affine())));
+        if matches!(sh.kind, super::ShapeKind::Group { .. }) && depth < MAX_DEPTH {
+            each_shape(sh.children(), inside(parent, sh), depth + 1, f);
         }
     }
 }
 
-/// The stretch the groups above shape `id` give its box on the slide (1 for a shape of the slide
-/// itself, and where `id` is not under `shapes`): a graphic inside an ordinary group is drawn at
-/// that group's scale.
-pub(super) fn stretch_above(shapes: &[Shape], id: super::ShapeId) -> (f64, f64) {
-    let mut found = (1.0, 1.0);
-    each_shape(shapes, (1.0, 1.0), 0, &mut |sh, k| {
-        if sh.id == id {
-            found = k;
-        }
-    });
-    found
+/// The transform shape `id` is drawn under: every group above it composed (the identity for a
+/// shape of the slide itself, and where `id` is not under `shapes`). A graphic inside an ordinary
+/// group is drawn at that group's scale and turn.
+pub(super) fn transform_above(shapes: &[Shape], id: super::ShapeId) -> Affine {
+    fn find(shapes: &[Shape], parent: Affine, id: super::ShapeId, depth: usize) -> Option<Affine> {
+        shapes.iter().find_map(|sh| {
+            if sh.id == id {
+                Some(parent)
+            } else if depth < MAX_DEPTH {
+                find(sh.children(), inside(parent, sh), id, depth + 1)
+            } else {
+                None
+            }
+        })
+    }
+    find(shapes, Affine::IDENTITY, id, 0).unwrap_or(Affine::IDENTITY)
+}
+
+/// The transform the children of group `id` are drawn under ([`transform_above`] with the group's own).
+pub(super) fn child_space(shapes: &[Shape], id: super::ShapeId) -> Affine {
+    let above = transform_above(shapes, id);
+    deckcraft_model::find_shape(shapes, id).map_or(above, |g| inside(above, g))
 }
 
 /// Every shape under `shapes`, those of nested groups too, to change.

@@ -193,16 +193,24 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
     out.texts.push(PlacedText { layout, transform: m, body: placed });
 }
 
+/// How much the transform `rel` a grouped shape is drawn under (relative to slide points) scales
+/// the box its text is set in, along the shape's width and height: the lengths of its axes, so a
+/// group's scale lands on the right side of a turned shape. (1, 1) where it has no usable scale.
+pub fn text_scale(rel: Affine) -> (f64, f64) {
+    let c = rel.as_coeffs();
+    let (sx, sy) = (c[0].hypot(c[1]), c[2].hypot(c[3]));
+    let ok = |k: f64| k.is_finite() && k > 1e-9;
+    if ok(sx) && ok(sy) { (sx, sy) } else { (1.0, 1.0) }
+}
+
 /// The size and transform a shape's text is set in. `rel` is the shape's transform relative to
 /// slide points and `m` the one its text is drawn under; `depth` is its group nesting. Inside a
 /// group whose child coordinates scale the shape, the text is set at the shape's size in slide
 /// points under `m` with that scale taken out, so insets and font sizes stay in points; otherwise
 /// in `w` × `h` under `m` itself.
 pub(crate) fn text_space(rel: Affine, m: Affine, depth: usize, w: f64, h: f64) -> (f64, f64, Affine) {
-    let c = rel.as_coeffs();
-    let (sx, sy) = (c[0].hypot(c[1]), c[2].hypot(c[3]));
-    let ok = |k: f64| k.is_finite() && k > 1e-9;
-    if depth == 0 || !ok(sx) || !ok(sy) || ((sx - 1.0).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9) {
+    let (sx, sy) = text_scale(rel);
+    if depth == 0 || ((sx - 1.0).abs() < 1e-9 && (sy - 1.0).abs() < 1e-9) {
         return (w, h, m);
     }
     let (tw, th) = (w * sx, h * sy);
