@@ -6027,6 +6027,8 @@ fn undo_takes_back_only_the_autocorrect() {
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.insert", &json!({"text": "."})).unwrap();
     assert_eq!(text(&s), "realy,.");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "realy,. ", "a second punctuation mark keeps the undone correction from repeating on space");
 }
 
 /// #2628: a typed space corrects punctuation that arrived with pasted text, with Undo and Redo
