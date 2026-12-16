@@ -4,6 +4,7 @@ use super::{
     AutoFit, COLORS, Diagram, DiagramNode, EngineError, Geom, MAX_LEVEL, NO_ID_SPACE, Paragraph, Presentation, Result, STYLES, Session, Shape,
     ShapeId, ShapeKind, TextBody, Value, Xfrm, bad, bool_or, current_shapes, is_kind, json, shape_of, str_param, targets, xfrm_of,
 };
+use deckcraft_geom::Affine;
 
 /// The SmartArt group that `id` is, or is inside.
 fn diagram_group(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
@@ -33,8 +34,8 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
     let mut d = (*st.doc).clone();
     let sel = st.selection.clone();
     let Some(list) = crate::shapes_mut(&mut d, &sel) else { return Ok(()) };
-    let above = super::paint::stretch_above(list, gid);
-    let Some((ShapeKind::Group { children, child }, Some(group), diagram)) =
+    let space = super::paint::child_space(list, gid);
+    let Some((ShapeKind::Group { children, child }, Some(_), diagram)) =
         deckcraft_model::find_shape(list, gid).map(|g| (g.kind.clone(), g.xfrm, g.diagram.clone()))
     else {
         return Ok(());
@@ -56,8 +57,7 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
         }
     });
     let Some(ctx) = crate::cmd::text::ctx_for(&d, &sel) else { return Ok(()) };
-    let own = super::paint::child_scale(&group, &child);
-    super::paint::share_shrink(&ctx, &mut kids, (above.0 * own.0, above.1 * own.1));
+    super::paint::share_shrink(&ctx, &mut kids, space);
     drop(ctx);
     if let Some(list) = crate::shapes_mut(&mut d, &sel)
         && let Some(g) = deckcraft_model::find_shape_mut(list, gid)
@@ -92,7 +92,7 @@ pub(crate) fn shown_sizes(s: &Session, gid: ShapeId) -> Option<(f64, f64)> {
     // The sizes of the lines the text layout puts down, so what the renderer draws. Each shape is
     // measured in the box it has on the slide: stretched by every group above it, a group the
     // graphic is in and a nested group of an imported drawing as much as the graphic's own.
-    let above = current_shapes(&st.doc, &st.selection).map_or((1.0, 1.0), |l| super::paint::stretch_above(l, gid));
+    let above = current_shapes(&st.doc, &st.selection).map_or(Affine::IDENTITY, |l| super::paint::transform_above(l, gid));
     let mut shown: Option<(f64, f64)> = None;
     super::paint::each_shape(std::slice::from_ref(g), above, 0, &mut |sh, stretch| {
         if let Some(l) = super::paint::laid_out(&ctx, sh, stretch) {
@@ -124,11 +124,11 @@ fn target_group(s: &Session, p: &Value, cmd: &str) -> Result<ShapeId> {
 }
 
 /// Children with fresh ids for diagram `d` inside a group whose child space is `area`, their text
-/// fitted at one shared size on the slide `sel` edits.
-fn regenerate(cmd: &str, doc: &mut Presentation, sel: &crate::Selection, d: &Diagram, area: Xfrm, stretch: (f64, f64)) -> Result<Vec<Shape>> {
+/// fitted at one shared size on the slide `sel` edits, where the group draws them under `space`.
+fn regenerate(cmd: &str, doc: &mut Presentation, sel: &crate::Selection, d: &Diagram, area: Xfrm, space: Affine) -> Result<Vec<Shape>> {
     let mut v = layout(d, area);
     if let Some(ctx) = crate::cmd::text::ctx_for(doc, sel) {
-        super::paint::share_shrink(&ctx, &mut v, stretch);
+        super::paint::share_shrink(&ctx, &mut v, space);
     }
     for sh in &mut v {
         sh.id = ShapeId(doc.alloc_id().ok_or_else(|| bad(cmd, NO_ID_SPACE))?);
@@ -146,9 +146,9 @@ fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Di
         let out = f(&mut d)?;
         normalize(&mut d.nodes);
         d.imported = false;
-        let above = current_shapes(doc, sel).map_or((1.0, 1.0), |l| super::paint::stretch_above(l, gid));
-        let own = g.xfrm.map_or((1.0, 1.0), |x| super::paint::child_scale(&x, &child));
-        let kids = regenerate(cmd, doc, sel, &d, child, (above.0 * own.0, above.1 * own.1))?;
+        // The group keeps its box and child space, so its children's transform is the one it has now.
+        let space = current_shapes(doc, sel).map_or(Affine::IDENTITY, |l| super::paint::child_space(l, gid));
+        let kids = regenerate(cmd, doc, sel, &d, child, space)?;
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
@@ -174,7 +174,7 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
     let size = s.doc()?.doc.slide_size;
     let area = Xfrm::new(size.width * 0.1, size.height * 0.28, size.width * 0.8, size.height * 0.6);
     let (id, ids) = s.edit(|doc, sel| {
-        let children = regenerate("insert.smartArt", doc, sel, &d, area, (1.0, 1.0))?;
+        let children = regenerate("insert.smartArt", doc, sel, &d, area, Affine::IDENTITY)?;
         let ids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
         let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("insert.smartArt", NO_ID_SPACE))?);
         let g = Shape {
@@ -286,7 +286,7 @@ pub(super) fn from_text(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let d = Diagram { kind: kind.clone(), nodes, ..Default::default() };
     let gid = s.edit(|doc, sel| {
-        let children = regenerate(CMD, doc, sel, &d, area, (1.0, 1.0))?;
+        let children = regenerate(CMD, doc, sel, &d, area, Affine::IDENTITY)?;
         let gid = ShapeId(doc.alloc_id().ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
         let g = Shape {
             id: gid,

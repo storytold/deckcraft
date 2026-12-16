@@ -9624,6 +9624,35 @@ fn the_shown_size_of_a_smartart_graphic_counts_the_groups_above_it() {
     assert!(small < full, "the quarter-size group shrinks the text drawn: {small} (was {full})");
 }
 
+/// A graphic turned a quarter inside a group squeezed to a quarter of its width has its nodes
+/// drawn at a quarter of their height, not of their width: the shown size is the one of a graphic
+/// whose group is squeezed in height (the rotation used to be left out of the measure).
+#[test]
+fn the_shown_size_of_a_smartart_graphic_counts_a_rotation_under_a_resized_group() {
+    let shown = |rot: f64, kw: f64, kh: f64| {
+        let mut s = session();
+        let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
+        let g = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60]})).unwrap()["id"].as_u64().unwrap();
+        let outer = s.execute("arrange.group", &json!({"ids": [g, b]})).unwrap()["id"].as_u64().unwrap();
+        {
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            let list = crate::shapes_mut(doc, &sel).unwrap();
+            deckcraft_model::find_shape_mut(list, ShapeId(g as u32)).unwrap().xfrm.as_mut().unwrap().rot = rot;
+            let x = deckcraft_model::find_shape_mut(list, ShapeId(outer as u32)).unwrap().xfrm.as_mut().unwrap();
+            x.w *= kw;
+            x.h *= kh;
+        }
+        crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap()
+    };
+    let (narrow, short) = (shown(0.0, 0.25, 1.0), shown(0.0, 1.0, 0.25));
+    assert!((narrow - short).abs() > 0.5, "a quarter of the width and a quarter of the height fit the text differently: {narrow}, {short}");
+    let turned = shown(90.0, 0.25, 1.0);
+    assert!((turned - short).abs() < 0.05, "turned a quarter, the squeezed width takes the nodes' height: {turned} (short {short}, narrow {narrow})");
+}
+
 #[test]
 fn unsupported_save_paths_are_refused_and_write_nothing() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ext-{}", std::process::id()));
