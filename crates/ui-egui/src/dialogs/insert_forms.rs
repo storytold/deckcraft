@@ -109,6 +109,11 @@ fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, 
     form(ctx, id, title, fields, rows, "Rename")
 }
 
+/// Whether the master itself, not one of its layouts, is chosen in Slide Master view.
+fn master_chosen(app: &SlideApp) -> bool {
+    app.session.active().is_some_and(|d| matches!(d.selection.target, deckcraft_engine::Target::Master { .. }))
+}
+
 fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String> {
     let fields = &result.fields;
     let name = fields.text("name").unwrap_or_default();
@@ -116,6 +121,8 @@ fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String>
         ("section.rename", json!({"index": fields.get("index"), "name": name}))
     } else if fields.contains("id") {
         ("shape.rename", json!({"id": fields.get("id"), "name": name}))
+    } else if master_chosen(app) {
+        ("master.rename", json!({"name": name}))
     } else {
         ("master.renameLayout", json!({"name": name}))
     };
@@ -152,16 +159,17 @@ pub(crate) mod rename_shape {
     }
 }
 
-/// The layout rename form.
+/// The layout rename form, or the master's with the master chosen.
 pub(crate) mod rename_layout {
-    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, master_chosen, rename};
 
-    /// Opens the layout name editor.
-    pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
-        rename(ctx, params, "renameLayout", "Rename Layout", None)
+    /// Opens the layout name editor, or the master's.
+    pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+        let title = if master_chosen(app) { "Rename Master" } else { "Rename Layout" };
+        rename(ctx, params, "renameLayout", title, None)
     }
 
-    /// Renames the active layout.
+    /// Renames the active layout, or the chosen master.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         finish_rename(app, result)
     }
