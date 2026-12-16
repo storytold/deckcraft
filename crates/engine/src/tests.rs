@@ -6103,12 +6103,13 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "typed, ", "Undo's trim guard still allows a whole-token mapping");
 
+    s.execute("text.autocorrect", &json!({"remove": "foo,"})).unwrap();
     s.execute("text.edit", &json!({"id": title})).unwrap();
     s.execute("text.selectAll", &json!({})).unwrap();
     s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
     s.replace_text_range(0..0, "foo,", crate::TextReplaceKind::Pasted).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
-    assert_eq!(text(&s), "longer, ", "pasted punctuation still gets one correction");
+    assert_eq!(text(&s), "bar, ", "pasted punctuation still gets one correction");
 }
 
 #[test]
