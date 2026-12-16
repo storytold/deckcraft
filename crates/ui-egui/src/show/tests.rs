@@ -2070,6 +2070,20 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.dur, 0.5);
 }
 
+/// `show.start {from}` past the end names the valid range, as every slide command does.
+#[test]
+fn show_from_past_the_end_names_the_range() {
+    let h = crate::test_harness::harness_with(
+        deckcraft_engine::Session::with_new(),
+        crate::Services::default(),
+        egui_kittest::Harness::builder(),
+        |_| {},
+    );
+    let e = h.state().show_from(&json!({"from": 5})).unwrap_err();
+    assert!(e.contains("no slide at index 5; indices run 0 through 0"), "{e}");
+    assert_eq!(h.state().show_from(&json!({"from": 0})), Ok(Some(0)));
+}
+
 /// #1659: an audio clip with "Hide during show" is hidden during the presentation,
 /// does not show a playback bar on hover, and stays hidden in presenter view previews.
 #[test]
