@@ -50,8 +50,9 @@ Programmatic calls never open dialogs. Pointer gestures go through `Session::poi
 
 A host-controlled `Session::read_only` refuses undoable commands and non-undoable Undo, Redo,
 Save, Save As, Save as Template and Revert through the same policy used by command availability.
-`Session::edit` refuses direct tool edits too. Text refitting has its own guard because resize
-release may call it outside `edit`, including when a host enables read-only during a drag.
+`Session::edit` and its target-aware connector-rerouting helper refuse direct tool and off-screen
+edits too. Text refitting guards both visible and explicit-slide targets because resize release
+may call it outside `edit`, including when a host enables read-only during a drag.
 Viewing, selection and navigation remain available; this flag is session-only.
 The installed file-service paths apply the same session policy before Save/Save As serialization
 and before a hosted export or print renders output. Pending save answers cannot write or record
