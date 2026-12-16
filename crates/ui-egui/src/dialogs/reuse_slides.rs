@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use craft::behavior::{ColumnKey, DisplayOrder, ItemSource};
 use craft::i18n::Word;
@@ -12,10 +13,14 @@ use craft::ui::contract::{
 };
 use craft::ui::dialog::DialogHost;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow, ToggleCell, ToggleState};
+use craft::ui::list::{List, ListRow, ThumbSize, ToggleCell, ToggleState};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
+use craft::ui::primitives::Thumbnails;
 use craft::ui::runtime::env::{Env, Label};
+use deckcraft_model::SlideId;
 use serde_json::Value;
+
+use crate::thumb_source::{self, DeckThumbs, ThumbKey};
 
 const CHECK: ColumnKey = ColumnKey::new("check");
 
@@ -48,6 +53,38 @@ impl ItemSource<usize> for SlideRows<'_> {
     }
 }
 
+/// The picked file's slides as pictures, so slides are told apart by what is on them, not only by
+/// their titles. The dialog owns it: when the dialog goes, however it closes, its pictures leave the
+/// store with it.
+struct Preview {
+    pictures: DeckThumbs,
+    /// Each slide's id, by its place in the file (the list's `index`).
+    ids: Vec<SlideId>,
+    store: Thumbnails<ThumbKey>,
+    ctx: egui::Context,
+}
+
+impl Preview {
+    /// Reads the same bytes the slides were listed from; `None` when the opener passed none.
+    fn of(app: &crate::SlideApp, ctx: &egui::Context, source: &Value) -> Option<Arc<Self>> {
+        let bytes = deckcraft_engine::cmd::base64_decode(source.get("data")?.as_str()?)?;
+        let name = source.get("name").and_then(Value::as_str).unwrap_or_default();
+        let doc = deckcraft_engine::cmd::file::open_presentation(name, &bytes).ok()?;
+        let ids = doc.slides.iter().map(|slide| slide.id).collect();
+        // In Grayscale view, as the slide pane's thumbnails are.
+        let pictures = DeckThumbs::new(Arc::new(doc), app.ui.grayscale);
+        Some(Arc::new(Self { pictures, ids, store: thumb_source::reuse_thumbnails(ctx), ctx: ctx.clone() }))
+    }
+}
+
+impl Drop for Preview {
+    // Renders still queued finish anyway; a picker opened in the very next frame may show their
+    // pictures until its own land.
+    fn drop(&mut self) {
+        self.store.cache().clear(&self.ctx);
+    }
+}
+
 fn ticked(fields: &DialogFields) -> BTreeSet<usize> {
     let Some(values) = fields.list("ticked") else { return BTreeSet::new() };
     values
@@ -68,8 +105,9 @@ fn ticked_value(indices: &BTreeSet<usize>) -> FieldValue {
     FieldValue::List(indices.iter().filter_map(|index| i64::try_from(*index).ok().map(FieldValue::Int)).collect())
 }
 
-/// Opens a checklist over the source snapshot read by the file-opening command.
-pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
+/// Opens a checklist over the source snapshot read by the file-opening command, each slide with its
+/// picture.
+pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
     let path = params.get("path").and_then(Value::as_str).unwrap_or_default();
     let name = Path::new(path).file_name().map(|name| name.to_string_lossy()).unwrap_or(Cow::Borrowed(path));
     let heading = Env::of_root(ctx).words.get(Word::plain("Insert slides from {name} after the current slide:")).replace("{name}", &name);
@@ -87,6 +125,7 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
         .collect();
     let indices = slides.iter().map(|(index, _)| *index).collect();
     let source = params.get("source").cloned().unwrap_or_default();
+    let preview = Preview::of(app, ctx, &source);
     let keep = params.get("keep").and_then(Value::as_bool).unwrap_or(false);
     let fields = DialogFields::from_pairs([
         ("ticked", ticked_value(&indices)),
@@ -116,18 +155,29 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
                     .map(|(index, title)| (*index, format!("{}  {}", index + 1, if title.is_empty() { untitled.as_ref() } else { title.as_str() })))
                     .collect();
                 let source = SlideRows { rows: &rows, ticked: &picked };
-                // As wide as the longest title, so the dialog shows every title whole.
+                let preview = preview.as_deref();
+                // As wide as the longest title, so the dialog shows every title whole. Only the rows
+                // in view are painted, so only their pictures are rendered.
                 let out = List::<usize>::new(Word::plain("Slides"))
                     .sizing(Sizing::Content)
                     .max_rows(8)
                     .columns(vec![ColumnSpec::toggle(CHECK, Label::Empty, ToggleColumn::sweepable())])
                     .header(false)
                     .show_items(ui, &source, &mut |key, icx| {
-                        ListRow::new(rows[icx.at].1.clone()).cells(icx.cells()).toggle(ToggleCell::check(
+                        let row = ListRow::new(rows[icx.at].1.clone()).cells(icx.cells()).toggle(ToggleCell::check(
                             CHECK,
                             ToggleState::of(picked.contains(key)),
                             "{row}",
-                        ))
+                        ));
+                        let Some(p) = preview else { return row };
+                        match p.ids.get(*key).copied() {
+                            Some(id) => row.thumb_aspect(ThumbSize::Large, p.pictures.aspect(), move |cx, rect| {
+                                thumb_source::paint(cx, rect, ThumbKey::Slide(id), &p.store, &p.pictures);
+                            }),
+                            // A listed slide the file doesn't have keeps an empty place, so the titles
+                            // stay in line.
+                            None => row.thumb_aspect(ThumbSize::Large, p.pictures.aspect(), |_, _| {}),
+                        }
                     });
                 for event in out.events {
                     let CollectionEvent::Toggle(edit) = event else { continue };
