@@ -11,6 +11,206 @@ fn session() -> Session {
 }
 
 #[test]
+fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_view() {
+    let mut s = session();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [180, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.fill", &json!({"ids": [source], "color": "#0000ff"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [target, source]})).unwrap();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    let _ = group;
+    let target_id = deckcraft_model::ShapeId(target as u32);
+
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let duplicate =
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 50, 80, 40], "text": "Visible"})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(duplicate as u32)).unwrap().id = target_id;
+        st.selection.shapes = vec![target_id];
+    }
+    let visible_before = s.doc().unwrap().selection.clone();
+    let x_before = s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x;
+    let target_x_before = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x;
+
+    s.execute("shape.move", &json!({"ids": [target], "slide": 0, "dx": 10})).unwrap();
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x, target_x_before + 10.0);
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before);
+    s.execute("shape.move", &json!({"dx": 5})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before + 5.0, "omitting slide retains current-slide behavior");
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x, target_x_before + 10.0);
+    s.execute("shape.setBounds", &json!({"ids": [target], "slide": 0, "x": 70, "y": 80, "w": 120, "h": 60})).unwrap();
+    s.execute("text.set", &json!({"id": target, "slide": 0, "text": "Edited offscreen"})).unwrap();
+    s.execute("shape.fill", &json!({"ids": [target], "slide": 0, "color": "#ff0000"})).unwrap();
+
+    assert_eq!(s.doc().unwrap().selection, visible_before, "explicit targets do not change slide, selection, or target mode");
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before + 5.0);
+    let slide_zero = &s.doc().unwrap().doc.slides[0];
+    let target_shape = deckcraft_model::find_shape(&slide_zero.shapes, target_id).unwrap();
+    assert_eq!(target_shape.xfrm.unwrap().x, 70.0);
+    assert_eq!(target_shape.text.as_ref().unwrap().text(), "Edited offscreen");
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().text.as_ref().unwrap().text(), "Visible");
+
+    s.execute("format.painter", &json!({})).unwrap();
+    let before_paint_fill = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill.clone();
+    s.execute("format.painterApply", &json!({"ids": [target], "slide": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+    assert_eq!(
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill,
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().fill
+    );
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill,
+        before_paint_fill,
+        "one Undo restores only the painter operation"
+    );
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, target_id).unwrap().locked = true;
+    }
+    let locked_before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+    assert!(s.execute("shape.move", &json!({"ids": [target], "slide": 0, "dx": 1})).is_err(), "locked off-screen geometry remains refused");
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), locked_before);
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    let before_bad_target = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+    assert!(s.execute("shape.move", &json!({"ids": [target], "slide": 9, "dx": 1})).is_err());
+    assert!(s.execute("shape.move", &json!({"slide": 0, "dx": 1})).is_err());
+    assert!(s.execute("shape.move", &json!({"ids": [999999], "slide": 0, "dx": 1})).is_err());
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before_bad_target);
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    s.execute("slide.notes", &json!({"index": 0, "text": "Notes remain explicitly indexed"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before, "indexed notes do not switch the visible slide");
+    let reopened = deckcraft_pptx::import(&deckcraft_pptx::export(s.doc().unwrap().doc.as_ref()).unwrap()).unwrap();
+    let texts = |shapes: &[deckcraft_model::Shape]| {
+        let mut found = Vec::new();
+        deckcraft_model::walk(shapes, &mut |shape, _| {
+            if let Some(text) = &shape.text {
+                found.push(text.text());
+            }
+        });
+        found
+    };
+    assert!(texts(&reopened.slides[0].shapes).iter().any(|text| text == "Edited offscreen"));
+    assert!(texts(&reopened.slides[1].shapes).iter().any(|text| text == "Visible"));
+    assert_eq!(reopened.slides[0].notes.text(), "Notes remain explicitly indexed");
+}
+
+#[test]
+fn offscreen_placeholder_geometry_uses_its_slide_layout() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "First point"})).unwrap();
+    let body_id = s.doc().unwrap().doc.slides[1].shapes.iter().find(|shape| shape.ph_type().is_some_and(|k| !k.is_title())).unwrap().id;
+    assert!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, body_id).unwrap().xfrm.is_none());
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let selection = crate::Selection { slide: 1, ..s.doc().unwrap().selection.clone() };
+    let original = {
+        let st = s.doc().unwrap();
+        let shape = deckcraft_model::find_shape(&st.doc.slides[1].shapes, body_id).unwrap();
+        cmd::xfrm_of(&st.doc, &selection, shape)
+    };
+    let visible = s.doc().unwrap().selection.clone();
+    s.execute("shape.move", &json!({"id": body_id.0, "slide": 1, "dx": 12})).unwrap();
+    let st = s.doc().unwrap();
+    let moved = deckcraft_model::find_shape(&st.doc.slides[1].shapes, body_id).unwrap().xfrm.unwrap();
+    assert_eq!(moved.x, original.x + 12.0, "an inherited placeholder box is materialized from its own layout");
+    assert_eq!(moved.y, original.y);
+    assert_eq!(st.selection, visible, "editing an offscreen placeholder leaves the displayed slide and selection intact");
+}
+
+#[test]
+fn offscreen_geometry_edits_reroute_glued_connectors_without_changing_the_view() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let target = rect(&mut s, [100, 100, 100, 50]);
+    let other = rect(&mut s, [400, 300, 100, 50]);
+    let unrelated_a = rect(&mut s, [100, 500, 100, 50]);
+    let unrelated_b = rect(&mut s, [400, 500, 100, 50]);
+    let connector = s.execute("shape.connect", &json!({"from": target, "to": other})).unwrap()["id"].as_u64().unwrap();
+    let unrelated = s.execute("shape.connect", &json!({"from": unrelated_a, "to": unrelated_b})).unwrap()["id"].as_u64().unwrap();
+    let target_id = ShapeId(target as u32);
+    let connector_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, ShapeId(connector as u32)).unwrap();
+    let target_endpoint = match &connector_shape.kind {
+        deckcraft_model::ShapeKind::Connector { start: Some((id, site)), .. } if *id == target_id => (0, *site),
+        deckcraft_model::ShapeKind::Connector { end: Some((id, site)), .. } if *id == target_id => (1, *site),
+        _ => panic!("connector is not glued to the target"),
+    };
+    let point_at = |ends: (deckcraft_geom::Point, deckcraft_geom::Point), index| if index == 0 { ends.0 } else { ends.1 };
+    let endpoints_on = |s: &Session, id: u64, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        let shape = deckcraft_model::find_shape(&st.doc.slides[slide].shapes, ShapeId(id as u32)).unwrap();
+        connect::endpoints(&cmd::xfrm_of(&st.doc, &selection, shape))
+    };
+    let sites_on = |s: &Session, id: ShapeId, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        connect::sites_of(&st.doc, &selection, &st.doc.slides[slide].shapes, id).unwrap()
+    };
+    let original_endpoints = endpoints_on(&s, connector, 0);
+    let unrelated_endpoints = endpoints_on(&s, unrelated, 0);
+
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let duplicate = rect(&mut s, [40, 40, 80, 40]);
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let visible = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        deckcraft_model::find_shape_mut(&mut visible.shapes, ShapeId(duplicate as u32)).unwrap().id = target_id;
+        st.selection.shapes = vec![target_id];
+    }
+    let visible_selection = s.doc().unwrap().selection.clone();
+    let visible_x = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x;
+
+    s.execute("shape.move", &json!({"id": target, "slide": 0, "dx": 20, "dy": 30})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let moved_endpoints = endpoints_on(&s, connector, 0);
+    assert!(
+        ((point_at(moved_endpoints, target_endpoint.0) - point_at(original_endpoints, target_endpoint.0)) - deckcraft_geom::Vec2::new(20.0, 30.0))
+            .hypot()
+            < 1e-6
+    );
+    assert!((point_at(moved_endpoints, 1 - target_endpoint.0) - point_at(original_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), original_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+
+    let target_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap();
+    let bounds = target_shape.xfrm.unwrap();
+    s.execute(
+        "shape.setBounds",
+        &json!({"id": target, "slide": 0, "x": bounds.x + 15.0, "y": bounds.y + 10.0, "w": bounds.w + 20.0, "h": bounds.h + 10.0}),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let bounded_endpoints = endpoints_on(&s, connector, 0);
+    let expected_site = sites_on(&s, target_id, 0)[target_endpoint.1 as usize];
+    assert!((point_at(bounded_endpoints, target_endpoint.0) - expected_site).hypot() < 1e-6);
+    assert!((point_at(bounded_endpoints, 1 - target_endpoint.0) - point_at(moved_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), bounded_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
