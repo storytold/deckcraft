@@ -6006,6 +6006,29 @@ fn undo_takes_back_only_the_autocorrect() {
     assert_eq!(text(&s), "hello, ", "the space after the comma leaves the undone word alone");
 }
 
+/// #2628: a typed space corrects punctuation that arrived with pasted text, with Undo and Redo
+/// still keeping the typed space separate from the correction.
+#[test]
+fn typed_space_corrects_a_pasted_word_with_trailing_punctuation() {
+    let mut s = session();
+    let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text = |s: &Session| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    s.replace_text_range(0..0, "teh,", crate::TextReplaceKind::Pasted).unwrap();
+    assert_eq!(text(&s), "teh,", "pasting does not trigger AutoCorrect");
+
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "The, ", "the typed space corrects the pasted word and keeps its comma");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "teh, ", "Undo restores the pasted spelling but keeps the typed space");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(text(&s), "The, ", "Redo reapplies the correction");
+}
+
 #[test]
 fn autocorrect_superscripts_ordinals_as_you_type() {
     let mut s = session();

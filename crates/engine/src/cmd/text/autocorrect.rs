@@ -170,7 +170,25 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     }
     // "word," and "word." also count when the text came in one piece; a typed punctuation mark already ran AutoCorrect on the word, and an Undo of that correction stays (#2184).
     let mut word: String = line.get(start..word_end).map(|w| w.iter().collect()).unwrap_or_default();
-    if !typing && replacement(&s.prefs, &word).is_none() {
+    // Typing on after undoing a correction triggered by punctuation must leave that word alone.
+    // Otherwise, a pasted word with punctuation can still be corrected when its following space
+    // is typed (#2628).
+    let continuing_undone_autocorrect = typing
+        && end >= 2
+        && line.get(end - 1) == Some(&' ')
+        && ".,;:!?".contains(line[end - 2])
+        && st.history.redo.last().is_some_and(|entry| {
+            entry.label == "AutoCorrect"
+                && entry.selection.text.as_ref().is_some_and(|before| {
+                    before.shape == t.shape
+                        && before.cell == t.cell
+                        && before.notes == t.notes
+                        && before.anchor == before.caret
+                        && before.caret.0 == t.caret.0
+                        && before.caret.1.checked_add(1) == Some(end)
+                })
+        });
+    if !continuing_undone_autocorrect && replacement(&s.prefs, &word).is_none() {
         let trimmed = word.trim_end_matches(|c: char| ".,;:!?".contains(c));
         if !trimmed.is_empty() && trimmed.len() < word.len() && !word.ends_with("...") {
             word_end -= word.chars().count() - trimmed.chars().count();
