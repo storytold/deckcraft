@@ -197,7 +197,14 @@ impl Session {
         if let Some(st) = self.active_mut()
             && st.interaction.is_none()
         {
-            st.interaction = Some(crate::Interaction { label: label.into(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind });
+            st.interaction = Some(crate::Interaction {
+                label: label.into(),
+                doc: st.doc.clone(),
+                selection: st.selection.clone(),
+                autocorrect_punctuation: st.autocorrect_punctuation.clone(),
+                autocorrect_undo: st.autocorrect_undo.clone(),
+                vertex_kind,
+            });
         }
     }
 
@@ -212,8 +219,8 @@ impl Session {
                     label: i.label,
                     doc: i.doc,
                     selection: i.selection,
-                    autocorrect_punctuation: None,
-                    autocorrect_undo: None,
+                    autocorrect_punctuation: i.autocorrect_punctuation,
+                    autocorrect_undo: i.autocorrect_undo,
                     vertex_kind: i.vertex_kind,
                 },
             );
@@ -252,6 +259,8 @@ impl Session {
                 st.selection = i.selection;
                 st.revision += 1;
             }
+            st.autocorrect_punctuation = i.autocorrect_punctuation;
+            st.autocorrect_undo = i.autocorrect_undo;
             self.tool.vertex_kind = kind;
         }
     }

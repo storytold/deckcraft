@@ -221,6 +221,8 @@ pub struct Interaction {
     pub label: String,
     pub doc: Arc<Presentation>,
     pub selection: Selection,
+    pub autocorrect_punctuation: Option<AutoCorrectPunctuation>,
+    pub autocorrect_undo: Option<AutoCorrectPunctuation>,
     /// The point type Edit Points remembered when it began.
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
 }

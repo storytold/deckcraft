@@ -6191,6 +6191,46 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
 }
 
 #[test]
+fn undo_restores_autocorrect_context_after_resize_and_ink_erase() {
+    let mut s = session();
+    let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": ""})).unwrap();
+    let id = ShapeId(shape["id"].as_u64().unwrap() as u32);
+    let pointer = |kind, x, y| tools::PointerEvent { kind, x, y, mods: tools::Mods::default(), tol: 3.0, pressure: None };
+    s.set_tool(tools::ToolKind::Ink { mode: "pen".into(), color: deckcraft_model::Rgba::rgb(20, 20, 20), width: 4.0 });
+    s.pointer(pointer(tools::PointerKind::Down, 30.0, 30.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Drag, 50.0, 30.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Up, 50.0, 30.0)).unwrap();
+    s.set_tool(tools::ToolKind::Select);
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+    s.execute("text.edit", &json!({"id": id.0})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    let text = |s: &Session| s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().text();
+    assert_eq!(text(&s), "bar,");
+
+    let resize = tools::Hit::Resize { id, handle: 0 };
+    s.pointer_with_hit(pointer(tools::PointerKind::Down, 100.0, 100.0), Some(resize)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Drag, 90.0, 90.0)).unwrap();
+    s.pointer(pointer(tools::PointerKind::Up, 90.0, 90.0)).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "resize Undo restores the text AutoCorrect context");
+
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.set_tool(tools::ToolKind::Ink { mode: "eraser".into(), color: deckcraft_model::Rgba::rgb(20, 20, 20), width: 4.0 });
+    s.pointer(pointer(tools::PointerKind::Down, 40.0, 30.0)).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "bar, ", "ink eraser Undo restores the text AutoCorrect context");
+}
+
+#[test]
 fn autocorrect_superscripts_ordinals_as_you_type() {
     let mut s = session();
     let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
