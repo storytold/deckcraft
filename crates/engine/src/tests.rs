@@ -9376,14 +9376,51 @@ fn editing_a_smartart_node_keeps_an_indent_set_on_it() {
         let doc = std::sync::Arc::make_mut(&mut st.doc);
         let sel = st.selection.clone();
         let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), first).unwrap();
-        sh.text.as_mut().unwrap().paragraphs[0].props.margin_left = Some(36.0);
+        let props = &mut sh.text.as_mut().unwrap().paragraphs[0].props;
+        (props.margin_left, props.indent) = (Some(36.0), Some(-7.0));
     }
-    let margin = |s: &Session| s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs[0].props.margin_left;
+    let set = |s: &Session| {
+        let props = &s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs[0].props;
+        (props.margin_left, props.indent)
+    };
     s.execute("text.edit", &json!({"id": first.0})).unwrap();
     s.execute("text.insert", &json!({"text": "b"})).unwrap();
-    assert_eq!(margin(&s), Some(36.0));
+    assert_eq!(set(&s), (Some(36.0), Some(-7.0)));
     s.execute("text.insert", &json!({"text": "Supercalifragilisticexpialidocious_and_more_letters_still"})).unwrap();
-    assert_eq!(margin(&s), Some(36.0), "also when the edit shrinks the graphic");
+    assert_eq!(set(&s), (Some(36.0), Some(-7.0)), "also when the edit shrinks the graphic");
+}
+
+/// A long job title shrinks a Name and Title Organization Chart; replacing it in the drawing with
+/// a short one brings the sizes back, as for a node's own text (the title typed in the drawing
+/// was not read back, so the fresh layout still measured the long one).
+#[test]
+fn editing_a_smartart_job_title_refits_the_graphic() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "nameTitleOrgChart", "items": ["Ann", "\tBob"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let full = sizes(&s);
+    let long = "Supercalifragilisticexpialidocious_and_more_letters_still_and_yet_more_of_them";
+    s.execute("smartArt.setNodes", &json!({"id": gid, "index": 0, "title": long})).unwrap();
+    let shrunk = sizes(&s);
+    assert!(shrunk[0] < full[0], "the long title shrinks the graphic: {shrunk:?} (was {full:?})");
+    let title = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => {
+            children.iter().find(|c| c.text.as_ref().is_some_and(|t| t.paragraphs[0].text() == long)).unwrap().id
+        }
+        _ => panic!("not a group"),
+    };
+    s.execute("text.edit", &json!({"id": title.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "Lead"})).unwrap();
+    assert_eq!(sizes(&s)[0], full[0], "the name's size comes back with the long title gone: {:?}", sizes(&s));
+    // The title typed in the drawing is the node's: a later outline edit keeps it.
+    s.execute("smartArt.addNode", &json!({"id": gid, "text": "Cy"})).unwrap();
+    assert_eq!(smartart_diagram_title(&s, id), "Lead");
+}
+
+fn smartart_diagram_title(s: &Session, id: ShapeId) -> String {
+    s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().nodes[0].title.clone()
 }
 
 /// The saved shrink scale of every shape with text in a graphic, those inside nested groups too.
