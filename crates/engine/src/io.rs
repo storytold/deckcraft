@@ -201,6 +201,16 @@ fn check_read_size(path: &str, len: u64) -> Result<(), String> {
     if len > MAX_FILE_SIZE { Err(format!("{path}: file size {len} exceeds 2 GiB limit")) } else { Ok(()) }
 }
 
+/// `path` as compared for "the same file": resolved on disk where it exists (so `a/../deck.pptx`
+/// and a different case on Windows match), else as given, as the UI compares them (#2191).
+pub fn same_file_key(path: &str) -> std::path::PathBuf {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(p) = std::fs::canonicalize(path) {
+        return p;
+    }
+    std::path::PathBuf::from(path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
