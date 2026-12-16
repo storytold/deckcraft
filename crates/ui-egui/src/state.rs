@@ -50,7 +50,9 @@ pub enum ViewMode {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
-    pub brightness: Brightness,
+    /// The brightness the user chose; `None` follows the desktop appearance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brightness: Option<Brightness>,
     pub tab: String,
     pub ribbon_collapsed: bool,
     pub view: ViewMode,
@@ -93,7 +95,7 @@ pub struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         UiState {
-            brightness: Brightness::Light,
+            brightness: None,
             tab: "Home".into(),
             ribbon_collapsed: false,
             view: ViewMode::Normal,
@@ -177,6 +179,20 @@ impl UiState {
 
 /// How many recent files File › Open and Home list.
 pub const RECENT_MAX: usize = 12;
+
+/// The display theme choices by id; `None` follows the desktop appearance.
+pub(crate) const THEME_IDS: [(&str, Option<Brightness>); 3] =
+    [("system", None), ("light", Some(Brightness::Light)), ("dark", Some(Brightness::Dark))];
+
+/// The saved brightness for a display theme id (`system`, `light` or `dark`); `None` for an unknown id.
+pub(crate) fn theme_choice(id: &str) -> Option<Option<Brightness>> {
+    THEME_IDS.iter().find(|(name, _)| *name == id).map(|(_, choice)| *choice)
+}
+
+/// The display theme id of a saved brightness.
+pub(crate) fn theme_id(choice: Option<Brightness>) -> &'static str {
+    THEME_IDS.iter().find(|(_, value)| *value == choice).map_or("system", |(name, _)| name)
+}
 
 /// The interface brightness saved in app settings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
