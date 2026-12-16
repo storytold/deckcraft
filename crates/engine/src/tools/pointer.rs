@@ -259,8 +259,6 @@ impl Session {
                 st.selection = i.selection;
                 st.revision += 1;
             }
-            st.autocorrect_punctuation = i.autocorrect_punctuation;
-            st.autocorrect_undo = i.autocorrect_undo;
             self.tool.vertex_kind = kind;
         }
     }

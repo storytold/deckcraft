@@ -6214,6 +6214,7 @@ fn undo_restores_autocorrect_context_after_resize_and_ink_erase() {
     s.pointer_with_hit(pointer(tools::PointerKind::Down, 100.0, 100.0), Some(resize)).unwrap();
     s.pointer(pointer(tools::PointerKind::Drag, 90.0, 90.0)).unwrap();
     s.pointer(pointer(tools::PointerKind::Up, 90.0, 90.0)).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Size");
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
     assert_eq!(text(&s), "bar, ", "resize Undo restores the text AutoCorrect context");
@@ -6223,11 +6224,14 @@ fn undo_restores_autocorrect_context_after_resize_and_ink_erase() {
     for c in "foo,".chars() {
         s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
     }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text(&s), "foo,");
     s.set_tool(tools::ToolKind::Ink { mode: "eraser".into(), color: deckcraft_model::Rgba::rgb(20, 20, 20), width: 4.0 });
     s.pointer(pointer(tools::PointerKind::Down, 40.0, 30.0)).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Erase");
     s.execute("edit.undo", &json!({})).unwrap();
     s.execute("text.insert", &json!({"text": " "})).unwrap();
-    assert_eq!(text(&s), "bar, ", "ink eraser Undo restores the text AutoCorrect context");
+    assert_eq!(text(&s), "foo, ", "ink eraser Undo restores the undone AutoCorrect choice");
 }
 
 #[test]
