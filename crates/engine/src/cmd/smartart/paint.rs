@@ -472,9 +472,10 @@ pub(super) fn size_afresh(d: &Diagram, area: Xfrm, kids: &mut [Shape]) {
             let (a, b) = (start * lo, start * hi);
             let (min, max) = (a.min(b), a.max(b));
             if half_points {
-                // The scale's upper bound is not reached: the largest half point below it.
+                // The scale's upper bound is not reached: the largest half point below it. A
+                // margin between two half points is no generated one, wherever it lies.
                 let top = ((max * 2.0 - 1e-9).ceil() - 1.0) / 2.0;
-                now >= (min * 2.0).floor() / 2.0 - 1e-9 && now <= top + 1e-9
+                (now * 2.0).fract() == 0.0 && now >= (min * 2.0).floor() / 2.0 - 1e-9 && now <= top + 1e-9
             } else {
                 now >= min - 1e-9 && now <= max + 1e-9
             }
@@ -547,6 +548,33 @@ mod tests {
         };
         assert_eq!(after(8.5), Some(12.0), "the generated margin follows the fresh layout");
         assert_eq!(after(9.0), Some(9.0), "a margin generation cannot give stays");
+    }
+
+    /// A 20 pt title at 18 and a 14 pt bullet at 12.5 bound the scale to [0.9, 0.925), where a 12 pt
+    /// margin is 10.5 or 11. Generation rounds to half points, so 10.75 between them is the user's.
+    #[test]
+    fn a_margin_off_the_half_point_grid_is_the_users() {
+        let node = |text: &str, level: u8| DiagramNode { text: text.into(), level, ..Default::default() };
+        let d = Diagram { kind: "process".into(), nodes: vec![node("A", 0), node("b", 1)], ..Default::default() };
+        let area = Xfrm::new(0.0, 0.0, 600.0, 300.0);
+        let after = |margin: f64| {
+            let mut kids: Vec<Shape> = layout_raw(&d, area).into_iter().map(|(sh, _)| sh).collect();
+            for k in &mut kids {
+                apply_scale(k, 0.9);
+            }
+            let bullet = |kids: &mut [Shape]| {
+                let paras = kids.iter_mut().filter_map(|k| k.text.as_mut()).flat_map(|t| t.paragraphs.iter_mut());
+                paras.filter(|p| p.props.margin_left.is_some()).map(|p| &mut p.props.margin_left).next().map(|m| m.replace(margin))
+            };
+            let made = bullet(&mut kids).flatten().unwrap();
+            size_afresh(&d, area, &mut kids);
+            (made, bullet(&mut kids).flatten().unwrap())
+        };
+        let (made, fresh) = after(11.0);
+        assert!(fresh > 11.0, "a margin generation can give follows the fresh layout: {fresh}");
+        assert_eq!(after(made).1, fresh, "and so does the one it gave");
+        let off = made + 0.25;
+        assert_eq!(after(off).1, off, "a margin between two half points stays");
     }
 
     #[test]
