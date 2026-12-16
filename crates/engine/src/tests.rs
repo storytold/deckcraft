@@ -6093,6 +6093,15 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
     s.execute("text.autocorrect", &json!({"add": ["longer", "baz"]})).unwrap();
     type_text(&mut s, "foo, ");
     assert_eq!(text(&s), "longer, ", "the follow-up guard uses the corrected caret after a length change");
+    s.execute("text.autocorrect", &json!({"add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar,", "qux,"]})).unwrap();
+    type_text(&mut s, "foo, ");
+    assert_eq!(text(&s), "qux, ", "an explicit whole-token mapping still runs after the space");
+    s.execute("text.autocorrect", &json!({"add": ["foo,", "typed,"]})).unwrap();
+    type_text(&mut s, "foo,");
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text(&s), "typed, ", "Undo's trim guard still allows a whole-token mapping");
 
     s.execute("text.edit", &json!({"id": title})).unwrap();
     s.execute("text.selectAll", &json!({})).unwrap();

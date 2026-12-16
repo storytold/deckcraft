@@ -192,9 +192,6 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         && ".,;:!?".contains(line[end - 2])
         && st.history.redo.last().is_some_and(|entry| entry.label == "AutoCorrect")
         && undone_autocorrect.as_ref().is_some_and(same_text_context);
-    if continuing_typed_autocorrect || continuing_undone_autocorrect {
-        return Ok(());
-    }
     let mut word_end = end - 1;
     let mut start = word_end;
     while start > 0 && line.get(start - 1).is_some_and(|c| !c.is_whitespace()) {
@@ -205,7 +202,7 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     // Typing on after undoing a correction triggered by punctuation must leave that word alone.
     // Otherwise, a pasted word with punctuation can still be corrected when its following space
     // is typed (#2628).
-    if (!typing || typed_space) && replacement(&s.prefs, &word).is_none() {
+    if (!typing || typed_space) && !continuing_typed_autocorrect && !continuing_undone_autocorrect && replacement(&s.prefs, &word).is_none() {
         let trimmed = word.trim_end_matches(|c: char| ".,;:!?".contains(c));
         if !trimmed.is_empty() && trimmed.len() < word.len() && !word.ends_with("...") {
             word_end -= word.chars().count() - trimmed.chars().count();
