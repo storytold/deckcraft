@@ -164,6 +164,7 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
     if !s.prefs.autocorrect {
         return Ok(());
     }
+    let st = s.doc()?;
     let mut word_end = end - 1;
     let mut start = word_end;
     while start > 0 && line.get(start - 1).is_some_and(|c| !c.is_whitespace()) {
