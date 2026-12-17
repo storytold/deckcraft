@@ -7949,6 +7949,92 @@ fn chart_options_text_color_sets_clears_and_refuses() {
     assert_eq!(chart_of(&s, id).text_color, None);
 }
 
+#[test]
+fn chart_exact_writes_whole_data_and_option_values_and_refuses_invalid() {
+    use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData};
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column", "title": "Old"})).unwrap()["id"].as_u64().unwrap();
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(1, 2, 3)));
+    let line = deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(4, 5, 6)), 2.0);
+    s.edit(|doc, _| {
+        let shape = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, deckcraft_model::ShapeId(id as u32))
+            .expect("chart shape");
+        let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+        chart.series[0].fill = Some(fill.clone());
+        chart.series[0].line = Some(line.clone());
+        chart.series[0].data_labels = Some(false);
+        chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+        chart.legend_entries = vec![deckcraft_model::chart::LegendEntry {
+            idx: 0,
+            size: Some(12.0),
+            bold: Some(true),
+            color: Some(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(9, 9, 9))),
+        }];
+        Ok(())
+    })
+    .unwrap();
+
+    let data = ChartDataValue {
+        categories: vec!["A".into(), "B".into()],
+        levels: vec![vec!["Q1".into(), "Q2".into()]],
+        series: vec![ChartSeriesData { name: "One".into(), values: vec![Some(1.0), Some(2.0)] }],
+    };
+    s.execute("chart.exact", &json!({"id": id, "data": serde_json::to_value(&data).unwrap()})).unwrap();
+    {
+        let chart = chart_of(&s, id);
+        assert_eq!(chart.categories, ["A", "B"]);
+        assert_eq!(chart.category_levels, vec![vec!["Q1".to_string(), "Q2".to_string()]]);
+        assert_eq!(chart.series.len(), 1);
+        assert_eq!(chart.series[0].values, vec![Some(1.0), Some(2.0)]);
+        assert_eq!(chart.series[0].fill, Some(fill.clone()), "series formatting stays by position");
+        assert_eq!(chart.series[0].line, Some(line.clone()));
+        assert!(chart.raw.is_none(), "a data write rebuilds the chart");
+    }
+
+    let color = deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let options = ChartOptionsValue {
+        title: Some("Sales".into()),
+        legend: None,
+        data_labels: true,
+        gridlines: false,
+        palette: "monochrome3".into(),
+        bin_count: Some(5),
+        bin_size: None,
+        subtotals: vec![1],
+        inclusive_quartiles: true,
+        up_down_bars: true,
+        text_color: Some(color.clone()),
+        series_data_labels: Some(vec![None]),
+        legend_entries: Some(vec![deckcraft_model::chart::LegendEntry { idx: 0, size: None, bold: Some(true), color: None }]),
+    };
+    s.execute("chart.exact", &json!({"id": id, "options": serde_json::to_value(&options).unwrap()})).unwrap();
+    {
+        let chart = chart_of(&s, id);
+        assert_eq!((chart.title.as_deref(), chart.legend.as_deref()), (Some("Sales"), None));
+        assert!(chart.data_labels && !chart.gridlines && chart.inclusive_quartiles && chart.up_down_bars);
+        assert_eq!((chart.palette.as_str(), chart.bin_count, chart.bin_size), ("monochrome3", Some(5), None));
+        assert_eq!(chart.subtotals, vec![1]);
+        assert_eq!(chart.text_color, Some(color));
+        assert_eq!(chart.series[0].data_labels, None, "the per-series label override is written exactly");
+        assert_eq!(chart.legend_entries, options.legend_entries.clone().unwrap());
+    }
+
+    let before = std::sync::Arc::new(s.doc().unwrap().doc.clone());
+    let cases = vec![
+        json!({"id": id}),
+        json!({"id": id, "data": {"categories": [], "levels": (0..=deckcraft_model::chart::MAX_LEVELS).map(|_| Vec::<String>::new()).collect::<Vec<_>>(), "series": []}}),
+        json!({"id": id, "data": {"categories": [], "levels": [], "series": [], "extra": 1}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": 0, "binSize": null, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": -1.0, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": null, "subtotals": [5], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": null, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null, "seriesDataLabels": [true, false]}}),
+    ];
+    for (index, args) in cases.into_iter().enumerate() {
+        assert!(s.execute("chart.exact", &args).is_err(), "case {index} is refused");
+    }
+    assert_eq!(s.doc().unwrap().doc.slides, before.slides, "a refusal changes nothing");
+}
+
 /// Font Color on a selected chart colours the chart's text (it used to answer and change nothing).
 #[test]
 fn format_color_on_a_selected_chart_sets_its_text_color() {

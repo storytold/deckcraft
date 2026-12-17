@@ -66,15 +66,8 @@ fn run() -> Result<(), String> {
     }
     // The document's own payloads, kept before the engine moves into the room: a snapshot names
     // media ids and not their bytes, so the store seeds them here.
-    let seeded: Vec<(u32, String, Vec<u8>)> = engine
-        .doc()
-        .map_err(|error| format!("the room's document cannot be read: {error}"))?
-        .doc
-        .media
-        .iter()
-        .filter(|item| !item.data.is_empty())
-        .map(|item| (item.id.0, item.content_type.clone(), item.data.as_ref().clone()))
-        .collect();
+    let seeded: Vec<(u32, String, Vec<u8>)> =
+        engine.doc().map_err(|error| format!("the room's document cannot be read: {error}"))?.doc.embedded_payloads();
     let session = Session::new(engine).map_err(|reject| format!("the room's document cannot open: {reject:?}"))?;
     let auth = JwtAuthenticator::new(secret, app.clone(), room.clone());
     let limits = Limits::default();

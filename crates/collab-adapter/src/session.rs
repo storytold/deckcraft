@@ -21,8 +21,8 @@ use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{
-    Arrange, CellKey, ChangeSet, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat, TableProperty, TableStructure,
-    ZOrder,
+    Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat,
+    TableProperty, TableStructure, ZOrder,
 };
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
@@ -129,6 +129,14 @@ impl Session {
         if engine.doc().is_err() {
             return Err(Reject::invalid("the session needs an open presentation"));
         }
+        // A chart part is a payload the room names by its own media id; a document built by a
+        // path that did not assign one gets its ids here, from the document's own counter, so a
+        // snapshot names the part instead of carrying its bytes. Doing it on both sides before
+        // cloning the base keeps the room and its replicas on the same ids.
+        if let Ok(state) = engine.doc_mut() {
+            let document = Arc::make_mut(&mut state.doc);
+            document.ensure_chart_part_media_ids();
+        }
         // `shape.insert` paints a new shape with the engine's local "set as default" look.
         // That look is not part of a change set and differs per replica, so leaving it set
         // would make the same `ShapeInsert` produce different shapes on the authority and on
@@ -174,14 +182,10 @@ impl Session {
         let mut applied: Vec<AppliedRecord> = self.applied.values().cloned().collect();
         applied.sort_by(|left, right| left.id.cmp(&right.id));
         // The ids of the payloads live in the live document; `base` may be a decoded Arc whose
-        // media bytes were restored into the engine after `open`. The image names them sorted so
-        // it is deterministic; the bytes stay in the room's store.
-        let mut media: Vec<u32> = self
-            .document()
-            .map(|document| document.media.iter().filter(|item| !item.data.is_empty()).map(|item| item.id.0).collect())
-            .unwrap_or_default();
-        media.sort_unstable();
-        media.dedup();
+        // media bytes were restored into the engine after `open`. The image names both the media
+        // items and the kept chart parts the document addresses by id, sorted so it is
+        // deterministic; the bytes stay in the room's store.
+        let media: Vec<u32> = self.document().map(deckcraft_model::Presentation::embedded_payload_ids).unwrap_or_default();
         Snapshot {
             base: self.base.clone(),
             base_version: self.base_version,
@@ -238,14 +242,9 @@ impl Session {
     /// lands after a restart. Returns whether the document named the id; an id it does not name is
     /// ignored, because an upload may arrive ahead of the change set that references it.
     pub fn install_media(&mut self, id: u32, bytes: Vec<u8>) -> bool {
-        if !self.document().is_some_and(|document| document.media.iter().any(|item| item.id.0 == id)) {
-            return false;
-        }
         let Ok(state) = self.engine.doc_mut() else { return false };
         let document = Arc::make_mut(&mut state.doc);
-        let Some(item) = document.media.iter_mut().find(|item| item.id.0 == id) else { return false };
-        item.data = Arc::new(bytes);
-        true
+        document.install_payload(id, bytes)
     }
 
     /// Fold the journal into the base: the current document becomes the new base at the current
@@ -974,6 +973,11 @@ impl Session {
             // A property step carries exact final values and writes them through the engine's own
             // table commands; it is a command-class step on the table's shape scope, so no lock.
             Op::TableProperty { shape, change } => self.apply_table_property(*shape, change),
+            // Chart data and options are exact whole values through the engine's shared write:
+            // series formatting stays by position, `raw` is cleared, and kept package parts are
+            // never part of the payload (they live in the room's media-by-id store).
+            Op::ChartData { shape, data } => self.apply_chart_data(*shape, data),
+            Op::ChartOptions { shape, options } => self.apply_chart_options(*shape, options),
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -1484,7 +1488,9 @@ impl Session {
             | Op::ShapeOutline { shape, .. }
             | Op::ShapeEffects { shape, .. }
             | Op::TableStructure { shape, .. }
-            | Op::TableProperty { shape, .. } => {
+            | Op::TableProperty { shape, .. }
+            | Op::ChartData { shape, .. }
+            | Op::ChartOptions { shape, .. } => {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
             Op::SlideSize { .. } => touched.push(Touch::Size),
@@ -1769,6 +1775,24 @@ impl Session {
             TableProperty::DistributeRows => self.call("table.distributeRows", json!({"id": id.0})),
             TableProperty::DistributeColumns => self.call("table.distributeColumns", json!({"id": id.0})),
         }
+    }
+
+    /// Write a chart's whole data grid through the engine's exact command. The addressed object
+    /// must still be a chart and alive; the payload is bounded by the engine's point/level caps,
+    /// and a refusal leaves the document, version and history untouched.
+    fn apply_chart_data(&mut self, shape: ShapeKey, data: &ChartDataValue) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        let value = serde_json::to_value(data).map_err(|e| Reject::invalid(format!("chart data: {e}")))?;
+        self.call("chart.exact", json!({"id": id.0, "data": value}))
+    }
+
+    /// Write a chart's exact option set through the same command; lock-free on its shape scope.
+    fn apply_chart_options(&mut self, shape: ShapeKey, options: &ChartOptionsValue) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        let value = serde_json::to_value(options).map_err(|e| Reject::invalid(format!("chart options: {e}")))?;
+        self.call("chart.exact", json!({"id": id.0, "options": value}))
     }
 
     fn table_dims(&self, shape: ShapeKey) -> Result<(usize, usize), Reject> {

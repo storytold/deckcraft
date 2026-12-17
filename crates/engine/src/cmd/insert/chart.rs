@@ -220,3 +220,103 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })
 }
+
+/// Write a chart's whole data grid and/or exact option values in one edit: the shared replica
+/// path. A data step sets categories, outer levels and each series' name/values while keeping the
+/// series' formatting by position (the same rule as `chart.data`); an options step writes every
+/// exposed option field as it stands, including the per-series data labels and legend entries the
+/// ordinary `chart.options` command clears as side effects. Both clear `raw` like the ordinary
+/// commands, so an edited chart is rebuilt rather than saved as an unchanged sidecar. Unknown
+/// keys, a non-finite or zero bin size, an empty/oversized bin count, an exceeded point/level cap,
+/// an out-of-range subtotal or mismatched series label list are refused before the document moves.
+pub(super) fn chart_exact(s: &mut Session, p: &Value) -> Result<Value> {
+    use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, MAX_BINS, MAX_CHART_POINTS, MAX_LEVELS};
+
+    let data = match p.get("data") {
+        None => None,
+        Some(value) => Some(serde_json::from_value::<ChartDataValue>(value.clone()).map_err(|e| bad("chart.exact", format!("invalid `data`: {e}")))?),
+    };
+    let options = match p.get("options") {
+        None => None,
+        Some(value) => {
+            Some(serde_json::from_value::<ChartOptionsValue>(value.clone()).map_err(|e| bad("chart.exact", format!("invalid `options`: {e}")))?)
+        }
+    };
+    if data.is_none() && options.is_none() {
+        return Err(bad("chart.exact", "give `data` or `options`"));
+    }
+    if let Some(data) = &data {
+        if data.levels.len() > MAX_LEVELS {
+            return Err(bad("chart.exact", format!("{} category levels exceed the cap of {MAX_LEVELS}", data.levels.len())));
+        }
+        let points = data.categories.len().saturating_add(data.series.iter().map(|s| s.values.len()).sum::<usize>());
+        if points > MAX_CHART_POINTS {
+            return Err(bad("chart.exact", format!("{points} chart data points exceed the cap of {MAX_CHART_POINTS}")));
+        }
+    }
+    if let Some(options) = &options {
+        if let Some(count) = options.bin_count
+            && (count == 0 || count as usize > MAX_BINS)
+        {
+            return Err(bad("chart.exact", format!("`binCount` must be between 1 and {MAX_BINS}")));
+        }
+        if let Some(size) = options.bin_size
+            && (!size.is_finite() || size <= 0.0)
+        {
+            return Err(bad("chart.exact", "`binSize` must be a positive finite number"));
+        }
+    }
+    with_chart(s, p, "chart.exact", |c| {
+        if let Some(data) = &data {
+            let old = std::mem::take(&mut c.series);
+            c.categories = data.categories.clone();
+            c.category_levels = data.levels.clone();
+            c.series = data
+                .series
+                .iter()
+                .enumerate()
+                .map(|(index, series)| {
+                    // Keep the series' own formatting (fill, line, trendlines, data labels…)
+                    // at the same position, as `chart.data` does.
+                    let mut target = old.get(index).cloned().unwrap_or_default();
+                    target.name = series.name.clone();
+                    target.values = series.values.clone();
+                    target
+                })
+                .collect();
+            c.raw = None;
+        }
+        if let Some(options) = &options {
+            let points = c.series.first().map_or(0, |series| series.values.len());
+            if options.subtotals.iter().any(|at| *at >= points) {
+                return Err(bad("chart.exact", format!("a subtotal point is outside the chart's {points} points")));
+            }
+            if let Some(labels) = &options.series_data_labels
+                && labels.len() != c.series.len()
+            {
+                return Err(bad("chart.exact", "`seriesDataLabels` must name one value per series"));
+            }
+            c.title = options.title.clone();
+            c.legend = options.legend.clone();
+            c.data_labels = options.data_labels;
+            c.gridlines = options.gridlines;
+            c.palette = options.palette.clone();
+            c.bin_count = options.bin_count;
+            c.bin_size = options.bin_size;
+            c.subtotals = options.subtotals.clone();
+            c.inclusive_quartiles = options.inclusive_quartiles;
+            c.up_down_bars = options.up_down_bars;
+            c.text_color = options.text_color.clone();
+            if let Some(labels) = &options.series_data_labels {
+                for (series, label) in c.series.iter_mut().zip(labels) {
+                    series.data_labels = *label;
+                }
+            }
+            if let Some(entries) = &options.legend_entries {
+                c.legend_entries.clone_from(entries);
+            }
+            c.raw = None;
+        }
+        Ok(())
+    })
+}

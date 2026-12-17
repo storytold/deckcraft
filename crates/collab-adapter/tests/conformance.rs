@@ -13,10 +13,10 @@ use craft_live::{
     SessionError,
 };
 use deckcraft_collab_adapter::{
-    CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, Class, CommitError, CommitSink, ContractSession,
-    EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind,
-    PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot, TableOptionsValue, TableProperty, TableStructure,
-    adapter_role, live_role, load_session, save_session,
+    CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, Class,
+    CommitError, CommitSink, ContractSession, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence,
+    PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot,
+    TableOptionsValue, TableProperty, TableStructure, adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
@@ -3279,4 +3279,260 @@ fn an_invalid_table_step_is_refused_without_moving_the_version() {
     let late = ChangeSet::new("bob:251", 0, "bob", vec![Op::CellInsert { shape, cell: CellKey::new(0, 0), at: 0, text: "x".into() }]);
     let refused = server.submit(Role::Editor.into(), late).expect_err("an offset authored before the shift is stale");
     assert_eq!((refused.code, server.version()), (RejectCode::Stale, 1));
+}
+
+// --- Charts: whole data/options steps and package parts by media id -------------------------
+
+fn seed_chart() -> Presentation {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("insert.chart", &json!({"type": "column", "title": "Old"})).expect("chart");
+    engine.doc().expect("doc").doc.as_ref().clone()
+}
+
+fn chart_key(document: &Presentation) -> ShapeKey {
+    let slide = &document.slides[0];
+    ShapeKey::new(slide.id, slide.shapes[0].id)
+}
+
+fn chart_of(document: &Presentation, key: ShapeKey) -> deckcraft_model::Chart {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == key.slide).expect("slide");
+    match &deckcraft_model::find_shape(&slide.shapes, ShapeId(key.shape)).expect("shape").kind {
+        ShapeKind::Chart(chart) => (**chart).clone(),
+        _ => panic!("the fixture shape is not a chart"),
+    }
+}
+
+#[test]
+fn the_chart_vocabulary_round_trips_the_wire_with_its_class_and_scope() {
+    let shape = ShapeKey { slide: 3, shape: 11 };
+    let data = ChartDataValue {
+        categories: vec!["A".into(), "B".into()],
+        levels: vec![vec!["Q1".into(), "Q2".into()]],
+        series: vec![ChartSeriesData { name: "One".into(), values: vec![Some(1.0), Some(2.0)] }],
+    };
+    let options = ChartOptionsValue {
+        title: Some("Sales".into()),
+        legend: Some("r".into()),
+        data_labels: true,
+        gridlines: false,
+        palette: "monochrome3".into(),
+        bin_count: Some(4),
+        bin_size: None,
+        subtotals: vec![1],
+        inclusive_quartiles: true,
+        up_down_bars: true,
+        text_color: Some(ColorRef::rgb(Rgba::rgb(255, 0, 0))),
+        series_data_labels: Some(vec![None]),
+        legend_entries: Some(vec![deckcraft_model::chart::LegendEntry { idx: 0, size: Some(11.0), bold: Some(true), color: None }]),
+    };
+    let ops = vec![Op::ChartData { shape, data: data.clone() }, Op::ChartOptions { shape, options: options.clone() }];
+    for op in &ops {
+        assert_eq!((op.class(), op.scope()), (Class::Command, Scope::shape(shape)), "chart data/options are lock-free commands on the chart");
+    }
+    let value = serde_json::to_value(&ops).expect("serialise");
+    assert_eq!(value[0]["op"], "chartData");
+    assert_eq!(value[0]["data"]["categories"][0], "A");
+    assert_eq!(value[0]["data"]["series"][0]["values"][1], 2.0);
+    assert_eq!(value[1]["op"], "chartOptions");
+    assert_eq!(value[1]["options"]["dataLabels"], true);
+    assert_eq!(value[1]["options"]["binCount"], 4);
+    assert_eq!(serde_json::from_value::<Vec<Op>>(value).expect("decode"), ops);
+}
+
+/// A chart with its own series formatting, raw XML and legend-entry colours, so a shared step has
+/// something exact to preserve and undo.
+fn seed_chart_with_state() -> (Presentation, ShapeKey, Fill, Line) {
+    let mut document = seed_chart();
+    let fill = Fill::solid(ColorRef::rgb(Rgba::rgb(1, 2, 3)));
+    let line = Line::solid(ColorRef::rgb(Rgba::rgb(4, 5, 6)), 2.0);
+    let slide = Arc::make_mut(&mut document.slides[0]);
+    let ShapeKind::Chart(chart) = &mut slide.shapes[0].kind else { panic!("fixture is a chart") };
+    chart.series[0].fill = Some(fill.clone());
+    chart.series[0].line = Some(line.clone());
+    chart.series[0].data_labels = Some(false);
+    chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+    chart.legend_entries =
+        vec![deckcraft_model::chart::LegendEntry { idx: 0, size: Some(12.0), bold: Some(true), color: Some(ColorRef::rgb(Rgba::rgb(9, 9, 9))) }];
+    let shape = chart_key(&document);
+    (document, shape, fill, line)
+}
+
+#[test]
+fn chart_steps_converge_preserve_series_formatting_and_undo_exactly() {
+    let (document, shape, fill, line) = seed_chart_with_state();
+    let before = json_of(Some(&document));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+
+    let data = ChartDataValue {
+        categories: vec!["A".into(), "B".into(), "C".into()],
+        levels: vec![vec!["Q1".into(), "Q1".into(), "Q2".into()]],
+        series: vec![
+            ChartSeriesData { name: "One".into(), values: vec![Some(1.0), Some(2.0), Some(3.0)] },
+            ChartSeriesData { name: "Two".into(), values: vec![Some(4.0), Some(5.0), Some(6.0)] },
+        ],
+    };
+    let data_step = ChangeSet::new("alice:300", 0, "alice", vec![Op::ChartData { shape, data: data.clone() }]);
+    server.submit(Role::Editor.into(), data_step.clone()).expect("chart data lands");
+    replica.apply_remote(data_step).expect("replica applies chart data");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let after_data = json_of(server.document());
+    let chart = chart_of(server.document().expect("document"), shape);
+    assert_eq!(chart.categories, ["A", "B", "C"]);
+    assert_eq!(chart.category_levels, data.levels);
+    assert_eq!(chart.series.len(), 2);
+    assert_eq!((chart.series[0].name.as_str(), chart.series[0].values.last().copied().flatten()), ("One", Some(3.0)));
+    assert_eq!(chart.series[0].fill, Some(fill.clone()), "series formatting stays by position");
+    assert_eq!(chart.series[0].line, Some(line.clone()));
+    assert!(chart.raw.is_none(), "a chart edit rebuilds the chart instead of keeping raw XML");
+    server.verify_texts().expect("chart steps leave text parity");
+
+    let red = ColorRef::rgb(Rgba::rgb(255, 0, 0));
+    let options = ChartOptionsValue {
+        title: Some("Sales".into()),
+        legend: None,
+        data_labels: true,
+        gridlines: false,
+        palette: "monochrome3".into(),
+        bin_count: Some(5),
+        bin_size: None,
+        subtotals: vec![2],
+        inclusive_quartiles: true,
+        up_down_bars: true,
+        text_color: Some(red.clone()),
+        series_data_labels: Some(vec![None, None]),
+        legend_entries: Some(vec![deckcraft_model::chart::LegendEntry { idx: 0, size: Some(12.0), bold: Some(true), color: None }]),
+    };
+    let option_step = ChangeSet::new("alice:301", 1, "alice", vec![Op::ChartOptions { shape, options: options.clone() }]);
+    server.submit(Role::Editor.into(), option_step.clone()).expect("chart options land");
+    replica.apply_remote(option_step).expect("replica applies chart options");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let after_options = json_of(server.document());
+    let chart = chart_of(server.document().expect("document"), shape);
+    assert_eq!((chart.title.as_deref(), chart.legend.as_deref()), (Some("Sales"), None));
+    assert!(chart.data_labels && !chart.gridlines && chart.inclusive_quartiles && chart.up_down_bars);
+    assert_eq!((chart.palette.as_str(), chart.bin_count, chart.bin_size), ("monochrome3", Some(5), None));
+    assert_eq!((chart.subtotals.clone(), chart.text_color.clone()), (vec![2], Some(red)));
+    assert_eq!(chart.series[0].data_labels, None, "the per-series label override is cleared exactly");
+    assert_eq!(chart.legend_entries[0].color, None, "the legend entry colour is cleared exactly");
+    assert_eq!(chart.series[0].fill, Some(fill), "options leave the series formatting alone");
+
+    // Undo/redo restore the exact chart image, data first and options on top.
+    server.undo(Role::Editor.into(), "alice").expect("the options step is taken back");
+    assert_eq!(json_of(server.document()), after_data, "undo restores only the options image");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("replica undoes the options");
+    server.redo(Role::Editor.into(), "alice").expect("the options step returns");
+    assert_eq!(json_of(server.document()), after_options);
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("replica redoes the options");
+
+    // A peer edit on the same chart conflicts with alice's earlier step image.
+    let peer = ChangeSet::new(
+        "bob:302",
+        server.version(),
+        "bob",
+        vec![Op::ChartOptions { shape, options: ChartOptionsValue { title: Some("Peer".into()), ..options } }],
+    );
+    server.submit(Role::Editor.into(), peer.clone()).expect("the peer writes the chart");
+    replica.apply_remote(peer).expect("replica applies the peer chart edit");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer's chart edit conflicts with the step image");
+    assert_eq!((refused.code, server.version()), (RejectCode::UndoConflict, version));
+    assert_ne!(json_of(server.document()), before, "the peer title stays");
+}
+
+#[test]
+fn chart_parts_are_addressed_by_media_id_in_snapshots_and_restored_from_the_store() {
+    let mut document = seed_chart();
+    let bytes = vec![0x89, b'P', b'K', 0x03, 0x04, 1, 2, 3, 4, 5, 0xff, 0x80];
+    let slide = Arc::make_mut(&mut document.slides[0]);
+    let ShapeKind::Chart(chart) = &mut slide.shapes[0].kind else { panic!("fixture is a chart") };
+    chart.kept.rels.push(deckcraft_model::chart::ChartRel {
+        id: "rWorkbook".into(),
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/package".into(),
+        target: "../embeddings/data.xlsx".into(),
+        part: "ppt/embeddings/data.xlsx".into(),
+        external: false,
+    });
+    chart.kept.parts.push(deckcraft_model::chart::ChartPart {
+        name: "ppt/embeddings/data.xlsx".into(),
+        content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
+        bytes: bytes.clone(),
+        native_entry: None,
+        media: None,
+    });
+
+    let server = Session::new(engine_with(&document)).expect("session");
+    let id = chart_of(server.document().expect("document"), chart_key(&document)).kept.parts[0].media.expect("the room gives the part a media id").0;
+    let snapshot = server.snapshot();
+    assert_eq!(snapshot.media, vec![id], "the image names the chart part's payload by id");
+    let json = serde_json::to_value(&snapshot).expect("json");
+    let part = &json["base"]["slides"][0]["shapes"][0]["kind"]["kept"]["parts"][0];
+    assert!(part.get("bytes").is_none(), "the snapshot carries no chart part bytes: {part}");
+    assert_eq!(part["media"], json!(id));
+    let encoded = snapshot.encode().expect("encode");
+    let decoded = Snapshot::decode(&encoded).expect("decode");
+
+    let alone = decoded.clone().restore().expect("the image replays without a store");
+    let part = chart_of(alone.document().expect("document"), chart_key(&document)).kept.parts[0].clone();
+    assert_eq!(part.media.map(|media| media.0), Some(id));
+    assert!(part.bytes.is_empty(), "without the store the payload is a placeholder");
+
+    let restored = decoded.clone().restore_with([(id, bytes.clone())]).expect("the store gives the payload back");
+    let part = chart_of(restored.document().expect("document"), chart_key(&document)).kept.parts[0].clone();
+    assert_eq!(part.bytes, bytes, "the media store fills the chart part by id");
+
+    let mut room = decoded.restore().expect("the image replays without a store");
+    assert!(room.install_media(id, bytes.clone()), "a late upload fills the chart part");
+    assert_eq!(chart_of(room.document().expect("document"), chart_key(&document)).kept.parts[0].bytes, bytes);
+}
+
+#[test]
+fn an_invalid_chart_step_is_refused_without_moving_the_version() {
+    let (document, shape, ..) = seed_chart_with_state();
+    let mut server = session_from(&document);
+    let baseline = json_of(server.document());
+    let valid = ChartOptionsValue {
+        title: Some("Valid".into()),
+        legend: None,
+        data_labels: false,
+        gridlines: true,
+        palette: "colorful1".into(),
+        bin_count: None,
+        bin_size: None,
+        subtotals: vec![],
+        inclusive_quartiles: false,
+        up_down_bars: false,
+        text_color: None,
+        series_data_labels: None,
+        legend_entries: None,
+    };
+    let data = ChartDataValue { categories: vec![], levels: vec![], series: vec![] };
+    let cases: Vec<Vec<Op>> = vec![
+        vec![Op::ChartData {
+            shape,
+            data: ChartDataValue { categories: vec![], levels: vec![Vec::new(); deckcraft_model::chart::MAX_LEVELS + 1], series: vec![] },
+        }],
+        vec![Op::ChartOptions { shape, options: ChartOptionsValue { bin_count: Some(0), title: Some("Invalid".into()), ..valid.clone() } }],
+        vec![Op::ChartOptions { shape, options: ChartOptionsValue { bin_size: Some(0.0), ..valid.clone() } }],
+        vec![Op::ChartOptions { shape, options: ChartOptionsValue { subtotals: vec![99], ..valid.clone() } }],
+        vec![Op::ChartOptions { shape, options: ChartOptionsValue { series_data_labels: Some(vec![Some(true); 9]), ..valid.clone() } }],
+    ];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 310 + index), 0, "alice", ops);
+        let refused = server.submit(Role::Editor.into(), set).expect_err("the invalid chart step is refused");
+        assert_eq!((refused.code, server.version()), (RejectCode::Invalid, 0), "case {index}");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A chart step on a deleted slide is dead.
+    let slide = SlideKey(document.slides[0].id.0);
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:320", 0, "alice", vec![Op::SlideDelete { slide }])).expect("the slide is removed");
+    let late = ChangeSet::new("alice:321", 1, "alice", vec![Op::ChartData { shape, data }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the chart is gone");
+    assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
 }

@@ -10,6 +10,8 @@ use deckcraft_model::text::{Align, Anchor};
 use deckcraft_model::{Animation, Shape, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
+pub use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData};
+
 use crate::contract::{Class, Scope};
 use crate::keys::{ShapeKey, SlideKey};
 
@@ -482,6 +484,23 @@ pub enum Op {
         shape: ShapeKey,
         change: TableProperty,
     },
+    /// A chart's whole data grid (categories, outer levels, series names and values) on the
+    /// chart's `shape:` scope; lock-free as a `Class::Command`. The replica writes it through the
+    /// engine's two-sided exact command, keeping series formatting by position and clearing `raw`,
+    /// exactly as `chart.data` does. Series formatting and kept package parts are not in this
+    /// payload: parts travel by media id in the document's store, not inside a change set.
+    ChartData {
+        shape: ShapeKey,
+        data: ChartDataValue,
+    },
+    /// A chart's exact option set (title, legend, data labels, gridlines, palette, histogram
+    /// bins, waterfall subtotals, quartiles, up/down bars, text colour, and the final series data
+    /// labels / legend entries when the step touched them) on the same lock-free `shape:` scope.
+    /// `raw` is cleared like the ordinary `chart.options` command.
+    ChartOptions {
+        shape: ShapeKey,
+        options: ChartOptionsValue,
+    },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
         shape: ShapeKey,
@@ -607,6 +626,8 @@ impl Op {
             | Op::Transition { .. }
             | Op::Animations { .. }
             | Op::TableProperty { .. }
+            | Op::ChartData { .. }
+            | Op::ChartOptions { .. }
             | Op::SlideRestore { .. }
             | Op::ShapeRestore { .. }
             | Op::BodyRestore { .. } => Class::Command,
@@ -638,6 +659,8 @@ impl Op {
             | Op::TextFormat { shape, .. }
             | Op::TableStructure { shape, .. }
             | Op::TableProperty { shape, .. }
+            | Op::ChartData { shape, .. }
+            | Op::ChartOptions { shape, .. }
             | Op::CellSet { shape, .. }
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }

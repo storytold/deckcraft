@@ -103,6 +103,7 @@ fn load_within(bytes: &[u8], budget: Budget) -> Result<(Presentation, Vec<String
     }
     chart_parts::restore(&mut p, &mut z, &mut left, items, budget.items, &mut damaged)?;
     repair(&mut p);
+    p.ensure_chart_part_media_ids();
     Ok((p, damaged))
 }
 

@@ -1274,7 +1274,7 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
         parts: k
             .parts
             .into_iter()
-            .map(|p| dm_chart::ChartPart { name: p.name, content_type: p.content_type, bytes: p.bytes, native_entry: p.native_entry })
+            .map(|p| dm_chart::ChartPart { name: p.name, content_type: p.content_type, bytes: p.bytes, native_entry: p.native_entry, media: None })
             .collect(),
     }
 }
@@ -2249,7 +2249,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
     if header_footer.date && header_footer.date_format.is_empty() && header_footer.date_text.is_empty() {
         header_footer.date_format = infer_date_format(&slides);
     }
-    deckcraft_model::Presentation {
+    let mut presentation = deckcraft_model::Presentation {
         slide_size: p.slide_size,
         notes_size: p.notes_size,
         slides,
@@ -2325,5 +2325,8 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext,
-    }
+    };
+    // A kept chart part is a payload the room names by id, next to the document's media.
+    presentation.ensure_chart_part_media_ids();
+    presentation
 }

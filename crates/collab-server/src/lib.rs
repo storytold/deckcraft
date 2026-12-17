@@ -291,7 +291,7 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         };
         let referenced: BTreeSet<u32> = {
             let room = self.lock_room();
-            room.session().document().map(|document| document.media.iter().map(|item| item.id.0).collect()).unwrap_or_default()
+            room.session().document().map(|document| document.referenced_payload_ids().into_iter().collect()).unwrap_or_default()
         };
         let swept = media.retain(&referenced)?;
         self.counters.media_gc.fetch_add(swept.blobs, Ordering::Relaxed);

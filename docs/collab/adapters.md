@@ -1567,9 +1567,9 @@ transitions as sync units. The adapter now carries slides (insert/delete/move), 
 (insert/delete, box, rotation/flips, fill, outline, effects), text (shape and table-cell bodies with
 run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, slide playback
 settings (transition and whole animation list, since 2026-12-15), media by id, per-user undo,
-presence, roles and the transport. The surfaces still outside it are **charts, SmartArt and
+presence, roles and the transport. The surfaces still outside it are **SmartArt and
 per-index animation/`applyAll` playback edits**; table structure and properties joined the shared
-vocabulary on 2026-12-15 (see the section at the end). This section maps what the engine already
+vocabulary on 2026-12-15 and chart data/options on 2026-12-17 (see the sections at the end). This section maps what the engine already
 owns for each (model, `.pptx` serialization, commands), what the adapter shares today, and what the
 shared `craft-libs` contract has to define before app code is written. The first slice named at the
 end (slide playback settings) is implemented; no new contract pin or `.github` change came with it.
@@ -1612,11 +1612,10 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
   series formatting by position), `chart.options` (title, legend, data labels, gridlines, palette,
   histogram bins, waterfall subtotals, quartiles, up/down bars, text colour). All three chart edit
   commands act on the selected shape (or `id?`).
-- **Adapter today.** Chart *content* is outside the vocabulary; a chart shape can still be moved,
-  deleted, filled or outlined as a top-level shape by the existing operations, but any edit inside
-  `Chart` fails the capture proof. The bytes in `ChartKept.parts` are also still serialized in the
-  model (unlike `MediaItem.data`), so a snapshot would carry them today; a contract rule has to name
-  package parts by id (next to media) before chart edits share a room.
+- **Adapter today.** Chart *data* and *options* joined the shared vocabulary on 2026-12-17 (see
+  "Chart data and options are shared" below); type changes, per-series styling and other chart
+  fields still fail the capture proof. Kept package parts are addressed by media id next to the
+  document's media and their bytes are excluded from snapshots.
 
 ### SmartArt
 
@@ -1822,3 +1821,49 @@ contract its first slide-scoped structured command without needing a new lock ki
 - **Boundary.** No application UI change and no dependency pin move. Chart data/options
   (`table`-style exact command class) is the next format slice; the one four-crate re-pin waits
   for craft-libs #8139/#8201/#345/#8547 to land.
+
+### Chart data and options are shared (2026-12-17)
+
+- **Wire.** `Op::ChartData { shape, data }` carries the whole data grid — categories, outer
+  category levels and each series' name/values — and `Op::ChartOptions { shape, options }` the
+  whole exposed option set (title, legend, data labels, gridlines, palette, histogram bin count
+  and size, waterfall subtotals, quartiles, up/down bars, text colour), plus the final per-series
+  data labels and legend entries when the step's side effects cleared them. Both are
+  `Class::Command` on the chart's `shape:<slide>.<shape>` scope (lock-free, deterministic last
+  accepted wins). Series formatting stays out of the payload and is preserved by position, and
+  `chart.type` (which can drop incompatible options) remains a structural slice of its own.
+- **Exact write.** The new engine command `chart.exact` (`{id, data?, options?}`) writes both
+  values in one `Session::edit` — it keeps each existing series' formatting by position and
+  clears `raw` like the ordinary `chart.data`/`chart.options` commands, so the document round-trips
+  exactly instead of rebuilding through the lossy per-option commands. Validation refuses unknown
+  keys, more than `MAX_LEVELS` (16) category levels, more than `MAX_CHART_POINTS` (1,000,000)
+  data points, a zero/oversized `binCount` (over `MAX_BINS`), a non-positive or non-finite
+  `binSize`, an out-of-range subtotal point or a `seriesDataLabels` list that does not name one
+  value per series — all as `Invalid` without moving the version.
+- **Parts by media id.** `ChartPart` gains an optional `MediaId` (`media`) and keeps its runtime
+  `bytes` out of JSON whenever the part is addressed by one (an older manifest's inline array
+  still decodes and is preserved). Importing a `.pptx`, loading the native format and opening a
+  session assign every part a document id (in walk order, from the same counter as media), so a
+  `Snapshot` names the part's payload in `snapshot.media` next to media items instead of carrying
+  its bytes. The room's media store serves it by the same route (`PUT`/`GET
+  /rooms/<room>/media/<id>`), `install_media` fills either a media item or a chart part, the
+  listener's seed writes `embedded_payloads()` into the store, and `media_gc` retains chart part
+  ids as referenced.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` diffs the chart's data fields
+  and exposed option fields (including the `dataLabels`/`textColor` side effects on series labels
+  and legend entries) and emits the two exact ops; the proof requires byte equality on a replica.
+  A chart step touches the chart shape image, so undo/redo restores it exactly (`ShapeRestore`)
+  and a crossing peer edit on the same chart is `UndoConflict`. A chart change outside these
+  fields (e.g. `chart.type`) emits nothing and the proof refuses it.
+- **Tests.** Engine 1 unit case (`crates/engine/src/tests.rs`: exact data/options, formatting and
+  clearing, every refusal leaves the document unchanged); adapter conformance 4
+  (`crates/collab-adapter/tests/conformance.rs`: wire/class/scope, converge with formatting
+  preserved + undo/redo + crossing conflict, chart parts by media id through snapshot/restore and
+  a late upload, invalid steps and dead slide); `ui-egui` 2
+  (`crates/ui-egui/src/collab/live.rs`: every data/option command captured as its exact op with
+  parts kept out of the payload, and chart parts staying by id while an unshared `chart.type`
+  change is refused). Also the format/native tests were updated for assigned part media ids
+  (package bytes unchanged; loaded JSON names ids instead of carrying bytes).
+- **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
+  SmartArt, per-index animation/`applyAll` playback edits and `chart.type` remain outside; the
+  one four-crate re-pin waits for craft-libs #8139/#8201/#345/#8547 to land.

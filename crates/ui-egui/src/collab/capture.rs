@@ -22,8 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::LocalEdit;
 use deckcraft_collab_adapter::{
-    Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, EffectChange, EffectsValue, FillValue, Op, Place,
-    RunFormat, Session as CollabSession, ShapeKey, SlideKey, TableOptionsValue, TableProperty, TableStructure, ZOrder,
+    Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, ChartDataValue, ChartOptionsValue,
+    ChartSeriesData, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat, Session as CollabSession, ShapeKey, SlideKey, TableOptionsValue,
+    TableProperty, TableStructure, ZOrder,
 };
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::style::Shadow;
@@ -43,6 +44,7 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     let covered = arrange_ops(before, after, &common, &mut ops);
     shape_ops(before, after, &common, &covered, &mut ops)?;
     let replaced = table_ops(edit, before, after, &common, &mut ops)?;
+    chart_ops(edit, before, after, &common, &mut ops);
     geometry_ops(before, after, &common, &mut ops)?;
     transform_ops(before, after, &common, &mut ops)?;
     fill_ops(before, after, &common, &mut ops)?;
@@ -688,6 +690,89 @@ fn change<T>(value: Option<T>) -> EffectChange<T> {
     match value {
         Some(value) => EffectChange::Set(value),
         None => EffectChange::Clear,
+    }
+}
+
+/// The data fields of a chart's series, in order: names and values only. Series formatting stays
+/// with the chart (and is preserved by position when a data step is applied), so it is never part
+/// of a change set.
+fn chart_series_data(chart: &deckcraft_model::Chart) -> Vec<ChartSeriesData> {
+    chart.series.iter().map(|series| ChartSeriesData { name: series.name.clone(), values: series.values.clone() }).collect()
+}
+
+fn chart_series_data_labels(chart: &deckcraft_model::Chart) -> Vec<Option<bool>> {
+    chart.series.iter().map(|series| series.data_labels).collect()
+}
+
+/// Chart data and options edits as exact whole-value steps. A data step carries categories, outer
+/// levels and each series' name/values (formatting stays indexed by position); an options step
+/// carries the exposed option fields and, when the command touched them, the final per-series
+/// data labels and legend entries its side effects cleared. Both clear `raw` like the ordinary
+/// commands. The kept package parts are addressed by media id in the document, never in an op;
+/// a chart change outside these fields (type, a fill or outline edit, a resized chart's internals)
+/// emits nothing and the proof refuses it.
+fn chart_ops(edit: &LocalEdit, before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id.0 == old_shape.id.0) else { continue };
+            let (ShapeKind::Chart(old_chart), ShapeKind::Chart(new_chart)) = (&old_shape.kind, &new_shape.kind) else { continue };
+            if old_chart == new_chart {
+                continue;
+            }
+            let shape = ShapeKey::new(slide_id_from(*slide_id), old_shape.id);
+
+            let old_data = chart_series_data(old_chart);
+            let new_data = chart_series_data(new_chart);
+            let data_changed =
+                old_chart.categories != new_chart.categories || old_chart.category_levels != new_chart.category_levels || old_data != new_data;
+            if data_changed || (edit.command == "chart.data" && old_chart.raw != new_chart.raw) {
+                ops.push(Op::ChartData {
+                    shape,
+                    data: ChartDataValue { categories: new_chart.categories.clone(), levels: new_chart.category_levels.clone(), series: new_data },
+                });
+            }
+
+            let old_labels = chart_series_data_labels(old_chart);
+            let new_labels = chart_series_data_labels(new_chart);
+            // A data step that changes the series count changes the vector length too; that is
+            // data, not the per-series label side effect of `chart.options`.
+            let labels_changed = old_chart.series.len() == new_chart.series.len() && old_labels != new_labels;
+            let legend_changed = old_chart.legend_entries != new_chart.legend_entries;
+            let options_changed = old_chart.title != new_chart.title
+                || old_chart.legend != new_chart.legend
+                || old_chart.data_labels != new_chart.data_labels
+                || old_chart.gridlines != new_chart.gridlines
+                || old_chart.palette != new_chart.palette
+                || old_chart.bin_count != new_chart.bin_count
+                || old_chart.bin_size != new_chart.bin_size
+                || old_chart.subtotals != new_chart.subtotals
+                || old_chart.inclusive_quartiles != new_chart.inclusive_quartiles
+                || old_chart.up_down_bars != new_chart.up_down_bars
+                || old_chart.text_color != new_chart.text_color
+                || labels_changed
+                || legend_changed;
+            if options_changed || (edit.command == "chart.options" && old_chart.raw != new_chart.raw) {
+                ops.push(Op::ChartOptions {
+                    shape,
+                    options: ChartOptionsValue {
+                        title: new_chart.title.clone(),
+                        legend: new_chart.legend.clone(),
+                        data_labels: new_chart.data_labels,
+                        gridlines: new_chart.gridlines,
+                        palette: new_chart.palette.clone(),
+                        bin_count: new_chart.bin_count,
+                        bin_size: new_chart.bin_size,
+                        subtotals: new_chart.subtotals.clone(),
+                        inclusive_quartiles: new_chart.inclusive_quartiles,
+                        up_down_bars: new_chart.up_down_bars,
+                        text_color: new_chart.text_color.clone(),
+                        series_data_labels: labels_changed.then_some(new_labels),
+                        legend_entries: legend_changed.then(|| new_chart.legend_entries.clone()),
+                    },
+                });
+            }
+        }
     }
 }
 

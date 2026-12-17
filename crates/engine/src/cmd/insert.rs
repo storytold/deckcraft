@@ -26,7 +26,7 @@ pub use album::{
 };
 use album::{photo_album, photo_album_edit};
 pub use chart::chart_type;
-use chart::{chart, chart_data, chart_options, chart_type_cmd};
+use chart::{chart, chart_data, chart_exact, chart_options, chart_type_cmd};
 use links::{action_button, hyperlink, shape_action};
 pub use picture::content_type;
 pub(crate) use picture::media_bytes;
@@ -143,6 +143,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{title?: string|null, legend?: b|t|l|r|null, dataLabels?: bool, gridlines?: bool, palette?, binCount?: n|null, binSize?: n|null, subtotals?: [point index], quartiles?: exclusive|inclusive, upDownBars?: bool, textColor?: #RRGGBB|accent1..6|tx1…|null (title, axes, legend and labels; null for PowerPoint's default: the theme's text colour at 65 % plus 35 %, 595959 on a light theme), id?}",
             has_selection,
             chart_options
+        ),
+        cmd!(
+            "chart.exact",
+            "Chart Data and Options",
+            [],
+            None,
+            "{id, data?: {categories, levels, series: [{name, values}]} | options?: {title?, legend?, dataLabels, gridlines, palette, binCount?, binSize?, subtotals, inclusiveQuartiles, upDownBars, textColor?, seriesDataLabels?, legendEntries?}} — writes the exact shared values (series formatting by position kept; raw cleared)",
+            has_selection,
+            chart_exact
         ),
         cmd!(
             "insert.smartArt",

@@ -2532,4 +2532,163 @@ mod tests {
         assert_eq!(table.n_rows(), 3, "the pencil split the crossed row");
         assert_eq!(table.cell(0, 0).unwrap().grid_span, 2, "the eraser merged the top cells");
     }
+
+    fn chart_shape(app: &SlideApp, id: u64) -> deckcraft_model::Chart {
+        let doc = app.session.active().expect("doc").doc.clone();
+        let shape = deckcraft_model::find_shape(&doc.slides[0].shapes, deckcraft_model::ShapeId(id as u32)).expect("chart shape");
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Chart(chart) => (**chart).clone(),
+            _ => panic!("the shape is not a chart"),
+        }
+    }
+
+    #[test]
+    fn chart_data_and_options_commands_are_captured_as_exact_steps() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.chart", json!({"type": "column", "title": "Old"})).expect("chart");
+        let id = inserted["id"].as_u64().expect("chart id");
+        let shape = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: id as u32 };
+        let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(1, 2, 3)));
+        let line = deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(4, 5, 6)), 2.0);
+        app.session
+            .edit(|doc, _| {
+                let slide = Arc::make_mut(&mut doc.slides[0]);
+                let shape = deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id as u32)).expect("chart shape");
+                let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+                chart.series[0].fill = Some(fill.clone());
+                chart.series[0].line = Some(line.clone());
+                chart.series[0].data_labels = Some(false);
+                chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+                chart.legend_entries = vec![deckcraft_model::chart::LegendEntry {
+                    idx: 0,
+                    size: Some(12.0),
+                    bold: Some(true),
+                    color: Some(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(9, 9, 9))),
+                }];
+                Ok(())
+            })
+            .expect("seed chart state");
+        app.capture_local_edits = true;
+
+        let ops = captured_command(
+            &mut app,
+            "chart.data",
+            json!({
+                "id": id,
+                "categories": ["A", "B", "C"],
+                "levels": [["Q1", "Q1", "Q2"]],
+                "series": [{"name": "One", "values": [1.0, 2.0, 3.0]}, {"name": "Two", "values": [4.0, 5.0, 6.0]}]
+            }),
+        );
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [Op::ChartData { shape: captured, data }]
+                    if *captured == shape
+                        && data.categories == ["A", "B", "C"]
+                        && data.levels == vec![vec!["Q1".to_string(), "Q1".to_string(), "Q2".to_string()]]
+                        && data.series.len() == 2
+                        && data.series[0].name == "One"
+                        && data.series[0].values == vec![Some(1.0), Some(2.0), Some(3.0)]
+                        && data.series[1].name == "Two"
+            ),
+            "{ops:?}"
+        );
+        let json = serde_json::to_string(&ops).expect("json");
+        assert!(!json.contains("bytes") && !json.contains("kept"), "chart parts never travel in a data step: {json}");
+        let chart = chart_shape(&app, id);
+        assert_eq!(chart.series[0].fill, Some(fill.clone()), "the data command keeps series formatting by position");
+        assert_eq!(chart.series[0].line, Some(line), "the data command keeps the series outline");
+        assert!(chart.raw.is_none(), "a data step clears raw XML");
+
+        let ops = captured_command(
+            &mut app,
+            "chart.options",
+            json!({
+                "id": id,
+                "title": "Sales",
+                "legend": "r",
+                "dataLabels": true,
+                "gridlines": false,
+                "palette": "monochrome3",
+                "binCount": 5,
+                "subtotals": [1, 5],
+                "quartiles": "inclusive",
+                "upDownBars": true,
+                "textColor": "#FF0000"
+            }),
+        );
+        let red = deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(255, 0, 0));
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [Op::ChartOptions { shape: captured, options }]
+                    if *captured == shape
+                        && options.title.as_deref() == Some("Sales")
+                        && options.legend.as_deref() == Some("r")
+                        && options.data_labels
+                        && !options.gridlines
+                        && options.palette == "monochrome3"
+                        && options.bin_count == Some(5)
+                        && options.subtotals == vec![1]
+                        && options.inclusive_quartiles
+                        && options.up_down_bars
+                        && options.text_color == Some(red.clone())
+                        && options.series_data_labels == Some(vec![None, None])
+                        && options.legend_entries.as_ref().is_some_and(|entries| entries.iter().all(|entry| entry.color.is_none()))
+            ),
+            "{ops:?}"
+        );
+        assert!(chart_shape(&app, id).raw.is_none());
+    }
+
+    #[test]
+    fn chart_edits_keep_kept_parts_by_id_and_refuse_an_unshared_chart_change() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.chart", json!({"type": "column", "title": "Old"})).expect("chart");
+        let id = inserted["id"].as_u64().expect("chart id");
+        let payload = vec![0x89, b'P', b'K', 0x03, 0x04, 7, 8, 9, 10, 0xff];
+        app.session
+            .edit(|doc, _| {
+                let slide = Arc::make_mut(&mut doc.slides[0]);
+                let shape = deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id as u32)).expect("chart shape");
+                let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+                chart.kept.parts.push(deckcraft_model::chart::ChartPart {
+                    name: "ppt/embeddings/data.xlsx".into(),
+                    content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
+                    bytes: payload.clone(),
+                    native_entry: None,
+                    media: None,
+                });
+                doc.ensure_chart_part_media_ids();
+                Ok(())
+            })
+            .expect("seed chart part");
+        let media = chart_shape(&app, id).kept.parts[0].media.expect("media id").0;
+        app.capture_local_edits = true;
+
+        let ops = captured_command(
+            &mut app,
+            "chart.data",
+            json!({"id": id, "categories": ["A", "B"], "levels": [], "series": [{"name": "One", "values": [1.0, 2.0]}]}),
+        );
+        assert!(matches!(ops.as_slice(), [Op::ChartData { .. }]), "{ops:?}");
+        let json = serde_json::to_string(&ops).expect("json");
+        assert!(!json.contains("bytes"), "the part bytes stay out of the op: {json}");
+        let chart = chart_shape(&app, id);
+        assert_eq!(chart.kept.parts[0].media.map(|id| id.0), Some(media), "the part remains addressed by its media id");
+        assert_eq!(chart.kept.parts[0].bytes, payload, "the data step leaves the stored part payload alone");
+
+        // A chart edit the shared vocabulary does not carry is still refused, not kept local.
+        app.session.execute("edit.select", &json!({"ids": [id]})).expect("select chart");
+        app.run("chart.type", json!({"id": id, "type": "line"})).expect("chart type command");
+        let document = app.session.active().expect("doc").doc.clone();
+        let mut feed = Recorder::new(document);
+        let refused = share_local(&mut app, &mut feed).expect_err("chart.type is outside the shared vocabulary");
+        assert!(refused.contains("chart.type"), "{refused}");
+    }
 }
