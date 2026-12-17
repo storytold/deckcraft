@@ -274,14 +274,14 @@ fn apply_opened_theme(s: &mut Session) -> Result<Value> {
             // Compression can remove an unused theme asset. A later paste can reuse its id.
             let mut remap = HashMap::new();
             for mut item in opened.media {
-                if let Some(existing) = doc.media(item.id) {
-                    if same_theme_media(&item, existing) {
-                        continue;
-                    }
-                    if let Some(reuse) = doc.media.iter().find(|existing| same_theme_media(&item, existing)) {
-                        remap.insert(item.id, reuse.id);
-                        continue;
-                    }
+                if doc.media(item.id).is_some_and(|existing| same_theme_media(&item, existing)) {
+                    continue;
+                }
+                if let Some(reuse) = doc.media.iter().find(|existing| same_theme_media(&item, existing)) {
+                    remap.insert(item.id, reuse.id);
+                    continue;
+                }
+                if doc.media(item.id).is_some() {
                     let id = MediaId(doc.alloc_id().ok_or_else(|| bad("design.theme", NO_ID_SPACE))?);
                     remap.insert(item.id, id);
                     item.id = id;
@@ -616,6 +616,41 @@ mod opened_theme_tests {
 
         session.execute("design.theme", &json!({"opened": true})).unwrap();
         assert!(Arc::ptr_eq(&session.active().unwrap().doc, &restored));
+        session.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.active().unwrap().doc, before);
+    }
+
+    #[test]
+    fn restoring_an_opened_theme_reuses_equivalent_media_under_a_different_id() {
+        let swatch = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'/>";
+        let mut doc = defaults::new_presentation(None);
+        let original = doc.add_media("swatch.svg", "image/svg+xml", swatch.to_vec()).unwrap();
+        let theme = &mut Arc::make_mut(&mut doc.masters[0]).theme;
+        theme.name = "Embedded swatch".into();
+        let fill = Fill::Picture(PictureFill { media: original, ..Default::default() });
+        theme.format.fills.push(fill.clone());
+        theme.format.bg_fills.push(fill);
+        let mut session = Session::new();
+        super::super::file::add_opened(&mut session, "Themes.pptx", None, doc);
+        session.execute("design.theme", &json!({"name": "Ember"})).unwrap();
+        let mut replacement = original;
+        session
+            .edit(|doc, _| {
+                doc.media.retain(|item| item.id != original);
+                replacement = doc.add_media("reused.svg", "image/svg+xml", swatch.to_vec()).unwrap();
+                Ok(())
+            })
+            .unwrap();
+        assert_ne!(original, replacement);
+        let before = session.active().unwrap().doc.clone();
+        session.execute("design.theme", &json!({"opened": true})).unwrap();
+        let state = session.active().unwrap();
+        let format = &state.design_master().unwrap().theme.format;
+        let Some(Fill::Picture(fill)) = format.fills.last() else { panic!("missing theme swatch") };
+        assert_eq!(fill.media, replacement);
+        assert_eq!(format.bg_fills.last(), format.fills.last());
+        assert_eq!(state.doc.media.len(), before.media.len());
+        assert!(state.opened_design_theme().unwrap().1);
         session.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(session.active().unwrap().doc, before);
     }
