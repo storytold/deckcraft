@@ -292,7 +292,7 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 Zoom: live thumbnails, the zoom-in animation and the native `p166:sldZm` element (3–5 h;
 `insert.zoom` makes linked pictures with Return to Zoom), reuse slides pane with thumbnails
 (1–2 h; `slide.reuseList` picks which slides of a file to insert, #1103; reused content now fits the destination size), laser pointer from the presenter window (1–2 h),
-artistic effects (3–6 h for the other 15 of 22; 7 approximated and round-tripped), remove
+artistic effect options (4–8 h; all 22 effects are approximated and round-tripped, #3077, but each has only its default settings, and an opened file's settings such as pencil pressure are dropped on save: craft-libs keeps only the effect's name), remove
 background (6–10 h; needs a model or a classical matte), insert screenshot (2–3 h), record
 audio/screen and record slide show (8–12 h), compare presentations beyond accepting and rejecting each revision, or all (#850; per-object accept and reject, markers on the slide: 2–4 h), password protection (4–6 h, ECMA-376
 agile encryption), ink to text and math beyond Ink to Shape (6–10 h), 3-D models and stock content
@@ -377,6 +377,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-17 | minor | Artistic effects: the other 15 of 22 (pencil sketch, chalk sketch, marker, paint brush, paint strokes, watercolor sponge, smooth pastels, plastic wrap, glass, cement, texturizer, light screen, mosaic bubbles, crisscross etching, diffused glow) applied, removed and round-tripped (#3077). Effect options remain |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |
