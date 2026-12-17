@@ -30,6 +30,7 @@ pub fn chart_type(name: &str) -> ChartType {
         "boxwhisker" | "box" => ChartType::BoxWhisker,
         "stock" => ChartType::Stock,
         "surface" => ChartType::Surface,
+        "regionmap" => ChartType::RegionMap,
         "combo" => ChartType::Combo,
         _ => ChartType::Column,
     }
@@ -75,14 +76,7 @@ fn with_chart(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Chart) -> R
 pub(super) fn chart_type_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let k = chart_type(str_param(p, "type").unwrap_or("column"));
     with_chart(s, p, "chart.type", |c| {
-        c.kind = k;
-        c.vary_colors =
-            matches!(k, ChartType::Pie | ChartType::Doughnut | ChartType::Funnel | ChartType::Treemap | ChartType::Sunburst | ChartType::Waterfall)
-                || c.series.len() == 1 && c.vary_colors;
-        if matches!(k, ChartType::Waterfall | ChartType::Histogram | ChartType::Pareto | ChartType::BoxWhisker) {
-            c.gridlines = true;
-        }
-        c.raw = None;
+        c.set_type(k);
         Ok(())
     })
 }
@@ -221,17 +215,25 @@ pub(super) fn chart_options(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// Write a chart's whole data grid and/or exact option values in one edit: the shared replica
-/// path. A data step sets categories, outer levels and each series' name/values while keeping the
-/// series' formatting by position (the same rule as `chart.data`); an options step writes every
-/// exposed option field as it stands, including the per-series data labels and legend entries the
-/// ordinary `chart.options` command clears as side effects. Both clear `raw` like the ordinary
-/// commands, so an edited chart is rebuilt rather than saved as an unchanged sidecar. Unknown
-/// keys, a non-finite or zero bin size, an empty/oversized bin count, an exceeded point/level cap,
-/// an out-of-range subtotal or mismatched series label list are refused before the document moves.
+/// Write a chart's type, whole data grid and/or exact option values in one edit: the shared
+/// replica path. A type step changes the chart type through [`Chart::set_type`], which explicitly
+/// resets the options the new type cannot carry (histogram bins, waterfall subtotals, treemap/
+/// sunburst category levels, box-and-whisker quartiles, stock up/down bars, combo series kinds)
+/// and clears `raw`. A data step sets categories, outer levels and each series' name/values while
+/// keeping the series' formatting by position (the same rule as `chart.data`); an options step
+/// writes every exposed option field as it stands, including the per-series data labels and
+/// legend entries the ordinary `chart.options` command clears as side effects. All clear `raw`
+/// like the ordinary commands, so an edited chart is rebuilt rather than saved as an unchanged
+/// sidecar. An unknown type, an unknown key, a non-finite or zero bin size, an empty/oversized bin
+/// count, an exceeded point/level cap, an out-of-range subtotal or a mismatched series label list
+/// are refused before the document moves.
 pub(super) fn chart_exact(s: &mut Session, p: &Value) -> Result<Value> {
     use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, MAX_BINS, MAX_CHART_POINTS, MAX_LEVELS};
 
+    let kind = match p.get("type") {
+        None => None,
+        Some(value) => Some(serde_json::from_value::<ChartType>(value.clone()).map_err(|e| bad("chart.exact", format!("invalid `type`: {e}")))?),
+    };
     let data = match p.get("data") {
         None => None,
         Some(value) => Some(serde_json::from_value::<ChartDataValue>(value.clone()).map_err(|e| bad("chart.exact", format!("invalid `data`: {e}")))?),
@@ -242,8 +244,8 @@ pub(super) fn chart_exact(s: &mut Session, p: &Value) -> Result<Value> {
             Some(serde_json::from_value::<ChartOptionsValue>(value.clone()).map_err(|e| bad("chart.exact", format!("invalid `options`: {e}")))?)
         }
     };
-    if data.is_none() && options.is_none() {
-        return Err(bad("chart.exact", "give `data` or `options`"));
+    if kind.is_none() && data.is_none() && options.is_none() {
+        return Err(bad("chart.exact", "give `type`, `data` or `options`"));
     }
     if let Some(data) = &data {
         if data.levels.len() > MAX_LEVELS {
@@ -267,6 +269,9 @@ pub(super) fn chart_exact(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     with_chart(s, p, "chart.exact", |c| {
+        if let Some(kind) = kind {
+            c.set_type(kind);
+        }
         if let Some(data) = &data {
             let old = std::mem::take(&mut c.series);
             c.categories = data.categories.clone();

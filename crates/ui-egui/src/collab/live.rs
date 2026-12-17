@@ -2717,18 +2717,27 @@ mod tests {
     }
 
     #[test]
-    fn chart_edits_keep_kept_parts_by_id_and_refuse_an_unshared_chart_change() {
+    fn chart_edits_keep_kept_parts_by_id_and_type_changes_are_structural_steps() {
         let ctx = egui::Context::default();
         let mut app = test_app(&ctx);
         app.capture_local_edits = false;
         let inserted = app.run("insert.chart", json!({"type": "column", "title": "Old"})).expect("chart");
         let id = inserted["id"].as_u64().expect("chart id");
+        let shape = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: id as u32 };
         let payload = vec![0x89, b'P', b'K', 0x03, 0x04, 7, 8, 9, 10, 0xff];
         app.session
             .edit(|doc, _| {
                 let slide = Arc::make_mut(&mut doc.slides[0]);
                 let shape = deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id as u32)).expect("chart shape");
                 let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+                chart.bin_count = Some(4);
+                chart.subtotals = vec![1];
+                chart.category_levels = vec![vec!["Q1".into(), "Q1".into(), "Q2".into(), "Q2".into()]];
+                chart.inclusive_quartiles = true;
+                chart.up_down_bars = true;
+                chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+                chart.series[0].kind = Some(deckcraft_model::chart::ChartType::Line);
+                chart.series[0].secondary_axis = true;
                 chart.kept.parts.push(deckcraft_model::chart::ChartPart {
                     name: "ppt/embeddings/data.xlsx".into(),
                     content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
@@ -2739,7 +2748,7 @@ mod tests {
                 doc.ensure_chart_part_media_ids();
                 Ok(())
             })
-            .expect("seed chart part");
+            .expect("seed chart state");
         let media = chart_shape(&app, id).kept.parts[0].media.expect("media id").0;
         app.capture_local_edits = true;
 
@@ -2755,12 +2764,43 @@ mod tests {
         assert_eq!(chart.kept.parts[0].media.map(|id| id.0), Some(media), "the part remains addressed by its media id");
         assert_eq!(chart.kept.parts[0].bytes, payload, "the data step leaves the stored part payload alone");
 
-        // A chart edit the shared vocabulary does not carry is still refused, not kept local.
-        app.session.execute("edit.select", &json!({"ids": [id]})).expect("select chart");
-        app.run("chart.type", json!({"id": id, "type": "line"})).expect("chart type command");
-        let document = app.session.active().expect("doc").doc.clone();
-        let mut feed = Recorder::new(document);
-        let refused = share_local(&mut app, &mut feed).expect_err("chart.type is outside the shared vocabulary");
-        assert!(refused.contains("chart.type"), "{refused}");
+        // A chart type change is one structural step under the chart's shape lock; the proof keeps
+        // the derived reset of incompatible options and the kept parts by id.
+        app.capture_local_edits = false;
+        app.session
+            .edit(|doc, _| {
+                let slide = Arc::make_mut(&mut doc.slides[0]);
+                let shape = deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id as u32)).expect("chart shape");
+                let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+                chart.bin_count = Some(4);
+                chart.subtotals = vec![1];
+                chart.category_levels = vec![vec!["Q1".into(), "Q1".into()]];
+                chart.inclusive_quartiles = true;
+                chart.up_down_bars = true;
+                chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+                chart.series[0].kind = Some(deckcraft_model::chart::ChartType::Line);
+                chart.series[0].secondary_axis = true;
+                Ok(())
+            })
+            .expect("seed incompatible options");
+        app.capture_local_edits = true;
+        let ops = captured_command(&mut app, "chart.type", json!({"id": id, "type": "line"}));
+        assert!(
+            matches!(ops.as_slice(), [Op::ChartType { shape: captured, kind }]
+                if *captured == shape && *kind == deckcraft_model::chart::ChartType::Line),
+            "a type change is one structural ChartType step: {ops:?}"
+        );
+        let chart = chart_shape(&app, id);
+        assert_eq!(chart.kind, deckcraft_model::chart::ChartType::Line);
+        assert!(chart.bin_count.is_none() && chart.bin_size.is_none(), "histogram bins are reset");
+        assert!(chart.subtotals.is_empty() && chart.category_levels.is_empty(), "waterfall subtotals and treemap levels are reset");
+        assert!(!chart.inclusive_quartiles && !chart.up_down_bars, "quartiles and stock bars are reset");
+        assert!(chart.raw.is_none(), "a type change rebuilds the chart");
+        assert_eq!(chart.series[0].kind, None, "the combo series kind is reset");
+        assert!(!chart.series[0].secondary_axis);
+        assert_eq!(chart.kept.parts[0].media.map(|id| id.0), Some(media), "the part stays addressed by its media id");
+        assert_eq!(chart.kept.parts[0].bytes, payload, "a type step leaves the stored part payload alone");
+        let json = serde_json::to_string(&ops).expect("json");
+        assert!(!json.contains("bytes") && !json.contains("kept"), "chart parts never travel in a type step: {json}");
     }
 }

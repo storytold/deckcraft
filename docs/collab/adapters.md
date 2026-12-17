@@ -1613,9 +1613,11 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
   histogram bins, waterfall subtotals, quartiles, up/down bars, text colour). All three chart edit
   commands act on the selected shape (or `id?`).
 - **Adapter today.** Chart *data* and *options* joined the shared vocabulary on 2026-12-17 (see
-  "Chart data and options are shared" below); type changes, per-series styling and other chart
-  fields still fail the capture proof. Kept package parts are addressed by media id next to the
-  document's media and their bytes are excluded from snapshots.
+  "Chart data and options are shared" below), and a type change is `Op::ChartType` — structural on
+  the chart's own shape scope, explicitly resetting the options the new type cannot carry (see
+  "Chart type changes are shared" below). Per-series styling and other chart fields still fail
+  the capture proof. Kept package parts are addressed by media id next to the document's media
+  and their bytes are excluded from snapshots.
 
 ### SmartArt
 
@@ -1694,7 +1696,7 @@ scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/
 | Surface | Scope key | Class and structured commands | Conflict rule / image |
 |---|---|---|---|
 | Table structure | `shape:<slide>.<shape>` (the table) | Structural: insert/delete row/column, merge/split, draw/erase line; Command on the same scope: style, options, cellFill, borders, cellMargins, cellAlign, row/column size, distribute | Grid indices shift, so structural edits serialize under the table lock; property edits carry exact cell/table values. Cell text stays the lock-free `cell:` body path. Undo image is the table shape image (already exists). Needs a cell-range address in the contract and deterministic merge normalization. |
-| Chart | `shape:<slide>.<shape>` | Command: `chart.data`, `chart.options` (whole-value replacement); Structural: `chart.type` (can drop incompatible options) | Last accepted wins on chart data/options; type change under the shape lock. `raw`/`kept` bytes must be addressed by id outside the op and excluded from snapshots, like media. |
+| Chart | `shape:<slide>.<shape>` | Command: `chart.data`, `chart.options` (whole-value replacement); Structural: `chart.type` (`Op::ChartType`, explicitly resets incompatible options) | Last accepted wins on chart data/options; type change under the shape lock. `raw`/`kept` bytes are addressed by id outside the op and excluded from snapshots, like media. |
 | SmartArt | `shape:<slide>.<shape>` (the diagram group) | Structural: `smartArt.setNodes/addNode/removeNode/promote/demote`, `layout/style/colors/picture`, and conversions `fromText/toText/toShapes` | Apply regenerates child shapes, so the contract needs a deterministic id-minting rule for regenerated shapes (the `GroupId::mint`/engine-derived pattern) and picture nodes by media id. Conversions are compound shape replacements (delete + insert) or an explicit conversion op. |
 | Animation | `slide:<key>` (one list per slide) | Command: whole-list `Animations`; Structural: per-index `AnimationEdit` (set/add/remove/move/timing/options/clear) | Whole-list replace is the minimal convergent wire; the adapter chose the slide lock for per-index index shifts (2026-12-17). Shape/trigger ids validate against the slide; the shape-delete side effect must belong to the same structural step for exact undo. |
 | Transition | `slide:<key>`; `applyAll` → `presentation` | Command: set/options/timing/sound carrying the whole `Option<Transition>` (sound as `MediaId`) | Whole-value replace is convergent (last accepted wins); `applyAll` is a presentation-scoped set of per-slide values. `raw` round-trips. |
@@ -1869,8 +1871,8 @@ contract its first slide-scoped structured command without needing a new lock ki
   change is refused). Also the format/native tests were updated for assigned part media ids
   (package bytes unchanged; loaded JSON names ids instead of carrying bytes).
 - **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
-  SmartArt and `chart.type` remain outside; the one four-crate re-pin waits for craft-libs
-  #8139/#8201/#345/#8547 to land.
+  SmartArt remains outside (`chart.type` joins in the next section); the one four-crate re-pin
+  waits for craft-libs #8139/#8201/#345/#8547 to land.
 
 ### Per-index animation edits and transition Apply To All are shared (2026-12-17)
 
@@ -1907,5 +1909,35 @@ contract its first slide-scoped structured command without needing a new lock ki
   command captured as its `AnimationEdit`, `transition.applyAll` as one `TransitionApply`, and the
   rich playback value surviving through the proof).
 - **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
-  SmartArt and `chart.type` remain outside; the one four-crate re-pin waits for craft-libs
+  SmartArt remains outside; the one four-crate re-pin waits for craft-libs
+  #8139/#8201/#345/#8547 to land.
+
+### Chart type changes are shared (2026-12-17)
+
+- **Wire.** `Op::ChartType { shape, kind }` carries the typed model `ChartType` on the chart's own
+  `shape:<slide>.<shape>` scope and is `Class::Structural`: a type change drops type-specific
+  options, so the shape lock serializes it and a replica applies it at the head. An unknown kind
+  does not decode.
+- **Exact write.** The engine's `chart.exact` now also takes `type` beside `data`/`options`: it
+  deserializes the typed kind and runs the shared deterministic `Chart::set_type` (the same
+  setter the ordinary `chart.type` command uses), which explicitly resets the options the new
+  type cannot carry — histogram/Pareto `binCount`/`binSize`, waterfall `subtotals`, treemap/
+  sunburst `categoryLevels`, box-and-whisker `inclusiveQuartiles`, stock `upDownBars` and a combo's
+  per-series kinds/secondary axis — applies the vary-colours/gridlines rule and clears `raw`. An
+  unknown or absent type, or a non-chart shape, is refused as `Invalid` without moving the
+  version; a gone chart is `Dead`.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` emits one `ChartType` step for a
+  kind change and diffs data/options against what that step deterministically leaves behind, so
+  the reset is not echoed as a second options op; the proof requires byte equality. The step
+  touches the chart shape image, so undo/redo restores it exactly (`ShapeRestore`) with the old
+  incompatible options and `raw`, and a crossing peer edit on the chart is `UndoConflict`.
+- **Tests.** Engine 1 (`crates/engine/src/tests.rs`: `chart.type` and exact `type` reset every
+  incompatible option, keep data and series formatting, refuse an unknown/empty type and a plain
+  shape without changing the document); adapter conformance 3 (wire/class/scope + unknown kind
+  decode refusal, shape-lock requirement + stale + converge + exact reset + undo/redo + crossing
+  conflict, dead slide/type step refusal); `ui-egui` 1 new case plus the updated data test
+  (`crates/ui-egui/src/collab/live.rs`: `chart.type` captured as one structural `ChartType` step
+  with the reset proved and kept parts staying by id and out of the op).
+- **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
+  SmartArt remains outside; the one four-crate re-pin waits for craft-libs
   #8139/#8201/#345/#8547 to land.

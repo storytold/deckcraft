@@ -14,10 +14,10 @@ use craft_live::{
 };
 use deckcraft_collab_adapter::{
     AnimationEdit, AnimationOptionsValue, AnimationTimingValue, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
-    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, Class, CommitError, CommitSink, ContractSession, EffectChange, EffectsValue,
-    FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role,
-    RunFormat, Scope, Session, ShapeKey, SlideKey, SlideTransition, Snapshot, TableOptionsValue, TableProperty, TableStructure, adapter_role,
-    live_role, load_session, save_session,
+    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, ChartType, Class, CommitError, CommitSink, ContractSession, EffectChange,
+    EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval,
+    RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, SlideTransition, Snapshot, TableOptionsValue, TableProperty, TableStructure,
+    adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
@@ -3620,6 +3620,21 @@ fn the_chart_vocabulary_round_trips_the_wire_with_its_class_and_scope() {
     assert_eq!(value[1]["options"]["dataLabels"], true);
     assert_eq!(value[1]["options"]["binCount"], 4);
     assert_eq!(serde_json::from_value::<Vec<Op>>(value).expect("decode"), ops);
+
+    let kind_op = Op::ChartType { shape, kind: ChartType::BoxWhisker };
+    assert_eq!(
+        (kind_op.class(), kind_op.scope()),
+        (Class::Structural, Scope::shape(shape)),
+        "a type change is structural on the chart's shape scope"
+    );
+    let kind_value = serde_json::to_value(&kind_op).expect("serialise");
+    assert_eq!(kind_value["op"], "chartType");
+    assert_eq!(kind_value["kind"], "boxWhisker");
+    assert_eq!(serde_json::from_value::<Op>(kind_value).expect("decode"), kind_op);
+    assert!(
+        serde_json::from_value::<Op>(json!({"op": "chartType", "shape": {"slide": 3, "shape": 11}, "kind": "notAType"})).is_err(),
+        "an unknown chart kind does not decode"
+    );
 }
 
 /// A chart with its own series formatting, raw XML and legend-entry colours, so a shared step has
@@ -3726,6 +3741,90 @@ fn chart_steps_converge_preserve_series_formatting_and_undo_exactly() {
 }
 
 #[test]
+fn chart_type_change_needs_the_shape_lock_resets_incompatible_options_and_undoes_exactly() {
+    let mut document = seed_chart();
+    let fill = Fill::solid(ColorRef::rgb(Rgba::rgb(1, 2, 3)));
+    let line = Line::solid(ColorRef::rgb(Rgba::rgb(4, 5, 6)), 2.0);
+    let shape = chart_key(&document);
+    {
+        let slide = Arc::make_mut(&mut document.slides[0]);
+        let ShapeKind::Chart(chart) = &mut slide.shapes[0].kind else { panic!("fixture is a chart") };
+        chart.series[0].fill = Some(fill.clone());
+        chart.series[0].line = Some(line.clone());
+        chart.series[0].kind = Some(ChartType::Line);
+        chart.series[0].secondary_axis = true;
+        chart.bin_count = Some(4);
+        chart.subtotals = vec![1];
+        chart.category_levels = vec![vec!["Q1".into(), "Q1".into(), "Q2".into(), "Q2".into()]];
+        chart.inclusive_quartiles = true;
+        chart.up_down_bars = true;
+        chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+    }
+    let before = json_of(Some(&document));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+
+    // The type change is structural: without the chart's own shape lock it is refused before the
+    // document moves (a presentation lock does not cover the shape scope).
+    let set = ChangeSet::new("alice:330", 0, "alice", vec![Op::ChartType { shape, kind: ChartType::Line }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect_err("no lock, no type change");
+    assert!(refused.retryable, "the author retries once the shape lock is free");
+    assert_eq!(server.version(), 0);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::presentation(), "alice", 0).expect("presentation lock");
+    assert!(server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).is_err(), "the shape scope is not the presentation scope");
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("shape lock");
+    server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect("with the chart's shape lock the type change applies");
+    replica.apply_remote(set).expect("the replica applies the type change");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let chart = chart_of(server.document().expect("document"), shape);
+    assert_eq!(chart.kind, ChartType::Line);
+    assert!(chart.bin_count.is_none() && chart.bin_size.is_none(), "histogram bins are dropped");
+    assert!(chart.subtotals.is_empty() && chart.category_levels.is_empty(), "waterfall subtotals and treemap levels are dropped");
+    assert!(!chart.inclusive_quartiles && !chart.up_down_bars, "quartiles and stock bars are dropped");
+    assert!(chart.raw.is_none(), "a type change rebuilds the chart");
+    assert_eq!(chart.series[0].kind, None, "the combo series kind is dropped");
+    assert!(!chart.series[0].secondary_axis);
+    assert_eq!(chart.series[0].fill, Some(fill.clone()), "series formatting stays");
+    assert_eq!(chart.series[0].line, Some(line.clone()));
+    server.verify_texts().expect("a chart type step leaves text parity");
+
+    let stale = ChangeSet::new("alice:331", 0, "alice", vec![Op::ChartType { shape, kind: ChartType::Pie }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, stale, 0).expect_err("the base is not the head");
+    assert_eq!(refused.code, RejectCode::Stale);
+
+    // Undo and redo restore the exact chart image, incompatible options and raw included.
+    let after_type = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("alice takes the type change back");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    assert_eq!(undo.origin, Origin::Undo);
+    replica.apply_remote(undo).expect("the replica undoes the type change");
+    assert_eq!(json_of(server.document()), before, "undo restores the exact chart image");
+    assert_eq!(json_of(replica.document()), before);
+    server.redo(Role::Editor.into(), "alice").expect("the type change returns");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("the replica redoes the type change");
+    assert_eq!(json_of(server.document()), after_type);
+    assert_eq!(json_of(replica.document()), after_type);
+
+    // A peer edit on the same chart conflicts with alice's type step image.
+    let peer = ChangeSet::new(
+        "bob:332",
+        server.version(),
+        "bob",
+        vec![Op::ChartOptions {
+            shape,
+            options: ChartOptionsValue { title: Some("Peer".into()), palette: "colorful1".into(), ..Default::default() },
+        }],
+    );
+    server.submit(Role::Editor.into(), peer.clone()).expect("the peer writes the chart");
+    replica.apply_remote(peer).expect("the replica applies the peer chart edit");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer's chart edit conflicts with the step image");
+    assert_eq!((refused.code, server.version()), (RejectCode::UndoConflict, version));
+}
+
+#[test]
 fn chart_parts_are_addressed_by_media_id_in_snapshots_and_restored_from_the_store() {
     let mut document = seed_chart();
     let bytes = vec![0x89, b'P', b'K', 0x03, 0x04, 1, 2, 3, 4, 5, 0xff, 0x80];
@@ -3814,5 +3913,8 @@ fn an_invalid_chart_step_is_refused_without_moving_the_version() {
     server.submit(Role::Editor.into(), ChangeSet::new("alice:320", 0, "alice", vec![Op::SlideDelete { slide }])).expect("the slide is removed");
     let late = ChangeSet::new("alice:321", 1, "alice", vec![Op::ChartData { shape, data }]);
     let refused = server.submit(Role::Editor.into(), late).expect_err("the chart is gone");
+    assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
+    let late_type = ChangeSet::new("alice:322", 1, "alice", vec![Op::ChartType { shape, kind: ChartType::Pie }]);
+    let refused = server.submit(Role::Editor.into(), late_type).expect_err("the chart is gone");
     assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
 }

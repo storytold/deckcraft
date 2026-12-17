@@ -11,7 +11,7 @@ use deckcraft_model::text::{Align, Anchor};
 use deckcraft_model::{Animation, Shape, ShapeId, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
-pub use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData};
+pub use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData, ChartType};
 
 use crate::contract::{Class, Scope};
 use crate::keys::{ShapeKey, SlideKey};
@@ -578,6 +578,17 @@ pub enum Op {
         shape: ShapeKey,
         options: ChartOptionsValue,
     },
+    /// A chart's type change on the chart's own `shape:<slide>.<shape>` scope. It is
+    /// `Class::Structural`: the new type explicitly resets the options it cannot carry (histogram
+    /// bins, waterfall subtotals, treemap/sunburst category levels, box-and-whisker quartiles,
+    /// stock up/down bars, combo series kinds/secondary axis), so the shape lock serializes a type
+    /// change with structural edits on that chart. Every replica runs the engine's exact type
+    /// setter, which drops those options, applies the vary-colours/gridlines rule and clears `raw`
+    /// deterministically.
+    ChartType {
+        shape: ShapeKey,
+        kind: ChartType,
+    },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
         shape: ShapeKey,
@@ -739,6 +750,7 @@ impl Op {
             | Op::TableProperty { shape, .. }
             | Op::ChartData { shape, .. }
             | Op::ChartOptions { shape, .. }
+            | Op::ChartType { shape, .. }
             | Op::CellSet { shape, .. }
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }

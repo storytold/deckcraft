@@ -21,8 +21,8 @@ use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{
-    AnimationEdit, Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin,
-    Place, RunFormat, SlideTransition, TableProperty, TableStructure, ZOrder,
+    AnimationEdit, Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, ChartType, EffectChange, EffectsValue, FillValue, HistoryMove, Op,
+    Origin, Place, RunFormat, SlideTransition, TableProperty, TableStructure, ZOrder,
 };
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
@@ -986,6 +986,10 @@ impl Session {
             // never part of the payload (they live in the room's media-by-id store).
             Op::ChartData { shape, data } => self.apply_chart_data(*shape, data),
             Op::ChartOptions { shape, options } => self.apply_chart_options(*shape, options),
+            // A chart type change is a structural step under the chart's shape lock: the engine's
+            // exact setter resets the options the new type cannot carry and clears `raw`, so both
+            // replicas derive the same chart.
+            Op::ChartType { shape, kind } => self.apply_chart_type(*shape, *kind),
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -1498,7 +1502,8 @@ impl Session {
             | Op::TableStructure { shape, .. }
             | Op::TableProperty { shape, .. }
             | Op::ChartData { shape, .. }
-            | Op::ChartOptions { shape, .. } => {
+            | Op::ChartOptions { shape, .. }
+            | Op::ChartType { shape, .. } => {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
             Op::SlideSize { .. } => touched.push(Touch::Size),
@@ -1828,6 +1833,14 @@ impl Session {
         self.select_slide(index)?;
         let value = serde_json::to_value(options).map_err(|e| Reject::invalid(format!("chart options: {e}")))?;
         self.call("chart.exact", json!({"id": id.0, "options": value}))
+    }
+
+    /// Write a chart's type change through the exact setter, which resets the options the new
+    /// type cannot carry and clears `raw`; a non-chart shape or a dead slide is refused.
+    fn apply_chart_type(&mut self, shape: ShapeKey, kind: ChartType) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        self.call("chart.exact", json!({"id": id.0, "type": kind}))
     }
 
     fn table_dims(&self, shape: ShapeKey) -> Result<(usize, usize), Reject> {

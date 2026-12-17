@@ -146,10 +146,10 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(
             "chart.exact",
-            "Chart Data and Options",
+            "Chart Type, Data and Options",
             [],
             None,
-            "{id, data?: {categories, levels, series: [{name, values}]} | options?: {title?, legend?, dataLabels, gridlines, palette, binCount?, binSize?, subtotals, inclusiveQuartiles, upDownBars, textColor?, seriesDataLabels?, legendEntries?}} — writes the exact shared values (series formatting by position kept; raw cleared)",
+            "{id, type?: <chartType>, data?: {categories, levels, series: [{name, values}]} | options?: {title?, legend?, dataLabels, gridlines, palette, binCount?, binSize?, subtotals, inclusiveQuartiles, upDownBars, textColor?, seriesDataLabels?, legendEntries?}} — writes the exact shared values; a type step resets incompatible options, series formatting by position is kept, raw cleared",
             has_selection,
             chart_exact
         ),

@@ -8035,6 +8035,67 @@ fn chart_exact_writes_whole_data_and_option_values_and_refuses_invalid() {
     assert_eq!(s.doc().unwrap().doc.slides, before.slides, "a refusal changes nothing");
 }
 
+/// Changing a chart's type explicitly drops the options the old type carried, both through the
+/// ordinary `chart.type` command and the exact shared setter (`chart.exact` with `type`).
+#[test]
+fn chart_type_change_resets_incompatible_options_and_exact_refuses_unknown() {
+    use deckcraft_model::chart::ChartType;
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column", "title": "Old"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("chart.data", &json!({"id": id, "categories": ["A", "B", "C", "D"], "levels": [["Q1", "Q1", "Q2", "Q2"]]})).unwrap();
+    s.execute("chart.options", &json!({"id": id, "binCount": 4, "subtotals": [1], "quartiles": "inclusive", "upDownBars": true})).unwrap();
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(1, 2, 3)));
+    s.edit(|doc, _| {
+        let shape = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, deckcraft_model::ShapeId(id as u32))
+            .expect("chart shape");
+        let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+        chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+        chart.series[0].fill = Some(fill.clone());
+        chart.series[0].kind = Some(ChartType::Line);
+        chart.series[0].secondary_axis = true;
+        Ok(())
+    })
+    .unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Column);
+    assert_eq!((chart.bin_count, chart.bin_size), (Some(4), None));
+    assert_eq!(chart.subtotals, vec![1]);
+    assert_eq!(chart.category_levels.len(), 1);
+    assert!(chart.inclusive_quartiles && chart.up_down_bars && chart.raw.is_some());
+    assert_eq!(chart.series[0].kind, Some(ChartType::Line));
+    assert!(chart.series[0].secondary_axis);
+
+    s.execute("chart.type", &json!({"id": id, "type": "line"})).unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Line);
+    assert!(chart.bin_count.is_none() && chart.bin_size.is_none(), "histogram bins are dropped on a line chart");
+    assert!(chart.subtotals.is_empty(), "waterfall subtotals are dropped");
+    assert!(chart.category_levels.is_empty(), "treemap/sunburst levels are dropped");
+    assert!(!chart.inclusive_quartiles && !chart.up_down_bars, "box-whisker quartiles and stock bars are dropped");
+    assert!(chart.raw.is_none(), "a type change rebuilds the chart");
+    assert_eq!(chart.series[0].kind, None, "a combo series kind is dropped outside combo");
+    assert!(!chart.series[0].secondary_axis);
+    assert_eq!(chart.series[0].fill, Some(fill), "series formatting stays");
+    assert_eq!(chart.categories, ["A", "B", "C", "D"], "the data grid stays");
+
+    // The exact shared setter runs the same reset on the typed chart kind.
+    s.execute("chart.exact", &json!({"id": id, "type": "histogram"})).unwrap();
+    assert_eq!(chart_of(&s, id).kind, ChartType::Histogram);
+    s.execute("chart.options", &json!({"id": id, "binCount": 5})).unwrap();
+    assert_eq!(chart_of(&s, id).bin_count, Some(5));
+    s.execute("chart.exact", &json!({"id": id, "type": "line"})).unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Line);
+    assert!(chart.bin_count.is_none(), "the exact type step resets histogram bins");
+
+    let before = s.doc().unwrap().doc.clone();
+    assert!(s.execute("chart.exact", &json!({"id": id, "type": "notAChart"})).is_err(), "an unknown type is refused");
+    assert!(s.execute("chart.exact", &json!({"id": id})).is_err(), "an empty exact step is refused");
+    assert_eq!(s.doc().unwrap().doc.slides, before.slides, "refusals change nothing");
+    let plain = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.execute("chart.exact", &json!({"id": plain, "type": "pie"})).is_err(), "a plain shape is not a chart");
+}
+
 /// Font Color on a selected chart colours the chart's text (it used to answer and change nothing).
 #[test]
 fn format_color_on_a_selected_chart_sets_its_text_color() {

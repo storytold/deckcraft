@@ -69,8 +69,8 @@ pub use media::{MAX_MEDIA_BYTES, MediaBlob, MediaError, MediaFetch, MediaUrl, me
 pub use media::{MediaConnect, MediaLink, media_fetch_over};
 pub use ops::{
     AnimationEdit, AnimationOptionsValue, AnimationTimingValue, Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
-    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat,
-    SlideTransition, TableOptionsValue, TableProperty, TableStructure, ZOrder,
+    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, ChartType, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place,
+    RunFormat, SlideTransition, TableOptionsValue, TableProperty, TableStructure, ZOrder,
 };
 pub use presence::{Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval};
 pub use session::{Applied, AppliedRecord, Session};

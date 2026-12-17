@@ -653,6 +653,47 @@ impl Default for Chart {
 }
 
 impl Chart {
+    /// Change the chart's type, explicitly resetting the options that only the old type carries.
+    /// Bin count/size belong to histogram and Pareto, subtotals to waterfall, category levels to
+    /// treemap/sunburst, inclusive quartiles to box and whisker, up/down bars to stock, and a
+    /// combo's per-series kinds/secondary axis to combo; leaving a type drops those values so a
+    /// later switch back does not resurrect stale options. `raw` is cleared like the ordinary
+    /// `chart.type` command, and the vary-colours/gridlines defaults follow the same rule as that
+    /// command. Deterministic: every replica derives the same model from the old one and `kind`.
+    pub fn set_type(&mut self, kind: ChartType) {
+        self.kind = kind;
+        if !matches!(kind, ChartType::Histogram | ChartType::Pareto) {
+            self.bin_count = None;
+            self.bin_size = None;
+        }
+        if kind != ChartType::Waterfall {
+            self.subtotals.clear();
+        }
+        if !matches!(kind, ChartType::Treemap | ChartType::Sunburst) {
+            self.category_levels.clear();
+        }
+        if kind != ChartType::BoxWhisker {
+            self.inclusive_quartiles = false;
+        }
+        if kind != ChartType::Stock {
+            self.up_down_bars = false;
+        }
+        if kind != ChartType::Combo {
+            for series in &mut self.series {
+                series.kind = None;
+                series.secondary_axis = false;
+            }
+        }
+        self.vary_colors = matches!(
+            kind,
+            ChartType::Pie | ChartType::Doughnut | ChartType::Funnel | ChartType::Treemap | ChartType::Sunburst | ChartType::Waterfall
+        ) || self.series.len() == 1 && self.vary_colors;
+        if matches!(kind, ChartType::Waterfall | ChartType::Histogram | ChartType::Pareto | ChartType::BoxWhisker) {
+            self.gridlines = true;
+        }
+        self.raw = None;
+    }
+
     fn sample_treemap_sunburst(kind: ChartType) -> Self {
         let mut c = Chart {
             kind,
