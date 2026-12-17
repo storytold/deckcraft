@@ -2339,3 +2339,26 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded and `MERGEABLE`. Docs: `docs/collab/adapters.md`. Next: chart data/options slice,
   or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — drift: `origin/main` 92476e1c merged into truth
+
+- **The drift.** `origin/main` moved 42 commits past truth `4b5af8b80` (merge base `e330d6e5`;
+  PRs #2759/#2106/#2109/#2935 and i18n branches): 23 files (+346/−88) in `crates/render`
+  (text draw, transitions, options), `crates/ui-egui` (French/Spanish catalogs offered,
+  placeholder prompts, SmartArt form imports and previews, ribbon galleries), `docs/`,
+  `ROADMAP.md`, `craft-i18n.rev` (`e388c15f`), and Flatpak shared font store.
+- **The merge.** `git merge --no-ff origin/main` on `collab/integration` (truth `4b5af8b80`) →
+  `d45f320b`, no conflicts. `.github` is not in the commit, the four `craft-*` pins are
+  untouched (`craft-live`, `craft-crdt`, `craft-live-relay` at `83724dbd`; `craft-structure`
+  at `c87184c6`), and `Cargo.lock` does not move.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `d45f320b` — fmt, pdf-deps,
+  clippy, test **2747 passed, 2 skipped** (7 more than the pre-drift run), doctest, assets,
+  layers, wasm — log `../.craft/artifacts/20261217/deckcraft-gate-drift-92476e1c.log`.
+  First try failed `an_embedded_french_catalog_is_offered_and_used`: the shared
+  `/home/markin/build/craft-i18n` checkout was stale; a deckcraft checkout at the pinned
+  `e388c15f` now lives in `/home/markin/build/deckcraft/craft-i18n` (try 1 log kept as
+  `-try1-stale-i18n.log`).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+- **Next.** Chart data/options slice, or the one four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
