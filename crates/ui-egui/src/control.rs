@@ -972,6 +972,57 @@ mod tests {
         Ok(reply.try_recv()?)
     }
 
+    /// A screen device that lists one display, so the answer's title and the start gate are both
+    /// visible in a reply.
+    struct OneDisplay;
+
+    impl deckcraft_screen::ScreenIn for OneDisplay {
+        fn status(&mut self) -> deckcraft_screen::CaptureStatus {
+            deckcraft_screen::CaptureStatus::Ready
+        }
+        fn targets(&mut self) -> Result<Vec<deckcraft_screen::CaptureTarget>, deckcraft_screen::ScreenError> {
+            Ok(vec![deckcraft_screen::CaptureTarget {
+                id: 1,
+                kind: deckcraft_screen::TargetKind::Display,
+                title: "Fake display".into(),
+                width: 160,
+                height: 120,
+            }])
+        }
+        fn start(&mut self, _o: &deckcraft_screen::CaptureOptions) -> Result<(), deckcraft_screen::ScreenError> {
+            Ok(())
+        }
+        fn frame(&mut self) -> Result<Option<deckcraft_screen::ScreenFrame>, deckcraft_screen::ScreenError> {
+            Ok(None)
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// A control-channel request is automation, not the window: it may not start screen capture and
+    /// it is not shown the user's window titles, even though the app's own session is a UI caller.
+    #[test]
+    fn a_control_request_cannot_start_screen_capture_or_read_target_titles() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.set_screen_host(Some(Box::new(OneDisplay)));
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.screenRecord", "params": {"action": "targets"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"]["targets"][0]["id"], 1, "{reply}");
+        assert_eq!(reply["result"]["targets"][0]["title"], Value::Null, "a window title is the user's, not an automation caller's: {reply}");
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.screenRecord", "params": {"action": "start"}}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("DeckCraft window"), "{reply}");
+        assert!(!harness.state().session.screen.is_recording(), "a control request does not record the screen");
+        Ok(())
+    }
+
     #[test]
     fn control_methods_reach_their_app_calls() -> Result<(), Box<dyn Error>> {
         let mut session = deckcraft_engine::Session::with_new();

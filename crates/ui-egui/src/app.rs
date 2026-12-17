@@ -417,6 +417,13 @@ impl SlideApp {
         ctx.data_mut(|d| d.insert_temp(pending_close_key(), pending));
     }
 
+    /// Whether the commands this pass runs come from the window: input the control channel
+    /// injected (a synthetic click's or key's command) is automation, so it may not start screen
+    /// capture while the window host still has that batch queued.
+    fn sync_ui_caller(&mut self, ctx: &egui::Context) {
+        self.session.set_ui_caller(WindowHost::of(ctx).injected_idle());
+    }
+
     /// The UI clock in seconds, the take's own time base.
     fn monotonic_secs() -> f64 {
         craft::platform::clock::monotonic_ms() as f64 / 1000.0
@@ -432,6 +439,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        self.sync_ui_caller(ctx);
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
@@ -505,6 +513,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(&ctx) {
             return;
         }
+        self.sync_ui_caller(&ctx);
         // The language every label this pass draws is looked up in (Preferences › Language).
         let lang = crate::i18n::Lang::from_pref(&self.ui.language);
         crate::i18n::set_current(lang);
@@ -717,5 +726,22 @@ impl SlideApp {
     /// Opens a URL after the shell's controls have finished the pass.
     pub fn open_url(&mut self, url: &str) {
         self.pending_urls.push(url.to_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SlideApp;
+
+    /// A close request that waits for a screen take is recorded in the context and read again on a
+    /// later pass, when the take lands: the value has to survive the end of the frame that set it.
+    #[test]
+    fn a_pending_close_survives_the_next_frame() {
+        let app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        app.set_pending_close(&ctx, true);
+        let mut pending = false;
+        let _ = ctx.run(egui::RawInput::default(), |ctx| pending = app.pending_close(ctx));
+        assert!(pending, "the close request is still pending on the next frame");
     }
 }

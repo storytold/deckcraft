@@ -819,7 +819,12 @@ fn record_show(s: &mut Session, p: &Value) -> Result<Value> {
     if n == 0 {
         return Err(bad("show.record", "no slides"));
     }
-    let from = usize_param(p, "from").unwrap_or(0).min(n - 1);
+    // A `from` past the deck is refused, as the other show commands refuse an index that is not a
+    // slide: a recording that quietly starts on the last slide records a take the caller did not ask for.
+    let from = opt_usize_param(p, "from", "show.record")?.unwrap_or(0);
+    if from >= n {
+        return Err(bad("show.record", format!("`from` is not a slide: {from}")));
+    }
     s.ui_requests.push(UiRequest::StartShow { from, record: true, preview: false });
     Ok(json!({"from": from, "record": true}))
 }
@@ -1148,7 +1153,9 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("show.narration", "audio is too short"));
     }
     let name = if name.is_empty() || name == "media" { "narration.wav".to_string() } else { name };
-    let ct = super::insert::content_type(&name, &bytes);
+    // The bytes are typed from the source file's own name: `content_type` reads `.mka`, `.m4a`
+    // and `.ogv` off it, so a display name (`name: "Narration"`) must not decide what the audio is.
+    let ct = super::insert::content_type(&super::insert::detect_name(p, &name), &bytes);
     if !ct.starts_with("audio/") {
         return Err(bad("show.narration", format!("{name} is not an audio file")));
     }
@@ -1891,6 +1898,13 @@ mod tests {
         assert_eq!(v["from"], 2);
         assert_eq!(v["record"], true);
         assert!(matches!(s.ui_requests.last(), Some(UiRequest::StartShow { from: 2, record: true, preview: false })));
+        // A `from` past the deck is refused instead of starting on the last slide.
+        let n = s.doc().unwrap().doc.slides.len();
+        for malformed in [json!({"from": n}), json!({"from": 99}), json!({"from": -1}), json!({"from": "2"})] {
+            let e = s.execute("show.record", &malformed).expect_err("not a slide").to_string();
+            assert!(e.contains("`from`"), "{malformed}: {e}");
+        }
+        assert!(s.ui_requests.is_empty(), "a refused request starts no show");
     }
 
     #[test]
@@ -1902,7 +1916,7 @@ mod tests {
         assert_eq!(v["preview"], true);
         assert_eq!(v.get("record"), None, "a preview is not a recording");
         assert!(matches!(s.ui_requests.last(), Some(UiRequest::StartShow { from: 2, record: false, preview: true })));
-        // The start slide is clamped to the deck, as `show.record` does.
+        // The start slide is clamped to the deck.
         let last = s.execute("show.preview", &json!({"from": 99})).unwrap();
         assert_eq!(last["from"].as_u64(), Some(s.doc().unwrap().doc.slides.len() as u64 - 1));
     }
@@ -2029,6 +2043,23 @@ mod tests {
         assert!(s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&short)})).is_err());
         assert!(s.execute("show.narration", &json!({"index": 99, "name": "narration.wav", "data": base64_encode(&tone(4000))})).is_err());
         assert!(narrations(&s, 0).is_empty());
+    }
+
+    /// The audio is typed from the source file's name, not from a display name the caller supplied:
+    /// `content_type` reads `.ogv` / `.mka` / `.m4a` off the name, so a display name that replaces
+    /// it would call an Ogg recording a video and refuse it.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn narration_types_the_bytes_from_the_path_not_a_display_name() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/fixtures/tone.ogg");
+        let path = path.to_str().expect("fixture path");
+        let v = s.execute("show.narration", &json!({"index": 0, "path": path, "name": "take.ogv"})).unwrap();
+        assert!(v["durationMs"].as_u64().is_some_and(|ms| ms >= 200), "{v}");
+        let clips = narrations(&s, 0);
+        assert_eq!(clips.len(), 1, "the take is embedded");
+        assert!(clips[0].narration && !clips[0].video);
     }
 
     #[test]

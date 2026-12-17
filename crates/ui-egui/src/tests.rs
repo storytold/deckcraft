@@ -31,6 +31,18 @@ fn control_harness(
     (h, tx)
 }
 
+/// `show.record` starts the take through a UI request, so the Record view has to begin it: a take
+/// that was never captured is discarded by `save_take` when the show ends.
+#[test]
+fn a_recording_started_by_a_command_is_captured() {
+    let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
+    harness.state_mut().run("show.record", json!({"from": 0})).unwrap();
+    harness.run_steps(3);
+    let show = harness.state().show.as_ref().expect("the command started the show");
+    assert!(show.record, "it is a recording, not a plain show");
+    assert!(show.record_view.captured, "the take is captured, so save_take keeps it");
+}
+
 fn shape_rot(app: &SlideApp) -> f64 {
     let d = app.session.active().unwrap();
     let id = d.selection.shapes[0];

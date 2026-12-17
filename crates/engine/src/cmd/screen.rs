@@ -9,7 +9,7 @@
 use deckcraft_screen::{CaptureOptions, CaptureRegion};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, bool_or, cmd, has_slide, str_param, usize_param};
+use super::{CommandSpec, always, bad, bool_or, cmd, has_slide, opt_usize_param, str_param};
 use crate::Session;
 use crate::screen::ScreenState;
 
@@ -67,12 +67,14 @@ fn region_json(r: CaptureRegion) -> Value {
 }
 
 fn fps(p: &Value) -> Result<u32, crate::EngineError> {
-    let n = usize_param(p, "fps").unwrap_or(30);
+    // An absent `fps` takes the default; a present one that is not a whole number is a mistake the
+    // caller hears about instead of a silent 30 fps recording.
+    let n = opt_usize_param(p, "fps", CMD)?.unwrap_or(30);
     u32::try_from(n).ok().filter(|n| (1..=60).contains(n)).ok_or_else(|| bad(CMD, "`fps` must be from 1 to 60 frames per second"))
 }
 
 fn quality(p: &Value) -> Result<u8, crate::EngineError> {
-    let n = usize_param(p, "quality").unwrap_or(24);
+    let n = opt_usize_param(p, "quality", CMD)?.unwrap_or(24);
     u8::try_from(n).ok().filter(|n| (10..=51).contains(n)).ok_or_else(|| bad(CMD, "`quality` must be from 10 (best) to 51 (smallest)"))
 }
 
@@ -343,6 +345,22 @@ mod tests {
         assert_eq!(quality(&json!({})).expect("default"), 24);
         assert!(quality(&json!({"quality": 9})).is_err());
         assert!(quality(&json!({"quality": 52})).is_err());
+    }
+
+    /// A `fps` or `quality` that is present but is not a whole number is refused; only an absent
+    /// one takes the default. A caller that sends `"30"` or `-1` must not record at 30 fps in silence.
+    #[test]
+    fn a_malformed_rate_or_quality_is_refused_instead_of_defaulting() {
+        for malformed in [json!({"fps": "30"}), json!({"fps": -1}), json!({"fps": 30.5}), json!({"fps": true})] {
+            let e = fps(&malformed).expect_err("not a frame rate").to_string();
+            assert!(e.contains("`fps`"), "{malformed}: {e}");
+        }
+        for malformed in [json!({"quality": "24"}), json!({"quality": -1}), json!({"quality": 24.5}), json!({"quality": false})] {
+            let e = quality(&malformed).expect_err("not a quality").to_string();
+            assert!(e.contains("`quality`"), "{malformed}: {e}");
+        }
+        assert_eq!(fps(&json!({})).expect("absent takes the default"), 30);
+        assert_eq!(quality(&json!({})).expect("absent takes the default"), 24);
     }
 
     #[test]

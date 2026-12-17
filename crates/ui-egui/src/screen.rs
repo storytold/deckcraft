@@ -73,6 +73,10 @@ pub fn pick(app: &mut SlideApp) {
 }
 
 fn reload(app: &mut SlideApp) {
+    // The list is re-read here (the picker opening, Refresh, a granted permission): the target the
+    // user chose and the region they typed for it must survive that.
+    let chosen = app.screen.targets.get(app.screen.selected).map(|t| t.id);
+    let region = app.screen.region;
     match app.run("show.screenRecord", serde_json::json!({"action": "targets"})) {
         Ok(v) => {
             app.screen.status = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
@@ -95,9 +99,12 @@ fn reload(app: &mut SlideApp) {
                 })
                 .unwrap_or_default();
             let n = app.screen.targets.len();
-            app.screen.selected = app.screen.selected.min(n.saturating_sub(1));
+            // A target that is still listed keeps the selection, wherever the new list put it; one
+            // that is gone leaves the index to be clamped.
+            let kept = chosen.and_then(|id| app.screen.targets.iter().position(|t| t.id == id));
+            app.screen.selected = kept.unwrap_or_else(|| app.screen.selected.min(n.saturating_sub(1)));
             if let Some(t) = app.screen.targets.get(app.screen.selected) {
-                app.screen.region = [0, 0, i64::from(t.width).max(64), i64::from(t.height).max(64)];
+                app.screen.region = region_after_reload(region, chosen == Some(t.id), t);
             }
             app.screen.error = None;
         }
@@ -107,6 +114,25 @@ fn reload(app: &mut SlideApp) {
             app.screen.error = Some(e);
         }
     }
+}
+
+/// The region to show for `target` after the list was re-read: a region the user set for the same
+/// target is kept (clamped into it, since a display may have been resized since), and a different
+/// target starts at its full size.
+fn region_after_reload(region: [i64; 4], same_target: bool, t: &TargetRow) -> [i64; 4] {
+    let full = [0, 0, i64::from(t.width).max(64), i64::from(t.height).max(64)];
+    if !same_target {
+        return full;
+    }
+    // A host that cannot report the target's size leaves the region as the user typed it; the
+    // recorder clips it to the frame anyway.
+    if t.width == 0 || t.height == 0 {
+        return region;
+    }
+    let (span_x, span_y) = (i64::from(t.width).max(64), i64::from(t.height).max(64));
+    let x = region[0].clamp(0, (span_x - 64).max(0));
+    let y = region[1].clamp(0, (span_y - 64).max(0));
+    [x, y, region[2].clamp(64, (span_x - x).max(64)), region[3].clamp(64, (span_y - y).max(64))]
 }
 
 fn start(app: &mut SlideApp) {
@@ -402,7 +428,31 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::can_record;
+    use super::{TargetRow, can_record, region_after_reload};
+
+    fn target(id: u64, width: u32, height: u32) -> TargetRow {
+        TargetRow { id, kind: "display".into(), title: format!("Display {id}"), width, height }
+    }
+
+    /// Refresh and Grant permission re-read the list: a region typed for the target that is still
+    /// selected stays, and a target that replaced it starts at its full size.
+    #[test]
+    fn a_refresh_keeps_the_region_of_the_target_that_is_still_selected() {
+        let t = target(1, 1920, 1080);
+        let custom = [100, 80, 640, 480];
+        assert_eq!(region_after_reload(custom, true, &t), custom, "the typed region survives a refresh");
+        // The display shrank: the region is clamped into it instead of being thrown away.
+        let small = target(1, 800, 600);
+        assert_eq!(region_after_reload(custom, true, &small), [100, 80, 640, 480]);
+        let shrunk = target(1, 400, 300);
+        assert_eq!(region_after_reload(custom, true, &shrunk), [100, 80, 300, 220], "it is clamped into the smaller display");
+        // A different target (the selection moved, or the chosen one is gone) starts at full size.
+        let other = target(2, 1280, 720);
+        assert_eq!(region_after_reload(custom, false, &other), [0, 0, 1280, 720]);
+        // A host that reports no size leaves the region alone.
+        let unknown = target(1, 0, 0);
+        assert_eq!(region_after_reload(custom, true, &unknown), custom);
+    }
 
     /// A control-channel click is automation, not the window: the pass that carries its queued
     /// events runs with `ui_caller` false, so the picker's own Record path must be refused — a

@@ -19,8 +19,11 @@ pub fn host(wake: Wake) -> Option<Box<dyn ScreenIn>> {
     Some(Box::new(PlatformScreen::new(wake)))
 }
 
+/// How long one capture may take before the caller gives up. A platform that waits on a
+/// permission prompt must not hold the UI thread, which lists the targets, forever.
+const CAPTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// What the capture worker and the UI share.
-#[derive(Default)]
 struct Shared {
     /// The worker is capturing.
     running: bool,
@@ -30,6 +33,59 @@ struct Shared {
     targets: Vec<CaptureTarget>,
     /// The capture failed; the UI shows this.
     error: Option<ScreenError>,
+    /// What the last capture said about permission and support; [`ScreenIn::status`] reports it,
+    /// so the picker's "Grant permission…" appears when the system refused.
+    status: CaptureStatus,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        // The device starts out ready: the native platforms capture, and a capture that fails says
+        // why.
+        Shared { running: false, frame: None, targets: Vec::new(), error: None, status: CaptureStatus::Ready }
+    }
+}
+
+/// Poll `take` until it answers, `keep_going` turns false, or `limit` passes; `None` when it never
+/// answered in time.
+fn wait_while<T>(mut take: impl FnMut() -> Option<T>, mut keep_going: impl FnMut() -> bool, limit: std::time::Duration) -> Option<T> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if let Some(answer) = take() {
+            return Some(answer);
+        }
+        if !keep_going() || std::time::Instant::now() >= deadline {
+            return None;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(4));
+    }
+}
+
+/// A finished capture as the recorder's error and the device's status: a refused or unsupported
+/// capture is a permission state the picker can act on, never a generic failure.
+fn classify(result: &Result<craft::platform::screen::Capture, craft::platform::screen::ScreenError>) -> (Option<ScreenError>, CaptureStatus) {
+    use craft::platform::screen::{Capture, ScreenError as PlatformError};
+    match result {
+        Ok(Capture::Images(_)) => (None, CaptureStatus::Ready),
+        Ok(Capture::Color(_)) => (Some(ScreenError::Unavailable), CaptureStatus::Unsupported),
+        Err(PlatformError::Denied) => (Some(ScreenError::PermissionDenied), CaptureStatus::PermissionDenied),
+        Err(PlatformError::Unsupported) => (Some(ScreenError::Unavailable), CaptureStatus::Unsupported),
+        Err(PlatformError::Cancelled) => (Some(ScreenError::Failed("the screen capture was cancelled".into())), CaptureStatus::Ready),
+        Err(PlatformError::Failed(message)) => (Some(ScreenError::Failed(message.clone())), CaptureStatus::Ready),
+    }
+}
+
+/// The picture the take records: the target the picker chose, or the first when the host picks its
+/// own source. A chosen target that is gone fails the take instead of quietly recording another
+/// display.
+fn pick_image<T>(images: &[T], target: Option<u64>) -> Result<usize, ScreenError> {
+    match target {
+        None => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
+        Some(id) => usize::try_from(id)
+            .ok()
+            .and_then(|i| images.get(i).map(|_| i))
+            .ok_or_else(|| ScreenError::Failed(format!("the chosen capture target {id} is gone"))),
+    }
 }
 
 /// The craft-platform-backed capture device.
@@ -46,17 +102,18 @@ impl PlatformScreen {
 
 impl ScreenIn for PlatformScreen {
     fn status(&mut self) -> CaptureStatus {
-        // The native platforms capture; a capture that fails says why (no display, no
-        // permission), so the device starts out ready.
-        CaptureStatus::Ready
+        // What the last capture said: a system that refused it reports `PermissionDenied`, so the
+        // picker's "Grant permission…" is reachable and `ScreenState::start` refuses the take.
+        self.shared.lock().map(|s| s.status).unwrap_or(CaptureStatus::Unsupported)
     }
 
     fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
         // The monitors are only known once a capture has run; the worker caches them.
         let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
         if targets.is_empty() {
-            // Ask for one picture so the picker has the monitor list to show.
-            self.capture_once();
+            // Ask for one picture so the picker has the monitor list to show. A capture that never
+            // answers (a permission prompt waiting for the user) is an error, not a frozen UI.
+            self.capture_once()?;
             let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
             if targets.is_empty() {
                 return Err(ScreenError::NoDevice);
@@ -64,6 +121,12 @@ impl ScreenIn for PlatformScreen {
             return Ok(targets);
         }
         Ok(targets)
+    }
+
+    fn request_permission(&mut self) -> bool {
+        // Asking again is a capture: the system shows its prompt and its answer is this device's
+        // status from then on.
+        self.capture_once().is_ok() && self.status() == CaptureStatus::Ready
     }
 
     fn start(&mut self, options: &CaptureOptions) -> Result<(), ScreenError> {
@@ -100,56 +163,51 @@ impl ScreenIn for PlatformScreen {
 }
 
 impl PlatformScreen {
-    /// One capture, so the picker can list the monitors.
-    fn capture_once(&mut self) {
+    /// One capture, so the picker can list the monitors. The wait is bounded: the UI thread calls
+    /// this, and a platform that waits on a permission prompt must not freeze the window.
+    fn capture_once(&mut self) -> Result<(), ScreenError> {
         let handle = craft::platform::screen::capture(1.0, self.wake.clone());
-        let mut result = None;
-        while result.is_none() {
-            match handle.try_take() {
-                Some(r) => result = Some(r),
-                None => std::thread::sleep(std::time::Duration::from_millis(8)),
+        let Some(result) = wait_while(|| handle.try_take(), || true, CAPTURE_WAIT) else {
+            let timeout = ScreenError::Failed("the screen capture did not answer".into());
+            if let Ok(mut state) = self.shared.lock() {
+                state.error = Some(timeout.clone());
             }
+            return Err(timeout);
+        };
+        let (error, status) = classify(&result);
+        let targets = match &result {
+            Ok(craft::platform::screen::Capture::Images(images)) => images
+                .iter()
+                .enumerate()
+                .map(|(i, image)| CaptureTarget {
+                    id: i as u64,
+                    kind: TargetKind::Display,
+                    title: if image.name.is_empty() { format!("Display {}", i + 1) } else { image.name.clone() },
+                    width: image.size[0],
+                    height: image.size[1],
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut state = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
+        state.status = status;
+        state.error = error.clone();
+        if error.is_none() {
+            state.targets = targets;
         }
-        match result {
-            Some(Ok(craft::platform::screen::Capture::Images(images))) => {
-                let targets = images
-                    .iter()
-                    .enumerate()
-                    .map(|(i, image)| CaptureTarget {
-                        id: i as u64,
-                        kind: TargetKind::Display,
-                        title: if image.name.is_empty() { format!("Display {}", i + 1) } else { image.name.clone() },
-                        width: image.size[0],
-                        height: image.size[1],
-                    })
-                    .collect();
-                if let Ok(mut state) = self.shared.lock() {
-                    state.targets = targets;
-                }
-            }
-            Some(Ok(craft::platform::screen::Capture::Color(_))) => {
-                if let Ok(mut state) = self.shared.lock() {
-                    state.error = Some(ScreenError::Unavailable);
-                }
-            }
-            Some(Err(craft::platform::screen::ScreenError::Denied)) => {
-                if let Ok(mut state) = self.shared.lock() {
-                    state.error = Some(ScreenError::PermissionDenied);
-                }
-            }
-            Some(Err(craft::platform::screen::ScreenError::Unsupported)) => {
-                if let Ok(mut state) = self.shared.lock() {
-                    state.error = Some(ScreenError::Unavailable);
-                }
-            }
-            Some(Err(craft::platform::screen::ScreenError::Cancelled)) => {}
-            Some(Err(craft::platform::screen::ScreenError::Failed(message))) => {
-                if let Ok(mut state) = self.shared.lock() {
-                    state.error = Some(ScreenError::Failed(message));
-                }
-            }
-            None => {}
+        match error {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
+    }
+}
+
+/// End the take with `error`: the UI shows it and no further frame is captured.
+fn fail(shared: &Arc<Mutex<Shared>>, error: ScreenError, status: CaptureStatus) {
+    if let Ok(mut state) = shared.lock() {
+        state.error = Some(error);
+        state.status = status;
+        state.running = false;
     }
 }
 
@@ -157,38 +215,44 @@ impl PlatformScreen {
 fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>) {
     while shared.lock().map(|s| s.running).unwrap_or(false) {
         let handle = craft::platform::screen::capture(1.0, wake.clone());
-        let mut result = None;
-        while result.is_none() {
-            match handle.try_take() {
-                Some(r) => result = Some(r),
-                None => {
-                    if !shared.lock().map(|s| s.running).unwrap_or(false) {
-                        return;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(4));
-                }
-            }
-        }
-        let Some(Ok(craft::platform::screen::Capture::Images(images))) = result else {
-            if let Ok(mut state) = shared.lock() {
-                state.error = Some(ScreenError::Failed("the screen capture failed".into()));
-                state.running = false;
+        let running = || shared.lock().map(|s| s.running).unwrap_or(false);
+        // A capture that never answers ends the take instead of spinning the worker forever.
+        let Some(result) = wait_while(|| handle.try_take(), running, CAPTURE_WAIT) else {
+            if running() {
+                fail(&shared, ScreenError::Failed("the screen capture did not answer".into()), CaptureStatus::Ready);
             }
             return;
         };
-        let Some(image) = images.get(options.target.unwrap_or(0) as usize).or_else(|| images.first()) else {
+        let (error, status) = classify(&result);
+        let Some(error) = error else {
+            // `classify` answers no error only for pictures.
+            let craft::platform::screen::Capture::Images(images) = result else { return };
+            let image = match pick_image(&images, options.target) {
+                Ok(at) => &images[at],
+                // The display the picker chose is gone: recording another one would capture
+                // something the user did not ask for.
+                Err(e) => {
+                    fail(&shared, e, status);
+                    return;
+                }
+            };
+            // A region the capture cannot serve (a display shrank under it) would spin the take at
+            // zero frames; fail it with the reason instead.
+            let Some(frame) = bgra(image, options.region) else {
+                fail(&shared, ScreenError::Failed("the capture region is outside the screen".into()), status);
+                return;
+            };
+            if let Ok(mut state) = shared.lock() {
+                if !state.running {
+                    return;
+                }
+                state.status = status;
+                state.frame = Some(frame);
+            }
             continue;
         };
-        let frame = match bgra(image, options.region) {
-            Some(frame) => frame,
-            None => continue,
-        };
-        if let Ok(mut state) = shared.lock() {
-            if !state.running {
-                return;
-            }
-            state.frame = Some(frame);
-        }
+        fail(&shared, error, status);
+        return;
     }
 }
 
@@ -223,4 +287,49 @@ fn bgra(image: &craft::platform::screen::ScreenImage, region: Option<deckcraft_s
         }
     }
     ScreenFrame::new(w as u32, h as u32, w * 4, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAPTURE_WAIT, classify, pick_image, wait_while};
+
+    /// A platform that waits on a permission prompt must not hold the UI thread: the wait ends at
+    /// the limit, and a capture that answers at once is taken as it is.
+    #[test]
+    fn a_capture_that_never_answers_gives_up() {
+        assert_eq!(wait_while(|| Some(7), || true, CAPTURE_WAIT), Some(7), "an answer is taken at once");
+        assert_eq!(wait_while(|| None::<u8>, || true, std::time::Duration::from_millis(20)), None, "a silent capture times out");
+        assert_eq!(wait_while(|| None::<u8>, || false, CAPTURE_WAIT), None, "a stopped take stops waiting");
+    }
+
+    /// A refused or unsupported capture is a permission state the picker can act on, and a
+    /// cancelled one keeps its own sentence instead of collapsing into a generic failure.
+    #[test]
+    fn a_capture_result_keeps_its_permission_state() {
+        use craft::platform::screen::{Capture, ScreenError as PlatformError};
+        use deckcraft_screen::{CaptureStatus, ScreenError};
+        let pictures = Ok(Capture::Images(Vec::new()));
+        assert_eq!(classify(&pictures), (None, CaptureStatus::Ready));
+        let colour = Ok(Capture::Color([0.0, 0.0, 0.0]));
+        assert_eq!(classify(&colour), (Some(ScreenError::Unavailable), CaptureStatus::Unsupported));
+        assert_eq!(classify(&Err(PlatformError::Denied)), (Some(ScreenError::PermissionDenied), CaptureStatus::PermissionDenied));
+        assert_eq!(classify(&Err(PlatformError::Unsupported)), (Some(ScreenError::Unavailable), CaptureStatus::Unsupported));
+        let cancelled = classify(&Err(PlatformError::Cancelled)).0.expect("cancelled is an error");
+        assert!(matches!(&cancelled, ScreenError::Failed(m) if m.contains("cancelled")), "{cancelled}");
+        let failed = classify(&Err(PlatformError::Failed("no display".into()))).0.expect("failed is an error");
+        assert!(matches!(&failed, ScreenError::Failed(m) if m == "no display"), "{failed}");
+    }
+
+    /// The take records the display the picker chose; one that is gone fails the take instead of
+    /// quietly recording another.
+    #[test]
+    fn a_missing_chosen_target_fails_the_take_instead_of_recording_another_display() {
+        let images = ['a', 'b', 'c'];
+        assert_eq!(pick_image(&images, Some(1)), Ok(1));
+        assert_eq!(pick_image(&images, None), Ok(0), "a host that picks its own source records the first");
+        let gone = pick_image(&images, Some(7)).expect_err("the chosen display is gone");
+        assert!(gone.to_string().contains("is gone"), "{gone}");
+        assert!(pick_image(&images, Some(u64::MAX)).is_err());
+        assert!(pick_image::<char>(&[], None).is_err(), "no display at all");
+    }
 }

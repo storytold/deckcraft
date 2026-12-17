@@ -546,6 +546,11 @@ impl SlideApp {
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;
                         show.record = record && !preview;
+                        if show.record {
+                            // The Record view begins the take on its next pass, on its own clock:
+                            // without it the take is never captured and `save_take` discards it.
+                            show.record_view.pending_start = true;
+                        }
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {

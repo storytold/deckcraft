@@ -102,6 +102,9 @@ pub(crate) struct RecordView {
     pub(super) pending: Option<RecordCommand>,
     /// A take has started in this view, so leaving it should save the recording.
     pub(crate) captured: bool,
+    /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
+    /// clock, exactly as its Record button does.
+    pub(crate) pending_start: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
     pub(super) close_confirm: bool,
     /// The clock value replaced by the last Reset, so Undo can put it back.
@@ -130,6 +133,7 @@ impl Default for RecordView {
             camera_preview: false,
             pending: None,
             captured: false,
+            pending_start: false,
             close_confirm: false,
             undo_elapsed: None,
         }
@@ -330,6 +334,12 @@ fn views_rect(bottom: Rect) -> Rect {
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {
     // Take the state out of the show so its sections can borrow both `show` and the shell state.
     let mut rec = std::mem::take(&mut show.record_view);
+    // A command asked for a take: begin it here, on this pass's clock, so it is captured and
+    // `save_take` keeps it at show end.
+    if rec.pending_start {
+        rec.pending_start = false;
+        rec.start(show, now);
+    }
     devices::connect(&mut rec, &app.services);
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;

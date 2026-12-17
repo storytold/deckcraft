@@ -221,6 +221,19 @@ fn the_reported_grid_cells_are_the_drawn_tiles() {
     }
 }
 
+/// The arrow pointer puts both pointers away: a laser dot left on after Arrow is drawn over the
+/// slide the user is pointing at, and the arrow's own comment promises no dot.
+#[test]
+fn the_arrow_pointer_turns_the_laser_off() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.set_laser(true);
+    show.arrow();
+    assert!(!show.laser, "the arrow pointer leaves no laser dot");
+    assert!(!show.pen, "and no pen");
+}
+
 /// A silent mono 8 kHz WAV, so the clip has a real duration to seek in.
 fn silent_wav(secs: u32) -> Vec<u8> {
     let rate = 8_000u32;
