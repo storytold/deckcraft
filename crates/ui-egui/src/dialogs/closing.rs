@@ -574,8 +574,9 @@ mod tests {
             show.record = true;
             show.record_view.captured = true;
             show.begin_recording(10.0);
+            // One `ink.stroke` command per recorded stroke takes the take past the batch limit.
             for _ in 0..10_001 {
-                show.end_take_timing(12.5);
+                show.recorded.push((0, vec![(1.0, 1.0), (2.0, 2.0)], crate::show::InkMode::Pen, deckcraft_model::Rgba::rgb(0, 0, 0), 2.0, 0));
             }
             show.end_recording();
         }
