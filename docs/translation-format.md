@@ -92,8 +92,11 @@ translated.
   settings (`DeckSettings.languages`, in the same store as the other preferences) when it is
   installed, and removed from there when the language is removed.
 - **At start-up:** the app installs the saved languages again before the chosen language is
-  resolved, so a saved choice of an installed language works. On the web the settings live where
-  the browser keeps them; without site data a language lasts until the page closes.
+  resolved, so a saved choice of an installed language works.
+- **Where it lasts only until closing:** the web app keeps its settings in memory, so a language
+  imported there works until the page is closed or reloaded; import the file again. The same holds
+  when the settings can't be saved, or when the installed languages together take more than 6 MB.
+  The import report says so. Keep the file to install it again.
 
 ## Limits
 

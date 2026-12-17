@@ -35,6 +35,9 @@ const MAX_STRINGS: usize = 20_000;
 const MAX_TEXT: usize = 4096;
 /// Longest language name, in characters.
 const MAX_NAME: usize = 64;
+/// Most catalog text kept with the settings for the next start, all languages together. The
+/// settings file has a size limit of its own, and past it no setting would be saved at all.
+pub const MAX_SAVED_BYTES: usize = 6 << 20;
 /// Most languages a person can install, so a loop of imports can't grow memory without bound.
 pub const MAX_LANGUAGES: usize = 16;
 /// Most problems listed for one file; the rest are counted.

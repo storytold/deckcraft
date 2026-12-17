@@ -352,6 +352,16 @@ mod app {
     }
 
     #[test]
+    fn a_language_that_cannot_be_kept_says_it_lasts_until_closing() {
+        let mut h = window(); // settings in memory, as on the web
+        let app = h.state_mut();
+        let done = app.run("app.importTranslation", json!({ "text": text("xa-mem", "Testo") })).expect("imports");
+        let warnings = done["warnings"].as_array().cloned().unwrap_or_default();
+        assert!(warnings.iter().any(|w| w.as_str().is_some_and(|w| w.contains("lasts until DeckCraft closes"))), "{warnings:?}");
+        app.run("app.removeLanguage", json!({ "code": "xa-mem" })).expect("removes");
+    }
+
+    #[test]
     fn removing_by_a_differently_cased_code_forgets_it_everywhere() {
         let mut h = window();
         let app = h.state_mut();
@@ -365,13 +375,18 @@ mod app {
 
     #[test]
     fn a_translation_file_over_the_limit_is_refused_without_being_read() {
-        let mut h = window();
+        // The size comes from the host's file service (which is where an agent's roots apply),
+        // not from the disk: a scripted host holds the file.
+        let files = craft::host::ScriptedFiles::new().with_file("/big-translation.json", vec![b' '; MAX_BYTES + 1]);
+        let mut h = crate::test_harness::harness_with(
+            Session::with_new(),
+            Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |platform| platform.host = platform.host.clone().with_files(std::sync::Arc::new(files)),
+        );
+        h.run_steps(2);
         let app = h.state_mut();
-        let path = std::env::temp_dir().join("deckcraft-oversized-translation-test.json");
-        let file = std::fs::File::create(&path).expect("temp file");
-        file.set_len(MAX_BYTES as u64 + 1).expect("sparse size");
-        let err = app.run("app.importTranslation", json!({ "path": path.to_string_lossy() })).expect_err("refused");
-        let _ = std::fs::remove_file(&path);
+        let err = app.run("app.importTranslation", json!({ "path": "/big-translation.json" })).expect_err("refused");
         assert!(err.contains("too large"), "{err}");
     }
 

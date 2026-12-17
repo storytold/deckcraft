@@ -81,6 +81,7 @@ impl SlideApp {
         if let Some(refused) = self.refuse_large_translation(path) {
             return Err(refused);
         }
+        // Read through the host, which applies the agent's file roots.
         let bytes = self.host.files().read(path).map_err(|e| {
             self.translation_failed("The translation file could not be read.", vec![Message::Fmt("{error}", vec![("error", e.to_string())])])
         })?;
@@ -92,13 +93,14 @@ impl SlideApp {
     /// refusal (already reported to Preferences). The browser hands over contents the page has
     /// already read; [`user::import`] checks those.
     pub(super) fn refuse_large_translation(&mut self, path: &std::path::Path) -> Option<String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        if std::fs::metadata(path).is_ok_and(|m| m.len() > user::MAX_BYTES as u64) {
+        // Through the host's file service, so an agent confined to some folders learns nothing
+        // about a path outside them: its metadata is refused like its content. A failure here is
+        // left for the read to report.
+        if self.host.files().read_metadata(path).is_ok_and(|(_, len)| len > user::MAX_BYTES as u64) {
             let limit = (user::MAX_BYTES >> 20).to_string();
             let why = Message::Fmt("The file is too large to be a translation (limit {limit} MB).", vec![("limit", limit)]);
             return Some(self.translation_failed("The translation was not installed.", vec![why]));
         }
-        let _ = path;
         None
     }
 
@@ -109,10 +111,27 @@ impl SlideApp {
             Ok(done) => {
                 let mut details = Vec::new();
                 let (code, catalog) = (done.code.clone(), done.catalog.clone());
-                self.store.update(|saved| {
-                    saved.languages.insert(code, catalog);
-                });
                 details.extend(done.warnings.iter().cloned());
+                // What the settings file can hold is bounded (it goes read-only past its limit and
+                // would then keep no setting at all), so the saved catalogs share a budget.
+                let others: usize = self.store.get().languages.iter().filter(|(c, _)| **c != code).map(|(_, text)| text.len()).sum();
+                if others + catalog.len() <= user::MAX_SAVED_BYTES {
+                    self.store.update(|saved| {
+                        saved.languages.insert(code, catalog);
+                    });
+                    if !self.store.is_persistent() || self.store.is_read_only() {
+                        details.push(Message::Fmt("The settings can't be saved here, so this language lasts until DeckCraft closes.", vec![]));
+                    }
+                } else {
+                    // A replaced language that can't be kept in its new form must not return in its old one.
+                    self.store.update(|saved| {
+                        saved.languages.remove(&code);
+                    });
+                    details.push(Message::Fmt(
+                        "Installed languages take too much room to keep another for the next start, so this one lasts until DeckCraft closes. Remove a language to keep it.",
+                        vec![],
+                    ));
+                }
                 let template = if done.replaced {
                     "Updated {name}: {translated} of {total} strings translated."
                 } else {

@@ -164,23 +164,25 @@ pub fn first_supported<'a>(tags: impl IntoIterator<Item = &'a str>) -> Option<La
     tags.into_iter().find_map(lang_from_tag)
 }
 
-/// The system language (looked up once). English when it can't be determined or isn't offered.
+/// The system language. English when it can't be determined or isn't offered. The system's locale
+/// tags are read once; they are matched against the languages installed now on every call, so
+/// installing, replacing or removing a language shows at once under "System language".
 pub fn system_lang() -> Lang {
     // Tests drive the UI by its English labels whatever the machine's language is.
     if cfg!(test) {
         return Lang::EN;
     }
-    static SYSTEM: OnceLock<Lang> = OnceLock::new();
-    *SYSTEM.get_or_init(detect_system_lang)
+    static SYSTEM: OnceLock<Vec<String>> = OnceLock::new();
+    let tags = SYSTEM.get_or_init(system_tags);
+    first_supported(tags.iter().map(String::as_str)).unwrap_or(Lang::EN)
 }
 
-fn detect_system_lang() -> Lang {
-    // An explicit override, then the platform's preferred UI languages.
-    if let Some(l) = std::env::var("DECKCRAFT_LANGUAGE").ok().and_then(|v| lang_from_tag(&v)) {
-        return l;
-    }
-    let tags: Vec<String> = sys_locale::get_locales().take(16).collect();
-    first_supported(tags.iter().map(String::as_str)).unwrap_or(Lang::EN)
+/// An explicit override, then the platform's preferred UI languages, as locale tags.
+fn system_tags() -> Vec<String> {
+    let mut tags: Vec<String> = std::env::var("DECKCRAFT_LANGUAGE").ok().into_iter().collect();
+    // The override comes first, so it wins when it names a language DeckCraft has.
+    tags.extend(sys_locale::get_locales().take(16));
+    tags
 }
 
 thread_local! {
