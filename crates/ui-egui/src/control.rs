@@ -230,7 +230,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 p.get("edit").and_then(Value::as_bool).unwrap_or(false),
             );
             match s("path") {
-                Some(path) => match app.host.files().write(Path::new(path), &png, craft::host::WriteIntent::SaveAs) {
+                Some(path) => match write_capture(app, Path::new(path), &png) {
                     Ok(_) => ok(json!({"path": path, "width": w, "height": h})),
                     Err(e) => err(e),
                 },
@@ -485,10 +485,19 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
     app.session.active().map(|document| DocumentId::new(app.session.active_generation(), document.revision))
 }
 
+fn capture_intent(saves_to_page: bool) -> craft::host::WriteIntent {
+    // A page host treats SaveAs as adopting the presentation file. Captures are copies.
+    if saves_to_page { craft::host::WriteIntent::Save } else { craft::host::WriteIntent::SaveAs }
+}
+
+fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craft::host::FileError> {
+    app.host.files().write(path, bytes, capture_intent(app.host.files().saves_to_page()))
+}
+
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
     channel.finish_captures(finished, &mut |path, bytes| {
-        app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
+        write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string())
     });
 }
 
@@ -1329,3 +1338,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod capture_tests;
