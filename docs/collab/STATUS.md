@@ -2362,3 +2362,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   fast-forwarded to the drift head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
 - **Next.** Chart data/options slice, or the one four-crate re-pin when craft-libs
   #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — increment 4: chart data and options shared, parts by media id
+- **Wire.** `Op::ChartData { shape, data }` carries categories, outer levels and each series'
+  name/values; `Op::ChartOptions { shape, options }` carries exact title, legend, data labels,
+  gridlines, palette, histogram bins, subtotals, quartiles, up/down bars and text colour, plus
+  final series labels / legend entries when a step's side effects cleared them. Both are
+  `Class::Command` on `shape:<slide>.<shape>` (lock-free, last accepted wins); series formatting
+  stays out of the payload and is preserved by position.
+- **Exact write.** New engine command `chart.exact` (`{id, data?, options?}`) writes both values
+  and clears `raw` like the ordinary commands. Validation refuses unknown keys, >16 levels,
+  >1,000,000 points, a zero/oversized `binCount`, a non-positive/non-finite `binSize`, an
+  out-of-range subtotal or a `seriesDataLabels` length mismatch as `Invalid` without moving the version.
+- **Parts by id.** `ChartPart` gains optional `MediaId` `media` (runtime `bytes` stay out of JSON
+  when addressed; older inline arrays still decode). PPTX import, native load and session open
+  assign ids; `Snapshot.media` names chart parts next to media, `install_media`/`embedded_payloads`/
+  `referenced_payload_ids` cover store, listener seed and GC; golden loaded JSON shows ids
+  (package bytes unchanged).
+- **Capture, proof, undo.** `capture.rs` diffs both exact steps; proof requires byte equality,
+  undo is the chart shape image (`ShapeRestore`) with `UndoConflict` on a crossing peer edit; an
+  unshared chart change (`chart.type`) stays refused.
+- **Tests.** Engine 1 (`chart.exact` values/formatting/refusals), conformance 4 (wire/class/scope,
+  converge + formatting + undo/redo + conflict, parts by id via snapshot/restore + late upload,
+  invalid + dead slide), `ui-egui` 2 (commands captured exact, parts out of op; `chart.type`
+  refused); format/native tests updated.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `60f0ae89` — fmt, pdf-deps, clippy,
+  test **2754 run, 2754 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261217/deckcraft-gate-charts-2.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Next:
+  SmartArt or per-index animation/`applyAll`, or the four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
