@@ -1548,6 +1548,115 @@ fn a_cancelled_drag_inserts_nothing_and_puts_a_resize_back() {
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
 }
 
+/// Escape cancels a live shape move, even if more pointer events arrive before the next press.
+#[test]
+fn escape_cancels_shape_move_without_committing_or_deselecting() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the move is live");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert!(!s.tool.dragging());
+    s.pointer(ev(PointerKind::Drag, 200.0, 165.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 200.0, 165.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the next move commits normally");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&mut s), before);
+}
+
+/// Cancelling a connector endpoint also clears its live connection-site previews.
+#[test]
+fn escape_clears_line_end_sites_without_changing_attachments() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [700, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let line = s.execute("shape.connect", &json!({"from": a, "to": b, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [line]})).unwrap();
+    let (_, end) = line_ends(&s, line);
+    let (doc, selection, undo) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 4.0, pressure: None };
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty(), "the target's sites are visible");
+    assert!(s.tool.glue.is_some(), "the endpoint snaps to the target");
+    assert!(!std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "the endpoint moved");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none(), "previews disappear immediately");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "geometry and attachments are restored");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    s.pointer(ev(PointerKind::Drag, 720.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 720.0, 150.0)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "late release does not commit");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 700.0, 150.0)).unwrap();
+    let sh = s.doc().unwrap().shape(ShapeId(line as u32)).unwrap();
+    assert!(
+        matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c)
+    );
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none());
+
+    s.set_tool(ToolKind::Shape { preset: "straightConnector1".into() });
+    s.pointer(ev(PointerKind::Move, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "ordinary hover still shows sites");
+    s.cancel_drag();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "idle cancellation preserves hover");
+}
+
+/// Resize uses the same rollback, while Escape without a drag still leaves the selection.
+#[test]
+fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    s.pointer(ev(PointerKind::Down, 200.0, 180.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 250.0, 200.0)).unwrap();
+    assert_ne!(bounds(&mut s), before);
+    assert_eq!(s.key("Esc", Mods::default()).unwrap()["handled"], true);
+    s.pointer(ev(PointerKind::Up, 250.0, 200.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.shapes.is_empty());
+
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_none(), "Escape still exits text editing");
+}
+
 /// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
 #[test]
 fn a_cancelled_move_leaves_no_smart_guide() {
