@@ -22,7 +22,7 @@ use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{
     AnimationEdit, Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, ChartType, EffectChange, EffectsValue, FillValue, HistoryMove, Op,
-    Origin, Place, RunFormat, SlideTransition, TableProperty, TableStructure, ZOrder,
+    Origin, Place, RunFormat, SlideTransition, SmartArtChange, TableProperty, TableStructure, ZOrder,
 };
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
@@ -597,6 +597,11 @@ impl Session {
                     }
                 }
                 None => {
+                    // A SmartArt step regenerates the diagram's child bodies: capture the bodies
+                    // they replace before the engine writes so the sequences can be re-seeded at
+                    // the accepting version (a reused deterministic child id gets new content).
+                    let pre_smart_bodies =
+                        if matches!(op, Op::SmartArt { .. }) { self.document().map(bodies_of).unwrap_or_default() } else { Vec::new() };
                     let result = self.run_op(op, accepted);
                     if result.is_ok() {
                         // A body a structural step just created is born at this version; a later
@@ -613,6 +618,16 @@ impl Session {
                         // pre-step one.
                         if let Op::TableStructure { shape, .. } = op {
                             for key in self.table_cell_keys(*shape) {
+                                created.insert(key);
+                                replaced.insert(key);
+                                drafts.remove(&key);
+                            }
+                        }
+                        // A SmartArt step replaces its regenerated children's bodies: a body that
+                        // changed is re-seeded and becomes a replacement for later offsets in the
+                        // same set; a body that vanished is tombstoned.
+                        if let Op::SmartArt { .. } = op {
+                            for key in self.reseed_smartart_texts(&pre_smart_bodies, accepted) {
                                 created.insert(key);
                                 replaced.insert(key);
                                 drafts.remove(&key);
@@ -684,7 +699,18 @@ impl Session {
     /// the author's `base`. A restored shape or slide re-seeds its bodies with new ids, so every
     /// older offset is meaningless; the author resyncs instead of anchoring to the stale sequence.
     fn replaced_after(&self, key: BodyKey, base: u64) -> bool {
-        self.journal.iter().zip(&self.accepted).any(|(set, accepted)| *accepted > base && set.ops.iter().any(|op| op_replaces_body(op, key)))
+        let document = self.document();
+        self.journal.iter().zip(&self.accepted).any(|(set, accepted)| {
+            *accepted > base
+                && set.ops.iter().any(|op| match op {
+                    // A SmartArt step regenerates the diagram's children: any child body of that
+                    // diagram (or the group itself, or a converted source shape) is replaced.
+                    Op::SmartArt { shape, .. } if key.0.slide == shape.slide => {
+                        key.0.shape == shape.shape || document.is_some_and(|doc| diagram_holds(doc, shape.slide, shape.shape, key.0.shape))
+                    }
+                    other => op_replaces_body(other, key),
+                })
+        })
     }
 
     /// Seed a text for every body, cell and notes page a structural step just created, so an
@@ -990,6 +1016,10 @@ impl Session {
             // exact setter resets the options the new type cannot carry and clears `raw`, so both
             // replicas derive the same chart.
             Op::ChartType { shape, kind } => self.apply_chart_type(*shape, *kind),
+            // A SmartArt change is structural under the diagram group's shape lock: the engine's
+            // exact command validates and writes it in one edit, regenerating child shapes with
+            // deterministically minted ids and converting shapes with ids derived from the source.
+            Op::SmartArt { shape, change } => self.apply_smartart(*shape, change),
             // A restore is the exact value an undo or redo puts back; it is applied to the model
             // through the engine's own edit path so group refit and connector routing still run,
             // and the whole set is rolled back if a later operation fails.
@@ -1506,6 +1536,25 @@ impl Session {
             | Op::ChartType { shape, .. } => {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
+            // A SmartArt edit touches the diagram group; a conversion replaces it in place with a
+            // shape of a new deterministic id, so both the old and the new shape are imaged and an
+            // undo puts one back while taking the other away.
+            Op::SmartArt { shape, change } => {
+                touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
+                if matches!(change, SmartArtChange::FromText { .. } | SmartArtChange::ToText) {
+                    let old_at = before
+                        .slides
+                        .iter()
+                        .find(|page| page.id.0 == shape.slide)
+                        .and_then(|page| page.shapes.iter().position(|candidate| candidate.id.0 == shape.shape));
+                    if let (Some(at), Some(page)) = (old_at, after.slides.iter().find(|page| page.id.0 == shape.slide))
+                        && let Some(replacement) = page.shapes.get(at)
+                        && replacement.id.0 != shape.shape
+                    {
+                        touched.push(Touch::Shape { slide: shape.slide, shape: replacement.id.0 });
+                    }
+                }
+            }
             Op::SlideSize { .. } => touched.push(Touch::Size),
             Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } | Op::AnimationEdit { slide, .. } => {
                 touched.push(Touch::Slide(slide.0));
@@ -1841,6 +1890,39 @@ impl Session {
         let (index, id) = self.shape(shape)?;
         self.select_slide(index)?;
         self.call("chart.exact", json!({"id": id.0, "type": kind}))
+    }
+
+    /// Write one exact SmartArt change through the engine's single command; validation of layout,
+    /// style, colours, node indices, media presence and the node cap happens there, and a refusal
+    /// leaves the document, version and history untouched.
+    fn apply_smartart(&mut self, shape: ShapeKey, change: &SmartArtChange) -> Result<(), Reject> {
+        let (index, id) = self.shape(shape)?;
+        self.select_slide(index)?;
+        let value = serde_json::to_value(change).map_err(|e| Reject::invalid(format!("smartart change: {e}")))?;
+        self.call("smartArt.exact", json!({"id": id.0, "change": value}))
+    }
+
+    /// Re-seed the text bodies a SmartArt step changed or removed at the accepting version. A
+    /// deterministic child id survives a regeneration, so its body may hold different text; a
+    /// removed body is tombstoned. New bodies are seeded by [`Self::register_new_bodies`].
+    fn reseed_smartart_texts(&mut self, before_bodies: &[(BodyKey, String)], accepted: u64) -> Vec<BodyKey> {
+        let after = match self.document() {
+            Some(document) => bodies_of(document),
+            None => return Vec::new(),
+        };
+        let mut changed = Vec::new();
+        for (key, old_text) in before_bodies {
+            match after.iter().find(|(candidate, _)| candidate == key) {
+                Some((_, new_text)) if new_text != old_text => {
+                    let owner = Owner::Shape { slide: key.0.slide, shape: key.0.shape };
+                    self.texts.seed_body(body_text_id(*key), new_text, accepted, owner);
+                    changed.push(*key);
+                }
+                None => self.texts.clear(&body_text_id(*key), accepted),
+                _ => {}
+            }
+        }
+        changed
     }
 
     fn table_dims(&self, shape: ShapeKey) -> Result<(usize, usize), Reject> {
@@ -2499,6 +2581,13 @@ fn seed_shape_texts(texts: &mut TextStore, slide: u32, shapes: &[deckcraft_model
             _ => {}
         }
     }
+}
+
+/// Whether `shape` is a child of the diagram group `group` on `slide`, in `document`.
+fn diagram_holds(document: &Presentation, slide: u32, group: u32, shape: u32) -> bool {
+    let Some(page) = document.slides.iter().find(|page| page.id.0 == slide) else { return false };
+    let Some(group_shape) = find_shape(&page.shapes, ShapeId(group)) else { return false };
+    find_shape(group_shape.children(), ShapeId(shape)).is_some()
 }
 
 /// A step that replaces a whole body, so every offset authored before it is meaningless. A

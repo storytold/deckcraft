@@ -11,6 +11,7 @@ use deckcraft_model::text::{Align, Anchor};
 use deckcraft_model::{Animation, Shape, ShapeId, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
+pub use deckcraft_model::SmartArtChange;
 pub use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData, ChartType};
 
 use crate::contract::{Class, Scope};
@@ -589,6 +590,18 @@ pub enum Op {
         shape: ShapeKey,
         kind: ChartType,
     },
+    /// One exact structural SmartArt change on the diagram group's own
+    /// `shape:<slide>.<shape>` scope: the outline (`setNodes`/`addNode`/`removeNode`/`promote`/
+    /// `demote`), the layout/style/colours, a picture node by media id, or a conversion
+    /// (`fromText`/`toText`/`toShapes`). Regeneration mints the children's ids deterministically
+    /// from the group and their ordinal, so every replica derives the same shape tree without the
+    /// document's id counter; a picture node references media by id in the document's store, never
+    /// bytes in the op. A conversion replaces the shape in its slot (callee `shape` is the shape
+    /// converted before the step).
+    SmartArt {
+        shape: ShapeKey,
+        change: SmartArtChange,
+    },
     /// Replace a shape's whole text, keeping the first run's formatting (the engine's `text.set`).
     TextSet {
         shape: ShapeKey,
@@ -751,6 +764,7 @@ impl Op {
             | Op::ChartData { shape, .. }
             | Op::ChartOptions { shape, .. }
             | Op::ChartType { shape, .. }
+            | Op::SmartArt { shape, .. }
             | Op::CellSet { shape, .. }
             | Op::CellInsert { shape, .. }
             | Op::CellDelete { shape, .. }

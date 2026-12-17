@@ -1634,9 +1634,15 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
   `promote`, `demote`, `layout`, `style`, `colors`, `picture`, `fromText`, `toText`, `toShapes`.
   Layout/style/colour edits and `fromText` regenerate the group's children and return their new
   `ids`; `toText`/`toShapes` replace the graphic with another shape kind in place.
-- **Adapter today.** None of the diagram edits are shared; grouping/z-order can address the group
-  shape and the shape-level operations can move/delete/fill it, but any edit that changes the
-  outline or regenerates children fails the proof.
+- **Adapter today.** The diagram edits are shared through `Op::SmartArt { shape, change }`
+  (`shape:<slide>.<shape>` of the diagram group, `Class::Structural`, since 2026-12-17): the
+  outline (`setNodes`/`addNode`/`removeNode`/`promote`/`demote`), `layout`/`style`/`colors`,
+  picture nodes by `MediaId` and the conversions `fromText`/`toText`/`toShapes`. Every replica runs
+  the engine's exact `smartArt.exact` command, which regenerates children with deterministic
+  minted ids (`ShapeId` derived from the group and the layout ordinal, the `GroupId::mint`
+  pattern) and derives a conversion's new shape id from the converted shape. Picture bytes stay
+  in the document's media store; a new picture whose bytes are not in the document is refused by
+  the proof.
 
 ### Animations
 
@@ -1697,7 +1703,7 @@ scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/
 |---|---|---|---|
 | Table structure | `shape:<slide>.<shape>` (the table) | Structural: insert/delete row/column, merge/split, draw/erase line; Command on the same scope: style, options, cellFill, borders, cellMargins, cellAlign, row/column size, distribute | Grid indices shift, so structural edits serialize under the table lock; property edits carry exact cell/table values. Cell text stays the lock-free `cell:` body path. Undo image is the table shape image (already exists). Needs a cell-range address in the contract and deterministic merge normalization. |
 | Chart | `shape:<slide>.<shape>` | Command: `chart.data`, `chart.options` (whole-value replacement); Structural: `chart.type` (`Op::ChartType`, explicitly resets incompatible options) | Last accepted wins on chart data/options; type change under the shape lock. `raw`/`kept` bytes are addressed by id outside the op and excluded from snapshots, like media. |
-| SmartArt | `shape:<slide>.<shape>` (the diagram group) | Structural: `smartArt.setNodes/addNode/removeNode/promote/demote`, `layout/style/colors/picture`, and conversions `fromText/toText/toShapes` | Apply regenerates child shapes, so the contract needs a deterministic id-minting rule for regenerated shapes (the `GroupId::mint`/engine-derived pattern) and picture nodes by media id. Conversions are compound shape replacements (delete + insert) or an explicit conversion op. |
+| SmartArt | `shape:<slide>.<shape>` (the diagram group) | Structural: `smartArt.setNodes/addNode/removeNode/promote/demote`, `layout/style/colors/picture`, and conversions `fromText/toText/toShapes` (`Op::SmartArt`) | The adapter's exact `smartArt.exact` mints regenerated children deterministically from the group id and ordinal (conversions from the converted shape's id) and picture nodes reference media by id; `fromText`/`toText` replace the shape in its slot and image both shape keys for undo. A deterministic id-minting rule and media-by-id store still belong in the shared contract. |
 | Animation | `slide:<key>` (one list per slide) | Command: whole-list `Animations`; Structural: per-index `AnimationEdit` (set/add/remove/move/timing/options/clear) | Whole-list replace is the minimal convergent wire; the adapter chose the slide lock for per-index index shifts (2026-12-17). Shape/trigger ids validate against the slide; the shape-delete side effect must belong to the same structural step for exact undo. |
 | Transition | `slide:<key>`; `applyAll` → `presentation` | Command: set/options/timing/sound carrying the whole `Option<Transition>` (sound as `MediaId`) | Whole-value replace is convergent (last accepted wins); `applyAll` is a presentation-scoped set of per-slide values. `raw` round-trips. |
 
@@ -1941,3 +1947,56 @@ contract its first slide-scoped structured command without needing a new lock ki
 - **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
   SmartArt remains outside; the one four-crate re-pin waits for craft-libs
   #8139/#8201/#345/#8547 to land.
+
+
+### SmartArt structural changes are shared (2026-12-17)
+
+- **Wire.** `Op::SmartArt { shape, change }` carries the typed model `SmartArtChange` on the
+  diagram group's own `shape:<slide>.<shape>` scope and is `Class::Structural` under the shape
+  lock. The variants are the outline (`SetNodes { nodes }`, `AddNode { index?, position, text }`,
+  `RemoveNode { index }`, `Promote { index }`, `Demote { index }`), the style/layout/picture
+  (`Layout { kind }`, `Style { style }`, `Colors { colors }`, `Picture { index, media }` — media
+  by `MediaId`, `None` resets) and the conversions (`FromText { kind }`, `ToText`, `ToShapes`).
+  Converting from text names the source text shape's key; `toText`/`toShapes` name the diagram
+  group. The node list is capped at `MAX_DIAGRAM_NODES` (1000).
+- **Deterministic id minting.** The engine derives a regenerated child's `ShapeId` from the
+  diagram group's id and the child's layout ordinal (a splitmix hash into a reserved range below
+  `i32::MAX`), so the same outline edit produces the same child ids on every replica without
+  touching `presentation.next_id`; conversions derive the replacement shape's id from the
+  converted shape's id (`GROUP_ORDINAL`/`TEXT_ORDINAL` domains). A derived id already in use in
+  the document is refused instead of guessed, so two replicas never disagree when a foreign edit
+  takes the same id.
+- **Exact write.** New engine command `smartArt.exact` (`{id, change}`) validates the typed
+  change (a diagram group/top-level shape, a valid layout/style/colours, node indices in range,
+  the node cap, a picture `MediaId` present in the document's media, and text for `fromText`) and
+  writes the whole change in one `Session::edit`, regenerating the group's children
+  deterministically and syncing typed child text into the outline first. An unknown layout,
+  style, colour, index, missing media, non-diagram shape or bad conversion is refused as
+  `Invalid` without moving the version; a deleted slide or shape is `Dead`. Ordinary
+  `smartArt.*` commands share the same deterministic minting, so the local edit and the replica
+  proof agree.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` turns each `smartArt.*`
+  command into its `SmartArt` step (`setNodes` carries the final normalized nodes; the others
+  carry their final command values; a picture carries the resulting media id, never bytes) and
+  detects `fromText`/`toText` conversions by the shape replacement in a top-level slot, covering
+  both shapes so the plain shape diff neither deletes nor re-inserts them. The proof requires
+  byte equality on a replica. Every outline/layout step images the diagram group shape, so undo
+  and redo restore the exact group (children and diagram included) and a crossing peer edit on
+  the diagram is `UndoConflict`; a conversion images both the old and the new shape. The step
+  re-seeds the regenerated children's text bodies at the accepting version (a reused deterministic
+  child id gets its new text sequence; a removed body is tombstoned), and an older offset on a
+  regenerated child is `Stale`.
+- **Tests.** Engine 1 (`crates/engine/src/tests.rs`: every exact change writes and mints the same
+  ids across regenerations, conversions replace in place, every bad change refuses without
+  changing the document); adapter conformance 4 (`crates/collab-adapter/tests/conformance.rs`:
+  shape-lock requirement + stale + deterministic ids independent of `next_id` + undo/redo +
+  crossing conflict, layout/style/colours/picture with media by id + compaction replay,
+  `fromText`/`toText`/`toShapes` with undo/redo, invalid cases and dead slide); `ui-egui` 2
+  (`crates/ui-egui/src/collab/live.rs`: outline/layout/style/colours/picture capture as one
+  structural step each through the proof with picture bytes out of the op, and the conversions
+  captured as their replacement steps).
+- **Boundary.** Picture bytes are not carried in the op: a picture node names a `MediaId` the
+  document's media store holds (a room seeded with the asset or an identical media item already
+  in the document); adding brand-new picture bytes from one client needs the media PUT path and
+  is refused by the proof. No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github`
+  change; the one four-crate re-pin waits for craft-libs #8139/#8201/#345/#8547 to land.

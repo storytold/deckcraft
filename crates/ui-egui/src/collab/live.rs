@@ -1299,7 +1299,8 @@ mod tests {
 
     use deckcraft_collab_adapter::{
         APP, AnimationEdit, Arrange, Audience, AuthError, Authenticator, Claims, ClientMsg, Delivery, Host, LinkError, LockTable, MediaBlob,
-        MediaError, MediaFetch, RoomServer, Session as CollabSession, ShapeKey, TableProperty, TableStructure, Token, WireError, ZOrder,
+        MediaError, MediaFetch, RoomServer, Session as CollabSession, ShapeKey, SmartArtChange, TableProperty, TableStructure, Token, WireError,
+        ZOrder,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -2802,5 +2803,98 @@ mod tests {
         assert_eq!(chart.kept.parts[0].bytes, payload, "a type step leaves the stored part payload alone");
         let json = serde_json::to_string(&ops).expect("json");
         assert!(!json.contains("bytes") && !json.contains("kept"), "chart parts never travel in a type step: {json}");
+    }
+
+    #[test]
+    fn smartart_commands_are_captured_as_structural_steps_and_keep_media_by_id() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.smartArt", json!({"kind": "process", "items": ["Plan", "Build"]})).expect("diagram");
+        let id = inserted["id"].as_u64().expect("diagram id");
+        let shape = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: id as u32 };
+        let bytes = vec![0x89, b'P', b'N', b'G', 1, 2, 3];
+        let media = app.session.edit(|doc, _| Ok(doc.add_media("picture.png", "image/png", bytes.clone()).expect("media id"))).expect("seed media").0;
+        app.capture_local_edits = true;
+
+        let ops =
+            captured_command(&mut app, "smartArt.setNodes", json!({"id": id, "nodes": [{"text": "One", "level": 0}, {"text": "Two", "level": 1}]}));
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { shape: captured, change: SmartArtChange::SetNodes { nodes } }]
+                if *captured == shape && nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>() == ["One", "Two"]),
+            "an outline rewrite is one structural SetNodes step: {ops:?}"
+        );
+
+        let ops = captured_command(&mut app, "smartArt.addNode", json!({"id": id, "index": 1, "position": "after", "text": "Three"}));
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::AddNode { index: Some(1), position, text }, .. }]
+                if position == "after" && text == "Three"),
+            "an added node is one AddNode step: {ops:?}"
+        );
+        let ops = captured_command(&mut app, "smartArt.promote", json!({"id": id, "index": 2}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Promote { index: 2 }, .. }]), "{ops:?}");
+        let ops = captured_command(&mut app, "smartArt.demote", json!({"id": id, "index": 2}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Demote { index: 2 }, .. }]), "{ops:?}");
+        let ops = captured_command(&mut app, "smartArt.removeNode", json!({"id": id, "index": 2}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::RemoveNode { index: 2 }, .. }]), "{ops:?}");
+
+        let ops = captured_command(&mut app, "smartArt.layout", json!({"id": id, "kind": "cycle"}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Layout { kind }, .. }] if kind == "cycle"), "{ops:?}");
+        let ops = captured_command(&mut app, "smartArt.style", json!({"id": id, "style": "intense"}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Style { style }, .. }] if style == "intense"), "{ops:?}");
+        let ops = captured_command(&mut app, "smartArt.colors", json!({"id": id, "colors": "accent3"}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Colors { colors }, .. }] if colors == "accent3"), "{ops:?}");
+
+        // The picture ride by media id: the bytes stay in the document's store and never in the op.
+        let ops = captured_command(
+            &mut app,
+            "smartArt.picture",
+            json!({"id": id, "index": 0, "name": "picture.png", "data": deckcraft_engine::cmd::base64_encode(&bytes)}),
+        );
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Picture { index: 0, media: Some(shown) }, .. }] if shown.0 == media),
+            "a picture node is a media id: {ops:?}"
+        );
+        let json = serde_json::to_string(&ops).expect("json");
+        assert!(!json.contains("bytes") && !json.contains("picture.png"), "picture bytes stay out of the op: {json}");
+        let ops = captured_command(&mut app, "smartArt.picture", json!({"id": id, "index": 0, "reset": true}));
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::Picture { index: 0, media: None }, .. }]),
+            "a reset clears the node's media id: {ops:?}"
+        );
+
+        let ops = captured_command(&mut app, "smartArt.toShapes", json!({"id": id}));
+        assert!(matches!(ops.as_slice(), [Op::SmartArt { change: SmartArtChange::ToShapes, .. }]), "{ops:?}");
+    }
+
+    #[test]
+    fn smartart_conversions_are_captured_as_structural_steps() {
+        // Conversions replace the shape in its slot; the capture describes each as one step.
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let inserted = app.run("insert.textBox", json!({"text": "Goals\nRevenue\nGrowth"})).expect("text box");
+        let text_id = inserted["id"].as_u64().expect("text id");
+        let old_key = ShapeKey { slide: app.session.active().expect("doc").doc.slides[0].id.0, shape: text_id as u32 };
+        app.capture_local_edits = true;
+        let ops = captured_command(&mut app, "smartArt.fromText", json!({"id": text_id, "kind": "blockList"}));
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { shape: captured, change: SmartArtChange::FromText { kind } }]
+                if *captured == old_key && kind == "blockList"),
+            "fromText is one structural conversion step: {ops:?}"
+        );
+        let group_id = app.session.active().expect("doc").doc.slides[0]
+            .shapes
+            .iter()
+            .find(|shape| shape.diagram.is_some())
+            .map(|shape| shape.id.0)
+            .expect("the converted diagram");
+        let group_key = ShapeKey { slide: old_key.slide, shape: group_id };
+        assert_ne!(u64::from(group_id), text_id, "the diagram is a new deterministic shape id");
+        let ops = captured_command(&mut app, "smartArt.toText", json!({"id": group_id}));
+        assert!(
+            matches!(ops.as_slice(), [Op::SmartArt { shape: captured, change: SmartArtChange::ToText }] if *captured == group_key),
+            "toText is one structural conversion step: {ops:?}"
+        );
     }
 }

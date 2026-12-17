@@ -9649,3 +9649,67 @@ fn table_cell_format_writes_exact_cell_values_and_refuses_bad_patches() {
     let cell = table_of(&s, id).cell(0, 1).unwrap().clone();
     assert!(cell.fill.is_none() && cell.anchor.is_none() && cell.text.paragraphs[0].props.align.is_none());
 }
+
+#[test]
+fn smartart_exact_writes_changes_with_deterministic_ids_and_refuses_bad_changes() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build"]})).unwrap()["id"].as_u64().unwrap();
+    let kids = smartart_child_ids(&s, &json!(gid));
+    assert!(!kids.is_empty());
+
+    let nodes = json!([{"text": "One", "level": 0}, {"text": "Two", "level": 1}]);
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "setNodes", "nodes": nodes}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"], nodes);
+    let regenerated = smartart_child_ids(&s, &json!(gid));
+    assert_eq!(regenerated[0], kids[0], "the same group and ordinal mint the same child id");
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "addNode", "index": 1, "position": "after", "text": "Three"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "promote", "index": 2}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "demote", "index": 2}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "removeNode", "index": 2}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"], nodes);
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "layout", "kind": "cycle"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "style", "style": "intense"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "colors", "colors": "accent3"}})).unwrap();
+    let listed = s.execute("smartArt.nodes", &json!({"id": gid})).unwrap();
+    assert_eq!((listed["kind"].clone(), listed["nodes"].clone()), (json!("cycle"), nodes.clone()));
+    let media = s.edit(|doc, _| Ok(doc.add_media("p.png", "image/png", vec![1, 2, 3]))).unwrap().unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "picture", "index": 0, "media": media.0}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"][0]["picture"], json!(media.0));
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "picture", "index": 0, "media": null}})).unwrap();
+    assert!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"][0].get("picture").is_none());
+
+    let snapshot = serde_json::to_value(s.doc().unwrap().doc.as_ref()).unwrap();
+    let too_many: Vec<Value> = (0..=deckcraft_model::MAX_DIAGRAM_NODES).map(|i| json!({"text": format!("n{i}"), "level": 0})).collect();
+    for change in [
+        json!({"change": "layout", "kind": "nope"}),
+        json!({"change": "style", "style": "nope"}),
+        json!({"change": "colors", "colors": "nope"}),
+        json!({"change": "removeNode", "index": 99}),
+        json!({"change": "promote", "index": 0}),
+        json!({"change": "picture", "index": 0, "media": 999_999}),
+        json!({"change": "fromText", "kind": "blockList"}),
+        json!({"change": "setNodes", "nodes": too_many}),
+    ] {
+        assert!(s.execute("smartArt.exact", &json!({"id": gid, "change": change.clone()})).is_err(), "{change} is refused");
+        assert_eq!(serde_json::to_value(s.doc().unwrap().doc.as_ref()).unwrap(), snapshot, "{change} changes nothing");
+    }
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "toShapes"}})).unwrap();
+    assert!(s.execute("smartArt.nodes", &json!({"id": gid})).is_err(), "the outline is dropped");
+
+    let mut t = session();
+    t.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let text_id = t.execute("insert.textBox", &json!({"text": "Goals\nRevenue\nGrowth"})).unwrap()["id"].as_u64().unwrap();
+    let converted = t.execute("smartArt.exact", &json!({"id": text_id, "change": {"change": "fromText", "kind": "blockList"}})).unwrap();
+    let new_group = converted["id"].as_u64().unwrap();
+    assert_ne!(new_group, text_id);
+    let listed = t.execute("smartArt.nodes", &json!({"id": new_group})).unwrap();
+    assert_eq!(listed["nodes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Goals", "Revenue", "Growth"]);
+    let text_box = t.execute("smartArt.exact", &json!({"id": new_group, "change": {"change": "toText"}})).unwrap();
+    let new_text = text_box["id"].as_u64().unwrap();
+    assert_ne!(new_text, new_group);
+    assert!(t.execute("smartArt.nodes", &json!({"id": new_text})).is_err());
+}

@@ -421,6 +421,60 @@ pub struct DiagramNode {
     pub title: String,
 }
 
+/// Most outline nodes one SmartArt diagram may carry in a shared step.
+pub const MAX_DIAGRAM_NODES: usize = 1000;
+
+/// One exact structural SmartArt change (`smartArt.exact`): the outline, layout/style/colours,
+/// picture node or one of the conversions (`fromText`, `toText`, `toShapes`). Values are final
+/// parameters or model values; the engine validates them and writes the whole change in one edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SmartArtChange {
+    SetNodes {
+        nodes: Vec<DiagramNode>,
+    },
+    AddNode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+        #[serde(default = "default_position")]
+        position: String,
+        #[serde(default)]
+        text: String,
+    },
+    RemoveNode {
+        index: u32,
+    },
+    Promote {
+        index: u32,
+    },
+    Demote {
+        index: u32,
+    },
+    Layout {
+        kind: String,
+    },
+    Style {
+        style: String,
+    },
+    Colors {
+        colors: String,
+    },
+    Picture {
+        index: u32,
+        #[serde(default)]
+        media: Option<MediaId>,
+    },
+    FromText {
+        kind: String,
+    },
+    ToText,
+    ToShapes,
+}
+
+fn default_position() -> String {
+    "after".into()
+}
+
 impl Default for Shape {
     fn default() -> Self {
         Shape {

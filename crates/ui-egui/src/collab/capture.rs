@@ -24,13 +24,13 @@ use crate::LocalEdit;
 use deckcraft_collab_adapter::{
     AnimationEdit, AnimationOptionsValue, AnimationTimingValue, Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
     ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat,
-    Session as CollabSession, ShapeKey, SlideKey, SlideTransition, TableOptionsValue, TableProperty, TableStructure, ZOrder,
+    Session as CollabSession, ShapeKey, SlideKey, SlideTransition, SmartArtChange, TableOptionsValue, TableProperty, TableStructure, ZOrder,
 };
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::style::Shadow;
 use deckcraft_model::table::{Cell, Row, Table};
 use deckcraft_model::text::{Align, Caps, Strike};
-use deckcraft_model::{Animation, ColorBase, ColorRef, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
+use deckcraft_model::{Animation, ColorBase, ColorRef, Diagram, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
 
 /// A body the adapter can address: one shape's own text, or one table cell's.
 type Body = (u32, u32, Option<(u32, u32)>);
@@ -41,7 +41,8 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     slide_ops(edit, before, after, &mut ops)?;
     slide_size_op(edit, before, after, &mut ops)?;
     let common = common_slides(before, after);
-    let covered = arrange_ops(before, after, &common, &mut ops);
+    let mut covered = arrange_ops(before, after, &common, &mut ops);
+    smartart_ops(edit, before, after, &common, &mut covered, &mut ops)?;
     shape_ops(before, after, &common, &covered, &mut ops)?;
     let replaced = table_ops(edit, before, after, &common, &mut ops)?;
     chart_ops(edit, before, after, &common, &mut ops);
@@ -242,6 +243,132 @@ fn moves_between(slide: u32, old: &[u32], new: &[u32]) -> Vec<(u32, Place)> {
         live.insert(target.min(live.len()), *id);
     }
     moves
+}
+
+/// SmartArt edits: outline, layout/style/colours/picture changes on one diagram group and the
+/// conversions that replace a shape in its slot (`fromText`/`toText`) or drop the outline
+/// (`toShapes`). A conversion changes the top-level shape id, so it is covered here and the plain
+/// shape diff neither deletes the old shape nor tries to insert a group. Every step is one
+/// structural `SmartArt` op on the diagram group's own `shape:` scope.
+fn smartart_ops(
+    edit: &LocalEdit,
+    before: &Presentation,
+    after: &Presentation,
+    common: &[u32],
+    covered: &mut BTreeMap<u32, Cover>,
+    ops: &mut Vec<Op>,
+) -> Result<(), String> {
+    for slide_id in common {
+        let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
+        for (at, old_shape) in old.shapes.iter().enumerate() {
+            if new.shapes.iter().any(|shape| shape.id == old_shape.id) {
+                continue;
+            }
+            let Some(replacement) = new.shapes.get(at) else { continue };
+            if replacement.id == old_shape.id || new.shapes.iter().any(|shape| shape.id == old_shape.id) {
+                continue;
+            }
+            let key = ShapeKey::new(slide_id_from(*slide_id), old_shape.id);
+            if old_shape.diagram.is_some() && matches!(old_shape.kind, ShapeKind::Group { .. }) && replacement.diagram.is_none() {
+                ops.push(Op::SmartArt { shape: key, change: SmartArtChange::ToText });
+                cover_step(covered.entry(*slide_id).or_default(), replacement.id.0, old_shape.id.0);
+            } else if old_shape.diagram.is_none()
+                && old_shape.text.is_some()
+                && let Some(diagram) = &replacement.diagram
+                && matches!(replacement.kind, ShapeKind::Group { .. })
+            {
+                ops.push(Op::SmartArt { shape: key, change: SmartArtChange::FromText { kind: diagram.kind.clone() } });
+                cover_step(covered.entry(*slide_id).or_default(), replacement.id.0, old_shape.id.0);
+            }
+        }
+        for old_shape in &old.shapes {
+            let Some(new_shape) = new.shapes.iter().find(|shape| shape.id == old_shape.id) else { continue };
+            let Some(old_diagram) = &old_shape.diagram else { continue };
+            let key = ShapeKey::new(slide_id_from(*slide_id), old_shape.id);
+            let Some(new_diagram) = &new_shape.diagram else {
+                ops.push(Op::SmartArt { shape: key, change: SmartArtChange::ToShapes });
+                continue;
+            };
+            if old_diagram == new_diagram && old_shape.children() == new_shape.children() {
+                continue;
+            }
+            emit_smartart_change(edit, old_diagram, new_diagram, key, ops)?;
+        }
+    }
+    Ok(())
+}
+
+fn cover_step(cover: &mut Cover, added: u32, removed: u32) {
+    if !cover.added.contains(&added) {
+        cover.added.push(added);
+    }
+    if !cover.removed.contains(&removed) {
+        cover.removed.push(removed);
+    }
+}
+
+/// The one SmartArt change a `smartArt.*` command made. The command names the variant; its final
+/// values come from the edited diagram, so a step never echoes a lossy rebuild. An unrecognised
+/// command falls back to the field difference (outline, layout, style, colours, pictures), and
+/// anything outside the vocabulary fails the proof rather than being shared half-way.
+fn emit_smartart_change(edit: &LocalEdit, old: &Diagram, new: &Diagram, key: ShapeKey, ops: &mut Vec<Op>) -> Result<(), String> {
+    let param_u32 = |name: &str| edit.params.get(name).and_then(serde_json::Value::as_u64).and_then(|v| u32::try_from(v).ok());
+    let push = |change, ops: &mut Vec<Op>| ops.push(Op::SmartArt { shape: key, change });
+    match edit.command.as_str() {
+        "smartArt.setNodes" => push(SmartArtChange::SetNodes { nodes: new.nodes.clone() }, ops),
+        "smartArt.addNode" => push(
+            SmartArtChange::AddNode {
+                index: param_u32("index"),
+                position: edit.params.get("position").and_then(serde_json::Value::as_str).unwrap_or("after").to_string(),
+                text: edit.params.get("text").and_then(serde_json::Value::as_str).unwrap_or("").to_string(),
+            },
+            ops,
+        ),
+        "smartArt.removeNode" => {
+            let index = param_u32("index").ok_or_else(|| "smartArt.removeNode has no node index".to_string())?;
+            push(SmartArtChange::RemoveNode { index }, ops);
+        }
+        "smartArt.promote" => {
+            let index = param_u32("index").ok_or_else(|| "smartArt.promote has no node index".to_string())?;
+            push(SmartArtChange::Promote { index }, ops);
+        }
+        "smartArt.demote" => {
+            let index = param_u32("index").ok_or_else(|| "smartArt.demote has no node index".to_string())?;
+            push(SmartArtChange::Demote { index }, ops);
+        }
+        "smartArt.layout" => push(SmartArtChange::Layout { kind: new.kind.clone() }, ops),
+        "smartArt.style" => push(SmartArtChange::Style { style: new.style.clone() }, ops),
+        "smartArt.colors" => push(SmartArtChange::Colors { colors: new.colors.clone() }, ops),
+        "smartArt.picture" => {
+            let index = param_u32("index").ok_or_else(|| "smartArt.picture has no node index".to_string())?;
+            let top = (0..=index.min(new.nodes.len().saturating_sub(1) as u32) as usize)
+                .rev()
+                .find(|k| new.nodes.get(*k).is_some_and(|n| n.level == 0))
+                .unwrap_or(index as usize);
+            let media = new.nodes.get(top).and_then(|node| node.picture);
+            push(SmartArtChange::Picture { index, media }, ops);
+        }
+        _ => {
+            if old.kind != new.kind {
+                push(SmartArtChange::Layout { kind: new.kind.clone() }, ops);
+            }
+            if old.style != new.style {
+                push(SmartArtChange::Style { style: new.style.clone() }, ops);
+            }
+            if old.colors != new.colors {
+                push(SmartArtChange::Colors { colors: new.colors.clone() }, ops);
+            }
+            if old.nodes != new.nodes {
+                push(SmartArtChange::SetNodes { nodes: new.nodes.clone() }, ops);
+            }
+            for (index, node) in new.nodes.iter().enumerate() {
+                if node.level == 0 && old.nodes.get(index).and_then(|n| n.picture) != node.picture {
+                    push(SmartArtChange::Picture { index: index as u32, media: node.picture }, ops);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn shape_ops(before: &Presentation, after: &Presentation, common: &[u32], covered: &BTreeMap<u32, Cover>, ops: &mut Vec<Op>) -> Result<(), String> {

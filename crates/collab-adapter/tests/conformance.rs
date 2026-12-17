@@ -16,8 +16,8 @@ use deckcraft_collab_adapter::{
     AnimationEdit, AnimationOptionsValue, AnimationTimingValue, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
     ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, ChartType, Class, CommitError, CommitSink, ContractSession, EffectChange,
     EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval,
-    RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, SlideTransition, Snapshot, TableOptionsValue, TableProperty, TableStructure,
-    adapter_role, live_role, load_session, save_session,
+    RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, SlideTransition, SmartArtChange, Snapshot, TableOptionsValue, TableProperty,
+    TableStructure, adapter_role, live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
@@ -3916,5 +3916,286 @@ fn an_invalid_chart_step_is_refused_without_moving_the_version() {
     assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
     let late_type = ChangeSet::new("alice:322", 1, "alice", vec![Op::ChartType { shape, kind: ChartType::Pie }]);
     let refused = server.submit(Role::Editor.into(), late_type).expect_err("the chart is gone");
+    assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
+}
+
+/// One blank slide with a SmartArt diagram: the diagram group key and a copy of the document.
+fn seed_smartart() -> (Presentation, ShapeKey) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build"]})).expect("diagram");
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let key = {
+        let slide = &document.slides[0];
+        ShapeKey::new(slide.id, slide.shapes[0].id)
+    };
+    (document, key)
+}
+
+fn seed_text_box() -> (Presentation, ShapeKey) {
+    let mut engine = Engine::with_new();
+    let title = engine.doc().expect("doc").doc.slides[0].id;
+    engine.execute("slide.new", &json!({"layout": "blank", "at": 1})).expect("blank slide");
+    engine.execute("slide.delete", &json!({"ids": [title.0]})).expect("drop the title slide");
+    engine.execute("insert.textBox", &json!({"text": "Goals\nRevenue\nGrowth"})).expect("text box");
+    let document = engine.doc().expect("doc").doc.as_ref().clone();
+    let key = {
+        let slide = &document.slides[0];
+        ShapeKey::new(slide.id, slide.shapes[0].id)
+    };
+    (document, key)
+}
+
+fn diagram_of(document: &Presentation, shape: ShapeKey) -> deckcraft_model::Diagram {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == shape.slide).expect("slide");
+    let g = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(shape.shape)).expect("diagram shape");
+    g.diagram.clone().expect("a diagram")
+}
+
+fn diagram_children_ids(document: &Presentation, shape: ShapeKey) -> Vec<u32> {
+    let slide = document.slides.iter().find(|slide| slide.id.0 == shape.slide).expect("slide");
+    let g = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(shape.shape)).expect("diagram shape");
+    g.children().iter().map(|child| child.id.0).collect()
+}
+
+fn top_shape_ids(document: &Presentation) -> Vec<u32> {
+    document.slides[0].shapes.iter().map(|shape| shape.id.0).collect()
+}
+
+#[test]
+fn smartart_outline_edit_needs_the_shape_lock_mints_deterministic_ids_and_undoes_exactly() {
+    let (document, shape) = seed_smartart();
+    let before = json_of(Some(&document));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+
+    let change = SmartArtChange::AddNode { index: Some(1), position: "below".into(), text: "Ship".into() };
+    let set = ChangeSet::new("alice:400", 0, "alice", vec![Op::SmartArt { shape, change: change.clone() }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect_err("no lock, no diagram edit");
+    assert!(refused.retryable, "the author retries once the shape lock is free");
+    assert_eq!(server.version(), 0);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::presentation(), "alice", 0).expect("presentation lock");
+    assert!(server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).is_err(), "the presentation scope is not the diagram scope");
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("shape lock");
+    server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect("with the diagram's shape lock the change applies");
+    replica.apply_remote(set).expect("the replica applies the change");
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "the replicas converge");
+    let diagram = diagram_of(server.document().expect("document"), shape);
+    assert_eq!(diagram.nodes.iter().map(|n| (n.text.as_str(), n.level)).collect::<Vec<_>>(), [("Plan", 0), ("Build", 0), ("Ship", 1)]);
+    server.verify_texts().expect("diagram child bodies follow the regenerated shapes");
+
+    // The regenerated child ids do not depend on the document's id counter: a copy whose counter
+    // is far ahead derives the same ids from the diagram group and the ordinal.
+    let mut decoy_document = document.clone();
+    decoy_document.next_id = 999_999;
+    let mut decoy = session_from(&decoy_document);
+    decoy.apply_remote(ChangeSet::new("alice:401", 0, "alice", vec![Op::SmartArt { shape, change: change.clone() }])).expect("decoy");
+    assert_eq!(diagram_children_ids(server.document().expect("document"), shape), diagram_children_ids(decoy.document().expect("document"), shape));
+
+    // A structural step authored against an older base is stale.
+    let stale = ChangeSet::new("alice:402", 0, "alice", vec![Op::SmartArt { shape, change: change.clone() }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, stale, 0).expect_err("the base is not the head");
+    assert_eq!(refused.code, RejectCode::Stale);
+
+    // Undo and redo restore the exact group image (outline, children, ids) and re-seed the bodies.
+    let after = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("alice takes the node back");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    assert_eq!(undo.origin, Origin::Undo);
+    replica.apply_remote(undo).expect("the replica undoes the change");
+    assert_eq!(json_of(server.document()), before, "undo restores the exact diagram image");
+    assert_eq!(json_of(replica.document()), before);
+    server.verify_texts().expect("undo re-seeds the child bodies");
+    server.redo(Role::Editor.into(), "alice").expect("the node returns");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("the replica redoes the change");
+    assert_eq!(json_of(server.document()), after);
+    assert_eq!(json_of(replica.document()), after);
+
+    // A peer edit on the same diagram conflicts with alice's step image.
+    let peer =
+        ChangeSet::new("bob:403", server.version(), "bob", vec![Op::SmartArt { shape, change: SmartArtChange::Style { style: "intense".into() } }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("the peer restyles the diagram");
+    replica.apply_remote(peer).expect("the replica applies the peer style");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer's diagram edit conflicts with the step image");
+    assert_eq!((refused.code, server.version()), (RejectCode::UndoConflict, version));
+    assert_ne!(json_of(server.document()), before, "the peer style stays");
+}
+
+#[test]
+fn smartart_layout_style_colors_picture_commands_converge_and_survive_compaction() {
+    let (mut document, shape) = seed_smartart();
+    let media = 4242u32;
+    document.media.push(deckcraft_model::MediaItem {
+        id: MediaId(media),
+        name: "picture.png".into(),
+        content_type: "image/png".into(),
+        data: Arc::new(vec![0x89, b'P', b'N', b'G', 1, 2, 3]),
+        link: None,
+    });
+    document.next_id = document.next_id.max(media);
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(shape), "alice", 0).expect("shape lock");
+
+    let changes = vec![
+        SmartArtChange::Layout { kind: "cycle".into() },
+        SmartArtChange::Style { style: "intense".into() },
+        SmartArtChange::Colors { colors: "accent3".into() },
+        SmartArtChange::Picture { index: 0, media: Some(MediaId(media)) },
+        SmartArtChange::SetNodes {
+            nodes: vec![
+                deckcraft_model::DiagramNode { text: "One".into(), level: 0, ..Default::default() },
+                deckcraft_model::DiagramNode { text: "Two".into(), level: 1, ..Default::default() },
+                deckcraft_model::DiagramNode { text: "Three".into(), level: 0, ..Default::default() },
+            ],
+        },
+        SmartArtChange::Promote { index: 1 },
+        SmartArtChange::Demote { index: 1 },
+        SmartArtChange::RemoveNode { index: 2 },
+        SmartArtChange::Picture { index: 0, media: None },
+    ];
+    for (step, change) in changes.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 450 + step), server.version(), "alice", vec![Op::SmartArt { shape, change }]);
+        server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect("the change applies");
+        replica.apply_remote(set).expect("the replica applies the change");
+        assert_eq!(json_of(server.document()), json_of(replica.document()), "step {step} converges");
+        server.verify_texts().expect("step bodies agree");
+    }
+    let diagram = diagram_of(server.document().expect("document"), shape);
+    assert_eq!((diagram.kind.as_str(), diagram.style.as_str(), diagram.colors.as_str()), ("cycle", "intense", "accent3"));
+    assert_eq!(diagram.nodes.iter().map(|n| (n.text.as_str(), n.level)).collect::<Vec<_>>(), [("One", 0), ("Two", 1)]);
+    assert!(diagram.nodes.iter().all(|n| n.picture.is_none()));
+
+    // A compacted image carries the outline and the media id, and replays without the journal.
+    server.compact().expect("compact");
+    let snapshot = server.snapshot();
+    assert!(snapshot.media.contains(&media), "the snapshot names the picture media id");
+    let encoded = snapshot.encode().expect("encode");
+    let restored = Snapshot::decode(&encoded).expect("decode").restore().expect("restore");
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+}
+
+#[test]
+fn smartart_conversions_from_text_to_text_and_to_shapes_converge_and_undo() {
+    let (document, text_shape) = seed_text_box();
+    let before = json_of(Some(&document));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(text_shape), "alice", 0).expect("text shape lock");
+
+    let from_text = ChangeSet::new(
+        "alice:500",
+        0,
+        "alice",
+        vec![Op::SmartArt { shape: text_shape, change: SmartArtChange::FromText { kind: "blockList".into() } }],
+    );
+    server.submit_locked(Role::Editor.into(), &locks, from_text.clone(), 0).expect("the text box becomes a diagram");
+    replica.apply_remote(from_text).expect("the replica converts");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_ne!(top_shape_ids(server.document().expect("document")), vec![text_shape.shape], "the diagram id is derived from the source");
+    let group_id = top_shape_ids(server.document().expect("document"))[0];
+    let group = ShapeKey::new(text_shape.slide_id(), deckcraft_model::ShapeId(group_id));
+    let diagram = diagram_of(server.document().expect("document"), group);
+    assert_eq!(diagram.nodes.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["Goals", "Revenue", "Growth"]);
+
+    // Undo puts the text box back and removes the diagram; redo returns the diagram.
+    let after_from_text = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("undo the conversion");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("the replica undoes");
+    assert_eq!(json_of(server.document()), before, "the text box is restored exactly");
+    assert_eq!(json_of(replica.document()), before);
+    server.redo(Role::Editor.into(), "alice").expect("redo the conversion");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("the replica redoes");
+    assert_eq!(json_of(server.document()), after_from_text);
+    assert_eq!(json_of(replica.document()), after_from_text);
+    server.verify_texts().expect("conversion texts agree");
+
+    // Convert to Text replaces the diagram with a deterministic text box in the same slot.
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(group), "alice", 0).expect("diagram lock");
+    let to_text = ChangeSet::new("alice:501", server.version(), "alice", vec![Op::SmartArt { shape: group, change: SmartArtChange::ToText }]);
+    server.submit_locked(Role::Editor.into(), &locks, to_text.clone(), 0).expect("the diagram becomes text");
+    replica.apply_remote(to_text).expect("the replica converts to text");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let text_id = top_shape_ids(server.document().expect("document"))[0];
+    assert_ne!(text_id, group_id);
+    let after_to_text = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("undo to text");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("the replica undoes to text");
+    assert_eq!(json_of(server.document()), after_from_text);
+    assert_eq!(json_of(replica.document()), after_from_text);
+    server.redo(Role::Editor.into(), "alice").expect("redo to text");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("the replica redoes to text");
+    assert_eq!(json_of(server.document()), after_to_text);
+
+    // Convert to Shapes drops the outline and keeps the group id; undo puts the outline back.
+    let text_key = ShapeKey::new(text_shape.slide_id(), deckcraft_model::ShapeId(text_id));
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::shape(text_key), "alice", 0).expect("text lock");
+    // ToShapes acts on a diagram group, so put the diagram back with an undo first.
+    server.undo(Role::Editor.into(), "alice").expect("back to the diagram");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("the replica is back at the diagram");
+    let to_shapes = ChangeSet::new("alice:502", server.version(), "alice", vec![Op::SmartArt { shape: group, change: SmartArtChange::ToShapes }]);
+    server.submit_locked(Role::Editor.into(), &locks, to_shapes.clone(), 0).expect("the diagram becomes a plain group");
+    replica.apply_remote(to_shapes).expect("the replica becomes shapes");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let slide = &server.document().expect("document").slides[0];
+    let plain = deckcraft_model::find_shape(&slide.shapes, deckcraft_model::ShapeId(group_id)).expect("group");
+    assert!(plain.diagram.is_none() && !plain.children().is_empty(), "the group keeps its drawing and drops the outline");
+    let after_shapes = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("undo to shapes");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("the replica undoes to shapes");
+    assert_eq!(json_of(server.document()), after_from_text, "the diagram outline is back");
+    assert_ne!(json_of(server.document()), after_shapes);
+}
+
+#[test]
+fn an_invalid_smartart_step_is_refused_without_moving_the_version() {
+    let (document, shape) = seed_smartart();
+    let mut server = session_from(&document);
+    let baseline = json_of(server.document());
+    let too_many: Vec<deckcraft_model::DiagramNode> = (0..=deckcraft_model::MAX_DIAGRAM_NODES)
+        .map(|i| deckcraft_model::DiagramNode { text: format!("n{i}"), level: 0, ..Default::default() })
+        .collect();
+    let cases: Vec<Vec<Op>> = vec![
+        vec![Op::SmartArt { shape, change: SmartArtChange::Layout { kind: "nonsense".into() } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::Style { style: "nonsense".into() } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::Colors { colors: "nonsense".into() } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::RemoveNode { index: 99 } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::Promote { index: 0 } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::Picture { index: 99, media: None } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::Picture { index: 0, media: Some(MediaId(987_654)) } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::SetNodes { nodes: too_many } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::FromText { kind: "list".into() } }],
+        vec![Op::SmartArt { shape, change: SmartArtChange::FromText { kind: "nonsense".into() } }],
+        vec![
+            Op::SmartArt { shape, change: SmartArtChange::Layout { kind: "cycle".into() } },
+            Op::SmartArt { shape: ShapeKey::new(shape.slide_id(), deckcraft_model::ShapeId(999_999)), change: SmartArtChange::ToShapes },
+        ],
+    ];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 550 + index), 0, "alice", ops);
+        let refused = server.submit(Role::Editor.into(), set).expect_err("the invalid smartart step is refused");
+        let expected = if index == 10 { RejectCode::Dead } else { RejectCode::Invalid };
+        assert_eq!((refused.code, server.version()), (expected, 0), "case {index}: {refused:?}");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A SmartArt step on a deleted slide is dead.
+    let slide = SlideKey(document.slides[0].id.0);
+    server.submit(Role::Editor.into(), ChangeSet::new("alice:590", 0, "alice", vec![Op::SlideDelete { slide }])).expect("the slide is removed");
+    let late = ChangeSet::new("alice:591", 1, "alice", vec![Op::SmartArt { shape, change: SmartArtChange::ToShapes }]);
+    let refused = server.submit(Role::Editor.into(), late).expect_err("the diagram is gone");
     assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
 }
