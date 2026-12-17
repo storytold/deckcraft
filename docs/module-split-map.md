@@ -14,8 +14,8 @@ To find the exact new home of one function: `git grep -n 'fn name' origin/main -
 | Old | New |
 |---|---|
 | `engine/src/cmd/mod.rs` | `engine/src/cmd.rs` |
-| `opus/src/celt/mod.rs`, `opus/src/silk/mod.rs` | `opus/src/celt.rs`, `opus/src/silk.rs` |
-| `pptx/src/read/mod.rs`, `pptx/src/write/mod.rs` | `pptx/src/read.rs`, `pptx/src/write.rs` |
+| `opus/src/celt/mod.rs`, `opus/src/silk/mod.rs` | Moved to Craft Libs at [celt](https://github.com/storytold/craft-libs/blob/c7f3ca30aba60683533097983e3a3a18eace6348/crates/audio/src/opus/decode/celt/mod.rs), [silk](https://github.com/storytold/craft-libs/blob/c7f3ca30aba60683533097983e3a3a18eace6348/crates/audio/src/opus/decode/silk/mod.rs) |
+| `pptx/src/read/mod.rs`, `pptx/src/write/mod.rs` | Moved to Craft Libs at [read](https://github.com/storytold/craft-libs/blob/c7f3ca30aba60683533097983e3a3a18eace6348/crates/pptx/src/read.rs), [write](https://github.com/storytold/craft-libs/blob/c7f3ca30aba60683533097983e3a3a18eace6348/crates/pptx/src/write.rs) |
 | `ui-egui/src/selpane.rs` | `ui-egui/src/panels/selpane.rs` |
 | `ui-egui/src/backstage_tests.rs` | `ui-egui/src/backstage/tests.rs` |
 | `ui-egui/src/selpane_tests.rs`, `ui-egui/src/sorter_tests.rs` | `ui-egui/src/panels/selpane/ui_tests.rs`, `ui-egui/src/sorter/ui_tests.rs` |
