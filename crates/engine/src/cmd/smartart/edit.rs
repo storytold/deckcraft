@@ -85,8 +85,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
     let d = Diagram { kind: kind.into(), nodes, ..Default::default() };
     let size = s.doc()?.doc.slide_size;
     let area = Xfrm::new(size.width * 0.1, size.height * 0.28, size.width * 0.8, size.height * 0.6);
-    let id = s.edit(|doc, sel| {
+    let (id, ids) = s.edit(|doc, sel| {
         let children = regenerate("insert.smartArt", doc, &d, area)?;
+        let ids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
         let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("insert.smartArt", NO_ID_SPACE))?);
         let g = Shape {
             id,
@@ -99,9 +100,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
         crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?.push(g);
         sel.shapes = vec![id];
         sel.text = None;
-        Ok(id)
+        Ok((id, ids))
     })?;
-    Ok(json!({"id": id.0}))
+    Ok(json!({"id": id.0, "ids": ids}))
 }
 
 pub(super) fn nodes(s: &mut Session, p: &Value) -> Result<Value> {
