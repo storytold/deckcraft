@@ -95,6 +95,9 @@ pub(crate) struct DialogState {
     pub find: find::FindProgress,
     /// The document closing transaction.
     pub closing: Option<closing::Closing>,
+    /// The presentation as Rename Layout or Rename Master opened on it: what they rename by id is that
+    /// layout or master only while this is the presentation or one of its undo steps.
+    pub rename_opened_on: Option<std::sync::Arc<deckcraft_model::Presentation>>,
     /// Settings restored when Preferences closes with Cancel.
     pub preferences_opening: Option<preferences::PrefDraft>,
     /// The agent settings restored when Preferences closes with Cancel.
@@ -222,6 +225,8 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
                 params = json!({});
             }
             params["used"] = used;
+        } else if id == "renameLayout" {
+            app.dialogs.rename_opened_on = app.session.active().map(|d| d.doc.clone());
         }
         let dialog = (spec.open)(app, ctx, &params);
         return Ok(Some(host.open(if spec.held { dialog.held_ok() } else { dialog })));

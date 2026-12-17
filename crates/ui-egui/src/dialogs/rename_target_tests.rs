@@ -1,5 +1,5 @@
 //! A rename form in Slide Master view renames what was chosen when it opened, whatever is chosen when
-//! it is accepted, and nothing once that is gone or another presentation is shown.
+//! it is accepted, and nothing once that is gone, undone or another presentation is shown.
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
@@ -21,13 +21,15 @@ fn names(h: &Harness<'_, SlideApp>) -> (String, Vec<String>) {
     (master.name.clone(), master.layouts.iter().map(|l| l.name.clone()).collect())
 }
 
-/// Opens Rename on what is chosen, types `name`, runs `meanwhile`, then accepts.
-fn rename(h: &mut Harness<'_, SlideApp>, name: &str, meanwhile: (&str, serde_json::Value)) {
+/// Opens Rename on what is chosen, types `name`, runs the `meanwhile` commands, then accepts.
+fn rename(h: &mut Harness<'_, SlideApp>, name: &str, meanwhile: &[(&str, serde_json::Value)]) {
     h.state_mut().run("app.dialog", json!({"id": "renameLayout"})).unwrap();
     h.run_steps(2);
     let ctx = h.ctx.clone();
     super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "name", "value": name})).unwrap().unwrap();
-    h.state_mut().run(meanwhile.0, meanwhile.1).unwrap();
+    for (command, params) in meanwhile {
+        h.state_mut().run(command, params.clone()).unwrap();
+    }
     super::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
     for _ in 0..8 {
         h.run_steps(1);
@@ -42,13 +44,13 @@ fn a_rename_form_renames_what_was_chosen_when_it_opened() {
     let mut h = harness();
     let (master, layouts) = names(&h);
     // Rename Layout, the master chosen before it is accepted: the layout takes the name.
-    rename(&mut h, "Revised layout", ("view.slideMaster", json!({"master": 0})));
+    rename(&mut h, "Revised layout", &[("view.slideMaster", json!({"master": 0}))]);
     let (now, renamed) = names(&h);
     assert_eq!(now, master);
     assert_eq!(renamed[0], "Revised layout");
     assert_eq!(renamed[1..], layouts[1..]);
     // Rename Master, a layout chosen before it is accepted: the master takes the name.
-    rename(&mut h, "Revised master", ("view.slideMaster", json!({"master": 0, "layout": 1})));
+    rename(&mut h, "Revised master", &[("view.slideMaster", json!({"master": 0, "layout": 1}))]);
     assert_eq!(names(&h), ("Revised master".to_owned(), renamed.clone()));
     // A layout deleted while its Rename Layout is open: nothing is renamed, and the status says so.
     h.state_mut().run("master.insertLayout", json!({})).unwrap();
@@ -58,16 +60,26 @@ fn a_rename_form_renames_what_was_chosen_when_it_opened() {
         panic!("the inserted layout is chosen")
     };
     h.state_mut().status = None;
-    rename(&mut h, "Gone", ("master.deleteLayout", json!({"master": 0, "layout": added})));
+    rename(&mut h, "Gone", &[("master.deleteLayout", json!({"master": 0, "layout": added}))]);
     let after = names(&h);
     assert!(after.0 == before.0 && after.1.iter().all(|n| n != "Gone"), "{after:?}");
     assert_eq!(after.1.len(), before.1.len() - 1);
+    assert!(h.state().status.is_some());
+    // A layout inserted, undone and another inserted in its place, taking its id, while its Rename Layout is
+    // open: nothing is renamed.
+    h.state_mut().run("master.insertLayout", json!({})).unwrap();
+    h.run_steps(2);
+    let before = names(&h);
+    h.state_mut().status = None;
+    rename(&mut h, "Reused", &[("edit.undo", json!({})), ("master.insertLayout", json!({}))]);
+    let after = names(&h);
+    assert!(after.0 == before.0 && after.1.len() == before.1.len() && after.1.iter().all(|n| n != "Reused"), "{after:?}");
     assert!(h.state().status.is_some());
     // Another presentation made the one shown while Rename Master is open: no master of either is renamed.
     h.state_mut().run("view.slideMaster", json!({"master": 0})).unwrap();
     h.run_steps(2);
     h.state_mut().status = None;
-    rename(&mut h, "Elsewhere", ("file.new", json!({})));
+    rename(&mut h, "Elsewhere", &[("file.new", json!({}))]);
     let masters: Vec<String> = h.state().session.documents().iter().flat_map(|d| d.doc.masters.iter().map(|m| m.name.clone())).collect();
     assert!(h.state().session.documents().len() > 1 && masters.iter().all(|n| n != "Elsewhere"), "{masters:?}");
     assert!(h.state().status.is_some());

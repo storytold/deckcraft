@@ -122,11 +122,16 @@ fn chosen_in_master_view(app: &SlideApp) -> Option<(u64, u32, Option<u32>)> {
     }
 }
 
-/// Where the master and layout a rename form opened on are now, or none when either is gone or another
-/// presentation is shown.
+/// Where the master and layout a rename form opened on are now, or none when either is gone, another
+/// presentation is shown, or the presentation was undone past the form's opening and edited on, which can
+/// give their ids to others.
 fn opened_on(app: &SlideApp, fields: &DialogFields) -> Option<(usize, Option<usize>)> {
     let st = app.session.active()?;
     if fields.int("presentation").and_then(|n| u64::try_from(n).ok()) != Some(st.uid) {
+        return None;
+    }
+    let opened = app.dialogs.rename_opened_on.as_ref()?;
+    if !std::sync::Arc::ptr_eq(opened, &st.doc) && !st.history.undo.iter().any(|step| std::sync::Arc::ptr_eq(opened, &step.doc)) {
         return None;
     }
     let doc = &st.doc;
@@ -145,7 +150,9 @@ fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String>
         ("shape.rename", json!({"id": fields.get("id"), "name": name}))
     } else if fields.contains("master") {
         // What was chosen when the form opened, whatever is chosen now.
-        match opened_on(app, fields).ok_or_else(|| tl!("The master or layout being renamed isn't in the presentation shown.").to_owned())? {
+        let target = opened_on(app, fields);
+        app.dialogs.rename_opened_on = None;
+        match target.ok_or_else(|| tl!("The master or layout being renamed isn't in the presentation shown.").to_owned())? {
             (master, Some(layout)) => ("master.renameLayout", json!({"master": master, "layout": layout, "name": name})),
             (master, None) => ("master.rename", json!({"master": master, "name": name})),
         }
