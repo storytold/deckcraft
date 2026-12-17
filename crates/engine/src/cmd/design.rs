@@ -17,7 +17,6 @@ use super::{
 use crate::{Result, Session, Target};
 
 mod colors;
-mod insert_master;
 mod master_view;
 mod slide_background;
 mod slide_setup;
@@ -314,6 +313,8 @@ fn themes(_s: &mut Session, _p: &Value) -> Result<Value> {
         "effectSchemes": builtin_format_schemes().iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
     }))
 }
+
+mod insert_master;
 
 #[cfg(test)]
 mod tests;
