@@ -8572,8 +8572,8 @@ fn table_insert_column_beside_a_two_row_merge_copies_the_anchor_format() {
 }
 
 /// A table near the slide's right edge, with no room for another column: by default an inserted
-/// column widens it past the edge, as PowerPoint's Insert Right does (the frame keeps its left and
-/// grows), and `keepWidth: true` keeps it on the slide.
+/// column widens it past the edge (the frame keeps its left and grows), and `keepWidth: true`
+/// keeps it on the slide.
 #[test]
 fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_width() {
     let mut s = session();
@@ -8595,7 +8595,7 @@ fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_wid
     assert!(kept.x + kept.w <= slide_w, "still on the slide");
 }
 
-/// PowerPoint inserts a column as wide as its neighbour and widens the table by that amount; the
+/// An inserted column is as wide as its neighbour and widens the table by that amount; the
 /// other widths stay. Deleting a column narrows the table by its width, the others untouched.
 #[test]
 fn table_insert_and_delete_column_leave_other_widths_alone() {
