@@ -1658,3 +1658,155 @@ fn paragraph_states_of_a_large_build_stay_linear() {
     }
     assert_eq!(tl.animated_shapes(), [ShapeId(1)]);
 }
+
+
+#[test]
+fn morph_moves_presentation_changes_and_cross_fades_their_formatting() {
+    use deckcraft_model::{Line, ShapeKind};
+
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let original = Shape {
+        xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 80.0)),
+        geom: deckcraft_model::Geom::preset("rect"),
+        ..shape(1, "Rectangle 1")
+    };
+    let moved = Shape {
+        id: ShapeId(2),
+        xfrm: Some(Xfrm::new(200.0, 0.0, 100.0, 80.0)),
+        line: Some(Line { width: Some(6.0), ..Default::default() }),
+        ..original.clone()
+    };
+    let a = Slide { shapes: vec![original.clone()], ..Default::default() };
+    let mut b = Slide { shapes: vec![moved.clone()], ..Default::default() };
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(2))));
+    let frame = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(frame.shapes.len(), 2);
+    let boxes: Vec<_> = frame.shapes.iter().map(|(s, _)| s.xfrm.unwrap()).collect();
+    assert!(boxes.iter().all(|x| x == &boxes[0] && x.x > 0.0 && x.x < 200.0));
+    assert_eq!(frame.opacity.len(), 2);
+
+    b.shapes[0].text = Some(TextBody::from_text("different"));
+    assert!(morph_pairs(&a, &b).is_empty(), "changed payload stays unpaired");
+
+    let group = |id, child_id, x| Shape {
+        id: ShapeId(id),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
+        kind: ShapeKind::Group {
+            children: vec![Shape { id: ShapeId(child_id), ..original.clone() }],
+            child: Default::default(),
+        },
+        ..Default::default()
+    };
+    let a = Slide { shapes: vec![group(3, 4, 0.0)], ..Default::default() };
+    let mut b = Slide { shapes: vec![group(5, 6, 200.0)], ..Default::default() };
+    if let ShapeKind::Group { children, .. } = &mut b.shapes[0].kind {
+        children[0].xfrm = Some(Xfrm::new(20.0, 0.0, 100.0, 80.0));
+    }
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(5))));
+    let frame = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(frame.shapes.len(), 2);
+    let boxes: Vec<_> = frame.shapes.iter().map(|(s, _)| s.xfrm.unwrap()).collect();
+    assert!(boxes.iter().all(|x| x == &boxes[0] && x.x > 0.0 && x.x < 200.0));
+    // An unchanged table child keeps its payload while another child moves.
+    let table = Shape { id: ShapeId(7), kind: ShapeKind::Table(Default::default()), ..Default::default() };
+    let mut table_a = a.clone();
+    let mut table_b = b.clone();
+    if let ShapeKind::Group { children, .. } = &mut table_a.shapes[0].kind {
+        children.push(table.clone());
+    }
+    if let ShapeKind::Group { children, .. } = &mut table_b.shapes[0].kind {
+        children.push(Shape { id: ShapeId(8), ..table });
+    }
+    assert!(morph_pairs(&table_a, &table_b).contains(&(ShapeId(3), ShapeId(5))));
+    if let ShapeKind::Group { children, .. } = &mut table_b.shapes[0].kind {
+        children[1].kind = ShapeKind::Connector { start: Some((ShapeId(6), 0)), end: None };
+    }
+    assert!(morph_pairs(&table_a, &table_b).is_empty());
+
+    if let ShapeKind::Group { children, .. } = &mut b.shapes[0].kind {
+        children[0].text = Some(TextBody::from_text("different"));
+    }
+    assert!(morph_pairs(&a, &b).is_empty());
+}
+
+
+#[test]
+fn morph_preserves_picture_identity_when_adjustments_change() {
+    use deckcraft_model::{MediaId, ShapeKind, style::PictureFill};
+
+    let picture = |id, media, alpha| Shape {
+        kind: ShapeKind::Picture { fill: PictureFill { media: MediaId(media), alpha: Some(alpha), ..Default::default() } },
+        ..shape(id, "Picture 1")
+    };
+    let a = Slide { shapes: vec![picture(1, 10, 1.0)], ..Default::default() };
+    let mut b = Slide { shapes: vec![picture(2, 10, 0.5)], ..Default::default() };
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(2))));
+    b.shapes[0] = picture(2, 11, 0.5);
+    assert!(morph_pairs(&a, &b).is_empty(), "different picture assets stay unpaired");
+}
+
+#[test]
+fn morph_group_layout_preserves_ordered_connector_attachments() {
+    use deckcraft_model::ShapeKind;
+
+    let group = |root, first, second, link, outside, x| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
+        kind: ShapeKind::Group {
+            children: vec![
+                Shape { xfrm: Some(Xfrm::new(x / 10.0, 0.0, 20.0, 20.0)), ..shape(first, "First") },
+                shape(second, "Second"),
+                Shape {
+                    id: ShapeId(link),
+                    kind: ShapeKind::Connector { start: Some((ShapeId(first), 1)), end: Some((ShapeId(outside), 2)) },
+                    ..Default::default()
+                },
+            ],
+            child: Default::default(),
+        },
+        ..Default::default()
+    };
+    let a = Slide { shapes: vec![group(10, 11, 12, 13, 20, 0.0), shape(20, "Outside")], ..Default::default() };
+    let b = Slide { shapes: vec![group(30, 31, 32, 33, 40, 200.0), shape(40, "Outside")], ..Default::default() };
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(10), ShapeId(30))));
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let frame = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    let boxes: Vec<_> = frame.shapes.iter().filter(|(s, _)| matches!(s.kind, ShapeKind::Group { .. })).map(|(s, _)| s.xfrm.unwrap()).collect();
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0] == boxes[1] && boxes[0].x > 0.0 && boxes[0].x < 200.0);
+
+    let mut free_a = a.clone();
+    let mut free_b = b.clone();
+    if let ShapeKind::Group { children, .. } = &mut free_a.shapes[0].kind {
+        children[2].kind = ShapeKind::Connector { start: None, end: None };
+    }
+    if let ShapeKind::Group { children, .. } = &mut free_b.shapes[0].kind {
+        children[2].kind = ShapeKind::Connector { start: None, end: None };
+    }
+    assert!(morph_pairs(&free_a, &free_b).contains(&(ShapeId(10), ShapeId(30))));
+
+    for (start, end) in [
+        (Some((ShapeId(31), 3)), Some((ShapeId(40), 2))),
+        (Some((ShapeId(40), 2)), Some((ShapeId(31), 1))),
+        (Some((ShapeId(32), 1)), Some((ShapeId(40), 2))),
+        (Some((ShapeId(31), 1)), Some((ShapeId(999), 2))),
+    ] {
+        let mut changed = b.clone();
+        if let ShapeKind::Group { children, .. } = &mut changed.shapes[0].kind {
+            children[2].kind = ShapeKind::Connector { start, end };
+        }
+        assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(10), ShapeId(30))));
+    }
+    let mut duplicate = b.clone();
+    if let ShapeKind::Group { children, .. } = &mut duplicate.shapes[0].kind {
+        children[1].id = ShapeId(31);
+    }
+    assert!(!morph_pairs(&a, &duplicate).contains(&(ShapeId(10), ShapeId(30))));
+    let mut changed_payload = b.clone();
+    if let ShapeKind::Group { children, .. } = &mut changed_payload.shapes[0].kind {
+        children[0].text = Some(TextBody::from_text("changed"));
+    }
+    assert!(!morph_pairs(&a, &changed_payload).contains(&(ShapeId(10), ShapeId(30))));
+}
