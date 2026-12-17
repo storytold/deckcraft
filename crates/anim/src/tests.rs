@@ -1769,7 +1769,9 @@ fn morph_group_layout_preserves_ordered_connector_attachments() {
         ..Default::default()
     };
     let a = Slide { shapes: vec![group(10, 11, 12, 13, 20, 0.0), shape(20, "Outside")], ..Default::default() };
-    let b = Slide { shapes: vec![group(30, 31, 32, 33, 40, 200.0), shape(40, "Outside")], ..Default::default() };
+    let mut b = Slide { shapes: vec![group(30, 31, 32, 33, 40, 200.0), shape(40, "Outside")], ..Default::default() };
+    // The external target also needs presentation matching, and appears after the group.
+    b.shapes[1].line = Some(deckcraft_model::Line { width: Some(6.0), ..Default::default() });
     assert!(morph_pairs(&a, &b).contains(&(ShapeId(10), ShapeId(30))));
     let pres = deckcraft_model::defaults::new_presentation(None);
     let frame = morph_frame(&pres, &a, &b, 0.5, &|_| false);

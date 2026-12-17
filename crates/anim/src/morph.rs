@@ -70,7 +70,12 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     // Forced names pair anything; ordinary names and the geometry fallback pair only the same
     // object; the text pass keeps pairing shapes that share their text (#316).
     let passes: [(&dyn Fn(&Shape, &str) -> Option<MorphKey>, bool); 3] = [(&named, true), (&same_text, false), (&same_geom, true)];
-    let run_pass = |key: &dyn Fn(&Shape, &str) -> Option<MorphKey>, strict, scope: MatchScope<'_>, used_a: &mut [bool], used_b: &mut [bool], pairs: &mut Vec<_>| {
+    let run_pass = |key: &dyn Fn(&Shape, &str) -> Option<MorphKey>,
+                    strict,
+                    scope: MatchScope<'_>,
+                    used_a: &mut [bool],
+                    used_b: &mut [bool],
+                    pairs: &mut Vec<_>| {
         let mut index = MatchIndex::new(strict);
         for (j, sb) in b.shapes.iter().enumerate() {
             if used_b.get(j).copied().unwrap_or(true) {
@@ -97,7 +102,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                     continue;
                 }
                 let Some(k) = key(sa, text_a.get(i).map_or("", String::as_str)) else { continue };
-                let Some(j) = index.take(k, attachment, exact_only, sa, b, &used_b) else { continue };
+                let Some(j) = index.take(k, attachment, exact_only, sa, b, used_b) else { continue };
                 let Some(sb) = b.shapes.get(j) else { continue };
                 if let Some(u) = used_a.get_mut(i) {
                     *u = true;
@@ -124,9 +129,10 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
         for s in slide.shapes.iter().filter(|s| !connector(s) && !s.name.is_empty()) {
             *names.entry((s.kind_name(), s.name.clone())).or_insert(0usize) += 1;
         }
-        slide.shapes.iter().filter(|s| !connector(s) && !s.name.is_empty()
-            && names.get(&(s.kind_name(), s.name.clone())) == Some(&1))
-            .map(|s| (s.id, (s.kind_name(), s.name.clone()))).collect::<HashMap<_, _>>()
+        slide.shapes.iter()
+            .filter(|s| !connector(s) && !s.name.is_empty() && names.get(&(s.kind_name(), s.name.clone())) == Some(&1))
+            .map(|s| (s.id, (s.kind_name(), s.name.clone())))
+            .collect::<HashMap<_, _>>()
     };
     let roots_a = unique_roots(a);
     let roots_b = unique_roots(b);
@@ -140,24 +146,39 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
             external_b.insert(to, from);
         }
     }
-    let mut presentation: HashMap<(String, String), VecDeque<usize>> = HashMap::new();
-    for (j, shape) in b.shapes.iter().enumerate() {
-        if !used_b[j] && !shape.name.is_empty() && !connector(shape)
-            && let Some(signature) = presentation_signature(shape, &counts_b, &external_b)
-        {
-            presentation.entry((shape.name.clone(), signature)).or_default().push_back(j);
+    // Ordinary targets can themselves require presentation matching. Pair them first so a
+    // group can reference them regardless of slide order. Newly paired groups never become
+    // external targets here, preventing cycles and order-dependent group matching.
+    for groups in [false, true] {
+        let mut presentation: HashMap<(String, String), VecDeque<usize>> = HashMap::new();
+        for (j, shape) in b.shapes.iter().enumerate() {
+            if !used_b[j]
+                && !shape.name.is_empty()
+                && !connector(shape)
+                && matches!(shape.kind, ShapeKind::Group { .. }) == groups
+                && let Some(signature) = presentation_signature(shape, &counts_b, &external_b)
+            {
+                presentation.entry((shape.name.clone(), signature)).or_default().push_back(j);
+            }
         }
-    }
-    for (i, shape) in a.shapes.iter().enumerate() {
-        if used_a[i] || shape.name.is_empty() || connector(shape) {
-            continue;
-        }
-        let Some(signature) = presentation_signature(shape, &counts_a, &external_a) else { continue };
-        let Some(queue) = presentation.get_mut(&(shape.name.clone(), signature)) else { continue };
-        if let Some(j) = first_plain(queue, &used_b) {
-            used_a[i] = true;
-            used_b[j] = true;
-            pairs.push((shape.id, b.shapes[j].id));
+        for (i, shape) in a.shapes.iter().enumerate() {
+            if used_a[i] || shape.name.is_empty() || connector(shape) || matches!(shape.kind, ShapeKind::Group { .. }) != groups {
+                continue;
+            }
+            let Some(signature) = presentation_signature(shape, &counts_a, &external_a) else { continue };
+            let Some(queue) = presentation.get_mut(&(shape.name.clone(), signature)) else { continue };
+            if let Some(j) = first_plain(queue, &used_b) {
+                used_a[i] = true;
+                used_b[j] = true;
+                let (from, to) = (shape.id, b.shapes[j].id);
+                pairs.push((from, to));
+                if !groups && counts_a.get(&from) == Some(&1) && counts_b.get(&to) == Some(&1)
+                    && roots_a.get(&from).is_some_and(|key| roots_b.get(&to) == Some(key))
+                {
+                    external_a.insert(from, from);
+                    external_b.insert(to, from);
+                }
+            }
         }
     }
     if a.shapes.iter().any(connector) && b.shapes.iter().any(connector) {
