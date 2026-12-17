@@ -27,6 +27,9 @@ const CAPTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 struct Shared {
     /// The worker is capturing.
     running: bool,
+    /// Bumped on every start and stop: a worker whose generation is no longer current has been
+    /// replaced (or cancelled) and may not publish its frames, errors or status into the state.
+    generation: u64,
     /// The newest frame the worker produced.
     frame: Option<ScreenFrame>,
     /// The monitors the last capture saw, with the ids the picker uses.
@@ -42,7 +45,7 @@ impl Default for Shared {
     fn default() -> Self {
         // The device starts out ready: the native platforms capture, and a capture that fails says
         // why.
-        Shared { running: false, frame: None, targets: Vec::new(), error: None, status: CaptureStatus::Ready }
+        Shared { running: false, generation: 0, frame: None, targets: Vec::new(), error: None, status: CaptureStatus::Ready }
     }
 }
 
@@ -134,14 +137,16 @@ impl ScreenIn for PlatformScreen {
         let shared = self.shared.clone();
         let wake = self.wake.clone();
         let options = options.clone();
-        {
+        let generation = {
             let mut state = shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
             state.running = true;
+            state.generation = state.generation.wrapping_add(1);
             state.frame = None;
             state.error = None;
-        }
+            state.generation
+        };
         std::thread::spawn(move || {
-            capture_loop(wake, options, shared);
+            capture_loop(wake, options, shared, generation);
         });
         Ok(())
     }
@@ -157,6 +162,7 @@ impl ScreenIn for PlatformScreen {
     fn stop(&mut self) {
         if let Ok(mut state) = self.shared.lock() {
             state.running = false;
+            state.generation = state.generation.wrapping_add(1);
             state.frame = None;
         }
     }
@@ -202,57 +208,60 @@ impl PlatformScreen {
     }
 }
 
-/// End the take with `error`: the UI shows it and no further frame is captured.
-fn fail(shared: &Arc<Mutex<Shared>>, error: ScreenError, status: CaptureStatus) {
+/// End the take with `error`: the UI shows it and no further frame is captured. A worker whose
+/// generation has been superseded (a new take started, or the take was cancelled) changes nothing.
+fn fail(shared: &Arc<Mutex<Shared>>, generation: u64, error: ScreenError, status: CaptureStatus) {
     if let Ok(mut state) = shared.lock() {
+        if state.generation != generation || !state.running {
+            return;
+        }
         state.error = Some(error);
         state.status = status;
         state.running = false;
     }
 }
 
-/// The capture worker: one platform capture after another, until the recording stops.
-fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>) {
-    while shared.lock().map(|s| s.running).unwrap_or(false) {
+/// The capture worker: one platform capture after another, until the recording stops or the take
+/// is replaced.
+fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>, generation: u64) {
+    let running = || shared.lock().map(|s| s.running && s.generation == generation).unwrap_or(false);
+    while running() {
         let handle = craft::platform::screen::capture(1.0, wake.clone());
-        let running = || shared.lock().map(|s| s.running).unwrap_or(false);
         // A capture that never answers ends the take instead of spinning the worker forever.
         let Some(result) = wait_while(|| handle.try_take(), running, CAPTURE_WAIT) else {
             if running() {
-                fail(&shared, ScreenError::Failed("the screen capture did not answer".into()), CaptureStatus::Ready);
+                fail(&shared, generation, ScreenError::Failed("the screen capture did not answer".into()), CaptureStatus::Ready);
             }
             return;
         };
         let (error, status) = classify(&result);
         if let Some(error) = error {
-            fail(&shared, error, status);
+            fail(&shared, generation, error, status);
             return;
         }
-        {
-            // `classify` answers no error only for pictures.
-            let Ok(craft::platform::screen::Capture::Images(images)) = result else { return };
-            let image = match pick_image(&images, options.target) {
-                Ok(at) => &images[at],
-                // The display the picker chose is gone: recording another one would capture
-                // something the user did not ask for.
-                Err(e) => {
-                    fail(&shared, e, status);
-                    return;
-                }
-            };
-            // A region the capture cannot serve (a display shrank under it) would spin the take at
-            // zero frames; fail it with the reason instead.
-            let Some(frame) = bgra(image, options.region) else {
-                fail(&shared, ScreenError::Failed("the capture region is outside the screen".into()), status);
+        // `classify` answers no error only for pictures.
+        let Ok(craft::platform::screen::Capture::Images(images)) = result else { return };
+        let image = match pick_image(&images, options.target) {
+            Ok(at) => &images[at],
+            // The display the picker chose is gone: recording another one would capture something
+            // the user did not ask for.
+            Err(e) => {
+                fail(&shared, generation, e, status);
                 return;
-            };
-            if let Ok(mut state) = shared.lock() {
-                if !state.running {
-                    return;
-                }
-                state.status = status;
-                state.frame = Some(frame);
             }
+        };
+        // A region the capture cannot serve (a display shrank under it) would spin the take at
+        // zero frames; fail it with the reason instead.
+        let Some(frame) = bgra(image, options.region) else {
+            fail(&shared, generation, ScreenError::Failed("the capture region is outside the screen".into()), status);
+            return;
+        };
+        if let Ok(mut state) = shared.lock() {
+            if !state.running || state.generation != generation {
+                return;
+            }
+            state.status = status;
+            state.frame = Some(frame);
         }
     }
 }

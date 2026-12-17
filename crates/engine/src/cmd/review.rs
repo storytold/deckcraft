@@ -1899,6 +1899,7 @@ mod tests {
         assert_eq!(v["record"], true);
         assert!(matches!(s.ui_requests.last(), Some(UiRequest::StartShow { from: 2, record: true, preview: false })));
         // A `from` past the deck is refused instead of starting on the last slide.
+        s.ui_requests.clear();
         let n = s.doc().unwrap().doc.slides.len();
         for malformed in [json!({"from": n}), json!({"from": 99}), json!({"from": -1}), json!({"from": "2"})] {
             let e = s.execute("show.record", &malformed).expect_err("not a slide").to_string();
