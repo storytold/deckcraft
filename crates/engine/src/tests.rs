@@ -1583,6 +1583,48 @@ fn escape_cancels_shape_move_without_committing_or_deselecting() {
     assert_eq!(bounds(&mut s), before);
 }
 
+/// Cancelling a connector endpoint also clears its live connection-site previews.
+#[test]
+fn escape_clears_line_end_sites_without_changing_attachments() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [700, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let line = s.execute("shape.connect", &json!({"from": a, "to": b, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [line]})).unwrap();
+    let (_, end) = line_ends(&s, line);
+    let (doc, selection, undo) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 4.0, pressure: None };
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty(), "the target's sites are visible");
+    assert!(s.tool.glue.is_some(), "the endpoint snaps to the target");
+    assert!(!std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "the endpoint moved");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none(), "previews disappear immediately");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "geometry and attachments are restored");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    s.pointer(ev(PointerKind::Drag, 720.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 720.0, 150.0)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "late release does not commit");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 700.0, 150.0)).unwrap();
+    let sh = s.doc().unwrap().shape(ShapeId(line as u32)).unwrap();
+    assert!(matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c));
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none());
+
+    s.set_tool(ToolKind::Shape { preset: "straightConnector1".into() });
+    s.pointer(ev(PointerKind::Move, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "ordinary hover still shows sites");
+    s.cancel_drag();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "idle cancellation preserves hover");
+}
+
 /// Resize uses the same rollback, while Escape without a drag still leaves the selection.
 #[test]
 fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {

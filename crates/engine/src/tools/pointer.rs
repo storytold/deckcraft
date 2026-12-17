@@ -241,6 +241,8 @@ impl Session {
         self.tool.preview = None;
         self.tool.marquee = None;
         self.tool.guides.clear();
+        self.tool.sites.clear();
+        self.tool.glue = None;
         self.tool.path_preview.clear();
         self.tool.path_closing = false;
         self.tool.ink_preview.clear();
