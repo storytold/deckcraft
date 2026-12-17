@@ -344,9 +344,7 @@ fn a_failed_take_commit_keeps_the_record_view_and_take_open() {
     {
         let show = h.state_mut().show.as_mut().unwrap();
         // One `ink.stroke` command per recorded stroke takes the take past the batch limit.
-        for _ in 0..10_001 {
-            show.recorded.push((0, vec![(1.0, 1.0), (2.0, 2.0)], crate::show::InkMode::Pen, deckcraft_model::Rgba::rgb(0, 0, 0), 2.0, 0));
-        }
+        show.record_test_strokes(10_001);
     }
     h.get_by_role_and_label(Role::Button, "‹ Edit").click();
     h.run_steps(4);
@@ -393,9 +391,7 @@ fn show_end_keeps_the_show_and_take_when_the_take_cannot_be_saved() {
     let mut app = recorded_show_app(1);
     {
         let show = app.show.as_mut().unwrap();
-        for _ in 0..10_001 {
-            show.recorded.push((0, vec![(1.0, 1.0), (2.0, 2.0)], crate::show::InkMode::Pen, deckcraft_model::Rgba::rgb(0, 0, 0), 2.0, 0));
-        }
+        show.record_test_strokes(10_001);
     }
     let err = app.run("show.end", json!({})).expect_err("the oversized take cannot be saved");
     assert!(err.contains("could not be saved"), "{err}");

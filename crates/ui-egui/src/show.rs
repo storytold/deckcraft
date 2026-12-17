@@ -811,6 +811,15 @@ impl Show {
         self.pause_slide_start = None;
     }
 
+    /// Test fixture: push `n` recorded ink strokes on slide 0, each becoming one `ink.stroke`
+    /// command in the take's save batch.
+    #[cfg(test)]
+    pub(crate) fn record_test_strokes(&mut self, n: usize) {
+        for _ in 0..n {
+            self.recorded.push((0, vec![(1.0, 1.0), (2.0, 2.0)], InkMode::Pen, Rgba::rgb(0, 0, 0), 2.0, 0));
+        }
+    }
+
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
         if secs.is_finite() && secs >= 0.0 {
