@@ -421,9 +421,12 @@ impl SlideApp {
             "show.fromStart" => self.start_show(self.show_start_index(), false),
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
             id => {
+                let is_clip = matches!(id, "edit.copy" | "edit.cut");
+                let caret_only = is_clip && self.is_caret_only();
                 let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
                 if let Ok(reply) = self.run(id, params)
-                    && matches!(id, "edit.copy" | "edit.cut")
+                    && is_clip
+                    && !caret_only
                 {
                     self.offer_clipboard(ctx, &reply);
                 }

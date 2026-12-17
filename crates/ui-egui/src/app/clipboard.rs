@@ -50,21 +50,24 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
+    /// Whether the active selection is a collapsed text caret, where `edit.copy` and `edit.cut` are no-ops.
+    pub(crate) fn is_caret_only(&self) -> bool {
+        self.session.active().is_some_and(|d| d.selection.text.as_ref().is_some_and(|t| !t.is_range()))
+    }
+
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
+        let caret_only = self.is_caret_only();
         let command = if cut { "edit.cut" } else { "edit.copy" };
-        if let Ok(reply) = self.run(command, json!({})) {
+        if let Ok(reply) = self.run(command, json!({}))
+            && !caret_only
+        {
             self.offer_clipboard(ctx, &reply);
         }
     }
 
     /// Offers an already executed copy reply without executing the command again.
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
-        // A text caret with no range selected is a no-op in `copy_inner`; leave the system clipboard
-        // untouched even if `self.session.clipboard` still retains shapes or slides from an earlier copy.
-        if self.session.active().is_some_and(|d| d.selection.text.as_ref().is_some_and(|t| !t.is_range())) {
-            return;
-        }
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
         let items = if self.session.clipboard.slides.is_empty()
