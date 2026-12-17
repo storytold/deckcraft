@@ -8,6 +8,7 @@ use craft::ui::contract::{Outcome as _, Props as _, Show as _, ShowContainer as 
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::focus;
 use craft::ui::runtime::pointer;
 use craft::ui::style::SurfaceKind;
 use deckcraft_model::Presentation;
@@ -71,18 +72,21 @@ pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect,
         }
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.floating.bar").max_rect(rect));
         let mut focused = false;
+        let ctx = child.ctx().clone();
+        // A toolbar command is a member of the show canvas's focus arena, so egui's own focus stays on the canvas.
+        let held = |id| focus::is_focused(&ctx, id);
         Bar::new(Word::plain("Slide show controls"), BarKind::Tool).over_picture().background_press(BarBackgroundPress::Absorb).show(
             &mut child,
             |ui, _| {
-                focused |= IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui).response().has_focus();
-                focused |= IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::Black).label(Word::plain("Black")).show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::White).label(Word::plain("White")).show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui).response().has_focus();
-                focused |= ToggleButton::command(ShowCommands::Zoom).show(ui).response().has_focus();
-                focused |= Button::command(ShowCommands::End).label(Word::plain("End")).show(ui).response().has_focus();
+                focused |= held(IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui).response().id);
+                focused |= held(IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Black).label(Word::plain("Black")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::White).label(Word::plain("White")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Zoom).show(ui).response().id);
+                focused |= held(Button::command(ShowCommands::End).label(Word::plain("End")).show(ui).response().id);
             },
         );
         if fullscreen && show.control_focused != focused {
