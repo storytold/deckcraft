@@ -462,30 +462,35 @@ impl SlideApp {
             let ms = if self.session.screen.is_recording() { u64::from(1000 / self.session.screen.fps().max(1)).max(16) } else { 16 };
             ctx.request_repaint_after(std::time::Duration::from_millis(ms));
         }
-        // A screen recording is not part of the document until it is inserted: stop it here, so
-        // closing the window keeps the take and the insert makes the deck dirty (which then asks
-        // the user), instead of dropping the worker with an unfinished MP4 in the temp folder.
+        // A screen recording is not part of the document until it is inserted: on a close request
+        // stop it here, so closing the window keeps the take and the insert makes the deck dirty
+        // (which then asks the user), instead of dropping the worker with an unfinished MP4 in the
+        // temp folder. An ordinary take keeps recording: nothing here stops it without a close.
         let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing {
+            self.set_pending_close(ctx, true);
+        }
         let pending = self.pending_close(ctx);
-        if self.screen_take_busy() || pending {
-            if closing {
-                self.set_pending_close(ctx, true);
-            }
+        if (closing || pending) && self.screen_take_busy() {
             if self.session.screen.is_recording() {
                 let _ = self.session.execute("show.screenRecord", &serde_json::json!({"action": "stop"}));
             }
             self.session.screen_tick(Self::monotonic_secs());
-            if self.session.screen.is_recording() || self.session.screen.is_finishing() {
-                // The take has not landed yet: keep the window and wait for the next pass.
+            if self.screen_take_busy() {
+                // The take has not landed yet: cancel this close and wait for the next pass, or the
+                // platform closes the window before the take is inserted.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
                 return;
             }
         }
-        if pending || closing {
+        if closing || pending {
             self.set_pending_close(ctx, false);
-            if self.session.screen_insert_failed {
-                // The take landed but could not be inserted: keep the window up over the kept file.
+            if std::mem::take(&mut self.session.screen_insert_failed) {
+                // The take landed but could not be inserted: keep the window up over the kept file
+                // for this close request only; the next close asks the normal question.
                 self.set_status("The screen recording could not be inserted; the take is kept on disk");
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 return;
             }
         }

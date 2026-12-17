@@ -580,10 +580,13 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
-            show.begin_recording(ctx.input(|input| input.time));
-            // The shell's Record button sets this too: save_take gates on it, so a control-only
-            // take would otherwise be discarded at show.end.
-            show.record_view.captured = true;
+            // The Record button's own start transition: it sets the view's status, timer and
+            // captured flag together with the show's capture state, so a control-only take is
+            // captured and `save_take` keeps it at show.end.
+            let now = ctx.input(|input| input.time);
+            let mut rec = std::mem::take(&mut show.record_view);
+            rec.start(show, now);
+            show.record_view = rec;
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));

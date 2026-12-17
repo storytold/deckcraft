@@ -558,7 +558,21 @@ fn safe_feed(raw: &str) -> bool {
     }
     let mut used = Vec::new();
     prefixes(&doc, &mut used, 0);
-    used.iter().all(|d| declared.contains(d.as_str()))
+    // `xml` is the one prefix XML predefines, so `xml:space` needs no declaration.
+    used.iter().all(|d| d == "xmlns:xml" || declared.contains(d.as_str()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::safe_feed;
+
+    /// A kept feed that uses the predefined `xml` prefix (as `xml:space` commonly does) is still
+    /// safe to splice; a genuinely unbound prefix is not.
+    #[test]
+    fn a_feed_using_the_predefined_xml_prefix_is_safe() {
+        assert!(safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xml:space=\"preserve\"/>"));
+        assert!(!safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" bad:attr=\"1\"/>"));
+    }
 }
 
 /// Rewrite a Cameo's SVG placeholder blip as `asvg:svgBlip` inside `a:blip/a:extLst`, as

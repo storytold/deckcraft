@@ -55,7 +55,7 @@ impl Default for ScreenUi {
             full: true,
             region: [0, 0, 64, 64],
             fps: 30,
-            cursor: true,
+            cursor: false,
             quality: 24,
             status: String::new(),
             implicit: false,
@@ -360,7 +360,12 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     ui.add(egui::Slider::new(&mut app.screen.fps, 10..=60).suffix(" fps"));
                 });
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut app.screen.cursor, "Pointer");
+                    // The capture backend does not draw the pointer yet: a toggle that changes
+                    // nothing would promise a pointer the recording never has.
+                    ui.add_enabled_ui(false, |ui| {
+                        let mut pointer = app.screen.cursor;
+                        ui.checkbox(&mut pointer, "Pointer").on_disabled_hover_text("The screen capture backend does not draw the pointer yet");
+                    });
                     ui.add_space(10.0);
                     let quality = ui.add(egui::Slider::new(&mut app.screen.quality, 10..=51));
                     quality.on_hover_text("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better");

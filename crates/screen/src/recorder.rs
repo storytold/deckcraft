@@ -223,9 +223,10 @@ impl ScreenRecorder {
         if self.encoder.is_none() {
             self.scale = n;
             self.open(ow, oh)?;
-        } else if self.size != (ow, oh) {
-            // The capture output changed size mid-recording (a display was rotated): refuse
-            // rather than mux samples that don't match the track's sample entry.
+        } else if self.size != (ow, oh) || self.scale != n {
+            // The capture output changed size mid-recording (a display was rotated), or the same
+            // output size now comes from a different downscale (a doubled display): refuse rather
+            // than mux samples that don't match the track's sample entry or write at the old scale.
             return Err(RecorderError::BadFrame);
         }
         self.fill_rgba(frame, x, y, w, h);
@@ -575,6 +576,16 @@ mod tests {
         let mut rec = ScreenRecorder::new(Box::new(create(&scratch("resize"))), RecorderConfig::new(30)).expect("recorder");
         rec.push(&ScreenFrame::solid(160, 120, [1, 2, 3, 255])).expect("first frame");
         assert_eq!(rec.push(&ScreenFrame::solid(320, 240, [1, 2, 3, 255])), Err(RecorderError::BadFrame));
+    }
+
+    /// A capture whose pixels double at a rate the recorder halves back gives the same output
+    /// size at a different scale: the scale must not change mid-take or the frame writes past the
+    /// sized buffer.
+    #[test]
+    fn a_scale_change_with_the_same_output_size_is_a_bad_frame() {
+        let mut rec = ScreenRecorder::new(Box::new(create(&scratch("scale"))), RecorderConfig::new(60)).expect("recorder");
+        rec.push(&ScreenFrame::solid(1920, 1080, [1, 2, 3, 255])).expect("first frame at scale 1");
+        assert_eq!(rec.push(&ScreenFrame::solid(3840, 2160, [1, 2, 3, 255])), Err(RecorderError::BadFrame));
     }
 
     #[test]

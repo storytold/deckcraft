@@ -127,8 +127,9 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             let region = region(p)?;
             let show_cursor = bool_or(p, "cursor", false);
             let options = CaptureOptions { target: target(p)?, kind: target_kind(p)?, region, fps, show_cursor };
+            // The host crops each frame to the region it was started with, so the recorder gets
+            // no second copy of it: a region applied twice would crop the already-cropped frame.
             let mut cfg = deckcraft_screen::RecorderConfig::new(fps);
-            cfg.region = region;
             cfg.quality = quality(p)?;
             s.screen.start(options, cfg).map_err(err)?;
             Ok(json!({

@@ -224,9 +224,13 @@ fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>)
             return;
         };
         let (error, status) = classify(&result);
-        let Some(error) = error else {
+        if let Some(error) = error {
+            fail(&shared, error, status);
+            return;
+        }
+        {
             // `classify` answers no error only for pictures.
-            let craft::platform::screen::Capture::Images(images) = result else { return };
+            let Ok(craft::platform::screen::Capture::Images(images)) = result else { return };
             let image = match pick_image(&images, options.target) {
                 Ok(at) => &images[at],
                 // The display the picker chose is gone: recording another one would capture
@@ -249,10 +253,7 @@ fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>)
                 state.status = status;
                 state.frame = Some(frame);
             }
-            continue;
-        };
-        fail(&shared, error, status);
-        return;
+        }
     }
 }
 
