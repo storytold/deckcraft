@@ -177,6 +177,14 @@ pub fn theme_variants(t: &Theme) -> Vec<ColorScheme> {
     out
 }
 
+/// The built-in theme `theme` was applied from, known by the colour or font scheme it keeps (applying a
+/// built-in theme names both after it; renaming the master renames only the theme), the one the theme is
+/// named after first; none for a theme of its own.
+pub fn applied_builtin(theme: &Theme) -> Option<String> {
+    let kept = |name: &str| theme.colors.name.eq_ignore_ascii_case(name) || theme.fonts.name.eq_ignore_ascii_case(name);
+    builtin_themes().into_iter().map(|t| t.name).filter(|name| kept(name)).min_by_key(|name| !theme.name.eq_ignore_ascii_case(name))
+}
+
 /// Our original built-in themes (shown in Design ▸ Themes). Colours and names are our own.
 pub fn builtin_themes() -> Vec<Theme> {
     let t = |name: &str, colors: ColorScheme, major: &str, minor: &str| Theme {

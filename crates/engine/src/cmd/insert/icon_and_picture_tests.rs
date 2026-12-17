@@ -282,3 +282,18 @@ fn a_named_run_without_a_marker_still_reflows() {
     let mark = s.active().unwrap().doc.slides[1].raw_ext.clone().unwrap_or_default();
     assert!(mark.starts_with("deckcraft-album:"), "{mark}");
 }
+
+/// A master renamed after a built-in theme isn't in that theme: an album that asks for it gets it, and
+/// one that asks for none keeps the theme the master is in.
+#[test]
+fn a_master_renamed_after_a_theme_is_not_in_it() {
+    let mut s = Session::with_new();
+    let colours = |s: &Session| s.active().unwrap().doc.masters[0].theme.colors.clone();
+    let deckcraft = colours(&s);
+    s.execute("master.rename", &json!({"name": "Harbor"})).unwrap();
+    s.execute("insert.photoAlbum", &json!({"pictures": [pic("a.png")]})).unwrap();
+    assert_eq!(colours(&s), deckcraft);
+    s.execute("insert.photoAlbum", &json!({"pictures": [pic("b.png")], "theme": "Harbor"})).unwrap();
+    assert_ne!(colours(&s), deckcraft);
+    assert_eq!(theme_name(&s), "Harbor");
+}

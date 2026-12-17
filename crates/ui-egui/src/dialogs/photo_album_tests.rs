@@ -211,3 +211,16 @@ fn a_pick_left_open_by_a_closed_album_does_not_reach_the_next_album() {
         assert_eq!(files.requests(), requests, "reopening an album does not ask for another file");
     }
 }
+
+/// A master renamed after a built-in theme opens the album form on the theme it is in, so leaving that
+/// choice asks for no other.
+#[test]
+fn a_master_renamed_after_a_theme_opens_the_form_on_the_theme_it_is_in() {
+    let mut s = Session::with_new();
+    s.execute("master.rename", &json!({"name": "Harbor"})).unwrap();
+    let mut h = crate::test_harness::harness(s, Services::default());
+    h.run_steps(2);
+    h.state_mut().run("insert.photoAlbum", json!({})).expect("open");
+    h.run_steps(3);
+    assert_eq!((fields(&h)["theme"].clone(), fields(&h)["themeWas"].clone()), (json!("DeckCraft"), json!("DeckCraft")));
+}
