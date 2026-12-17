@@ -17,6 +17,7 @@ use super::{
 use crate::{Result, Session, Target};
 
 mod colors;
+mod insert_master;
 mod master_view;
 mod slide_background;
 mod slide_setup;
@@ -127,6 +128,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("master.insertLayout", "Insert Layout", ["Slide Master", "Edit Master"], None, "{name?}", has_doc, insert_layout),
         cmd!("master.renameLayout", "Rename Layout", ["Slide Master", "Edit Master"], None, "{name, master?, layout?}", has_doc, rename_layout),
         cmd!("master.deleteLayout", "Delete Layout", ["Slide Master", "Edit Master"], None, "{master?, layout?}", has_doc, delete_layout),
+        cmd!(
+            "master.insert",
+            "Insert Slide Master",
+            ["Slide Master", "Edit Master"],
+            None,
+            "{} → {id, name, master} (insert a new standard master in Slide Master view)",
+            insert_master::enabled,
+            insert_master::insert
+        ),
         cmd!(
             "master.insertPlaceholder",
             "Insert Placeholder",
