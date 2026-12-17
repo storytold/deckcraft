@@ -2452,3 +2452,18 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
   `docs/collab/adapters.md`. Next: SmartArt, or the four-crate re-pin when craft-libs
   #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — drift: origin/main 06a698e8 merged into collab/integration
+
+- **Drift.** `origin/main` `06a698e8` (+4 commits, PR #3107, keepWidth default wording, PR #3103,
+  Frame Designer layout/theme previews) merged cleanly into truth `a3fc050e` as `94541f67`
+  (`--no-ff`). Three files changed: `crates/engine/src/cmd/table.rs` (spec/comment wording),
+  `crates/engine/src/tests.rs` (comments), `crates/ui-egui/src/panels/designer.rs`
+  (`PictureEdge::Framed` on the tile grid). No `.github`, no crate pins (`craft-live`
+  `copoka/craft-libs@83724dbd`, `craft-crdt` `c87184c6`), no `Cargo.lock` change.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on `94541f67` — fmt, pdf-deps, clippy, test
+  **2772 run, 2772 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261217/deckcraft-gate-drift-06a698e8.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to `94541f67` and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: SmartArt,
+  or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
