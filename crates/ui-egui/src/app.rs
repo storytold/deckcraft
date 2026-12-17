@@ -184,11 +184,13 @@ impl SlideApp {
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
+            hide_about_community_link: false,
             show: None,
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             status: None,
+            standing_status: None,
             opening: None,
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
@@ -218,6 +220,11 @@ impl SlideApp {
             app.notify(format!("{}: {}", error.section, error.message));
         }
         Ok(app)
+    }
+
+    /// Hide the community link in About for an embedding Web page.
+    pub fn hide_about_community_link(&mut self) {
+        self.hide_about_community_link = true;
     }
 
     /// Removes temporary PDFs created for printing.
@@ -262,6 +269,17 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
+    }
+
+    /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
+    pub fn set_standing_status(&mut self, msg: impl Into<String>) {
+        self.standing_status = Some(msg.into());
+    }
+
+    /// What the status bar and the start screen show: the fresh status message, or else the
+    /// standing notice.
+    pub fn shown_status(&mut self) -> Option<String> {
+        self.fresh_status().map(str::to_owned).or_else(|| self.standing_status.clone())
     }
 
     /// Enables the desktop's automatic release check.
@@ -398,7 +416,6 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
-        self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
@@ -408,7 +425,12 @@ impl SlideApp {
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
-        self.tick_media_clock(ctx);
+        self.tick_media_clock();
+        self.tick_hidden_show(ctx, web_time::Instant::now());
+        // Hidden authored cues can start a voice after the media clock was ticked.
+        if self.media.publish_status(&mut self.session) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(15));
+        }
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();

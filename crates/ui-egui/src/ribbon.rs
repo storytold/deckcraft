@@ -43,6 +43,7 @@ use design::design;
 pub use design::paint_theme_tile;
 use draw::draw;
 pub use galleries::{cref_param, preset_outline};
+pub(crate) use galleries::{diagram_layout_selection, diagram_layout_tiles};
 use home::home;
 use insert::insert;
 use masters::{handout_master, notes_master, slide_master};
