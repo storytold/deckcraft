@@ -98,15 +98,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
             ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
         }
         if !has_focus(ui.ctx()) {
-            save(app, rec, slide);
+            let _ = save(app, rec, slide);
         }
     }
 }
 
-/// Write the draft back to its slide if it has an unsaved edit, then clear the flag.
-pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
+/// Write the draft back to its slide if it has an unsaved edit, then clear the flag. The draft is
+/// kept and the error returned when the write fails.
+pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
     if !rec.notes_edit.draft.edited {
-        return;
+        return Ok(());
     }
     // Resolve the draft's slide id against the document as it is now. A slide deleted meanwhile
     // means the edit has nowhere to go: skip it rather than write to whichever slide took the
@@ -117,7 +118,7 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
             None => {
                 log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
                 rec.notes_edit.draft.edited = false;
-                return;
+                return Ok(());
             }
         },
         // The draft belongs to another presentation: writing it here would overwrite a fresh
@@ -125,16 +126,23 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
         (Some(_), Some(_)) => {
             log::warn!("record notes: the draft belongs to another presentation; the edit is dropped");
             rec.notes_edit.draft.edited = false;
-            return;
+            return Ok(());
         }
         _ => slide,
     };
     // The editor holds plain text; the command takes the formatted body. Rebuild it from what
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
-    rec.notes_edit.draft.edited = false;
-    if let Err(e) = app.run("slide.notes", json!({"body": rec.notes_edit.draft.body.clone(), "index": index})) {
-        log::warn!("record notes: edit to slide {index} not saved: {e}");
+    let body = rec.notes_edit.draft.body.clone();
+    match app.run("slide.notes", json!({"body": body, "index": index})) {
+        Ok(_) => {
+            rec.notes_edit.draft.edited = false;
+            Ok(())
+        }
+        Err(e) => {
+            log::warn!("record notes: edit to slide {index} not saved: {e}");
+            Err(e.to_string())
+        }
     }
 }
 

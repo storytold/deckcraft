@@ -54,6 +54,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
+        // Closing show-owned playback media does not stop microphone capture: release it here, or
+        // a `file.close` that took the document leaves the microphone running.
+        if show.mic_tried {
+            app.stop_mic();
+        }
         app.show = None;
         return;
     };

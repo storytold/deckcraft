@@ -120,6 +120,9 @@ pub struct Show {
     capture_version: u64,
     /// The capture version last committed by `save_take`, if any.
     committed_version: Option<u64>,
+    /// The show clock at the last committed checkpoint, so a capture that is still running knows
+    /// it has dwell time to finalize even when no callback advanced the version.
+    committed_at: Option<f64>,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
@@ -307,6 +310,9 @@ pub(crate) struct BackKey {
 struct Transition {
     /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
+    /// The outgoing slide's recorded-ink cutoff at the moment the presenter left it, so a stroke
+    /// stamped later stays hidden while the transition draws the slide that was left.
+    ink_until: Option<u32>,
     /// The time of the key press. A hidden show, which draws nothing, expires the transition
     /// from it.
     start: f64,
@@ -396,6 +402,7 @@ impl Show {
             capturing: false,
             record_view: record::RecordView::default(),
             capture_version: 0,
+            committed_at: None,
             committed_version: None,
             record_paused_at: None,
             pause_slide: None,
@@ -563,7 +570,10 @@ impl Show {
         } else if self.trans.is_none() {
             // Auto-advance (After: timings) or autoplay preview. An automatic first step is started
             // by `ShowState` as the slide appears; starting it here too replayed it after Back (#844).
-            let idle = now - self.step_end.max(self.slide_start);
+            // A Record Preview replays the recorded time on the slide: its deadline comes from the
+            // slide-entry clock, not from the end of the last step.
+            let idle_from = if self.recording_preview { self.slide_start } else { self.step_end.max(self.slide_start) };
+            let idle = now - idle_from;
             let cur_step = self.state.step;
             let n_steps = self.timeline(doc).steps();
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
@@ -677,7 +687,11 @@ impl Show {
             return false;
         }
         let exists = self.rehearse || (self.record && (self.capturing || self.record_view.captured));
-        exists && self.committed_version != Some(self.capture_version)
+        // A capture that is still running has moved on since its checkpoint even when no callback
+        // advanced the version: the new dwell time must be finalized. A paused or stopped take
+        // with no other change stays a no-op.
+        let elapsed = self.capturing && self.committed_at.is_some_and(|at| self.last_now - at > 0.05);
+        exists && (self.committed_version != Some(self.capture_version) || elapsed)
     }
 
     /// Whether this show holds an unsaved take owned by the presentation `uid`.
@@ -704,7 +718,10 @@ impl Show {
 
     pub(crate) fn remember_slide(&mut self, doc: &Presentation, index: usize) {
         if let Some(slide) = doc.slides.get(index) {
-            self.take_slide_ids.insert(index, slide.id);
+            // The first slide recorded at an index keeps it: a different slide that later lands on
+            // the same index (a delete or a reorder) must not take over the material captured for
+            // the earlier one, or the save writes that material to the wrong slide.
+            self.take_slide_ids.entry(index).or_insert(slide.id);
         }
     }
 
@@ -729,6 +746,7 @@ impl Show {
         self.capturing = true;
         self.capture_version = self.capture_version.wrapping_add(1);
         self.committed_version = None;
+        self.committed_at = None;
         self.timings.clear();
         self.recorded.clear();
         self.laser_saved.clear();
@@ -972,8 +990,14 @@ impl Show {
                 // Morph needs no reversing: a Morph from the old slide to the new one is the
                 // reversed Morph.
                 let reverse = back && kind != "morph";
+                // Dated before the slide clock is reset below, so the outgoing picture shows only
+                // what had been drawn when the presenter left it.
+                let ink_until = self.recording_preview.then(|| {
+                    let left = source.or_else(|| self.state.departed()).unwrap_or(self.state.slide);
+                    preview_ink_until_ms(doc, left, preview_elapsed_ms(self, now))
+                });
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse, ink_until })
                 } else {
                     None
                 };
@@ -1149,7 +1173,7 @@ impl Show {
             consider(now + 1.0 / 60.0);
         }
         if !self.state.playing && self.trans.is_none() {
-            let idle_from = self.step_end.max(self.slide_start);
+            let idle_from = if self.recording_preview { self.slide_start } else { self.step_end.max(self.slide_start) };
             if !self.clock_navigation_held() {
                 if self.autoplay && self.state.step < timeline.steps() {
                     consider(idle_from + AUTOPLAY_DELAY);
@@ -1391,7 +1415,10 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     // beyond the storage horizon; late speech must not shift earlier to fit.
     let raw_end = elapsed * rate as f64;
     let raw_end = if raw_end.is_finite() && raw_end > 0.0 { raw_end.round().min(usize::MAX as f64) as usize } else { 0 };
-    let raw_start = raw_end.saturating_sub(segment.len());
+    // Place the segment by the interval the microphone actually captured: the capped prefix keeps
+    // the start it was recorded at, so a long take is cut at the storage horizon instead of being
+    // shifted later with silence in front of it.
+    let raw_start = raw_end.saturating_sub(sample_count);
     if raw_start >= max_keep {
         cut = true;
     } else {
@@ -1458,7 +1485,12 @@ pub(crate) struct TakeSave {
 impl TakeSave {
     /// Nothing was written: the take must stay unsaved so it can be retried or kept.
     pub(crate) fn failed_totally(&self) -> bool {
-        self.commands > 0 && self.ran == 0 && (self.refused || !self.failed.is_empty())
+        // An explicit refusal is a failure even when no command was assembled for it; the default
+        // empty result stays the successful no-op.
+        if self.refused {
+            return true;
+        }
+        self.commands > 0 && self.ran == 0 && !self.failed.is_empty()
     }
 
     pub(crate) fn failure_reason(&self) -> String {
@@ -1532,9 +1564,16 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
         }
     }
-    for (i, secs) in show.timings.clone() {
+    // A slide visited twice keeps both visits' narration on one timeline, so its timing is the sum
+    // of those visits: the engine keeps the last `transition.timing` written for an index.
+    let mut dwell: std::collections::BTreeMap<usize, f64> = Default::default();
+    for (i, secs) in &show.timings {
+        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        *dwell.entry(*i).or_insert(0.0) += secs;
+    }
+    for (i, secs) in dwell {
         let Some(&index) = slide_map.get(&i) else { continue };
-        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+        let ms = (secs * 1000.0).round() as u64;
         commands.push(json!({"id": "transition.timing", "params": {"index": index, "after": ms}}));
     }
     let mut cut = 0usize;
@@ -1614,7 +1653,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let total_failure = outcome.failed_totally();
     if !total_failure {
         show.committed_version = Some(show.capture_version);
-    } else if show.record && capture_stopped && show.record_view.status == record::RecordStatus::Recording {
+        show.committed_at = Some(now);
+    }
+    if show.record && capture_stopped && show.record_view.status == record::RecordStatus::Recording {
+        // The microphone is gone but the Record view stays open: hold it, so Resume starts the
+        // microphone again instead of recording silent material under a new version.
         let mut rec = std::mem::take(&mut show.record_view);
         rec.pause(show, now);
         show.record_view = rec;
@@ -1666,6 +1709,17 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
     {
         app.session.set_active(index);
     }
+}
+
+/// Write the Record view's pending notes draft into its document, so a save that follows reads the
+/// text the presenter typed. The draft is kept when the write fails.
+pub(crate) fn flush_record_notes(app: &mut SlideApp) -> Result<(), String> {
+    let Some(mut show) = app.show.take() else { return Ok(()) };
+    let mut rec = std::mem::take(&mut show.record_view);
+    let result = record::notes::flush(app, &mut rec, show.state.slide);
+    show.record_view = rec;
+    app.show = Some(show);
+    result
 }
 
 /// Commit the show's unsaved take to the presentation it recorded, once, restoring whichever

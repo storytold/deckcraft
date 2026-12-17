@@ -885,12 +885,27 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // inside a batch; the outer batch pushes the one undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let undo_len = s.active().map_or(0, |d| d.history.undo.len());
+        let redo_before = s.active().map(|d| d.history.redo.clone()).unwrap_or_default();
+        let limits = s.active().map(|d| (d.history.limit, d.history.byte_limit));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
+        // A child step must not evict history while it runs: at the limit `push_undo` drops the
+        // oldest step, so truncating back to `undo_len` would keep a stack that no longer holds it
+        // and the outer batch step would drop a second, unrelated step. Lift both limits for the
+        // child and put them back with it, so the truncation restores exactly what was there.
+        if let Some(st) = s.active_mut() {
+            st.history.limit = usize::MAX;
+            st.history.byte_limit = usize::MAX;
+        }
         let outcome = s.execute(id, &params);
-        if let Some(st) = s.active_mut()
-            && st.history.undo.len() > undo_len
-        {
-            st.history.undo.truncate(undo_len);
+        if let Some(st) = s.active_mut() {
+            if let Some((limit, byte_limit)) = limits {
+                st.history.limit = limit;
+                st.history.byte_limit = byte_limit;
+            }
+            if st.history.undo.len() > undo_len {
+                st.history.undo.truncate(undo_len);
+            }
+            st.history.redo = redo_before;
         }
         match outcome {
             Ok(v) => {
@@ -978,6 +993,40 @@ mod batch_tests {
         s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         let err = s.execute("edit.batch", &json!({"commands": [{"command": "slide.new", "params": {"layout": "blank"}}]})).unwrap_err();
         assert!(err.to_string().contains("each command needs an `id`"), "{err}");
+    }
+
+    /// A child step that manages its own history entry must not evict history inside a batch: at
+    /// the limit its push drops the oldest step, and the truncation back to the batch's length then
+    /// keeps a stack that no longer holds it.
+    #[test]
+    fn a_child_step_at_the_history_limit_evicts_nothing() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let id = s.execute("insert.textBox", &json!({"rect": [100, 50, 400, 40]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("text.insert", &json!({"text": "abc"})).unwrap();
+        s.active_mut().unwrap().history.limit = 2;
+        s.execute("format.paragraph", &json!({"align": "center"})).unwrap();
+        s.execute("format.paragraph", &json!({"align": "left"})).unwrap();
+        let steps = |s: &Session| -> (Vec<String>, Vec<usize>) {
+            let st = s.active().unwrap();
+            (
+                st.history.undo.iter().map(|e| e.label.clone()).collect(),
+                st.history.undo.iter().map(|e| std::sync::Arc::as_ptr(&e.doc) as usize).collect(),
+            )
+        };
+        let (before_labels, before_docs) = steps(&s);
+        assert!(before_labels.len() >= 2, "there is history to evict: {before_labels:?}");
+        s.execute("edit.batch", &json!({"commands": [{"id": "text.deleteSurrounding", "params": {"before": 1, "after": 0, "bytes": false}}]}))
+            .unwrap();
+        let (after_labels, after_docs) = steps(&s);
+        assert!(!after_labels.iter().any(|l| l == "Delete Text"), "the child step must not stay in history: {after_labels:?}");
+        assert_eq!(after_labels.last().map(String::as_str), Some("Batch Edit"), "{after_labels:?}");
+        assert_eq!(
+            after_docs[after_docs.len() - 2],
+            *before_docs.last().unwrap(),
+            "the step before the batch must survive the child push: {after_labels:?}"
+        );
     }
 
     /// A missing `id` anywhere refuses the whole batch before anything runs: a later entry

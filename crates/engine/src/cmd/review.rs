@@ -820,7 +820,7 @@ fn record_show(s: &mut Session, p: &Value) -> Result<Value> {
     if n == 0 {
         return Err(bad("show.record", "no slides"));
     }
-    let from = usize_param(p, "from").unwrap_or(0).min(n - 1);
+    let from = opt_usize_param(p, "from", "show.record")?.unwrap_or(0).min(n - 1);
     s.ui_requests.push(UiRequest::StartShow { from, record: true, preview: false });
     Ok(json!({"from": from, "record": true}))
 }
@@ -830,7 +830,7 @@ fn preview_show(s: &mut Session, p: &Value) -> Result<Value> {
     if n == 0 {
         return Err(bad("show.preview", "no slides"));
     }
-    let from = usize_param(p, "from").unwrap_or(0).min(n - 1);
+    let from = opt_usize_param(p, "from", "show.preview")?.unwrap_or(0).min(n - 1);
     s.ui_requests.push(UiRequest::StartShow { from, record: false, preview: true });
     Ok(json!({"from": from, "preview": true}))
 }
@@ -1420,18 +1420,9 @@ fn narration_ids(shapes: &[Shape]) -> Vec<(ShapeId, deckcraft_model::MediaId, Op
 
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
     let mut used = false;
+    // The shared visitor covers a Cameo's recorded clip on slides, layouts and masters.
     crate::media_refs::visit_presentation(doc, &mut |m: &deckcraft_model::MediaId| used |= *m == id);
-    if used {
-        return true;
-    }
-    // The canonical visitor does not cover a Cameo's recorded clip yet.
-    let mut cameo_used = false;
-    for sl in &doc.slides {
-        deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-            cameo_used |= sh.cameo.as_ref().and_then(|c| c.recorded) == Some(id);
-        });
-    }
-    cameo_used
+    used
 }
 
 /// The slides a recording command applies to: `scope: "current"|"all"`, or the old `all: true`
@@ -1818,6 +1809,22 @@ mod tests {
         assert_eq!(v["from"], 2);
         assert_eq!(v["record"], true);
         assert!(matches!(s.ui_requests.last(), Some(UiRequest::StartShow { from: 2, record: true, preview: false })));
+    }
+
+    #[test]
+    fn a_malformed_from_is_refused_not_treated_as_omitted() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        for id in ["show.record", "show.preview"] {
+            let err = s.execute(id, &json!({"from": "2"})).unwrap_err();
+            assert!(err.to_string().contains("`from` is not a valid index"), "{id}: {err}");
+            assert!(s.ui_requests.is_empty(), "{id} must not start a show");
+        }
+        // Omission and `null` still start on the first slide.
+        for p in [json!({}), json!({"from": null})] {
+            let v = s.execute("show.record", &p).unwrap();
+            assert_eq!(v["from"], 0, "{p}");
+        }
     }
 
     #[test]

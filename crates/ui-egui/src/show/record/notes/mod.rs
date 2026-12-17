@@ -31,6 +31,12 @@ use super::{Layout as RecordLayout, RecordView, Show};
 use crate::SlideApp;
 
 pub(crate) use edit::State as EditState;
+
+/// Write a pending notes draft into its document before something else reads that document. The
+/// draft stays when the write fails, so the caller can refuse to go on.
+pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
+    edit::save(app, rec, slide)
+}
 pub(crate) use sizing::{NOTES_DEFAULT, NOTES_MAX, NOTES_MIN, clamp_size};
 pub(crate) use teleprompter::State as TeleprompterState;
 

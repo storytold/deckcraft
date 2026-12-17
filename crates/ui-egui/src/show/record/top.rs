@@ -214,7 +214,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
     }
     if let Some(error) = &show.mic_error {
-        if rec.announced_mic_error.as_deref() != Some(error.as_str()) {
+        if !show.mic_tried {
+            // A new attempt starts: the failure it reports must be announced even when the message
+            // matches the previous attempt's, and the previous error must not be repeated now.
+            rec.announced_mic_error = None;
+        } else if rec.announced_mic_error.as_deref() != Some(error.as_str()) {
             craft::ui::runtime::access::announce(ui.ctx(), format!("{}: {error}", tl!("Microphone")), craft::ui::contract::Politeness::Polite);
             rec.announced_mic_error = Some(error.clone());
         }

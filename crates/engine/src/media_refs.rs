@@ -175,6 +175,12 @@ macro_rules! walkers {
                     }
                 }
             }
+            // A Cameo's recorded clip is media the deck still uses, on slides, layouts and masters.
+            if let Some(c) = &$($m)? s.cameo
+                && let Some(m) = &$($m)? c.recorded
+            {
+                f(m);
+            }
             opt_fill(&$($m)? s.fill, f);
             opt_line(&$($m)? s.line, f);
             if let Some(t) = &$($m)? s.text {

@@ -241,7 +241,15 @@ impl SlideApp {
             .as_ref()
             .filter(|show| show.has_unsaved_take())
             .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
-        let audio_uid = if self.audio_recording() { self.audio_target_uid().or_else(|| self.session.active().map(|doc| doc.uid)) } else { None };
+        // A retained recorder UID only counts while it still names an open document: once that one
+        // is closed the take needs a decision of its own, not a silent fall-through.
+        let audio_uid = if self.audio_recording() {
+            self.audio_target_uid()
+                .filter(|uid| self.session.documents().iter().any(|doc| doc.uid == *uid))
+                .or_else(|| self.session.active().map(|doc| doc.uid))
+        } else {
+            None
+        };
         let dirty: Vec<_> = self
             .session
             .documents()

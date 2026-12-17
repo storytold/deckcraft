@@ -277,6 +277,10 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
             if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
                 // The file or download holds the serialized snapshot; a later edit still needs an answer.
                 closing.guard.retry_after_failure()
+            } else if closing.scope == CloseScope::Close && has_unsaved_capture(app, uid) {
+                // A recording started while the save was pending: the saved file does not hold it,
+                // so that capture needs its own answer before the document goes.
+                closing.guard.retry_after_failure()
             } else if closing.scope == CloseScope::Close {
                 match close_document(app, uid) {
                     Ok(()) => closing.guard.saved(),
@@ -299,6 +303,13 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
         SaveOutcome::Cancelled => closing.guard.save_failed(),
         SaveOutcome::Pending => return None,
     })
+}
+
+/// Whether a take or an audio recording owned by `uid` is still unsaved, whichever started last.
+fn has_unsaved_capture(app: &SlideApp, uid: u64) -> bool {
+    let take = app.show.as_ref().is_some_and(|show| show.doc_uid == Some(uid) && show.has_unsaved_take());
+    let audio = app.audio_recording() && app.audio_target_uid() == Some(uid);
+    take || audio
 }
 
 /// The document's current state, absent once it is closed.

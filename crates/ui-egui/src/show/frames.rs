@@ -527,7 +527,9 @@ fn prepare_transition(
     frame: &mut PaintFrame,
 ) {
     let preview_ink = show.recording_preview.then(|| super::preview_ink_until_ms(doc, frame.key.slide, super::preview_elapsed_ms(show, now)));
-    let old_ink = show.recording_preview.then_some(u32::MAX);
+    // The outgoing slide keeps the cutoff it had when the presenter left it, not everything the
+    // slide will ever show: a stroke stamped after the departure must not appear in the transition.
+    let old_ink = show.trans.as_ref().and_then(|tr| tr.ink_until);
     let Some(tr) = &mut show.trans else { return };
     let p = tr.progress(now);
     if p >= 1.0 {

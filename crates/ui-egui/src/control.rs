@@ -302,6 +302,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             crate::panels::flush_alt_text(app);
             let save = p.get("save").and_then(Value::as_bool) == Some(true);
             if save {
+                // A script typed into the Record view's notes field is not in the document yet:
+                // write it before the take is finalized and the snapshot is saved.
+                if let Err(error) = crate::show::flush_record_notes(app) {
+                    return err(error);
+                }
                 if app.audio_recording()
                     && let Err(error) = app.stop_audio_recording()
                 {

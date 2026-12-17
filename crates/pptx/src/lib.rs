@@ -546,8 +546,9 @@ impl XmlNamespaces {
         if prefix == "xml" {
             return Some(craft_xml::XML_NS);
         }
+        // Innermost scope first: a wrapper that rebinds a prefix shadows the root's binding.
         let mut found = None;
-        for scope in &self.scopes {
+        for scope in self.scopes.iter().rev() {
             for (declared, uri) in scope {
                 if declared == prefix {
                     found = Some(uri.as_str());
@@ -558,6 +559,19 @@ impl XmlNamespaces {
             }
         }
         found
+    }
+
+    /// The prefix bound to one of `namespaces` in the innermost scope that binds it; an attribute
+    /// cannot use the default namespace, so an empty prefix never counts.
+    fn prefix_for<'a>(&'a self, namespaces: &[&str]) -> Option<&'a str> {
+        for scope in self.scopes.iter().rev() {
+            for (declared, uri) in scope {
+                if !declared.is_empty() && namespaces.contains(&uri.as_str()) {
+                    return Some(declared.as_str());
+                }
+            }
+        }
+        None
     }
 }
 
@@ -602,6 +616,8 @@ fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
         insert_at: Option<usize>,
         has_reference: bool,
         svg_reference: Option<(String, String)>,
+        /// The prefix the relationships namespace has in this blip's own scope.
+        rel_prefix: Option<String>,
     }
     let mut events = craft_xml::Options::default().events(xml.as_bytes());
     let mut namespaces = XmlNamespaces::default();
@@ -627,7 +643,8 @@ fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
                         in_ns(namespaces.uri(ap), &REL_NS) && matches!(alocal, "embed" | "link")
                     });
                     let insert_at = (!self_closing && raw.ends_with('>')).then_some(span.end - 1);
-                    blips.push(Blip { insert_at, has_reference, svg_reference: None });
+                    let rel_prefix = namespaces.prefix_for(&REL_NS).map(str::to_string);
+                    blips.push(Blip { insert_at, has_reference, svg_reference: None, rel_prefix });
                 } else if uri == Some(SVG_NS)
                     && local == "svgBlip"
                     && let Some(blip) = blips.last_mut()
@@ -651,7 +668,13 @@ fn normalize_slide_cameo_blips(xml: &str) -> Option<String> {
                     && !blip.has_reference
                     && let Some((key, value)) = blip.svg_reference
                 {
-                    edits.push((insert_at, format!(" {key}=\"{}\"", craft_xml::esc_attr(&value))));
+                    // The reference is copied onto the parent `a:blip`, where the prefix the
+                    // `asvg:svgBlip` used may not be bound: name it with one that is in scope there.
+                    let name = match (&blip.rel_prefix, split_name(&key)) {
+                        (Some(prefix), (_, local)) => format!("{prefix}:{local}"),
+                        (None, _) => key,
+                    };
+                    edits.push((insert_at, format!(" {name}=\"{}\"", craft_xml::esc_attr(&value))));
                 }
                 namespaces.pop();
             }
@@ -897,6 +920,18 @@ fn alternate_shape_id(el: &craft_xml::El, model: &deckcraft_model::Shape) -> Opt
     pic.path(&[Local("nvPicPr"), Local("cNvPr")]).and_then(|e| e.attr_local("id")).and_then(craft_xml::value::to_u32_lossy)
 }
 
+/// Whether the shared reader produced a shape for this `AlternateContent` element: a supported
+/// branch, told by the kind it imports as. A branch it cannot import produces nothing and must
+/// leave the shape index unchanged.
+fn alternate_shape_produced(el: &craft_xml::El, model: &deckcraft_model::Shape) -> bool {
+    use craft_xml::Local;
+    if el.child(Local("Choice")).is_some_and(|c| c.find(Local("contentPart")).is_some()) {
+        return matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. });
+    }
+    el.child(Local("Fallback")).is_some_and(|f| f.elements().any(|c| c.is(Local("pic"))))
+        && matches!(model.kind, deckcraft_model::ShapeKind::Picture { .. })
+}
+
 fn pair_shapes(
     tree: &craft_xml::El,
     models: &[deckcraft_model::Shape],
@@ -933,11 +968,14 @@ fn pair_shapes(
                     next += 1;
                 }
             }
-            "AlternateContent" => {
+            // The reader produces a shape for a supported branch even when the source gave it no
+            // `cNvPr/@id`; the index must advance for that shape, or the next element's id maps to
+            // it and a Cameo marker lands on the wrong shape.
+            "AlternateContent" if alternate_shape_produced(e, model) => {
                 if let Some(id) = alternate_shape_id(e, model) {
                     ids.entry(id).or_insert(model.id);
-                    next += 1;
                 }
+                next += 1;
             }
             _ => {}
         }
@@ -1087,11 +1125,14 @@ type SlideInk<'a> = Vec<(u32, Vec<&'a deckcraft_model::InkStroke>, bool)>;
 
 fn collect_slide_ink<'a>(shapes: &'a [deckcraft_model::Shape], out: &mut SlideInk<'a>) {
     for s in shapes {
-        if let ShapeKind::Ink { strokes } = &s.kind
-            && strokes.iter().any(|st| st.at_ms.is_some())
-        {
+        if let ShapeKind::Ink { strokes } = &s.kind {
+            // A recorded layer keeps its recording identity even when no stroke carries a time:
+            // without the private extension it reopens as ordinary freeforms that Clear Recording
+            // leaves behind. Ordinary untimed ink stays on the existing path.
             let recorded = s.tags.iter().any(|(k, v)| k == RECORDING_TAG && v == RECORDED_INK_TAG);
-            out.push((s.id.0, strokes.iter().collect(), recorded));
+            if recorded || strokes.iter().any(|st| st.at_ms.is_some()) {
+                out.push((s.id.0, strokes.iter().collect(), recorded));
+            }
         }
         if let ShapeKind::Group { children, .. } = &s.kind {
             collect_slide_ink(children, out);
@@ -1842,6 +1883,12 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
     xml.into_bytes()
 }
 
+/// A layout or master part, where the shared writer can emit an SVG-backed picture fill too.
+fn is_layout_or_master_part(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    ["ppt/slidelayouts/", "ppt/slidemasters/", "ppt/notesmasters/", "ppt/handoutmasters/"].iter().any(|prefix| lower.starts_with(prefix))
+}
+
 /// The shared DrawingML writer emits one `a:extLst` for an artistic effect and a second for an
 /// SVG blip when a picture has both. Merge them into the single list PowerPoint expects.
 fn merge_blip_ext_lists(xml: &str) -> Option<String> {
@@ -2005,7 +2052,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
             if let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid))
                 && let Some(sb) = pkg.get(target)
             {
-                if sb.len() >= craft_pptx::MAX_XML_PART {
+                if sb.len() > craft_pptx::MAX_XML_PART {
                     return Err(PptxError::Unsupported(format!(
                         "slide XML part is {} bytes, above the {} byte limit",
                         sb.len(),
@@ -2043,6 +2090,21 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                     )));
                 }
                 patches.insert(target.to_string(), patched);
+            }
+        }
+    }
+    // The shared writer can emit an SVG-backed picture fill on a layout or master part as well as
+    // on a slide, and that part needs the same blip extension merge: two sibling `a:extLst`
+    // elements on one `a:blip` make PowerPoint repair the file.
+    if has_svg_media {
+        let parts: Vec<String> = pkg.names().filter(|name| is_layout_or_master_part(name)).map(str::to_string).collect();
+        for name in parts {
+            let Some(data) = pkg.get(&name) else { continue };
+            let Ok(xml) = std::str::from_utf8(data) else { continue };
+            if let Some(merged) = merge_blip_ext_lists(xml)
+                && merged.as_bytes() != data
+            {
+                patches.insert(name, merged.into_bytes());
             }
         }
     }

@@ -178,6 +178,10 @@ impl SlideApp {
                 host.close();
             }
             self.media.stop_owned(media::Owner::Show);
+            // Only the microphone this show opened goes with it; a standalone recorder stays.
+            if show.mic_tried {
+                self.stop_mic();
+            }
             self.show = None;
             return;
         };
