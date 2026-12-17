@@ -23,6 +23,7 @@ const BAD_BUDGET: usize = 64 << 20;
 struct Entry {
     _bytes: Arc<Vec<u8>>,
     pm: Arc<Pixmap>,
+    visible: bool,
     stamp: u64,
 }
 
@@ -321,6 +322,15 @@ fn png_crc(data: &[u8]) -> u32 {
 
 /// A premultiplied pixmap of the picture, downsampled so its longer side is near `want` px.
 pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option<Arc<Pixmap>> {
+    decode_cached(bytes, want, adj).map(|(pm, _)| pm)
+}
+
+/// A picture marker contributes no painted extent if every pixel is transparent.
+pub(crate) fn decode_visible_marker(bytes: &Arc<Vec<u8>>, want: f64) -> Option<Arc<Pixmap>> {
+    decode_cached(bytes, want, &PictureAdjust::default()).and_then(|(pm, visible)| visible.then_some(pm))
+}
+
+fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option<(Arc<Pixmap>, bool)> {
     let addr = Arc::as_ptr(bytes) as usize;
     if with(|c| c.is_bad(addr, bytes)) {
         return None;
@@ -328,15 +338,15 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
     // Power-of-two size buckets so zooming doesn't re-decode every frame.
     let bucket = (want.max(16.0).log2().ceil() as u32).min(15);
     let key = (addr, bucket, adjust_key(adj));
-    if let Some(pm) = with(|c| {
+    if let Some(decoded) = with(|c| {
         c.clock += 1;
         let clock = c.clock;
         c.map.get_mut(&key).map(|e| {
             e.stamp = clock;
-            e.pm.clone()
+            (e.pm.clone(), e.visible)
         })
     }) {
-        return Some(pm);
+        return Some(decoded);
     }
     let target = 1u32 << bucket;
     let Some(mut img) = decode_at(bytes, target) else {
@@ -351,12 +361,13 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
     }
     apply_adjust(&mut img, adj);
     let (w, h) = img.dimensions();
+    let visible = img.pixels().any(|p| p[3] != 0);
     let pm = pixmap(&img)?;
     with(|c| {
         c.clock += 1;
         let n = w as usize * h as usize * 4;
         c.bytes += n;
-        c.map.insert(key, Entry { _bytes: bytes.clone(), pm: pm.clone(), stamp: c.clock });
+        c.map.insert(key, Entry { _bytes: bytes.clone(), pm: pm.clone(), visible, stamp: c.clock });
         while c.bytes > BUDGET && c.map.len() > 1 {
             let Some(oldest) = c.map.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| *k) else { break };
             if let Some(e) = c.map.remove(&oldest) {
@@ -364,7 +375,7 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
             }
         }
     });
-    Some(pm)
+    Some((pm, visible))
 }
 
 /// Straight RGBA to a premultiplied pixmap.
