@@ -498,3 +498,14 @@ fn background_rejects_invalid_index() {
         assert_eq!(s.doc().unwrap().doc.slides[0].background, before);
     }
 }
+
+/// A master renamed after another built-in theme is varied from the theme it is in: its first variant,
+/// as designed, keeps the colours it has.
+#[test]
+fn a_master_renamed_after_a_theme_is_varied_from_the_theme_it_is_in() {
+    let mut s = Session::with_new();
+    let deckcraft = scheme(&s);
+    s.execute("master.rename", &json!({"name": "Harbor"})).unwrap();
+    s.execute("design.variant", &json!({"index": 0})).unwrap();
+    assert_eq!(scheme(&s), deckcraft);
+}

@@ -161,7 +161,8 @@ fn commit_album(s: &mut Session, items: Vec<AlbumItem>, opts: AlbumOpts, replace
         apply_theme_if_needed(s, opts.theme.as_deref())?;
         // Asked for none, the album keeps the theme the master is in, and its mark says which.
         if opts.theme.as_deref().unwrap_or("").is_empty() {
-            opts.theme = s.doc().ok().and_then(|st| st.doc.masters.first().map(|m| album_theme(&m.theme))).filter(|n| !n.is_empty());
+            opts.theme =
+                s.doc().ok().and_then(|st| st.doc.masters.first().map(|m| deckcraft_model::theme::theme_in(&m.theme))).filter(|n| !n.is_empty());
         }
         insert_album(s, items, &opts, at, album_id)
     })();
@@ -524,12 +525,6 @@ fn stamp_album_slide(s: &mut Session, album_id: u32, opts: &AlbumOpts) -> Result
     })
 }
 
-/// The theme an album takes from its master: the built-in theme it is in, by what applying it left
-/// (`applied_builtin`), else its own name.
-pub fn album_theme(theme: &deckcraft_model::theme::Theme) -> String {
-    deckcraft_model::theme::applied_builtin(theme).unwrap_or_else(|| theme.name.clone())
-}
-
 fn apply_theme_if_needed(s: &mut Session, theme: Option<&str>) -> Result<()> {
     let Some(name) = theme.filter(|n| !n.is_empty()) else { return Ok(()) };
     // Its name alone isn't the theme: renaming the master renames it.
@@ -725,7 +720,8 @@ fn album_seed(s: &Session) -> Result<Value> {
     let st = s.doc()?;
     let slides = album_slides(st, &ids);
     let (items, _) = items_from_slides(&st.doc, &slides);
-    let theme_now = st.doc.masters.first().map(|m| album_theme(&m.theme)).filter(|n| !n.is_empty()).unwrap_or_else(|| "DeckCraft".into());
+    let theme_now =
+        st.doc.masters.first().map(|m| deckcraft_model::theme::theme_in(&m.theme)).filter(|n| !n.is_empty()).unwrap_or_else(|| "DeckCraft".into());
     let inferred = infer_album(&slides, &theme_now);
     let mark = slides.first().and_then(|sl| sl.raw_ext.as_deref().and_then(parse_album_mark));
     let (layout, frame, captions, grayscale, theme) = if let Some(mark) = mark {
