@@ -6,9 +6,9 @@
 use std::sync::Arc;
 
 use deckcraft_geom::Size;
+use deckcraft_model::style::{ColorRef, Fill, PictureFill};
 use deckcraft_model::text::TextBody;
 use deckcraft_model::{Geom, LayoutId, Presentation, SchemeSlot, Shape, ShapeId, ShapeKind, Xfrm, defaults};
-use deckcraft_model::style::{ColorRef, Fill, PictureFill};
 use serde_json::Value;
 
 use crate::Result;
@@ -215,7 +215,13 @@ fn cover_art(doc: &Presentation, starter: &Starter) -> Result<Vec<u8>> {
     let image = image::RgbaImage::from_fn(160, 120, |x, y| {
         let ridge = 65.0 + 13.0 * (x as f64 / 29.0 + variant).sin();
         let ridge2 = 88.0 + 10.0 * (x as f64 / 19.0 + variant).cos();
-        let color = if y as f64 > ridge2 { c } else if y as f64 > ridge { b } else { a };
+        let color = if y as f64 > ridge2 {
+            c
+        } else if y as f64 > ridge {
+            b
+        } else {
+            a
+        };
         image::Rgba([color.r, color.g, color.b, 255])
     });
     let mut bytes = std::io::Cursor::new(Vec::new());
@@ -230,8 +236,7 @@ fn cover_art(doc: &Presentation, starter: &Starter) -> Result<Vec<u8>> {
 fn decorate(doc: &mut Presentation, starter: &Starter) -> Result<()> {
     let mut layouts: Vec<(LayoutId, &str)> = Vec::new();
     for seed in starter.slides {
-        let id = find_layout(doc, &Value::String(seed.layout.into()), 0)
-            .ok_or_else(|| bad("file.new", "missing starter layout"))?;
+        let id = find_layout(doc, &Value::String(seed.layout.into()), 0).ok_or_else(|| bad("file.new", "missing starter layout"))?;
         if !layouts.iter().any(|(existing, _)| *existing == id) {
             layouts.push((id, seed.layout));
         }
@@ -246,7 +251,13 @@ fn decorate(doc: &mut Presentation, starter: &Starter) -> Result<()> {
             shapes.push(Shape {
                 id: sid,
                 name: format!("{} {label}", starter.name),
-                xfrm: Some(Xfrm { x: rect[0] * size.width, y: rect[1] * size.height, w: rect[2] * size.width, h: rect[3] * size.height, ..Default::default() }),
+                xfrm: Some(Xfrm {
+                    x: rect[0] * size.width,
+                    y: rect[1] * size.height,
+                    w: rect[2] * size.width,
+                    h: rect[3] * size.height,
+                    ..Default::default()
+                }),
                 geom: Geom::preset("rect"),
                 fill: Some(Fill::solid(ColorRef::scheme(slot))),
                 decorative: true,
@@ -351,9 +362,7 @@ mod tests {
     fn cover_changes_render(doc: &Presentation) {
         let slide = &doc.slides[0];
         let layout = doc.layout(slide.layout).unwrap().1;
-        let cover = layout.shapes.iter().find(|s| {
-            s.tags.iter().any(|(key, value)| key == TREATMENT && value.ends_with(":cover"))
-        }).unwrap();
+        let cover = layout.shapes.iter().find(|s| s.tags.iter().any(|(key, value)| key == TREATMENT && value.ends_with(":cover"))).unwrap();
         let ShapeKind::Picture { fill } = &cover.kind else { panic!("cover is not a picture") };
         let media = doc.media(fill.media).unwrap();
         assert_eq!(media.content_type, "image/png");
@@ -373,10 +382,13 @@ mod tests {
         let y0 = (frame.y * opts.scale).ceil() as usize;
         let x1 = ((frame.x + frame.w) * opts.scale).floor() as usize;
         let y1 = ((frame.y + frame.h) * opts.scale).floor() as usize;
-        assert!((y0..y1).any(|y| (x0..x1).any(|x| {
-            let offset = (y * with.width as usize + x) * 4;
-            with.pixels[offset..offset + 4] != without.pixels[offset..offset + 4]
-        })), "cover picture did not paint its frame");
+        assert!(
+            (y0..y1).any(|y| (x0..x1).any(|x| {
+                let offset = (y * with.width as usize + x) * 4;
+                with.pixels[offset..offset + 4] != without.pixels[offset..offset + 4]
+            })),
+            "cover picture did not paint its frame"
+        );
     }
 
     #[test]
@@ -399,17 +411,28 @@ mod tests {
                 let layout = doc.layout(slide.layout).unwrap().1;
                 let art: Vec<_> = layout.shapes.iter().filter(|s| s.tags.iter().any(|(key, _)| key == TREATMENT)).collect();
                 assert!(!art.is_empty(), "{} slide {i}", starter.name);
-                assert!(art.iter().all(|s| s.decorative && matches!(&s.fill, Some(Fill::Solid { color: ColorRef { base: deckcraft_model::style::ColorBase::Scheme { .. }, .. } }))));
+                assert!(art.iter().all(|s| s.decorative
+                    && matches!(&s.fill, Some(Fill::Solid { color: ColorRef { base: deckcraft_model::style::ColorBase::Scheme { .. }, .. } }))));
                 let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
                 for decoration in &art {
                     for text in slide.shapes.iter().filter(|s| s.text.as_ref().is_some_and(|t| !t.text().is_empty())) {
-                        assert!(!overlaps(decoration.xfrm.unwrap(), deckcraft_model::resolve::xfrm(&ctx, text)),
-                            "{} slide {i}: {} overlaps {}", starter.name, decoration.name, text.name);
+                        assert!(
+                            !overlaps(decoration.xfrm.unwrap(), deckcraft_model::resolve::xfrm(&ctx, text)),
+                            "{} slide {i}: {} overlaps {}",
+                            starter.name,
+                            decoration.name,
+                            text.name
+                        );
                     }
                 }
                 let after = reopened.layout(reopened.slides[i].layout).unwrap().1;
                 for shape in &art {
-                    assert!(after.shapes.iter().any(|s| s.name == shape.name && s.decorative && s.tags == shape.tags && s.fill == shape.fill), "{} {}", starter.name, shape.name);
+                    assert!(
+                        after.shapes.iter().any(|s| s.name == shape.name && s.decorative && s.tags == shape.tags && s.fill == shape.fill),
+                        "{} {}",
+                        starter.name,
+                        shape.name
+                    );
                 }
                 let opts = deckcraft_render::RenderOpts { scale: 0.3, ..Default::default() };
                 let rendered = deckcraft_render::render_slide(doc, i, &opts);
@@ -421,9 +444,14 @@ mod tests {
             let issues = session.execute("review.accessibility", &json!({})).unwrap();
             session.active_mut().unwrap().doc = Arc::new(plain);
             let baseline = session.execute("review.accessibility", &json!({})).unwrap();
-            let contrast = |v: &Value| v.as_array().unwrap().iter()
-                .filter(|v| v["issue"].as_str().is_some_and(|s| s.starts_with("Hard-to-read text contrast")))
-                .cloned().collect::<Vec<_>>();
+            let contrast = |v: &Value| {
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|v| v["issue"].as_str().is_some_and(|s| s.starts_with("Hard-to-read text contrast")))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(contrast(&issues), contrast(&baseline), "{}", starter.name);
             session.active_mut().unwrap().doc = original;
             let selected = session.execute("edit.selectAll", &json!({})).unwrap();
