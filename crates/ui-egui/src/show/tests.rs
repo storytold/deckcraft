@@ -1872,7 +1872,7 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
                 delta.snapshot.current.is_some(),
                 delta.snapshot.next.is_some(),
             ));
-            bridge.last = Some(merge(bridge.last.as_ref(), delta));
+            bridge.last = Some(merge(bridge.last.take(), delta));
             Ok(())
         }
         fn close(&mut self) {
