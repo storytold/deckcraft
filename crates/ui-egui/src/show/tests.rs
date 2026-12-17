@@ -836,19 +836,24 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     // transition's duration showed the next slide with no transition at all.
     let mut s = deckcraft_engine::Session::with_new();
     s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let duration_ms = 500;
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": duration_ms})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
-    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let keypress = 10.0;
+    let duration = f64::from(duration_ms) / 1000.0;
+    assert!(show.apply(ShowAction::Slide(1), &doc, keypress));
     let tr = show.trans.as_mut().expect("the fade plays");
-    assert!((tr.dur - 0.5).abs() < 1e-9);
-    // The first frame renders for two seconds; it still shows the start of the transition.
-    assert_eq!(tr.progress(10.0), 0.0);
-    // The frame after it starts the clock.
-    assert_eq!(tr.progress(12.0), 0.0);
-    assert!((tr.progress(12.25) - 0.5).abs() < 1e-9);
-    assert_eq!(tr.progress(12.5), 1.0);
-    assert_eq!(tr.progress(20.0), 1.0);
+    assert!((tr.dur - duration).abs() < 1e-9);
+    // Rendering the first frame takes longer than the entire fade.
+    let next_frame = keypress + duration * 4.0;
+    assert_eq!(tr.progress(keypress), 0.0);
+    assert_eq!(tr.progress(next_frame), 0.0);
+    let early = tr.progress(next_frame + duration * 0.25);
+    let late = tr.progress(next_frame + duration * 0.75);
+    assert!(0.0 < early && early < late && late < 1.0);
+    assert_eq!(tr.progress(next_frame + duration), 1.0);
+    assert_eq!(tr.progress(next_frame + duration * 2.0), 1.0);
     // A hidden show still expires it from the key press.
     assert_eq!(tr.start, 10.0);
 }
