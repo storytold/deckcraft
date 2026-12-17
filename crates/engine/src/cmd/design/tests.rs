@@ -509,3 +509,16 @@ fn a_master_renamed_after_a_theme_is_varied_from_the_theme_it_is_in() {
     s.execute("design.variant", &json!({"index": 0})).unwrap();
     assert_eq!(scheme(&s), deckcraft);
 }
+
+/// A master in a variant of its theme, its fonts another scheme, renamed after another built-in theme, is
+/// still varied from its own.
+#[test]
+fn a_master_in_a_variant_renamed_after_a_theme_is_varied_from_the_theme_it_is_in() {
+    let mut s = Session::with_new();
+    let deckcraft = scheme(&s);
+    s.execute("design.fonts", &json!({"name": "Inter"})).unwrap();
+    s.execute("design.variant", &json!({"index": 1})).unwrap();
+    s.execute("master.rename", &json!({"name": "Harbor"})).unwrap();
+    s.execute("design.variant", &json!({"index": 0})).unwrap();
+    assert_eq!(scheme(&s), deckcraft);
+}

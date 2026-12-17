@@ -180,10 +180,16 @@ pub fn theme_variants(t: &Theme) -> Vec<ColorScheme> {
 }
 
 /// The built-in theme `theme` was applied from, known by the colour or font scheme it keeps (applying a
-/// built-in theme names both after it; renaming the master renames only the theme), the one the theme is
-/// named after first; none for a theme of its own.
+/// built-in theme names both after it, and one of its variants names the colours after it with the variant's
+/// number; renaming the master renames only the theme), the one the theme is named after first; none for a
+/// theme of its own.
 pub fn applied_builtin(theme: &Theme) -> Option<String> {
-    let kept = |name: &str| theme.colors.name.eq_ignore_ascii_case(name) || theme.fonts.name.eq_ignore_ascii_case(name);
+    let variant = |scheme: &str, name: &str| {
+        scheme.get(..name.len()).is_some_and(|head| head.eq_ignore_ascii_case(name))
+            && scheme.get(name.len()..).and_then(|rest| rest.strip_prefix(' ')).is_some_and(|n| n.parse::<u8>().is_ok())
+    };
+    let kept =
+        |name: &str| theme.colors.name.eq_ignore_ascii_case(name) || variant(&theme.colors.name, name) || theme.fonts.name.eq_ignore_ascii_case(name);
     builtin_themes().into_iter().map(|t| t.name).filter(|name| kept(name)).min_by_key(|name| !theme.name.eq_ignore_ascii_case(name))
 }
 
