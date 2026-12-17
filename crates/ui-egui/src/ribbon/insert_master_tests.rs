@@ -6,7 +6,7 @@ use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
-use crate::{Services, SlideApp};
+use crate::Services;
 
 #[test]
 fn insert_slide_master_is_accessible_and_selects_the_new_master() {
