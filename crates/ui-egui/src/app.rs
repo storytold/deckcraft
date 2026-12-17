@@ -753,8 +753,6 @@ impl SlideApp {
 
 #[cfg(test)]
 mod tests {
-    use super::SlideApp;
-
     /// A close request that waits for a screen take is recorded in the context and read again on a
     /// later pass, when the take lands: the value has to survive the end of the frame that set it.
     #[test]
@@ -763,7 +761,7 @@ mod tests {
         let ctx = egui::Context::default();
         app.set_pending_close(&ctx, true);
         let mut pending = false;
-        let _ = ctx.run(egui::RawInput::default(), |ctx| pending = app.pending_close(ctx));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| pending = app.pending_close(ctx));
         assert!(pending, "the close request is still pending on the next frame");
     }
 }

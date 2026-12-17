@@ -471,7 +471,11 @@ pub(super) mod widgets {
             if r.lost_focus() {
                 // Commit only an edited value: merely focusing a field (or tabbing through it)
                 // must not submit the rounded display value and change the shape's size.
-                let start = ui.data_mut(|d| d.remove::<String>(start_key));
+                let start = ui.data_mut(|d| {
+                    let start = d.get_temp::<String>(start_key);
+                    d.remove::<String>(start_key);
+                    start
+                });
                 if start.as_deref() != Some(text.as_str()) {
                     let num: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
                     if let Ok(v) = num.parse::<f64>() {
