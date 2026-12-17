@@ -1614,7 +1614,9 @@ fn escape_clears_line_end_sites_without_changing_attachments() {
     s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
     s.pointer(ev(PointerKind::Up, 700.0, 150.0)).unwrap();
     let sh = s.doc().unwrap().shape(ShapeId(line as u32)).unwrap();
-    assert!(matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c));
+    assert!(
+        matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c)
+    );
     assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
     assert!(s.tool.sites.is_empty() && s.tool.glue.is_none());
 
