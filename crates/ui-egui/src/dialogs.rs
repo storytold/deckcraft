@@ -68,6 +68,8 @@ mod photo_album_tests;
 #[cfg(test)]
 mod preferences_tests;
 #[cfg(test)]
+mod rename_target_tests;
+#[cfg(test)]
 mod size_position_tests;
 #[cfg(test)]
 mod spelling_tests;

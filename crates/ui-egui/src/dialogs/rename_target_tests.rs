@@ -1,0 +1,66 @@
+//! A rename form in Slide Master view renames what was chosen when it opened, whatever is chosen when
+//! it is accepted, and nothing once that is gone.
+
+use deckcraft_engine::Session;
+use egui_kittest::Harness;
+use serde_json::json;
+
+use crate::{Services, SlideApp};
+
+fn harness() -> Harness<'static, SlideApp> {
+    let mut s = Session::with_new();
+    s.execute("view.slideMaster", &json!({"master": 0, "layout": 0})).unwrap();
+    let mut h = crate::test_harness::harness(s, Services::default());
+    h.run_steps(4);
+    h
+}
+
+/// The master's name and its layouts'.
+fn names(h: &Harness<'_, SlideApp>) -> (String, Vec<String>) {
+    let master = &h.state().session.active().unwrap().doc.masters[0];
+    (master.name.clone(), master.layouts.iter().map(|l| l.name.clone()).collect())
+}
+
+/// Opens Rename on what is chosen, types `name`, runs `meanwhile`, then accepts.
+fn rename(h: &mut Harness<'_, SlideApp>, name: &str, meanwhile: (&str, serde_json::Value)) {
+    h.state_mut().run("app.dialog", json!({"id": "renameLayout"})).unwrap();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "name", "value": name})).unwrap().unwrap();
+    h.state_mut().run(meanwhile.0, meanwhile.1).unwrap();
+    super::control(h.state_mut(), &ctx, "ui.dialog.confirm", &json!({"dialog": "top"})).unwrap().unwrap();
+    for _ in 0..8 {
+        h.run_steps(1);
+        if !super::open_keys(&h.ctx).iter().any(|key| key == "renameLayout") {
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_rename_form_renames_what_was_chosen_when_it_opened() {
+    let mut h = harness();
+    let (master, layouts) = names(&h);
+    // Rename Layout, the master chosen before it is accepted: the layout takes the name.
+    rename(&mut h, "Revised layout", ("view.slideMaster", json!({"master": 0})));
+    let (now, renamed) = names(&h);
+    assert_eq!(now, master);
+    assert_eq!(renamed[0], "Revised layout");
+    assert_eq!(renamed[1..], layouts[1..]);
+    // Rename Master, a layout chosen before it is accepted: the master takes the name.
+    rename(&mut h, "Revised master", ("view.slideMaster", json!({"master": 0, "layout": 1})));
+    assert_eq!(names(&h), ("Revised master".to_owned(), renamed.clone()));
+    // A layout deleted while its Rename Layout is open: nothing is renamed, and the status says so.
+    h.state_mut().run("master.insertLayout", json!({})).unwrap();
+    h.run_steps(2);
+    let before = names(&h);
+    let deckcraft_engine::Target::Layout { layout: added, .. } = h.state().session.active().unwrap().selection.target else {
+        panic!("the inserted layout is chosen")
+    };
+    h.state_mut().status = None;
+    rename(&mut h, "Gone", ("master.deleteLayout", json!({"master": 0, "layout": added})));
+    let after = names(&h);
+    assert!(after.0 == before.0 && after.1.iter().all(|n| n != "Gone"), "{after:?}");
+    assert_eq!(after.1.len(), before.1.len() - 1);
+    assert!(h.state().status.is_some());
+}
