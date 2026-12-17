@@ -1659,17 +1659,12 @@ fn paragraph_states_of_a_large_build_stay_linear() {
     assert_eq!(tl.animated_shapes(), [ShapeId(1)]);
 }
 
-
 #[test]
 fn morph_moves_presentation_changes_and_cross_fades_their_formatting() {
     use deckcraft_model::{Line, ShapeKind};
 
     let pres = deckcraft_model::defaults::new_presentation(None);
-    let original = Shape {
-        xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 80.0)),
-        geom: deckcraft_model::Geom::preset("rect"),
-        ..shape(1, "Rectangle 1")
-    };
+    let original = Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 80.0)), geom: deckcraft_model::Geom::preset("rect"), ..shape(1, "Rectangle 1") };
     let moved = Shape {
         id: ShapeId(2),
         xfrm: Some(Xfrm::new(200.0, 0.0, 100.0, 80.0)),
@@ -1692,10 +1687,7 @@ fn morph_moves_presentation_changes_and_cross_fades_their_formatting() {
         id: ShapeId(id),
         name: "Group 1".into(),
         xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
-        kind: ShapeKind::Group {
-            children: vec![Shape { id: ShapeId(child_id), ..original.clone() }],
-            child: Default::default(),
-        },
+        kind: ShapeKind::Group { children: vec![Shape { id: ShapeId(child_id), ..original.clone() }], child: Default::default() },
         ..Default::default()
     };
     let a = Slide { shapes: vec![group(3, 4, 0.0)], ..Default::default() };
@@ -1729,7 +1721,6 @@ fn morph_moves_presentation_changes_and_cross_fades_their_formatting() {
     }
     assert!(morph_pairs(&a, &b).is_empty());
 }
-
 
 #[test]
 fn morph_preserves_picture_identity_when_adjustments_change() {

@@ -129,7 +129,9 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
         for s in slide.shapes.iter().filter(|s| !connector(s) && !s.name.is_empty()) {
             *names.entry((s.kind_name(), s.name.clone())).or_insert(0usize) += 1;
         }
-        slide.shapes.iter()
+        slide
+            .shapes
+            .iter()
             .filter(|s| !connector(s) && !s.name.is_empty() && names.get(&(s.kind_name(), s.name.clone())) == Some(&1))
             .map(|s| (s.id, (s.kind_name(), s.name.clone())))
             .collect::<HashMap<_, _>>()
@@ -139,9 +141,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     let mut external_a = HashMap::new();
     let mut external_b = HashMap::new();
     for &(from, to) in &pairs {
-        if counts_a.get(&from) == Some(&1) && counts_b.get(&to) == Some(&1)
-            && roots_a.get(&from).is_some_and(|key| roots_b.get(&to) == Some(key))
-        {
+        if counts_a.get(&from) == Some(&1) && counts_b.get(&to) == Some(&1) && roots_a.get(&from).is_some_and(|key| roots_b.get(&to) == Some(key)) {
             external_a.insert(from, from);
             external_b.insert(to, from);
         }
@@ -172,7 +172,9 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 used_b[j] = true;
                 let (from, to) = (shape.id, b.shapes[j].id);
                 pairs.push((from, to));
-                if !groups && counts_a.get(&from) == Some(&1) && counts_b.get(&to) == Some(&1)
+                if !groups
+                    && counts_a.get(&from) == Some(&1)
+                    && counts_b.get(&to) == Some(&1)
                     && roots_a.get(&from).is_some_and(|key| roots_b.get(&to) == Some(key))
                 {
                     external_a.insert(from, from);
