@@ -1,5 +1,5 @@
 //! A rename form in Slide Master view renames what was chosen when it opened, whatever is chosen when
-//! it is accepted, and nothing once that is gone.
+//! it is accepted, and nothing once that is gone or another presentation is shown.
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
@@ -62,5 +62,13 @@ fn a_rename_form_renames_what_was_chosen_when_it_opened() {
     let after = names(&h);
     assert!(after.0 == before.0 && after.1.iter().all(|n| n != "Gone"), "{after:?}");
     assert_eq!(after.1.len(), before.1.len() - 1);
+    assert!(h.state().status.is_some());
+    // Another presentation made the one shown while Rename Master is open: no master of either is renamed.
+    h.state_mut().run("view.slideMaster", json!({"master": 0})).unwrap();
+    h.run_steps(2);
+    h.state_mut().status = None;
+    rename(&mut h, "Elsewhere", ("file.new", json!({})));
+    let masters: Vec<String> = h.state().session.documents().iter().flat_map(|d| d.doc.masters.iter().map(|m| m.name.clone())).collect();
+    assert!(h.state().session.documents().len() > 1 && masters.iter().all(|n| n != "Elsewhere"), "{masters:?}");
     assert!(h.state().status.is_some());
 }
