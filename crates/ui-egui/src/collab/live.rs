@@ -1298,8 +1298,8 @@ mod tests {
     use std::sync::Arc;
 
     use deckcraft_collab_adapter::{
-        APP, Arrange, Audience, AuthError, Authenticator, Claims, ClientMsg, Delivery, Host, LinkError, LockTable, MediaBlob, MediaError, MediaFetch,
-        RoomServer, Session as CollabSession, ShapeKey, TableProperty, TableStructure, Token, WireError, ZOrder,
+        APP, AnimationEdit, Arrange, Audience, AuthError, Authenticator, Claims, ClientMsg, Delivery, Host, LinkError, LockTable, MediaBlob,
+        MediaError, MediaFetch, RoomServer, Session as CollabSession, ShapeKey, TableProperty, TableStructure, Token, WireError, ZOrder,
     };
     use deckcraft_engine::Session as Engine;
 
@@ -2318,12 +2318,11 @@ mod tests {
         let document = app.session.active().expect("a document").doc.clone();
         let mut feed = Recorder::new(document);
         share_local(&mut app, &mut feed).expect("the animation is captured and proved");
-        let [Op::Animations { animations, .. }] = feed.submitted[0].as_slice() else {
-            panic!("an animation edit is one Op::Animations step");
+        let [Op::AnimationEdit { edit: AnimationEdit::Add { animation }, .. }] = feed.submitted[0].as_slice() else {
+            panic!("an animation add is one Op::AnimationEdit::Add step");
         };
-        assert_eq!(animations.len(), 1);
-        assert_eq!((animations[0].effect.as_str(), animations[0].duration_ms), ("fly", 800));
-        assert_eq!(animations[0].start, deckcraft_model::AnimStart::AfterPrevious);
+        assert_eq!((animation.effect.as_str(), animation.duration_ms), ("fly", 800));
+        assert_eq!(animation.start, deckcraft_model::AnimStart::AfterPrevious);
     }
 
     #[test]
@@ -2362,7 +2361,7 @@ mod tests {
         let document = app.session.active().expect("a document").doc.clone();
         let mut feed = Recorder::new(document);
         share_local(&mut app, &mut feed).expect("the animation is shared with the transition intact");
-        assert!(matches!(feed.submitted[0].as_slice(), [Op::Animations { .. }]), "only the animation list is sent");
+        assert!(matches!(feed.submitted[0].as_slice(), [Op::AnimationEdit { .. }]), "only the animation list edit is sent");
         let held = app.session.active().expect("a document").doc.slides[0].clone();
         assert_eq!(held.transition.as_ref().and_then(|t| t.raw.as_deref()), Some("<p:transition>kept</p:transition>"));
         assert_eq!(held.animations[0].preset_id, Some(2));
@@ -2377,6 +2376,79 @@ mod tests {
         assert_eq!(held.animations[0].preset_id, Some(2));
         assert_eq!(held.animations[0].text_build, deckcraft_model::anim::TextBuild::ByWord);
     }
+    #[test]
+    fn per_index_animation_commands_and_apply_all_are_structured_steps() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let first =
+            app.run("shape.insert", json!({"preset": "rect", "rect": [80.0, 80.0, 160.0, 100.0]})).expect("shape")["id"].as_u64().expect("shape id");
+        let second = app.run("shape.insert", json!({"preset": "ellipse", "rect": [260.0, 80.0, 160.0, 100.0]})).expect("shape")["id"]
+            .as_u64()
+            .expect("shape id");
+        app.capture_local_edits = true;
+
+        let ops = captured_command(
+            &mut app,
+            "animation.add",
+            json!({"ids": [first], "effect": "fly", "option": "l", "start": "afterPrevious", "duration": 800}),
+        );
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Add { animation }, .. }]
+            if animation.shape.0 == first as u32 && animation.effect == "fly" && animation.duration_ms == 800));
+        let ops = captured_command(&mut app, "animation.add", json!({"ids": [second], "effect": "pulse"}));
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Add { animation }, .. }] if animation.shape.0 == second as u32));
+        let ops = captured_command(&mut app, "animation.move", json!({"index": 1, "to": 0}));
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Move { index: 1, to: 0 }, .. }]), "{ops:?}");
+        let ops = captured_command(
+            &mut app,
+            "animation.timing",
+            json!({"index": 0, "trigger": first, "duration": 900, "delay": 20, "repeat": 2, "rewind": true}),
+        );
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Timing { index: 0, timing }, .. }]
+            if timing.duration_ms == 900 && timing.delay_ms == 20 && timing.repeat == 2 && timing.rewind
+                && timing.trigger == Some(deckcraft_model::ShapeId(first as u32))));
+        let ops = captured_command(&mut app, "animation.options", json!({"index": 0, "textBuild": "byWord"}));
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Options { index: 0, options }, .. }]
+            if options.text_build == deckcraft_model::anim::TextBuild::ByWord));
+        let ops = captured_command(&mut app, "animation.set", json!({"ids": [second], "effect": "zoom"}));
+        assert!(
+            matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Set { index: 0, animation }, .. }]
+            if animation.shape.0 == second as u32 && animation.effect == "zoom"),
+            "{ops:?}"
+        );
+        let ops = captured_command(&mut app, "animation.remove", json!({"index": 1}));
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Remove { index: 1 }, .. }]), "{ops:?}");
+        let ops = captured_command(&mut app, "animation.clear", json!({}));
+        assert!(matches!(ops.as_slice(), [Op::AnimationEdit { edit: AnimationEdit::Clear, .. }]), "{ops:?}");
+
+        // Apply To All is one presentation-scoped step carrying every slide's final transition.
+        app.capture_local_edits = false;
+        app.run("slide.new", json!({"layout": "blank", "at": 1})).expect("a second slide");
+        app.session.execute("slide.go", &json!({"index": 0})).expect("select slide 0");
+        app.session
+            .edit(|doc, _| {
+                Arc::make_mut(&mut doc.slides[0]).transition = Some(deckcraft_model::Transition {
+                    kind: "fade".into(),
+                    option: "smoothly".into(),
+                    duration_ms: 1200,
+                    raw: Some("<p:transition>kept</p:transition>".into()),
+                    ..Default::default()
+                });
+                Ok(())
+            })
+            .expect("seed a rich transition");
+        app.capture_local_edits = true;
+        let ops = captured_command(&mut app, "transition.applyAll", json!({}));
+        let [Op::TransitionApply { slides }] = ops.as_slice() else { panic!("applyAll is one TransitionApply step: {ops:?}") };
+        assert_eq!(slides.len(), 2, "every slide takes its final value");
+        assert!(
+            slides
+                .iter()
+                .all(|slot| slot.transition.as_ref().and_then(|transition| transition.raw.as_deref()) == Some("<p:transition>kept</p:transition>")),
+            "the rich transition, raw XML included, reaches every slide"
+        );
+    }
+
     fn seed_table_text(app: &mut SlideApp, id: u64) {
         app.session
             .edit(|doc, _| {
@@ -2408,10 +2480,10 @@ mod tests {
 
     /// Run one command with capture on and return the submitted set; `share_local` proves it.
     fn captured_command(app: &mut SlideApp, command: &str, params: Value) -> Vec<Op> {
-        app.run(command, params).expect("the table command runs");
+        app.run(command, params).expect("the command runs");
         let document = app.session.active().expect("a document").doc.clone();
         let mut feed = Recorder::new(document);
-        share_local(app, &mut feed).expect("the table edit is captured and proved");
+        share_local(app, &mut feed).expect("the edit is captured and proved");
         feed.submitted.pop().expect("one change set travels")
     }
 

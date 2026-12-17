@@ -13,10 +13,11 @@ use craft_live::{
     SessionError,
 };
 use deckcraft_collab_adapter::{
-    CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, Class,
-    CommitError, CommitSink, ContractSession, EffectChange, EffectsValue, FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence,
-    PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role, RunFormat, Scope, Session, ShapeKey, SlideKey, Snapshot,
-    TableOptionsValue, TableProperty, TableStructure, adapter_role, live_role, load_session, save_session,
+    AnimationEdit, AnimationOptionsValue, AnimationTimingValue, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
+    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, Class, CommitError, CommitSink, ContractSession, EffectChange, EffectsValue,
+    FillValue, Host, HostFrame, LockTable, Op, Origin, Peer, Presence, PresenceEntry, PresenceFrame, PresenceKind, PresenceRemoval, RejectCode, Role,
+    RunFormat, Scope, Session, ShapeKey, SlideKey, SlideTransition, Snapshot, TableOptionsValue, TableProperty, TableStructure, adapter_role,
+    live_role, load_session, save_session,
 };
 use deckcraft_engine::Session as Engine;
 use deckcraft_model::anim::{MAX_ANIMATIONS, TextBuild};
@@ -3012,6 +3013,285 @@ fn playback_replays_from_a_snapshot_and_a_compacted_room() {
     assert_eq!(compacted.document().expect("document").slides[0].animations, vec![animation], "the list survives the compacted replay");
 }
 
+#[test]
+fn the_per_index_animation_vocabulary_and_apply_all_round_trip_the_wire() {
+    let animation = rich_animation(ShapeId(4), Some(ShapeId(5)), Some(MediaId(3)));
+    let timing = AnimationTimingValue {
+        start: AnimStart::WithPrevious,
+        duration_ms: 900,
+        delay_ms: 10,
+        repeat: 2,
+        rewind: true,
+        trigger: Some(ShapeId(5)),
+        smooth_start: 0.1,
+        smooth_end: 0.2,
+        bounce_end: 0.3,
+    };
+    let options = AnimationOptionsValue { option: "cw".into(), text_build: TextBuild::ByLetter, path: Some("M 0 0 L 0.25 0 E".into()) };
+    let edits = vec![
+        AnimationEdit::Set { index: 0, animation: animation.clone() },
+        AnimationEdit::Add { animation: animation.clone() },
+        AnimationEdit::Remove { index: 1 },
+        AnimationEdit::Move { index: 0, to: 2 },
+        AnimationEdit::Timing { index: 0, timing },
+        AnimationEdit::Options { index: 0, options },
+        AnimationEdit::Clear,
+    ];
+    for edit in &edits {
+        let op = Op::AnimationEdit { slide: SlideKey(7), edit: edit.clone() };
+        let value = serde_json::to_value(&op).expect("serialise");
+        assert_eq!(value["op"], "animationEdit");
+        assert_eq!(op.class(), Class::Structural, "index edits need the slide lock");
+        assert_eq!(op.scope(), Scope::slide(SlideKey(7)), "the slide scope carries the index shift");
+        assert_eq!(serde_json::from_value::<Op>(value).expect("decode"), op);
+    }
+    let value = serde_json::to_value(Op::AnimationEdit { slide: SlideKey(7), edit: edits[0].clone() }).expect("serialise");
+    assert_eq!(value["edit"]["change"], "set");
+    assert_eq!(value["edit"]["animation"]["presetId"], 8);
+    assert_eq!(value["edit"]["animation"]["sound"], 3);
+
+    let apply = Op::TransitionApply {
+        slides: vec![
+            SlideTransition { slide: SlideKey(7), transition: Some(rich_transition(Some(MediaId(3)))) },
+            SlideTransition { slide: SlideKey(8), transition: None },
+        ],
+    };
+    let value = serde_json::to_value(&apply).expect("serialise");
+    assert_eq!(value["op"], "transitionApply");
+    assert_eq!(value["slides"][0]["transition"]["raw"], "<p:transition><p:fade/></p:transition>");
+    assert_eq!(value["slides"][0]["transition"]["sound"], 3);
+    assert!(value["slides"][1]["transition"].is_null());
+    assert_eq!(apply.class(), Class::Command, "apply-all is lock-free");
+    assert_eq!(apply.scope(), Scope::presentation(), "a presentation-scoped set of per-slide values");
+    assert_eq!(serde_json::from_value::<Op>(value).expect("decode"), apply);
+}
+
+#[test]
+fn per_index_animation_edits_need_the_slide_lock_and_converge_exactly() {
+    let mut document = seed();
+    let media = document.add_media("click.wav", "audio/wav", vec![1, 2, 3]).expect("media");
+    let (slide, shape) = first_slide(&document);
+    let shape_id = shape.shape_id();
+    let rich = rich_animation(shape_id, Some(shape_id), Some(media));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+
+    // The index edit is structural: without the slide lock (a presentation lock does not cover
+    // it) the room refuses it before the document moves.
+    let first = ChangeSet::new("alice:200", 0, "alice", vec![Op::AnimationEdit { slide, edit: AnimationEdit::Add { animation: rich.clone() } }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, first.clone(), 0).expect_err("no lock, no edit");
+    assert!(refused.retryable, "the author retries once the slide lock is free");
+    assert_eq!(server.version(), 0);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::presentation(), "alice", 0).expect("presentation lock");
+    assert!(server.submit_locked(Role::Editor.into(), &locks, first.clone(), 0).is_err(), "the slide scope is not the presentation scope");
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::slide(slide), "alice", 0).expect("slide lock");
+    server.submit_locked(Role::Editor.into(), &locks, first.clone(), 0).expect("with the slide lock the add applies");
+    replica.apply_remote(first).expect("the replica applies the add");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert_eq!(server.document().expect("doc").slides[0].animations, vec![rich.clone()], "preset id, trigger, text build and sound are exact");
+
+    // A structural step authored at an old head is stale.
+    let stale = ChangeSet::new("alice:201", 0, "alice", vec![Op::AnimationEdit { slide, edit: AnimationEdit::Add { animation: rich.clone() } }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, stale, 0).expect_err("the base is not the head");
+    assert_eq!(refused.code, RejectCode::Stale);
+
+    let step = |server: &mut Session, replica: &mut Session, n: u64, edit: AnimationEdit| {
+        let set = ChangeSet::new(format!("alice:{n}"), server.version(), "alice", vec![Op::AnimationEdit { slide, edit }]);
+        server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect("the index edit applies under the slide lock");
+        replica.apply_remote(set).expect("the replica applies it");
+        assert_eq!(json_of(server.document()), json_of(replica.document()), "step {n} converges");
+    };
+    let second = Animation { shape: shape_id, effect: "pulse".into(), duration_ms: 300, ..Default::default() };
+    step(&mut server, &mut replica, 210, AnimationEdit::Add { animation: second });
+    step(&mut server, &mut replica, 211, AnimationEdit::Move { index: 1, to: 0 });
+    let timing = AnimationTimingValue {
+        start: AnimStart::WithPrevious,
+        duration_ms: 900,
+        delay_ms: 10,
+        repeat: 2,
+        rewind: true,
+        trigger: Some(shape_id),
+        smooth_start: 0.1,
+        smooth_end: 0.2,
+        bounce_end: 0.3,
+    };
+    step(&mut server, &mut replica, 212, AnimationEdit::Timing { index: 0, timing });
+    let options = AnimationOptionsValue { option: "l".into(), text_build: TextBuild::ByLetter, path: Some("M 0 0 L 0.1 0.1 E".into()) };
+    step(&mut server, &mut replica, 213, AnimationEdit::Options { index: 1, options });
+    {
+        let held = server.document().expect("doc").slides[0].animations.clone();
+        assert_eq!(held.len(), 2);
+        assert_eq!(held[0].effect, "pulse");
+        assert_eq!(held[0].start, AnimStart::WithPrevious);
+        assert_eq!((held[0].duration_ms, held[0].delay_ms, held[0].repeat, held[0].rewind), (900, 10, 2, true));
+        assert_eq!(held[0].trigger, Some(shape_id));
+        assert_eq!((held[0].smooth_start, held[0].smooth_end, held[0].bounce_end), (0.1, 0.2, 0.3));
+        assert_eq!((held[1].preset_id, held[1].preset_subtype), (Some(8), Some(3)), "fields the option step did not name stay exact");
+        assert_eq!(held[1].option, "l");
+        assert_eq!(held[1].text_build, TextBuild::ByLetter);
+        assert_eq!(held[1].path.as_deref(), Some("M 0 0 L 0.1 0.1 E"));
+        assert_eq!(held[1].sound, Some(media), "the rich sound survives a timing/option edit");
+    }
+    let replacement = Animation { shape: shape_id, effect: "zoom".into(), duration_ms: 250, ..Default::default() };
+    step(&mut server, &mut replica, 214, AnimationEdit::Set { index: 0, animation: replacement });
+
+    // Undo and redo put the exact slide image back; a crossing peer edit on the slide conflicts.
+    let after_set = json_of(server.document());
+    server.undo(Role::Editor.into(), "alice").expect("alice takes the last edit back");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    assert_eq!(undo.origin, Origin::Undo);
+    replica.apply_remote(undo).expect("replica undoes it");
+    assert_eq!(json_of(replica.document()), json_of(server.document()));
+    server.redo(Role::Editor.into(), "alice").expect("alice redoes it");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    assert_eq!(redo.origin, Origin::Redo);
+    replica.apply_remote(redo).expect("replica redoes it");
+    assert_eq!(json_of(server.document()), after_set);
+    let peer = ChangeSet::new("bob:215", server.version(), "bob", vec![Op::Notes { slide, text: "peer notes".into() }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("peer writes the slide");
+    replica.apply_remote(peer).expect("replica applies the peer edit");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("a peer slide edit conflicts with the step image");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert_eq!(server.version(), version, "a crossing undo moves nothing");
+
+    // Snapshot replay and a compacted base carry the per-index list exactly.
+    let snapshot = server.snapshot();
+    let restored = snapshot.restore().expect("the journal replays");
+    assert_eq!(json_of(restored.document()), json_of(server.document()), "the per-index edits replay from the journal");
+    server.compact().expect("the journal folds into the base");
+    let compacted = server.snapshot().restore().expect("the compacted image restores");
+    assert_eq!(json_of(compacted.document()), json_of(server.document()), "the base carries the exact list");
+
+    step(&mut server, &mut replica, 220, AnimationEdit::Remove { index: 0 });
+    assert_eq!(server.document().expect("doc").slides[0].animations.len(), 1);
+    step(&mut server, &mut replica, 221, AnimationEdit::Clear);
+    assert!(server.document().expect("doc").slides[0].animations.is_empty());
+}
+
+#[test]
+fn transition_apply_all_is_presentation_scoped_and_undoable_with_conflict() {
+    let mut document = seed_slides(3);
+    let media = document.add_media("click.wav", "audio/wav", vec![1, 2, 3]).expect("media");
+    let slides: Vec<SlideKey> = document.slides.iter().map(|slide| SlideKey(slide.id.0)).collect();
+    let rich = rich_transition(Some(media));
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let before = json_of(Some(&document));
+    let op = Op::TransitionApply { slides: slides.iter().map(|slide| SlideTransition { slide: *slide, transition: Some(rich.clone()) }).collect() };
+    let set = ChangeSet::new("alice:230", 0, "alice", vec![op]);
+    server.submit(Role::Editor.into(), set.clone()).expect("every slide takes the transition");
+    replica.apply_remote(set).expect("the replica applies it");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert!(server.document().expect("doc").slides.iter().all(|slide| slide.transition.as_ref() == Some(&rich)));
+    let after = json_of(server.document());
+
+    server.undo(Role::Editor.into(), "alice").expect("the apply-all is taken back");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("replica undoes it");
+    assert_eq!(json_of(server.document()), before);
+    assert_eq!(json_of(replica.document()), before);
+    server.redo(Role::Editor.into(), "alice").expect("the apply-all returns");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("replica redoes it");
+    assert_eq!(json_of(server.document()), after);
+
+    let peer = ChangeSet::new("bob:231", server.version(), "bob", vec![Op::Notes { slide: slides[1], text: "peer".into() }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("peer writes one slide");
+    replica.apply_remote(peer).expect("replica applies the peer edit");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("a peer edit on any touched slide conflicts");
+    assert_eq!(refused.code, RejectCode::UndoConflict);
+    assert_eq!(server.version(), version, "a crossing undo moves nothing");
+}
+
+#[test]
+fn invalid_animation_edits_and_apply_all_are_refused_without_moving_the_version() {
+    let document = seed();
+    let (slide, shape) = first_slide(&document);
+    let shape_id = shape.shape_id();
+    let mut server = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::slide(slide), "alice", 0).expect("slide lock");
+    let baseline = json_of(server.document());
+    let timing = AnimationTimingValue {
+        start: AnimStart::OnClick,
+        duration_ms: 500,
+        delay_ms: 0,
+        repeat: 1,
+        rewind: false,
+        trigger: Some(ShapeId(987)),
+        smooth_start: 0.0,
+        smooth_end: 0.0,
+        bounce_end: 0.0,
+    };
+    let cases: Vec<Vec<Op>> = vec![
+        vec![Op::AnimationEdit { slide, edit: AnimationEdit::Add { animation: Animation { shape: ShapeId(999), ..Default::default() } } }],
+        vec![Op::AnimationEdit {
+            slide,
+            edit: AnimationEdit::Add { animation: Animation { shape: shape_id, trigger: Some(ShapeId(998)), ..Default::default() } },
+        }],
+        vec![Op::AnimationEdit {
+            slide,
+            edit: AnimationEdit::Add { animation: Animation { shape: shape_id, sound: Some(MediaId(997)), ..Default::default() } },
+        }],
+        vec![Op::AnimationEdit { slide, edit: AnimationEdit::Set { index: 5, animation: Animation { shape: shape_id, ..Default::default() } } }],
+        vec![Op::AnimationEdit { slide, edit: AnimationEdit::Remove { index: 0 } }],
+        vec![Op::AnimationEdit { slide, edit: AnimationEdit::Move { index: 0, to: 0 } }],
+        vec![Op::AnimationEdit { slide, edit: AnimationEdit::Timing { index: 0, timing } }],
+        vec![Op::AnimationEdit {
+            slide,
+            edit: AnimationEdit::Options {
+                index: 0,
+                options: AnimationOptionsValue { option: String::new(), text_build: TextBuild::AsOne, path: None },
+            },
+        }],
+        vec![Op::TransitionApply { slides: Vec::new() }],
+        vec![Op::TransitionApply {
+            slides: vec![SlideTransition { slide, transition: Some(Transition { sound: Some(MediaId(999)), ..Default::default() }) }],
+        }],
+    ];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:{}", 240 + index), 0, "alice", ops);
+        let refused = server.submit_locked(Role::Editor.into(), &locks, set, 0).expect_err("the invalid step is refused");
+        assert_eq!(refused.code, RejectCode::Invalid, "case {index}");
+        assert_eq!(server.version(), 0, "case {index} moves no version");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A deleted slide is a tombstone for both new operations.
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:250", 0, "bob", vec![Op::SlideDelete { slide }])).expect("the slide is deleted");
+    let late_edit = ChangeSet::new("alice:251", 1, "alice", vec![Op::AnimationEdit { slide, edit: AnimationEdit::Clear }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, late_edit, 0).expect_err("the slide is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    let late_apply = ChangeSet::new("alice:252", 1, "alice", vec![Op::TransitionApply { slides: vec![SlideTransition { slide, transition: None }] }]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, late_apply, 0).expect_err("the slide is gone");
+    assert_eq!(refused.code, RejectCode::Dead);
+    assert_eq!(server.version(), 1, "a refused step moves no version");
+
+    // The list cap refuses one more add once the slide carries MAX_ANIMATIONS.
+    let mut full = seed();
+    let (full_slide, full_shape) = first_slide(&full);
+    Arc::make_mut(&mut full.slides[0]).animations = vec![Animation { shape: full_shape.shape_id(), ..Default::default() }; MAX_ANIMATIONS];
+    let mut full_server = session_from(&full);
+    let mut full_locks = LockTable::new(10_000);
+    full_server.acquire_lock(Role::Editor.into(), &mut full_locks, Scope::slide(full_slide), "alice", 0).expect("slide lock");
+    let baseline = json_of(full_server.document());
+    let add = ChangeSet::new(
+        "alice:253",
+        0,
+        "alice",
+        vec![Op::AnimationEdit {
+            slide: full_slide,
+            edit: AnimationEdit::Add { animation: Animation { shape: full_shape.shape_id(), ..Default::default() } },
+        }],
+    );
+    let refused = full_server.submit_locked(Role::Editor.into(), &full_locks, add, 0).expect_err("the cap refuses one more");
+    assert_eq!(refused.code, RejectCode::Invalid);
+    assert_eq!(full_server.version(), 0);
+    assert_eq!(json_of(full_server.document()), baseline);
+}
 /// A 2x2 table whose four cells carry distinct text, so a structural row/column shift is visible.
 fn seed_table_with_text() -> Presentation {
     let mut document = seed_table();

@@ -1655,9 +1655,11 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
   history barrier so undo is refused rather than lying.
 - **Adapter today.** The whole list is shared through `Op::Animations` (`slide:<key>`, `Class::Command`,
   since 2026-12-15), written exactly by `slide.playback` — `preset_id`/`preset_subtype`, `trigger`,
-  `text_build` and `sound` included. Per-index commands (`add`/`remove`/`move`/`timing`/`options`)
-  are still outside the vocabulary. Shape deletes can still change the list as an engine side
-  effect, which is why that step is a barrier.
+  `text_build` and `sound` included. Per-index commands (`set`/`add`/`remove`/`move`/`timing`/
+  `options`/`clear`) are structural `Op::AnimationEdit` steps on `slide:<key>` (since 2026-12-17):
+  the slide lock serializes index shifts and the engine's `animation.exact` writes final values,
+  refusing an index out of range, an unknown shape/trigger/sound or a list over the cap. Shape
+  deletes can still change the list as an engine side effect, which is why that step is a barrier.
 
 ### Transitions
 
@@ -1674,7 +1676,9 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
 - **Adapter today.** The whole `Option<Transition>` is shared through `Op::Transition`
   (`slide:<key>`, `Class::Command`, since 2026-12-15), written exactly by `slide.playback`; `raw`
   XML, sound id, loop/stop and advance flags round-trip, and a transition step leaves the animation
-  list untouched. `applyAll` stays outside. `Slide` images already carry transition and animations
+  list untouched. `transition.applyAll` is one presentation-scoped command-class
+  `Op::TransitionApply` carrying the final transition of every slide it names (since 2026-12-17);
+  a named slide that is gone is `Dead`. `Slide` images already carry transition and animations
   through insert/delete/move/restore.
 
 ### Structured commands and scope locks the contract still owes
@@ -1692,7 +1696,7 @@ scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/
 | Table structure | `shape:<slide>.<shape>` (the table) | Structural: insert/delete row/column, merge/split, draw/erase line; Command on the same scope: style, options, cellFill, borders, cellMargins, cellAlign, row/column size, distribute | Grid indices shift, so structural edits serialize under the table lock; property edits carry exact cell/table values. Cell text stays the lock-free `cell:` body path. Undo image is the table shape image (already exists). Needs a cell-range address in the contract and deterministic merge normalization. |
 | Chart | `shape:<slide>.<shape>` | Command: `chart.data`, `chart.options` (whole-value replacement); Structural: `chart.type` (can drop incompatible options) | Last accepted wins on chart data/options; type change under the shape lock. `raw`/`kept` bytes must be addressed by id outside the op and excluded from snapshots, like media. |
 | SmartArt | `shape:<slide>.<shape>` (the diagram group) | Structural: `smartArt.setNodes/addNode/removeNode/promote/demote`, `layout/style/colors/picture`, and conversions `fromText/toText/toShapes` | Apply regenerates child shapes, so the contract needs a deterministic id-minting rule for regenerated shapes (the `GroupId::mint`/engine-derived pattern) and picture nodes by media id. Conversions are compound shape replacements (delete + insert) or an explicit conversion op. |
-| Animation | `slide:<key>` (one list per slide) | Command or structural structured commands: set/add/remove/move/timing/options/clear, or one whole-list replace | Whole-list replace is the minimal convergent wire; per-index edits need either the slide lock or an index-rebase rule like `Arrange`/`Texts`. Shape/trigger ids validate against the slide; the shape-delete side effect must belong to the same structural step for exact undo. |
+| Animation | `slide:<key>` (one list per slide) | Command: whole-list `Animations`; Structural: per-index `AnimationEdit` (set/add/remove/move/timing/options/clear) | Whole-list replace is the minimal convergent wire; the adapter chose the slide lock for per-index index shifts (2026-12-17). Shape/trigger ids validate against the slide; the shape-delete side effect must belong to the same structural step for exact undo. |
 | Transition | `slide:<key>`; `applyAll` → `presentation` | Command: set/options/timing/sound carrying the whole `Option<Transition>` (sound as `MediaId`) | Whole-value replace is convergent (last accepted wins); `applyAll` is a presentation-scoped set of per-slide values. `raw` round-trips. |
 
 Contract asks, in order: (1) a shared structured-command envelope beside the opaque body — command
@@ -1865,5 +1869,43 @@ contract its first slide-scoped structured command without needing a new lock ki
   change is refused). Also the format/native tests were updated for assigned part media ids
   (package bytes unchanged; loaded JSON names ids instead of carrying bytes).
 - **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
-  SmartArt, per-index animation/`applyAll` playback edits and `chart.type` remain outside; the
-  one four-crate re-pin waits for craft-libs #8139/#8201/#345/#8547 to land.
+  SmartArt and `chart.type` remain outside; the one four-crate re-pin waits for craft-libs
+  #8139/#8201/#345/#8547 to land.
+
+### Per-index animation edits and transition Apply To All are shared (2026-12-17)
+
+- **Wire.** `Op::AnimationEdit { slide, edit }` carries `AnimationEdit`: `Set { index, animation }`,
+  `Add { animation }`, `Remove { index }`, `Move { index, to }`, `Timing { index, timing }`,
+  `Options { index, options }`, `Clear`. It is `Class::Structural` on the slide's `slide:<key>`
+  scope — index edits shift the list, so the slide lock serializes them and the set is accepted at
+  the head. `Timing` carries every timing field as a final value (`start`, `durationMs`,
+  `delayMs`, `repeat`, `rewind`, `trigger`, `smoothStart`, `smoothEnd`, `bounceEnd`); `Options`
+  carries the final effect option, text build and path. `Op::Animations` stays the whole-list
+  command wire for `slide.playback`. `Op::TransitionApply { slides }` is a `Class::Command` on the
+  `presentation` scope: one presentation-wide set of final per-slide `Option<Transition>` values
+  (`SlideTransition { slide, transition }`), last accepted wins per slide.
+- **Exact write.** New engine command `animation.exact` (`{index?, edit}`) writes each per-index
+  change through one `Session::edit` and refuses an out-of-range index, an animation shape or
+  trigger id not on the slide, an animation sound absent from the document, an `Add` at the
+  `MAX_ANIMATIONS` cap or an unknown edit as an error without touching the model. `Timing`'s final
+  fields keep every untouched field of a rich animation (`presetId`/`presetSubtype`, `sound`,
+  `paragraph`, path, `amount`…); `Set`/`Add` write the whole model value. `Op::TransitionApply`
+  writes each named slide through the existing exact `slide.playback` setter, so `raw`, sound, loop
+  and advance flags travel unchanged and a named slide that is gone is `Dead`.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` turns an `animation.*` command
+  into its per-index `AnimationEdit` steps (with a generic exact list transform as fallback for
+  multi-shape commands) and a `transition.applyAll` command into one presentation-scoped
+  `TransitionApply` step; `slide.playback` keeps the whole-list `Op::Animations`. The proof
+  requires byte equality on a replica. Both steps image every touched slide, so undo/redo restores
+  it exactly and a crossing peer edit on any touched slide is `UndoConflict`; a shape delete that
+  strips animations stays a barrier.
+- **Tests.** Engine 2 (`crates/engine/src/cmd/animation.rs`: exact add/set/move/timing/options/
+  remove/clear with rich values, refusals for unknown shape/trigger/sound, bad index, the cap and an
+  untouched document); adapter conformance 4 (wire/class/scope, slide-lock requirement + stale +
+  converge + exact rich fields + snapshot/compaction, presentation-scoped apply-all with undo/redo
+  and crossing conflict, invalid steps + dead slide + cap); `ui-egui` 3 (each `animation.*`
+  command captured as its `AnimationEdit`, `transition.applyAll` as one `TransitionApply`, and the
+  rich playback value surviving through the proof).
+- **Boundary.** No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github` change.
+  SmartArt and `chart.type` remain outside; the one four-crate re-pin waits for craft-libs
+  #8139/#8201/#345/#8547 to land.

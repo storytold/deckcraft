@@ -5,9 +5,10 @@
 //! addresses one object by key. Every operation maps to a `deckcraft-engine` command in
 //! [`crate::Session::run_op`] — the adapter never edits the model itself.
 
+use deckcraft_model::anim::{AnimStart, TextBuild};
 use deckcraft_model::style::{Fill, Glow, Gradient, Line, PatternFill, Shadow};
 use deckcraft_model::text::{Align, Anchor};
-use deckcraft_model::{Animation, Shape, Slide, TextBody, Transition};
+use deckcraft_model::{Animation, Shape, ShapeId, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
 pub use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData};
@@ -236,6 +237,69 @@ impl EffectsValue {
     pub fn is_empty(&self) -> bool {
         !self.reset && self.shadow.is_none() && self.glow.is_none() && self.soft_edge.is_none() && self.bevel.is_none()
     }
+}
+
+/// The complete timing fields of one animation, as final values. A per-index timing edit writes
+/// all of them, so applying the step twice or after a peer's option edit reaches the same
+/// animation; the shape, effect, option and build are not part of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationTimingValue {
+    pub start: AnimStart,
+    pub duration_ms: u32,
+    pub delay_ms: u32,
+    pub repeat: u32,
+    pub rewind: bool,
+    #[serde(default)]
+    pub trigger: Option<ShapeId>,
+    pub smooth_start: f64,
+    pub smooth_end: f64,
+    pub bounce_end: f64,
+}
+
+/// The option fields of one animation, as final values: the effect option, the text build and the
+/// motion path (only a path-class effect carries one). The timing fields and the rest of the
+/// animation stay as the list has them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationOptionsValue {
+    pub option: String,
+    pub text_build: TextBuild,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// One per-index edit of a slide's ordered animation list. Index edits shift the list, so the
+/// step is `Class::Structural` on the slide's own `slide:<key>` scope: the slide lock serializes
+/// them and a replica runs the engine's exact command at the head. The payloads are final model
+/// values, never rebuilds through the lossy `animation.set`/`add` commands.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum AnimationEdit {
+    /// Replace the animation at `index` with the exact value; the list length does not change.
+    Set { index: u32, animation: Animation },
+    /// Append the exact animation (the engine's `animation.add` appends); the list must stay
+    /// under [`deckcraft_model::anim::MAX_ANIMATIONS`].
+    Add { animation: Animation },
+    /// Remove the animation at `index`; a later index shifts down.
+    Remove { index: u32 },
+    /// Move the animation at `index` to its final position `to` (clamped like `animation.move`).
+    Move { index: u32, to: u32 },
+    /// Write the complete timing fields of the animation at `index`.
+    Timing { index: u32, timing: AnimationTimingValue },
+    /// Write the option, text build and path of the animation at `index`.
+    Options { index: u32, options: AnimationOptionsValue },
+    /// Clear the slide's animation list.
+    Clear,
+}
+
+/// One slide's final transition in a presentation-wide Apply To All step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlideTransition {
+    pub slide: SlideKey,
+    #[serde(default)]
+    pub transition: Option<Transition>,
 }
 
 /// A structural table edit, applied under a lock on `shape:<slide>.<shape>` because grid indices
@@ -470,6 +534,19 @@ pub enum Op {
         slide: SlideKey,
         animations: Vec<Animation>,
     },
+    /// One per-index animation edit on a slide's ordered list. Index edits shift the list, so
+    /// the step is `Class::Structural` on the slide's `slide:<key>` scope; every replica runs the
+    /// engine's exact command at the head.
+    AnimationEdit {
+        slide: SlideKey,
+        edit: AnimationEdit,
+    },
+    /// Apply a transition to several slides (Transitions › Apply To All): the final transition of
+    /// each slide it names. Command-class on the presentation scope, last accepted wins per slide;
+    /// a named slide that is gone is refused as `Dead`.
+    TransitionApply {
+        slides: Vec<SlideTransition>,
+    },
     /// A structural table edit (insert/delete row or column, merge/split, draw/erase line) under
     /// the table's own `shape:<slide>.<shape>` lock. Grid indices shift, so a structural set is
     /// accepted only at the head.
@@ -625,6 +702,7 @@ impl Op {
             | Op::Notes { .. }
             | Op::Transition { .. }
             | Op::Animations { .. }
+            | Op::TransitionApply { .. }
             | Op::TableProperty { .. }
             | Op::ChartData { .. }
             | Op::ChartOptions { .. }
@@ -666,8 +744,10 @@ impl Op {
             | Op::CellDelete { shape, .. }
             | Op::CellFormat { shape, .. } => Scope::shape(*shape),
             Op::SlideSize { .. } => Scope::presentation(),
-            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } => Scope::slide(*slide),
-            Op::SlideRestore { .. } => Scope::presentation(),
+            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } | Op::AnimationEdit { slide, .. } => {
+                Scope::slide(*slide)
+            }
+            Op::SlideRestore { .. } | Op::TransitionApply { .. } => Scope::presentation(),
             Op::ShapeRestore { slide, .. } => Scope::slide(*slide),
             Op::BodyRestore { shape, .. } => Scope::shape(*shape),
         }

@@ -22,15 +22,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::LocalEdit;
 use deckcraft_collab_adapter::{
-    Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue, ChangeSet, ChartDataValue, ChartOptionsValue,
-    ChartSeriesData, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat, Session as CollabSession, ShapeKey, SlideKey, TableOptionsValue,
-    TableProperty, TableStructure, ZOrder,
+    AnimationEdit, AnimationOptionsValue, AnimationTimingValue, Arrange, CellAlignValue, CellBordersValue, CellFillValue, CellKey, CellMarginsValue,
+    ChangeSet, ChartDataValue, ChartOptionsValue, ChartSeriesData, EffectChange, EffectsValue, FillValue, Op, Place, RunFormat,
+    Session as CollabSession, ShapeKey, SlideKey, SlideTransition, TableOptionsValue, TableProperty, TableStructure, ZOrder,
 };
 use deckcraft_engine::{DocState, Session as Engine};
 use deckcraft_model::style::Shadow;
 use deckcraft_model::table::{Cell, Row, Table};
 use deckcraft_model::text::{Align, Caps, Strike};
-use deckcraft_model::{ColorBase, ColorRef, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
+use deckcraft_model::{Animation, ColorBase, ColorRef, Effects, Fill, Geom, Paragraph, Presentation, RunProps, ShapeKind, TextBody};
 
 /// A body the adapter can address: one shape's own text, or one table cell's.
 type Body = (u32, u32, Option<(u32, u32)>);
@@ -53,7 +53,7 @@ pub fn ops_for(edit: &LocalEdit, before: &Presentation, after: &Presentation) ->
     text_ops(before, after, &common, &replaced, &mut ops)?;
     format_ops(before, after, &common, &replaced, &mut ops)?;
     notes_ops(before, after, &common, &mut ops)?;
-    playback_ops(before, after, &common, &mut ops);
+    playback_ops(edit, before, after, &common, &mut ops);
     Ok(ops)
 }
 
@@ -1156,22 +1156,185 @@ fn notes_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &
     Ok(())
 }
 
-/// A slide's playback settings: the whole transition and the whole animation list. The model
-/// values are carried as they stand, so a `raw` transition or a preset-id/trigger/text-build/sound
-/// animation round-trips instead of being rebuilt by the lossy `transition.*`/`animation.*`
-/// commands. A value the proof cannot reproduce (a sound absent from the document, an animation on
-/// a shape not on the slide) still refuses the whole edit rather than dropping a field.
-fn playback_ops(before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) {
+/// A slide's playback settings. A whole transition is one `Op::Transition` and `transition.applyAll`
+/// is one presentation-scoped `Op::TransitionApply` carrying the final transition of every slide it
+/// named. An `animation.*` command is captured as its per-index `AnimationEdit` (the slide lock
+/// serializes index shifts); the whole-list `Op::Animations` stays the exact wire for a
+/// `slide.playback` write or an unrecognised list change. The values travel as they stand, so a
+/// `raw` transition or a preset-id/trigger/text-build/sound animation round-trips.
+fn playback_ops(edit: &LocalEdit, before: &Presentation, after: &Presentation, common: &[u32], ops: &mut Vec<Op>) {
+    let apply_all = edit.command == "transition.applyAll";
+    if apply_all {
+        let changed =
+            common.iter().any(|id| slide_at(before, *id).zip(slide_at(after, *id)).is_some_and(|(old, new)| old.transition != new.transition));
+        if changed {
+            let slides = common
+                .iter()
+                .filter_map(|id| {
+                    let new = slide_at(after, *id)?;
+                    Some(SlideTransition { slide: SlideKey(*id), transition: new.transition.clone() })
+                })
+                .collect();
+            ops.push(Op::TransitionApply { slides });
+        }
+    }
     for slide_id in common {
         let (Some(old), Some(new)) = (slide_at(before, *slide_id), slide_at(after, *slide_id)) else { continue };
         let key = SlideKey(*slide_id);
-        if old.transition != new.transition {
+        if old.transition != new.transition && !apply_all {
             ops.push(Op::Transition { slide: key, transition: new.transition.clone() });
         }
         if old.animations != new.animations {
-            ops.push(Op::Animations { slide: key, animations: new.animations.clone() });
+            if let Some(edits) = animation_edits(edit, &old.animations, &new.animations) {
+                for change in edits {
+                    ops.push(Op::AnimationEdit { slide: key, edit: change });
+                }
+            } else {
+                ops.push(Op::Animations { slide: key, animations: new.animations.clone() });
+            }
         }
     }
+}
+
+/// Per-index edits for an `animation.*` command, or `None` for a command that writes the whole
+/// list (`slide.playback`). Each named command checks its own parameter against the list diff and
+/// falls back to a generic list transform when a multi-shape command does not match its hint; the
+/// transform still uses the structured vocabulary, so every animation command converges through it.
+fn animation_edits(edit: &LocalEdit, old: &[Animation], new: &[Animation]) -> Option<Vec<AnimationEdit>> {
+    let command = edit.command.as_str();
+    if !command.starts_with("animation.") || matches!(command, "animation.preview" | "animation.list" | "animation.get" | "animation.painter") {
+        return None;
+    }
+    if command == "animation.clear" && new.is_empty() {
+        return Some(vec![AnimationEdit::Clear]);
+    }
+    if command == "animation.add" && new.len() > old.len() && &new[..old.len()] == old {
+        return Some(new[old.len()..].iter().cloned().map(|animation| AnimationEdit::Add { animation }).collect());
+    }
+    if command == "animation.remove" {
+        if let Some(index) = param_index(edit, "index")
+            && index < old.len()
+        {
+            let mut expected = old.to_vec();
+            expected.remove(index);
+            if expected == new {
+                return Some(vec![AnimationEdit::Remove { index: index as u32 }]);
+            }
+        }
+        if let Some(ids) = edit.params.get("ids").and_then(serde_json::Value::as_array) {
+            let shapes: Vec<u32> = ids.iter().filter_map(serde_json::Value::as_u64).filter_map(|id| u32::try_from(id).ok()).collect();
+            let mut expected = old.to_vec();
+            expected.retain(|animation| !shapes.contains(&animation.shape.0));
+            if expected == new && expected.len() < old.len() {
+                let mut edits = Vec::new();
+                for (index, animation) in old.iter().enumerate().rev() {
+                    if shapes.contains(&animation.shape.0) {
+                        edits.push(AnimationEdit::Remove { index: index as u32 });
+                    }
+                }
+                return Some(edits);
+            }
+        }
+    }
+    if command == "animation.move"
+        && let (Some(index), Some(to)) = (param_index(edit, "index"), param_index(edit, "to"))
+        && index < old.len()
+    {
+        let mut expected = old.to_vec();
+        let animation = expected.remove(index);
+        let to = to.min(expected.len());
+        expected.insert(to, animation);
+        if expected == new {
+            return Some(vec![AnimationEdit::Move { index: index as u32, to: to as u32 }]);
+        }
+    }
+    if old.len() == new.len() && !old.is_empty() {
+        let changed: Vec<usize> = (0..old.len()).filter(|index| old[*index] != new[*index]).collect();
+        if !changed.is_empty() {
+            if command == "animation.timing" && changed.iter().all(|index| only_timing_changed(&old[*index], &new[*index])) {
+                return Some(
+                    changed.into_iter().map(|index| AnimationEdit::Timing { index: index as u32, timing: timing_value(&new[index]) }).collect(),
+                );
+            }
+            if command == "animation.options" && changed.iter().all(|index| only_options_changed(&old[*index], &new[*index])) {
+                return Some(
+                    changed.into_iter().map(|index| AnimationEdit::Options { index: index as u32, options: options_value(&new[index]) }).collect(),
+                );
+            }
+        }
+    }
+    Some(list_edit(old, new))
+}
+
+fn only_timing_changed(old: &Animation, new: &Animation) -> bool {
+    let mut probe = old.clone();
+    probe.start = new.start;
+    probe.duration_ms = new.duration_ms;
+    probe.delay_ms = new.delay_ms;
+    probe.repeat = new.repeat;
+    probe.rewind = new.rewind;
+    probe.trigger = new.trigger;
+    probe.smooth_start = new.smooth_start;
+    probe.smooth_end = new.smooth_end;
+    probe.bounce_end = new.bounce_end;
+    probe == *new
+}
+
+fn only_options_changed(old: &Animation, new: &Animation) -> bool {
+    let mut probe = old.clone();
+    probe.option.clone_from(&new.option);
+    probe.text_build = new.text_build;
+    probe.path.clone_from(&new.path);
+    probe == *new
+}
+
+fn timing_value(animation: &Animation) -> AnimationTimingValue {
+    AnimationTimingValue {
+        start: animation.start,
+        duration_ms: animation.duration_ms,
+        delay_ms: animation.delay_ms,
+        repeat: animation.repeat,
+        rewind: animation.rewind,
+        trigger: animation.trigger,
+        smooth_start: animation.smooth_start,
+        smooth_end: animation.smooth_end,
+        bounce_end: animation.bounce_end,
+    }
+}
+
+fn options_value(animation: &Animation) -> AnimationOptionsValue {
+    AnimationOptionsValue { option: animation.option.clone(), text_build: animation.text_build, path: animation.path.clone() }
+}
+
+/// A generic exact transform of `old` into `new`: move an element that is already present, replace
+/// one in place or append, then trim the tail. Every step is a valid index edit, so a command the
+/// sharper branches did not recognise still converges through the structured vocabulary.
+fn list_edit(old: &[Animation], new: &[Animation]) -> Vec<AnimationEdit> {
+    let mut current = old.to_vec();
+    let mut edits = Vec::new();
+    for (index, target) in new.iter().enumerate() {
+        if current.get(index) == Some(target) {
+            continue;
+        }
+        if let Some(offset) = current[index.min(current.len())..].iter().position(|held| held == target) {
+            let from = index + offset;
+            let animation = current.remove(from);
+            current.insert(index, animation);
+            edits.push(AnimationEdit::Move { index: from as u32, to: index as u32 });
+        } else if index < current.len() {
+            current[index] = target.clone();
+            edits.push(AnimationEdit::Set { index: index as u32, animation: target.clone() });
+        } else {
+            current.push(target.clone());
+            edits.push(AnimationEdit::Add { animation: target.clone() });
+        }
+    }
+    while current.len() > new.len() {
+        let index = current.len() - 1;
+        current.pop();
+        edits.push(AnimationEdit::Remove { index: index as u32 });
+    }
+    edits
 }
 
 fn paragraph_format_ops(

@@ -21,8 +21,8 @@ use crate::history::{Histories, Image, ObjectKey, Step, check_restore, crossing_
 use crate::keys::{ShapeKey, SlideKey};
 use crate::locks::{HeldLock, LockError, LockTable};
 use crate::ops::{
-    Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin, Place, RunFormat,
-    TableProperty, TableStructure, ZOrder,
+    AnimationEdit, Arrange, CellKey, ChangeSet, ChartDataValue, ChartOptionsValue, EffectChange, EffectsValue, FillValue, HistoryMove, Op, Origin,
+    Place, RunFormat, SlideTransition, TableProperty, TableStructure, ZOrder,
 };
 use crate::presence::Presence;
 use crate::snapshot::Snapshot;
@@ -966,6 +966,14 @@ impl Session {
                 let value = serde_json::to_value(animations).map_err(|e| Reject::invalid(format!("animations: {e}")))?;
                 self.call("slide.playback", json!({"index": index, "animations": value}))
             }
+            // A per-index animation edit shifts the list, so it is a structural step under the
+            // slide's own lock; the engine's exact command validates shape/trigger/sound, the
+            // index and the cap before touching the model.
+            Op::AnimationEdit { slide, edit } => self.apply_animation_edit(*slide, edit),
+            // Transitions › Apply To All is one presentation-scoped command-class set of final
+            // per-slide transitions; each slide writes through the exact playback setter, so raw
+            // XML, sound and advance flags survive and a deleted slide is `Dead`.
+            Op::TransitionApply { slides } => self.apply_transition_apply(slides),
             // A structural table step runs the engine's table command under the table lock, so
             // merge normalisation, column templates and draw/erase geometry stay in the engine on
             // every replica, then re-seeds the cell text sequences at the new grid.
@@ -1494,7 +1502,14 @@ impl Session {
                 touched.push(Touch::Shape { slide: shape.slide, shape: shape.shape });
             }
             Op::SlideSize { .. } => touched.push(Touch::Size),
-            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } => touched.push(Touch::Slide(slide.0)),
+            Op::Notes { slide, .. } | Op::Transition { slide, .. } | Op::Animations { slide, .. } | Op::AnimationEdit { slide, .. } => {
+                touched.push(Touch::Slide(slide.0));
+            }
+            Op::TransitionApply { slides } => {
+                for slot in slides {
+                    touched.push(Touch::Slide(slot.slide.0));
+                }
+            }
             _ => {}
         }
     }
@@ -1615,6 +1630,26 @@ impl Session {
     /// the table's cell text sequences at the accepting version. The caller holds the table lock
     /// (`shape:<slide>.<shape>`); validation keeps out-of-range indices, an impossible column
     /// neighbour, a bad merge/split or a non-finite line out before the model moves.
+    fn apply_animation_edit(&mut self, slide: SlideKey, edit: &AnimationEdit) -> Result<(), Reject> {
+        let index = self.slide_index(slide)?;
+        self.select_slide(index)?;
+        let value = serde_json::to_value(edit).map_err(|e| Reject::invalid(format!("animation edit: {e}")))?;
+        self.call("animation.exact", json!({"index": index, "edit": value}))
+    }
+
+    fn apply_transition_apply(&mut self, slides: &[SlideTransition]) -> Result<(), Reject> {
+        if slides.is_empty() {
+            return Err(Reject::invalid("the apply-all step names no slide"));
+        }
+        for slot in slides {
+            let index = self.slide_index(slot.slide)?;
+            self.select_slide(index)?;
+            let value = serde_json::to_value(&slot.transition).map_err(|e| Reject::invalid(format!("transition: {e}")))?;
+            self.call("slide.playback", json!({"index": index, "transition": value}))?;
+        }
+        Ok(())
+    }
+
     fn apply_table_structure(&mut self, shape: ShapeKey, change: &TableStructure, accepted: u64) -> Result<(), Reject> {
         let (index, id) = self.shape(shape)?;
         let (rows, cols) = self.table_dims(shape)?;
