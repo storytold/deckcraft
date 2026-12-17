@@ -3,7 +3,7 @@
 [#1433](https://github.com/storytold/deckcraft/pull/1433) (merge `ee875abf`) split the largest
 source files into modules. Nothing changed in behaviour, but a branch that edits an old file now
 conflicts with it. This note says which new modules received each old file's code, so you can place
-your hunks by hand after `git merge origin/main`. Paths are relative to `crates/` unless noted; each
+your hunks by hand if a reviewer or maintainer asks you to merge `main`. Paths are relative to `crates/` unless noted; each
 old file stays as the parent module and keeps its re-exports, so import paths are unchanged.
 
 To find the exact new home of one function: `git grep -n 'fn name' origin/main -- crates` (or
@@ -63,7 +63,7 @@ and `packaging/common.sh` (one line each, path references).
 
 ## Carrying a branch forward
 
-1. `git merge origin/main` (never rebase) and let git list the conflicting old files.
+1. Merge `main` into your PR only when a reviewer or maintainer asks. A conflict alone is not a reason to merge. Follow the project guidance; when asked to merge, use `git merge origin/main` (never rebase) and let git list the conflicting old files.
 2. For each conflicting hunk whose code moved to a listed module, apply the hunk there by hand.
    Resolve hunks for code that remains in the old file there, and preserve that code.
    `ui-egui/src/panes.rs` is deleted: do not restore it, move its hunks into `panels.rs` or the
