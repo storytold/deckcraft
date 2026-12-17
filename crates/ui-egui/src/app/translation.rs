@@ -78,16 +78,28 @@ impl SlideApp {
             return Ok(Value::Null);
         };
         let path = std::path::Path::new(path);
-        #[cfg(not(target_arch = "wasm32"))]
-        if std::fs::metadata(path).is_ok_and(|m| m.len() > user::MAX_BYTES as u64) {
-            let limit = (user::MAX_BYTES >> 20).to_string();
-            let why = Message::Fmt("The file is too large to be a translation (limit {limit} MB).", vec![("limit", limit)]);
-            return Err(self.translation_failed("The translation was not installed.", vec![why]));
+        if let Some(refused) = self.refuse_large_translation(path) {
+            return Err(refused);
         }
         let bytes = self.host.files().read(path).map_err(|e| {
             self.translation_failed("The translation file could not be read.", vec![Message::Fmt("{error}", vec![("error", e.to_string())])])
         })?;
         self.install_translation(&bytes)
+    }
+
+    /// A translation file larger than [`user::MAX_BYTES`] is refused before it is read, so a huge
+    /// file picked or named by path can't stall the interface or exhaust memory. `Some` is the
+    /// refusal (already reported to Preferences). The browser hands over contents the page has
+    /// already read; [`user::import`] checks those.
+    pub(super) fn refuse_large_translation(&mut self, path: &std::path::Path) -> Option<String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if std::fs::metadata(path).is_ok_and(|m| m.len() > user::MAX_BYTES as u64) {
+            let limit = (user::MAX_BYTES >> 20).to_string();
+            let why = Message::Fmt("The file is too large to be a translation (limit {limit} MB).", vec![("limit", limit)]);
+            return Some(self.translation_failed("The translation was not installed.", vec![why]));
+        }
+        let _ = path;
+        None
     }
 
     /// Checks `bytes` and installs the language they hold, keeping it for the next start when the
@@ -125,12 +137,14 @@ impl SlideApp {
     /// `app.removeLanguage`: removes an installed language (never a built-in one). If it is the
     /// interface language, the interface follows the system again.
     pub(crate) fn remove_language(&mut self, p: &Value) -> Result<Value, String> {
-        let code = p.get("code").and_then(Value::as_str).ok_or("missing `code`")?.to_string();
+        let asked = p.get("code").and_then(Value::as_str).ok_or("missing `code`")?;
+        // One canonical code for every step: the registry, the selection and the saved map.
+        let code = asked.trim().to_ascii_lowercase();
         let name = i18n::Lang::from_code(&code).map(|l| l.name().to_string());
         if !user::remove(&code) {
-            return Err(format!("`{code}` is not an installed language"));
+            return Err(format!("`{asked}` is not an installed language"));
         }
-        if self.ui.language == code {
+        if self.ui.language.eq_ignore_ascii_case(&code) {
             self.ui.language = i18n::AUTO.to_string();
         }
         let details = Vec::new();

@@ -238,6 +238,31 @@ fn installed_languages_match_system_locale_tags() {
 }
 
 #[test]
+fn an_exact_locale_wins_over_a_parent_whatever_the_install_order() {
+    import(&file("xt-aa", "Parent", &[("", "Save", "Salva")])).expect("installs");
+    import(&file("xt-aa-bb", "Exact", &[("", "Save", "Salve")])).expect("installs");
+    assert_eq!(match_tag("xt_AA_BB.UTF-8").map(Lang::code), Some("xt-aa-bb"));
+    assert_eq!(match_tag("xt-aa").map(Lang::code), Some("xt-aa"));
+    remove("xt-aa");
+    remove("xt-aa-bb");
+}
+
+#[test]
+fn listing_installed_languages_works_while_others_are_installed() {
+    import(&file("xt-l1", "Uno", &[("", "Save", "Salva")])).expect("installs");
+    import(&file("xt-l2", "Due", &[("", "Save", "Salva")])).expect("installs");
+    let codes: Vec<&str> = all().into_iter().map(Lang::code).collect();
+    assert!(codes.contains(&"xt-l1") && codes.contains(&"xt-l2"));
+    remove("xt-l1");
+    remove("xt-l2");
+}
+
+#[test]
+fn the_documented_example_id_is_the_real_one() {
+    assert_eq!(id_of("", "Open {name}…"), "102cecce87b6fe34");
+}
+
+#[test]
 fn ids_are_stable_and_tell_contexts_apart() {
     assert_eq!(id_of("", "Save"), id_of("", "Save"));
     assert_ne!(id_of("", "Save"), id_of("menu", "Save"));
@@ -324,6 +349,30 @@ mod app {
         assert!(!app.store.get().languages.contains_key("xa-app"));
         assert!(app.run("app.removeLanguage", json!({ "code": "xa-app" })).is_err());
         assert!(app.run("app.removeLanguage", json!({ "code": "en" })).is_err(), "a built-in language stays");
+    }
+
+    #[test]
+    fn removing_by_a_differently_cased_code_forgets_it_everywhere() {
+        let mut h = window();
+        let app = h.state_mut();
+        app.run("app.importTranslation", json!({ "text": text("xa-case", "Testo") })).expect("imports");
+        app.run("app.language", json!({ "language": "xa-case" })).expect("chosen");
+        app.run("app.removeLanguage", json!({ "code": " XA-CASE " })).expect("removes");
+        assert_eq!(app.ui.language, crate::i18n::AUTO);
+        assert!(Lang::from_code("xa-case").is_none());
+        assert!(!app.store.get().languages.contains_key("xa-case"), "it must not return at the next start");
+    }
+
+    #[test]
+    fn a_translation_file_over_the_limit_is_refused_without_being_read() {
+        let mut h = window();
+        let app = h.state_mut();
+        let path = std::env::temp_dir().join("deckcraft-oversized-translation-test.json");
+        let file = std::fs::File::create(&path).expect("temp file");
+        file.set_len(MAX_BYTES as u64 + 1).expect("sparse size");
+        let err = app.run("app.importTranslation", json!({ "path": path.to_string_lossy() })).expect_err("refused");
+        let _ = std::fs::remove_file(&path);
+        assert!(err.contains("too large"), "{err}");
     }
 
     #[test]

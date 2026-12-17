@@ -879,6 +879,10 @@ impl SlideApp {
                     let name = path.to_string_lossy().to_string();
                     if matches!(pending.operation, FileOperation::Apply(FilePurpose::Open)) && open_command(&name) == Some("file.openBytes") {
                         self.open_path_in_background(&name);
+                    } else if matches!(pending.operation, FileOperation::Apply(FilePurpose::Translation))
+                        && self.refuse_large_translation(&path).is_some()
+                    {
+                        // Too large: reported to Preferences without reading it.
                     } else {
                         match self.host.files().read(&path) {
                             Ok(bytes) => self.apply_external_file(pending.operation.clone(), pending.target, &name, &bytes),

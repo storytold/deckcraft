@@ -31,7 +31,7 @@ The same actions are the commands `app.downloadTranslationTemplate {path?}`,
   "instructions": ["…"],
   "strings": [
     {
-      "id": "4f2c0a9b1d3e5a77",
+      "id": "102cecce87b6fe34",
       "context": "",
       "source": "Open {name}…",
       "plural": false,
@@ -51,13 +51,14 @@ The same actions are the commands `app.downloadTranslationTemplate {path?}`,
 | `strings[].id` | 16 hex digits: FNV-1a 64 over the context, a zero byte and the English text. Stable while the English text is, so a translation of an older version still lines up with the strings that didn't change. Never edit it. |
 | `context` | Usually empty. `@plural` and `@msg` mean something to the app; any other word tells apart two meanings of the same English text. Never edit it. |
 | `source` | The English text. Never edit it. |
-| `plural` | `true` for a `@plural` string: `source` and `translation` are `singular|plural` forms. |
+| `plural` | `true` for a `@plural` string: `source` and `translation` are `singular\|plural` forms. |
 | `placeholders` | The `{name}` values the app fills in at run time. They must appear unchanged in the translation, in any order. |
 | `note` | What the string is, and what to keep. |
 | `translation` | The text in the target language. Empty means "not translated yet": the string then shows in English. |
 
 A `@plural` translation lists the target language's own plural forms separated by `|`
-(English `one|other`; Polish has four, Japanese one). `\n`, `\t` and `\\` are line break, tab and
+(English `one|other`, Japanese one form; the number follows the language's plural rules, and an
+import that has the wrong number says so). `\n`, `\t` and `\\` are line break, tab and
 backslash. Any Unicode is fine.
 
 ## What import checks
@@ -87,13 +88,12 @@ and looked up by the same code, so English fallback, `{placeholders}` and plural
 a built-in language. Command ids, labels returned to scripts, file names and formats are never
 translated.
 
-- **Desktop:** the catalog is kept in `<settings folder>/languages/<code>.tsv` and installed
-  again at start-up before `ui.json` is read, so the saved language resolves.
-- **Web:** the catalog is kept in the browser's `localStorage` (`deckcraft.language.<code>`), the
-  chosen language under `deckcraft.language`. Without site data a language lasts until the page
-  closes, and the import report says so.
-- **Hosts** give `Services::store_language` to keep or forget a language; without it an installed
-  language lasts until the app closes.
+- **Where it is kept:** the catalog text of each installed language is saved with the app's
+  settings (`DeckSettings.languages`, in the same store as the other preferences) when it is
+  installed, and removed from there when the language is removed.
+- **At start-up:** the app installs the saved languages again before the chosen language is
+  resolved, so a saved choice of an installed language works. On the web the settings live where
+  the browser keeps them; without site data a language lasts until the page closes.
 
 ## Limits
 

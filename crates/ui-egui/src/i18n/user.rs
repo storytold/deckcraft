@@ -8,8 +8,9 @@
 //!
 //! An installed language is a craft-i18n catalog built at run time (the same TSV the embedded
 //! languages use, rules and plurals included), so lookup, fallback to English, `{placeholders}`
-//! and plural forms behave exactly as for the built-in ones. The host keeps the catalog text
-//! (`Services::store_language`) and gives it back at the next start ([`install_saved`]).
+//! and plural forms behave exactly as for the built-in ones. The app keeps the catalog text in its
+//! settings store (`DeckSettings.languages`) and installs it again at the next start
+//! ([`install_saved`]).
 //!
 //! The format is documented in `docs/translation-format.md`.
 
@@ -65,19 +66,30 @@ fn registry_mut() -> std::sync::RwLockWriteGuard<'static, Vec<Installed>> {
 /// An installed language by its code (any case).
 pub(super) fn lang(code: &str) -> Option<Lang> {
     let reg = registry();
-    let l = reg.iter().find(|l| l.code.eq_ignore_ascii_case(code.trim()))?;
-    let lang = l.i18n.from_code(l.code)?;
-    Some(Lang { lang, catalogs: Some(l.i18n) })
+    of(reg.iter().find(|l| l.code.eq_ignore_ascii_case(code.trim()))?)
 }
 
 /// The installed languages, in the order they were installed.
 pub(super) fn all() -> Vec<Lang> {
-    registry().iter().filter_map(|l| lang(l.code)).collect()
+    // One read guard for the whole walk: taking a second one per entry could block behind a
+    // waiting writer and hang both threads.
+    registry().iter().filter_map(of).collect()
+}
+
+fn of(l: &Installed) -> Option<Lang> {
+    let lang = l.i18n.from_code(l.code)?;
+    Some(Lang { lang, catalogs: Some(l.i18n) })
 }
 
 /// The installed language a locale tag (`it_IT.UTF-8`) matches, for following the system language.
+/// A language whose code is the tag itself wins over one that only matches its parent
+/// (`pt-pt` before `pt` for `pt_PT`), whatever the order they were installed in.
 pub(super) fn match_tag(tag: &str) -> Option<Lang> {
     let reg = registry();
+    let exact: String = tag.split(['.', '@']).next().unwrap_or("").trim().to_ascii_lowercase().replace('_', "-");
+    if let Some(l) = reg.iter().find(|l| l.code.eq_ignore_ascii_case(&exact)) {
+        return of(l);
+    }
     reg.iter().find_map(|l| {
         let matched = l.i18n.match_tag(tag)?;
         (l.i18n.code(matched) == l.code).then_some(Lang { lang: matched, catalogs: Some(l.i18n) })

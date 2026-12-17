@@ -604,6 +604,27 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, _pa
     Ok(Some(dialog_id("preferences")))
 }
 
+/// A removed language must not come back through the draft, the saved copy or the opening copy
+/// that OK, Cancel or a live edit write: those fall back to the system language, and nothing else
+/// in them changes.
+fn forget_language(app: &mut SlideApp, host: &mut DialogHost, code: &str) {
+    let reset = |draft: &mut PrefDraft| {
+        if draft.language.eq_ignore_ascii_case(code.trim()) {
+            draft.language = crate::i18n::AUTO.to_string();
+        }
+    };
+    if let Some(dialog) = host.get_mut::<PreferencesDialog>() {
+        reset(&mut dialog.draft);
+        reset(&mut dialog.saved);
+        if let Some(applied) = dialog.applied.as_mut() {
+            reset(applied);
+        }
+    }
+    if let Some(opening) = app.dialogs.preferences_opening.as_mut() {
+        reset(opening);
+    }
+}
+
 /// Opens AutoCorrect over the current Preferences draft, creating its parent when needed.
 pub(crate) fn open_autocorrect(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, params: &Value) -> Result<Option<DialogId>, String> {
     let id = open(app, ctx, host, params)?;
@@ -630,8 +651,14 @@ pub(crate) fn pump(app: &mut SlideApp, _ctx: &Context, host: &mut DialogHost) {
     }
     let commands = host.get_mut::<PreferencesDialog>().map(|dialog| std::mem::take(&mut dialog.translation_commands)).unwrap_or_default();
     for (command, params) in commands {
-        if let Err(error) = app.run(command, params) {
-            app.set_status(error);
+        let removed = (command == "app.removeLanguage").then(|| params.get("code").and_then(Value::as_str).map(str::to_string)).flatten();
+        match app.run(command, params) {
+            Ok(_) => {
+                if let Some(code) = removed {
+                    forget_language(app, host, &code);
+                }
+            }
+            Err(error) => app.set_status(error),
         }
     }
     let view = TranslationView::of(app);
