@@ -173,7 +173,9 @@ impl Session {
 
     /// Format Painter applies once a text range is selected (drag, word or paragraph click).
     fn paint_text_selection(&mut self) -> Result<Option<Value>> {
-        if self.painter.is_some() && self.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) {
+        // A pick retained after a failed apply is for an explicit retry, not for the next
+        // canvas drag that happens to select a range.
+        if self.painter.is_some() && !self.painter_apply_failed && self.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) {
             return self.execute("format.painterApply", &json!({})).map(Some);
         }
         Ok(None)
@@ -450,8 +452,9 @@ impl Session {
                 })?;
                 let duplicate = mods.alt && origs.len() == ids.len();
                 self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
-                // Format Painter applies on click.
-                if self.painter.is_some() && !toggle {
+                // Format Painter applies on click (unless it is only retained for an explicit
+                // retry after a failed apply: then the click just selects).
+                if self.painter.is_some() && !self.painter_apply_failed && !toggle {
                     let _ = self.execute("format.painterApply", &json!({"ids": [id]}));
                 }
                 // Animation Painter applies on click.

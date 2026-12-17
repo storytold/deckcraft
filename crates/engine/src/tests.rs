@@ -142,6 +142,25 @@ fn painter_apply_by_id_works_after_the_selection_is_cleared() {
     assert!(s.execute("format.painterApply", &json!({"ids": [target]})).is_err());
 }
 
+/// A pick retained only because an apply failed is aimed at its own presentation: switching
+/// presentations drops it, while a merely armed painter survives the switch.
+#[test]
+fn painter_retained_after_a_failed_apply_does_not_cross_presentations() {
+    let mut s = session();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [source]})).unwrap();
+    s.execute("format.painter", &json!({})).unwrap();
+    s.execute("file.new", &Value::Null).unwrap();
+    assert!(s.painter.is_some(), "an armed painter survives a change of presentation");
+    s.set_active(0);
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+    assert!(s.execute("format.painterApply", &json!({"ids": []})).is_err());
+    assert!(s.painter.is_some() && s.painter_apply_failed, "the failed apply retains the pick for a retry");
+    s.set_active(1);
+    assert!(s.painter.is_none(), "the retained pick does not cross into another presentation");
+    assert!(!s.painter_apply_failed);
+}
+
 #[test]
 fn offscreen_placeholder_geometry_uses_its_slide_layout() {
     let mut s = session();

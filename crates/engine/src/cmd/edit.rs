@@ -797,6 +797,7 @@ fn select_all_slides(s: &mut Session) -> Result<Value> {
 
 fn deselect(s: &mut Session, _p: &Value) -> Result<Value> {
     s.painter = None;
+    s.painter_apply_failed = false;
     s.anim_painter = None;
     s.select(|_, sel| {
         if let Some(t) = sel.text.take() {

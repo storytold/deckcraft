@@ -22,6 +22,7 @@ pub(super) fn painter_enabled(s: &Session) -> std::result::Result<(), String> {
 pub(super) fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("on").and_then(Value::as_bool) == Some(false) {
         s.painter = None;
+        s.painter_apply_failed = false;
         return Ok(json!({"armed": false}));
     }
     has_text_or_shapes(s).map_err(|why| bad("format.painter", why))?;
@@ -41,6 +42,7 @@ pub(super) fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
         painted.run = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone());
     }
     s.painter = Some((painted, bool_or(p, "sticky", false)));
+    s.painter_apply_failed = false;
     Ok(json!({"armed": true}))
 }
 
