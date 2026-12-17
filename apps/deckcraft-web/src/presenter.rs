@@ -96,7 +96,7 @@ impl PopupApp {
                 self.slides_revision = self.slides_revision.wrapping_add(1);
                 self.textures.retain(ctx, |key| !matches!(key, Picture::Slide(_)));
             }
-            self.snapshot = Some(merge(self.snapshot.as_ref(), delta));
+            self.snapshot = Some(merge(self.snapshot.take(), delta));
         }
     }
 
