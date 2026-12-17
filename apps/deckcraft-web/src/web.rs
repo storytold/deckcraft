@@ -260,22 +260,86 @@ mod wasm_smoke_tests {
 
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-    // Run with wasm-bindgen-test-runner in a real browser. wasm panic=abort means a panic here
-    // would stop the test process; the hostile requests below must return Results instead.
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn malformed_commands_return_errors_and_the_session_remains_usable() {
+    /// Remove the test's installed global even when a check returns an error.
+    struct InstalledApi;
+
+    impl Drop for InstalledApi {
+        fn drop(&mut self) {
+            let _ = js_sys::Reflect::delete_property(&js_sys::global(), &wasm_bindgen::JsValue::from_str("deckcraft"));
+        }
+    }
+
+    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen_futures::JsFuture;
+
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let requests = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
         let mut session = Session::new();
 
-        assert!(session.execute("file.new", &serde_json::json!({})).is_ok(), "a presentation must be active before shape commands");
+        for (command, params, succeeds) in [
+            ("file.new", serde_json::json!({}), true),
+            ("font.add", serde_json::json!({"data": "AAAA"}), false),
+            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
+            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
+        ] {
+            let params_js = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
+            // The exported function schedules its request in a microtask. Check the real
+            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
+                return Err(JsValue::from_str("unexpected browser control request"));
+            }
+            let queued_command =
+                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
+            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
+            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
+            let reply = result_reply(result);
+            let expected = reply.get("result").cloned();
+            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
+            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
+                return Err(JsValue::from_str("unexpected command outcome"));
+            }
+            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            match (JsFuture::from(promise).await, succeeds) {
+                (Ok(value), true) => {
+                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
+                    if actual != expected {
+                        return Err(JsValue::from_str("browser resolved with a different result"));
+                    }
+                }
+                (Err(value), false) => {
+                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
+                    if message != error {
+                        return Err(JsValue::from_str("browser rejected with a different error"));
+                    }
+                }
+                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
+            }
+        }
+        if channel.next_request().is_some() {
+            return Err(JsValue::from_str("unexpected extra browser request"));
+        }
+        Ok(())
+    }
 
-        let bad_font = session.execute("font.add", &serde_json::json!({"data": "AAAA"}));
-        assert!(bad_font.is_err(), "invalid font data must return an error");
-
-        let bad_geometry = session.execute("shape.insert", &serde_json::json!({"preset": "not-a-shape"}));
-        assert!(bad_geometry.is_err(), "unknown geometry must return an error");
-
-        let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
-        assert!(valid.is_ok(), "a valid command must still work after malformed requests");
+    // Run in a real browser. Malformed commands must reject without stopping the
+    // session, and a later valid command must still resolve.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let result = exercise_browser_commands().await;
+        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
