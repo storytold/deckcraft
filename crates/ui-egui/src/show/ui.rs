@@ -152,7 +152,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
     if !show.pen && !show.zoomed {
-        wheel_lines(&ctx, show, p.doc, p.now, out);
+        wheel_lines(&ctx, show, p.doc, p.now, out, p.room);
     }
     let mut media_wake = None;
     with_env(
@@ -237,7 +237,17 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
 /// and free-spin wheels send fractions of a line, accumulated in `show.wheel_carry`; a change of
 /// direction drops the leftover. The line events are taken out of the frame so the canvas's own
 /// wheel navigation does not turn the page a second time.
-fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
+fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out, room: Rect) {
+    // A wheel notch over the Record shell's notes, top bar or bottom strip belongs to that
+    // control: leaving the events in place lets the notes pane scroll instead of turning the
+    // slide (which would also close the current timing segment during a take).
+    if show.record
+        && !show.recording_preview
+        && let Some(pos) = ctx.input(|i| i.pointer.hover_pos())
+        && show.record_view.chrome_contains(room, pos)
+    {
+        return;
+    }
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
@@ -531,13 +541,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse {
-            show.timings.push((show.state.slide, now - show.slide_start));
-            for (i, secs) in show.timings.clone() {
-                let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-            }
-            app.set_status("Slide timings recorded.");
-        }
+        // Ordinary UI exit (Edit/Escape/finish from the show's own end) saves a live take and a
+        // rehearsal through the same finalization as the control-channel `show.end`.
+        super::save_take(app, &mut show, now);
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));
     }

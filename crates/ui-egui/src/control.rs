@@ -241,10 +241,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
             if let Some(mut show) = app.show.take() {
-                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                    let now = ctx.input(|input| input.time);
-                    crate::show::save_take(app, &mut show, &doc, now);
-                }
+                let now = show.last_now;
+                crate::show::save_take(app, &mut show, now);
                 app.show = Some(show);
             }
             if app.show.is_some() {

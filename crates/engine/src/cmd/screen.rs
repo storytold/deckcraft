@@ -126,12 +126,26 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             let fps = fps(p)?;
             let region = region(p)?;
             let show_cursor = bool_or(p, "cursor", false);
-            let options = CaptureOptions { target: target(p)?, kind: target_kind(p)?, region, fps, show_cursor };
+            let kind = target_kind(p)?;
+            // The desktop host captures displays: refuse an explicit window request instead of
+            // silently recording the display the index points at.
+            if matches!(kind, Some(deckcraft_screen::TargetKind::Window)) {
+                return Err(bad(CMD, "screen recording captures displays, not individual windows"));
+            }
+            let (doc_uid, slide_id) = {
+                let st = s.doc()?;
+                let slide = st.current_slide().ok_or_else(|| bad(CMD, "no slide to insert the recording on"))?;
+                (st.uid, slide.id)
+            };
+            let options = CaptureOptions { target: target(p)?, kind, region, fps, show_cursor };
             // The host crops each frame to the region it was started with, so the recorder gets
             // no second copy of it: a region applied twice would crop the already-cropped frame.
             let mut cfg = deckcraft_screen::RecorderConfig::new(fps);
             cfg.quality = quality(p)?;
             s.screen.start(options, cfg).map_err(err)?;
+            // The finished file belongs to the document and slide that started the take, even if
+            // another presentation becomes active before the encoder finishes.
+            s.screen.set_destination(doc_uid, slide_id);
             Ok(json!({
                 "action": "start",
                 "state": "recording",
@@ -155,6 +169,9 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             Ok(with_action("resume", state_json(&s.screen)))
         }
         "cancel" => {
+            // Discarding the user's active or finishing take is the window's decision: an
+            // automation client cannot cancel a recording it did not start.
+            ui_only(s, "can only be cancelled")?;
             let was = s.screen.cancel();
             Ok(json!({"action": "cancel", "state": if was { "cancelled" } else { "idle" }}))
         }
@@ -168,7 +185,11 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             // A missing permission or an unsupported host is the picker's state, not a failed
             // request: report it with an empty list so the "Grant permission…" button can appear.
             // The error's own code says which state it is; there is no second mapping here.
-            let targets = match s.screen.targets() {
+            let ui = s.ui_caller();
+            // Metadata-only automation callers read the cached list: when the cache is empty
+            // they must not cause the host to capture the whole desktop just to list targets.
+            let listed = if ui { s.screen.targets() } else { s.screen.cached_targets() };
+            let targets = match listed {
                 Ok(t) => t,
                 Err(e) if matches!(e.code(), "permissionDenied" | "unavailable" | "noDevice") => Vec::new(),
                 Err(e) => return Err(err(e)),
@@ -176,7 +197,6 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             // Titles are the user's own window names: only the DeckCraft window's picker sees
             // them. An automation caller gets the ids and kinds it needs to address a target it
             // already knows, with `title` null and a size the host cannot report also null.
-            let ui = s.ui_caller();
             let list: Vec<Value> = targets
                 .iter()
                 .map(|t| {
@@ -218,16 +238,55 @@ fn with_action(action: &str, mut v: Value) -> Value {
     v
 }
 
-/// Insert a finished take on the current slide and delete its temporary file. Both the `stop`
-/// action and a recording that a capture failure ended use this, so the shape is the same.
-pub(crate) fn insert_take(s: &mut Session, stopped: &crate::screen::StoppedRecording) -> crate::Result<Value> {
+/// Insert a finished take on the slide and document that started it and delete its temporary
+/// file. Both the `stop` action and a recording that a capture failure ended use this, so the
+/// shape is the same. A closed document or deleted slide keeps the take (nothing is written
+/// into whichever presentation happens to be active now).
+pub(crate) fn insert_take(
+    s: &mut Session,
+    stopped: &crate::screen::StoppedRecording,
+    destination: Option<(u64, deckcraft_model::SlideId)>,
+) -> crate::Result<Value> {
     // Hide the temporary file name from the deck: the shape is named "Screen Recording". The file
     // is the recorder's own (not a caller's path), so it is read outside the automation roots a
     // command may be confined to; a failed insert keeps the take instead of deleting it.
+    let previous_active = s.active_index();
+    let mut restore = None;
+    if let Some((doc_uid, slide_id)) = destination {
+        let idx = s
+            .documents()
+            .iter()
+            .position(|d| d.uid == doc_uid)
+            .ok_or_else(|| crate::EngineError::Other("the presentation the recording started in is closed".into()))?;
+        let slide = s.documents()[idx]
+            .doc
+            .slide_index(slide_id)
+            .ok_or_else(|| crate::EngineError::Other("the slide the recording started on is deleted".into()))?;
+        if previous_active != Some(idx) {
+            restore = previous_active.filter(|p| *p != idx);
+            s.set_active(idx);
+        }
+        if let Some(st) = s.active_mut() {
+            st.selection.target = crate::Target::Slides;
+            st.selection.slide = slide;
+            st.selection.slides.clear();
+            st.selection.shapes.clear();
+            st.selection.text = None;
+            st.selection.cells = None;
+        }
+    }
     let path = stopped.path.to_string_lossy().to_string();
     // A failed insert keeps the take; the caller's message names the kept file (see
     // `Session::screen_tick`), not a second message here that would replace that path.
-    let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})))?;
+    let inserted = match crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"}))) {
+        Ok(inserted) => inserted,
+        Err(e) => {
+            if let Some(prev) = restore {
+                s.set_active(prev);
+            }
+            return Err(e);
+        }
+    };
     let _ = std::fs::remove_file(&stopped.path);
     // Tag the shape so Clear Recording can remove takes without touching ordinary videos.
     if let Some(id) = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) {
@@ -241,6 +300,9 @@ pub(crate) fn insert_take(s: &mut Session, stopped: &crate::screen::StoppedRecor
             }
             Ok(())
         });
+    }
+    if let Some(prev) = restore {
+        s.set_active(prev);
     }
     Ok(inserted)
 }

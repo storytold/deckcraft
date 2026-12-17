@@ -36,6 +36,15 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         // whatever the selection happens to be by then. No row reads this host-only key.
         fields.set("ids", FieldValue::Json(ids.clone()));
     }
+    // Bind the dialog's targets to the document and slide that opened it: automation can switch
+    // windows while the dialog stays open, and a matching numeric shape id in another document
+    // must never receive these dimensions.
+    if let Some(st) = app.session.active() {
+        fields.set("docUid", FieldValue::Json(json!(st.uid)));
+        if let Some(slide) = st.current_slide() {
+            fields.set("slideId", FieldValue::Json(json!(slide.id)));
+        }
+    }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
         fields.set(key, value);
@@ -125,6 +134,21 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
+    if let Some(FieldValue::Json(uid)) = fields.get("docUid")
+        && let Some(uid) = uid.as_u64()
+    {
+        let Some(st) = app.session.active() else {
+            return Err("There is no presentation open to apply the size to".into());
+        };
+        if st.uid != uid {
+            return Err("The presentation changed while Size and Position was open; reopen the dialog".into());
+        }
+        if let Some(FieldValue::Json(slide)) = fields.get("slideId")
+            && st.current_slide().map(|s| json!(s.id)).as_ref() != Some(slide)
+        {
+            return Err("The slide changed while Size and Position was open; reopen the dialog".into());
+        }
+    }
     let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
     if let Some(FieldValue::Json(ids)) = fields.get("ids") {
         params["ids"] = ids.clone();

@@ -166,6 +166,13 @@ pub trait ScreenIn: Send {
     /// The displays and windows this host can capture.
     fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError>;
 
+    /// Targets already known without asking the platform for a capture. Metadata-only clients
+    /// read this so listing targets cannot trigger a whole-desktop capture of its own. Hosts
+    /// whose `targets()` is already metadata-only can leave this forward to it.
+    fn cached_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        self.targets()
+    }
+
     /// Start delivering frames for `options`. Replacing a running capture is allowed.
     fn start(&mut self, options: &CaptureOptions) -> Result<(), ScreenError>;
 

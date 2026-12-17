@@ -1054,6 +1054,7 @@ fn ink_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     // A recording keeps when each stroke was drawn, so a preview can reveal it on time.
     let at_ms = p.get("at").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok());
     let n = points.len();
+    let replace = bool_or(p, "replace", false);
     let stroke = InkStroke { points, color, width, highlighter, at_ms };
     s.edit(|doc, _| {
         let Some(sl) = doc.slides.get_mut(index) else {
@@ -1061,6 +1062,12 @@ fn ink_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         };
         let existing = Arc::make_mut(sl).shapes.iter().rev().find(|sh| is_recorded_ink(sh)).map(|sh| sh.id);
         let id = if let Some(id) = existing {
+            if replace
+                && let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id)
+                && let ShapeKind::Ink { strokes } = &mut sh.kind
+            {
+                strokes.clear();
+            }
             id
         } else {
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("ink.stroke", NO_ID_SPACE))?);
@@ -1942,6 +1949,20 @@ mod tests {
         assert_eq!(ink_on(&s, 0).len(), 1);
         s.execute("edit.undo", &json!({})).unwrap();
         assert!(ink_on(&s, 0).is_empty());
+    }
+
+    #[test]
+    fn recorded_ink_replace_clears_the_old_layer_in_one_step() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]]})).unwrap();
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[20.0, 20.0], [30.0, 30.0]], "replace": true})).unwrap();
+        let strokes = ink_on(&s, 0);
+        assert_eq!(strokes.len(), 1, "replace starts a fresh recorded ink layer");
+        assert_eq!(strokes[0].points[0].0, 20.0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(ink_on(&s, 0).len(), 1);
+        assert_eq!(ink_on(&s, 0)[0].points[0].0, 0.0, "undo restores the replaced layer");
     }
 
     #[test]

@@ -110,6 +110,10 @@ impl ScreenIn for PlatformScreen {
         self.shared.lock().map(|s| s.status).unwrap_or(CaptureStatus::Unsupported)
     }
 
+    fn cached_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        Ok(self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone())
+    }
+
     fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
         // The monitors are only known once a capture has run; the worker caches them.
         let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();

@@ -40,6 +40,9 @@ struct Active {
     frames: u64,
     /// The newest captured picture waiting for its slot; a later capture replaces it.
     pending: Option<ScreenFrame>,
+    /// The newest captured picture while the take is paused. Kept so a resume starts on the
+    /// current screen, but never encoded by a Stop that did not resume.
+    paused_frame: Option<ScreenFrame>,
     /// Stop was asked for while a full queue held work back: later ticks send what was kept
     /// before the file is requested, without capturing anything.
     draining: bool,
@@ -429,6 +432,13 @@ pub struct ScreenState {
     ended: Option<StoppedRecording>,
     /// Why the ended take stopped (empty for an ordinary Stop).
     ended_reason: Option<String>,
+    /// The presentation and slide the current take was started on: the file is inserted there
+    /// (or refused if that destination is gone), never into whichever document is active when
+    /// the encoder finishes.
+    destination: Option<(u64, deckcraft_model::SlideId)>,
+    /// The encoder could not write the finished file on this take: the window must stay open
+    /// so the user sees the failure before closing.
+    finish_failed: bool,
 }
 
 impl Drop for ScreenState {
@@ -460,7 +470,27 @@ impl ScreenState {
         if let Some(ended) = self.ended.take() {
             let _ = std::fs::remove_file(ended.path);
         }
+        self.destination = None;
         self.host = host;
+    }
+
+    /// Bind the take that is about to start to the document and slide that requested it.
+    pub fn set_destination(&mut self, doc: u64, slide: deckcraft_model::SlideId) {
+        self.destination = Some((doc, slide));
+    }
+
+    /// The destination bound to the current/ended take, if any.
+    pub fn destination(&self) -> Option<(u64, deckcraft_model::SlideId)> {
+        self.destination
+    }
+
+    pub fn clear_destination(&mut self) {
+        self.destination = None;
+    }
+
+    /// Whether the last finished take failed to write its file (the caller handles it once).
+    pub fn take_finish_failed(&mut self) -> bool {
+        std::mem::take(&mut self.finish_failed)
     }
 
     pub fn host_installed(&self) -> bool {
@@ -509,6 +539,11 @@ impl ScreenState {
         self.host.as_mut().ok_or(ScreenError::Unavailable)?.targets()
     }
 
+    /// Targets the host already cached, without starting a capture.
+    pub fn cached_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        self.host.as_mut().ok_or(ScreenError::Unavailable)?.cached_targets()
+    }
+
     /// Ask the system for capture permission.
     pub fn request_permission(&mut self) -> bool {
         self.host.as_mut().is_some_and(|h| h.request_permission())
@@ -519,6 +554,8 @@ impl ScreenState {
         if self.active.is_some() {
             return Err(ScreenError::Busy);
         }
+        self.destination = None;
+        self.finish_failed = false;
         let Some(host) = self.host.as_mut() else { return Err(ScreenError::Unavailable) };
         match host.status() {
             CaptureStatus::Ready => {}
@@ -577,6 +614,7 @@ impl ScreenState {
             next_at: 0.0,
             frames: 0,
             pending: None,
+            paused_frame: None,
             draining: false,
             drain_from: None,
             stopping: false,
@@ -595,6 +633,11 @@ impl ScreenState {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
         active.paused = false;
         active.due = true;
+        // The frame seen while paused is only content for the resumed take; a Stop without a
+        // resume drops it instead of encoding it.
+        if let Some(frame) = active.paused_frame.take() {
+            active.pending = Some(frame);
+        }
         Ok(())
     }
 
@@ -611,6 +654,9 @@ impl ScreenState {
         if let Some(host) = self.host.as_mut() {
             host.stop();
         }
+        // A frame captured while the take was paused is not part of the recording when the user
+        // stops without resuming.
+        active.paused_frame = None;
         active.reason.clear();
         // A full queue can hold the newest picture (or an owed interval) back; sending it before
         // the file is asked for keeps the take's last frame and its length (see `tick`).
@@ -630,6 +676,7 @@ impl ScreenState {
         if let Some(host) = self.host.as_mut() {
             host.stop();
         }
+        self.destination = None;
         active.encoder.discard();
         let _ = std::fs::remove_file(&active.path);
         true
@@ -697,6 +744,7 @@ impl ScreenState {
                 }
                 Err(e) => {
                     let _ = std::fs::remove_file(&path);
+                    self.finish_failed = true;
                     Some(format!("the screen recording couldn't be written: {e}"))
                 }
             };
@@ -711,11 +759,31 @@ impl ScreenState {
             };
         }
         if active.paused {
-            // Nothing is encoded while the take is held, but the newest picture is kept: a backend
-            // that only sends frames when the screen changes would otherwise resume on the
-            // pre-pause content for the whole static period.
-            if let Some(Ok(Some(frame))) = self.host.as_mut().map(|h| h.frame()) {
-                active.pending = Some(frame);
+            // Nothing is encoded while the take is held. The newest picture is kept apart from
+            // the take's `pending` slot (a Stop without a resume drops it), and a terminal
+            // capture error is handled now instead of being consumed unlatch: a stopped host
+            // would later return Ok(None) and the take would keep repeating its last frame.
+            match self.host.as_mut().map(|h| h.frame()) {
+                Some(Ok(Some(frame))) => active.paused_frame = Some(frame),
+                Some(Ok(None)) => {}
+                Some(Err(e)) => {
+                    let why = e.to_string();
+                    return if active.frames > 0 {
+                        Some(self.end_keeping(&why))
+                    } else {
+                        self.cancel();
+                        Some(why)
+                    };
+                }
+                None => {
+                    let why = ScreenError::Unavailable.to_string();
+                    return if active.frames > 0 {
+                        Some(self.end_keeping(&why))
+                    } else {
+                        self.cancel();
+                        Some(why)
+                    };
+                }
             }
             return None;
         }
@@ -779,6 +847,7 @@ impl ScreenState {
         // once the encoder has written it, with this reason attached. Pictures a full queue held
         // back go out first, so the take keeps its last frame.
         active.reason = why.to_string();
+        active.paused_frame = None;
         if active.pending.is_some() || !active.due {
             active.draining = true;
             active.drain_from = None;
@@ -1014,10 +1083,10 @@ mod tests {
         let _ = std::fs::remove_file(&stopped.path);
     }
 
-    /// A pause is not recorded: a Stop during the hold writes the one picture it kept, never the
-    /// intervals that passed while the take was paused.
+    /// A pause is not recorded: a Stop during the hold keeps neither the intervals that passed
+    /// nor a frame the user saw only while paused.
     #[test]
-    fn a_stop_during_a_pause_adds_the_held_picture_and_no_paused_time() {
+    fn a_stop_during_a_pause_does_not_record_paused_content() {
         let (host, queue) = FakeScreen::ready((160, 120));
         let mut s = state_with(host);
         s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
@@ -1030,8 +1099,50 @@ mod tests {
         assert_eq!(s.tick(10.0), None);
         s.stop().expect("stop");
         let stopped = pump(&mut s);
-        assert_eq!(stopped.frames, 2, "one recorded picture plus the held one: {stopped:?}");
+        assert_eq!(stopped.frames, 1, "the picture exposed only while paused is not encoded: {stopped:?}");
         assert!(stopped.duration_ms < 200, "the ten paused seconds are not recorded: {} ms", stopped.duration_ms);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// The picture shown while paused is used when the take resumes, but no paused interval is
+    /// added to the recording.
+    #[test]
+    fn a_resume_starts_from_the_paused_picture_without_a_paused_interval() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        s.pause().expect("pause");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        assert_eq!(s.tick(10.0), None);
+        s.resume().expect("resume");
+        assert_eq!(s.tick(10.0), None);
+        assert_eq!(s.frames(), 2, "the paused picture opens the resumed take");
+        s.stop().expect("stop");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 2);
+        assert!(stopped.duration_ms < 200, "the paused interval is not recorded: {} ms", stopped.duration_ms);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// A terminal capture error while the take is paused ends the take instead of being consumed
+    /// and forgotten (the stopped host would otherwise keep repeating the last frame).
+    #[test]
+    fn a_capture_error_while_paused_ends_the_take() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let fail = host.fail.clone();
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [3, 3, 3, 255]));
+        assert_eq!(s.tick(0.0), None);
+        s.pause().expect("pause");
+        fail.store(true, Ordering::Relaxed);
+        let why = s.tick(1.0).expect("the capture error is reported");
+        assert!(why.contains("gone") || why.contains("stopped"), "{why}");
+        assert!(s.is_finishing(), "the take ends instead of looping on a stopped host");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 1, "the frames recorded before the error are kept");
         let _ = std::fs::remove_file(&stopped.path);
     }
 
@@ -1062,6 +1173,7 @@ mod tests {
         let why = (0..5).find_map(|i| s.tick(f64::from(i))).expect("the take ends instead of draining forever");
         assert!(why.contains("couldn't be written"), "{why}");
         assert!(!s.is_recording() && !s.is_finishing(), "the take is over");
+        assert!(s.take_finish_failed(), "the app must see that the write failed");
     }
 
     /// Stop must not wait for the encoder: it answers at once, the file arrives on a later tick,

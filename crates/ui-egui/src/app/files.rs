@@ -710,14 +710,16 @@ impl SlideApp {
             st.selection.cells = None;
         }
         let result = self.validate_file_shapes(cmd, params).and_then(|()| self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string()));
-        if view != Some(idx) {
-            self.restore_file_view(view);
-        } else if moved {
-            // The user is looking at another slide of the same document: put them back there.
-            // When they have not moved, the command's own selection stands, so the new shape is
-            // selected for the next step.
+        // On failure nothing changed: put the target document's selection back even when the user
+        // stayed at the captured place. On success a background result restores the target
+        // document's saved selection before switching back, and a moved view restores it too;
+        // only a same-place success keeps the command's own selection for the next step.
+        if result.is_err() || view != Some(idx) || moved {
             if let (Some(sel), Some(st)) = (saved, self.session.active_mut()) {
                 st.selection = sel;
+            }
+            if view != Some(idx) {
+                self.restore_file_view(view);
             }
         }
         result

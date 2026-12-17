@@ -560,6 +560,9 @@ pub struct Session {
     /// The last screen take that ended could not be inserted (its file was kept, and the message
     /// says where). The UI reads this before closing over a failed insert.
     pub screen_insert_failed: bool,
+    /// The encoder failed to write the last screen take's file. The UI keeps the window open for
+    /// this close request so the user can see the error before the take is gone.
+    pub screen_finish_failed: bool,
     /// Animated GIF pictures paused with `media.gifPlay` (the others play).
     pub gif_paused: std::collections::HashSet<ShapeId>,
     /// Text keys follow the Mac (Option+arrows move by word, Cmd+arrows to the line or text
@@ -611,6 +614,7 @@ impl Session {
             camera_device: None,
             screen: Default::default(),
             screen_insert_failed: false,
+            screen_finish_failed: false,
             gif_paused: Default::default(),
             mac_keys: cfg!(target_os = "macos"),
             panics_caught: 0,
@@ -646,7 +650,12 @@ impl Session {
     /// the status bar says why the recording stopped.
     pub fn screen_tick(&mut self, now: f64) {
         let reason = self.screen.tick(now);
+        if self.screen.take_finish_failed() {
+            self.screen_finish_failed = true;
+        }
         if let Some((stopped, why)) = self.screen.take_ended_with_reason() {
+            let destination = self.screen.destination();
+            self.screen.clear_destination();
             let why = if why.is_empty() { reason.unwrap_or_default() } else { why };
             // The error texts carry no closing period; the status bar reads complete sentences.
             let why = if why.is_empty() {
@@ -656,9 +665,10 @@ impl Session {
             } else {
                 format!("{why}. ")
             };
-            let text = match cmd::screen::insert_take(self, &stopped) {
+            let text = match cmd::screen::insert_take(self, &stopped, destination) {
                 Ok(_) => {
                     self.screen_insert_failed = false;
+                    self.screen_finish_failed = false;
                     format!("{why}The screen recording was inserted on this slide.")
                 }
                 Err(e) => {

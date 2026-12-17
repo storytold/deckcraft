@@ -26,6 +26,11 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        // A typed Alt Text description is written before any save or export serializes the
+        // document, including the command-boundary paths (`app.save`/`app.export` and the UI).
+        if matches!(id, "file.save" | "file.export") {
+            crate::panels::flush_alt_text(self);
+        }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
@@ -231,7 +236,13 @@ impl SlideApp {
                 }
             }
             "show.end" => {
-                self.show = None;
+                if let Some(mut show) = self.show.take() {
+                    let now = show.last_now;
+                    crate::show::save_take(self, &mut show, now);
+                    if let Some(host) = self.services.presenter.as_mut() {
+                        host.close();
+                    }
+                }
                 self.media.stop_owned(media::Owner::Show);
             }
             "animation.preview" => {

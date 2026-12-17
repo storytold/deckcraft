@@ -75,6 +75,16 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 /// Opens rehearsal recording and its help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
+        // The Record tab's Screen Recording action opens the picker (source, region, frame rate)
+        // before any capture starts; only the picker's explicit Record action starts a take.
+        let screen = Button::new(tl!("Screen Recording"))
+            .icon(Icon::ScreenRecording.id())
+            .arrangement(Arrangement::Stacked)
+            .tooltip(TooltipSpec::new(tl!("Screen Recording")))
+            .show(ui);
+        if screen.clicked() {
+            crate::screen::pick(app);
+        }
         Button::new(tl!("Cameo"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)

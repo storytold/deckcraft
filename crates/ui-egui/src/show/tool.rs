@@ -132,6 +132,14 @@ impl CanvasTool for ShowTool<'_> {
         }
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
+            // The laser dot follows unpressed movement too; sample it every pass while a take is
+            // recording so the trace does not depend on drags or the pen.
+            if self.show.laser && self.show.blank.is_none() && !self.show.grid && !self.show.ended {
+                let at = self.show.view.to_doc(pointer.pos);
+                if self.slide_point(at) {
+                    self.show.record_laser(at.x, at.y, now);
+                }
+            }
         } else {
             self.under = None;
         }
@@ -325,6 +333,7 @@ impl CanvasTool for ShowTool<'_> {
         }
         if self.show.laser
             && !self.show.ended
+            && self.show.blank.is_none()
             && let Some(pointer) = cx.pointer
         {
             let color = data_color(self.doc.show.laser_color);

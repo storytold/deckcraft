@@ -471,6 +471,7 @@ impl SlideApp {
             self.set_pending_close(ctx, true);
         }
         let pending = self.pending_close(ctx);
+        let continued = pending && !closing;
         if (closing || pending) && self.screen_take_busy() {
             if self.session.screen.is_recording() {
                 let _ = self.session.execute("show.screenRecord", &serde_json::json!({"action": "stop"}));
@@ -491,6 +492,22 @@ impl SlideApp {
                 // for this close request only; the next close asks the normal question.
                 self.set_status("The screen recording could not be inserted; the take is kept on disk");
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                return;
+            }
+            if std::mem::take(&mut self.session.screen_finish_failed) {
+                // The encoder could not write the take's file: keep the window up for this close
+                // request so the failure message is on screen, and let the next close ask again.
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                return;
+            }
+            if continued {
+                // The close was deferred while the take finished; carry it through the normal
+                // close guard in this same pass (the insert made the deck dirty, so this opens
+                // the save prompt instead of forgetting the close).
+                if self.close_decision() == embed::CloseDecision::Close {
+                    self.leave();
+                    WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
+                }
                 return;
             }
         }

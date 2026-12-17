@@ -81,6 +81,9 @@ pub struct Show {
     /// Monotonic identity of this show instance. Starting a show again (even at the same slide
     /// and step) is a new instance, so a queued click cannot cross an ABA transition.
     pub(crate) instance: u64,
+    /// The document this show belongs to: a recording is saved into the deck it was made in,
+    /// never into whichever presentation happens to be active when the show ends.
+    pub(crate) doc_uid: Option<u64>,
     pub state: ShowState,
     pub reading: bool,
     pub presenter: bool,
@@ -298,6 +301,7 @@ impl Show {
             record: false,
             capturing: false,
             record_view: record::RecordView::default(),
+            doc_uid: None,
             record_paused_at: None,
             pause_slide: None,
             last_now: 0.0,
@@ -422,9 +426,10 @@ impl Show {
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
-        self.tick_triggers(doc, now);
+        let playback = self.playback_time(now);
+        self.tick_triggers(doc, playback);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
+        if self.trans.as_ref().is_some_and(|trans| playback - trans.start >= trans.dur.max(0.01)) {
             self.trans = None;
         }
         let mut actions = Vec::new();
@@ -436,15 +441,25 @@ impl Show {
         }
         if self.state.playing {
             let step = self.state.step;
-            self.cue_media(doc, step, now - self.step_start);
+            self.cue_media(doc, step, playback - self.step_start);
         }
         keep
+    }
+
+    /// The time animation and auto-advance clocks read: a recording pause holds them where they
+    /// were when the take was paused, while the pause length is still measured from real time.
+    fn playback_time(&self, now: f64) -> f64 {
+        let now = self.clock(now);
+        match self.record_paused_at {
+            Some(at) => now.min(at),
+            None => now,
+        }
     }
 
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
     fn queue_clock_actions(&mut self, doc: &Presentation, now: f64, actions: &mut Vec<ShowAction>) -> bool {
-        let now = self.clock(now);
+        let now = self.playback_time(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
         if playing {
@@ -585,6 +600,7 @@ impl Show {
         self.last_move = now;
         self.record_paused_at = None;
         self.mic_tried = false;
+        self.mic_ok = false;
         self.mic_error = None;
         self.capturing = true;
         self.timings.clear();
@@ -594,6 +610,34 @@ impl Show {
         self.narration_cut = false;
         self.ink_strokes.clear();
         self.laser_live.clear();
+    }
+
+    /// Open the microphone for a take through the shared recording lifecycle. `mic_tried` keeps
+    /// a failed start from retrying every frame; the user's toggle resets it.
+    pub(crate) fn open_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+        if self.mic_tried {
+            return;
+        }
+        self.mic_tried = true;
+        self.mic_ok = false;
+        let Some(mic) = mic else { return };
+        mic.stop();
+        match mic.start() {
+            Ok(()) => {
+                self.mic_ok = true;
+                self.mic_error = None;
+            }
+            Err(e) => self.mic_error = Some(e),
+        }
+    }
+
+    /// Stop the microphone and mark it not recording; a pause, stop or user toggle ends the take's
+    /// narration capture without discarding the samples already taken.
+    pub(crate) fn close_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+        if let Some(mic) = mic {
+            mic.stop();
+        }
+        self.mic_ok = false;
     }
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
@@ -701,7 +745,16 @@ impl Show {
         }
     }
 
-    #[allow(dead_code)]
+    /// Sample the live laser pointer while a take or rehearsal is capturing. Called from the
+    /// show's per-pass tool so movement is recorded independently of drags and the pen.
+    pub(crate) fn record_laser(&mut self, x: f64, y: f64, now: f64) {
+        if !self.laser || !self.keeps_recording() || self.blank.is_some() || self.ended {
+            return;
+        }
+        let t_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        self.note_laser(x, y, t_ms);
+    }
+
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
         if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
             return;
@@ -760,7 +813,7 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                if self.rehearse {
+                if self.rehearse || (self.record && self.capturing) {
                     self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
                 }
                 let from = self.frames.shown_slide();
@@ -923,38 +976,40 @@ impl Show {
                 wake = Some(wake.map_or(deadline, |old| old.min(deadline)));
             }
         };
-        if let Some(trans) = &self.trans {
-            consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
-        }
-        let fallback;
-        let timeline = match &self.timeline {
-            Some((slide, tl)) if *slide == self.state.slide => tl,
-            _ => {
-                fallback = ShowState::timeline(doc, self.state.slide);
-                &fallback
+        if self.record_paused_at.is_none() {
+            if let Some(trans) = &self.trans {
+                consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
             }
-        };
-        if self.state.playing {
-            consider((now + 1.0 / 60.0).min(self.step_start + timeline.step_duration(self.state.step)));
-        }
-        if self.state.trigger_playing() {
-            consider(now + 1.0 / 60.0);
-        }
-        if !self.state.playing && self.trans.is_none() {
-            let idle_from = self.step_end.max(self.slide_start);
-            if !self.clock_navigation_held() {
-                if self.autoplay && self.state.step < timeline.steps() {
-                    consider(idle_from + AUTOPLAY_DELAY);
+            let fallback;
+            let timeline = match &self.timeline {
+                Some((slide, tl)) if *slide == self.state.slide => tl,
+                _ => {
+                    fallback = ShowState::timeline(doc, self.state.slide);
+                    &fallback
                 }
-                if !self.rehearse
-                    && !self.ended
-                    && let Some(after) = self.state.advance_after(doc)
-                {
-                    consider(idle_from + after);
-                }
+            };
+            if self.state.playing {
+                consider((now + 1.0 / 60.0).min(self.step_start + timeline.step_duration(self.state.step)));
             }
-            if self.preview_only && self.state.step >= timeline.steps() {
-                consider(idle_from + PREVIEW_DELAY);
+            if self.state.trigger_playing() {
+                consider(now + 1.0 / 60.0);
+            }
+            if !self.state.playing && self.trans.is_none() {
+                let idle_from = self.step_end.max(self.slide_start);
+                if !self.clock_navigation_held() {
+                    if self.autoplay && self.state.step < timeline.steps() {
+                        consider(idle_from + AUTOPLAY_DELAY);
+                    }
+                    if !self.rehearse
+                        && !self.ended
+                        && let Some(after) = self.state.advance_after(doc)
+                    {
+                        consider(idle_from + after);
+                    }
+                }
+                if self.preview_only && self.state.step >= timeline.steps() {
+                    consider(idle_from + PREVIEW_DELAY);
+                }
             }
         }
         if !self.goto.is_empty() {
@@ -1151,11 +1206,23 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
-/// Write the take's timings, narration, ink and laser into the deck as one undo step.
-pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
+/// Write the take's timings, narration, ink and laser into the deck it was recorded in as one
+/// undo step. A take belongs to the document the show started on: a closed document rejects it
+/// instead of writing into whichever presentation is active now.
+pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) {
     if !(show.rehearse || (show.record && show.record_view.captured)) {
         return;
     }
+    let owner = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid));
+    let owner_idx = owner.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid));
+    let Some((owner_idx, doc)) = owner_idx.map(|i| (i, app.session.documents()[i].doc.clone())) else {
+        app.set_status("The presentation this recording was made in is closed; the take was not saved");
+        show.record = false;
+        show.rehearse = false;
+        show.record_view.captured = false;
+        show.record_view.status = record::RecordStatus::Idle;
+        return;
+    };
     let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
     if show.mic_tried
         && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
@@ -1168,32 +1235,28 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     if show.mic_tried {
         app.stop_mic();
     }
-    show.stash_ink(doc, show.state.slide, live, now);
+    show.mic_ok = false;
+    show.stash_ink(&doc, show.state.slide, live, now);
     show.stash_laser(show.state.slide, live);
     if live {
         show.timings.push((show.state.slide, now - show.slide_start));
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
-    if show.record {
-        let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
-        touched.extend(show.recorded.iter().map(|(i, ..)| *i));
-        touched.extend(show.narration.iter().map(|(i, ..)| *i));
-        touched.extend(show.laser_saved.iter().map(|(i, _)| *i));
-        touched.sort_unstable();
-        touched.dedup();
-        for i in touched {
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i}}));
-        }
-    }
-    for (i, secs) in show.timings.clone() {
+    for (i, secs) in &show.timings {
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
     let mut cut = 0usize;
     let mut recorded_narration = 0usize;
     if show.record {
+        // Only the material this take replaces is cleaned up: each `ink.stroke` clears the old
+        // recorded ink layer in the same edit as the new stroke, `show.narration`, `show.laser`
+        // and `transition.timing` replace their own slide data, and recorded camera/screen media
+        // the take did not supply is left untouched.
+        let mut replaced_ink: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+            let replace = replaced_ink.insert(*i);
             commands.push(json!({"id": "ink.stroke", "params": {
                 "index": i,
                 "points": points,
@@ -1201,9 +1264,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 "color": [color.r, color.g, color.b],
                 "highlighter": *mode == InkMode::Highlighter,
                 "at": at_ms,
+                "replace": replace,
             }}));
         }
-        for (i, rate, samples) in &show.narration {
+        let narration = std::mem::take(&mut show.narration);
+        for (i, rate, samples) in &narration {
             let Some(wav) = narration_wav(*rate, samples) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
@@ -1217,6 +1282,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
+    }
+    let previous_active = app.session.active_index();
+    if previous_active != Some(owner_idx) {
+        app.session.set_active(owner_idx);
     }
     let mut failed: Vec<String> = Vec::new();
     let mut batch_refused = false;
@@ -1237,7 +1306,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }
         }
     }
-    if show.record {
+    if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
+        app.session.set_active(prev);
+    }
+    let record = show.record;
+    if record {
         let limit = if cut == 0 && !show.narration_cut {
             None
         } else {
@@ -1266,6 +1339,17 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     } else {
         app.set_status("Slide timings recorded.");
     }
+    // The take is consumed: a second exit path (`show.end` followed by Escape, or the show's
+    // finish) must not save it again, and the buffers can be released.
+    show.record = false;
+    show.rehearse = false;
+    show.record_view.captured = false;
+    show.record_view.status = record::RecordStatus::Idle;
+    show.timings.clear();
+    show.recorded.clear();
+    show.laser_saved.clear();
+    show.narration.clear();
+    show.narration_cut = false;
 }
 
 /// Whether a clip's autoplay applies with the show's narration policy.

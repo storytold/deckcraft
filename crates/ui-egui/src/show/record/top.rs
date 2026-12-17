@@ -138,11 +138,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         // video-export request, which belongs to the export section.
         app.set_status("Screen recording is not available yet.");
     }
-    // A refused microphone that the user asks for again gets a new start attempt. Read the
-    // failure first: the click clears it.
-    let mic_failed = rec.devices.mic.failed;
-    if devices::mic_button(&mut right_ui, rec, now) && mic_failed {
-        show.mic_tried = false;
+    // The microphone toggle is the user's explicit request: turning it on starts a fresh attempt
+    // (also after a lost stream), turning it off stops capture until the next take or toggle.
+    if devices::mic_button(&mut right_ui, rec, now) {
+        if rec.devices.mic.status == devices::DeviceStatus::On {
+            show.mic_tried = false;
+            show.mic_ok = false;
+            show.mic_error = None;
+        } else {
+            show.close_mic(app.services.mic.as_deref_mut());
+            show.mic_tried = true;
+        }
     }
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();

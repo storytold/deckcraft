@@ -312,7 +312,7 @@ fn bottom_rect(full: Rect, top: Rect) -> Rect {
 }
 
 fn notes_rect(full: Rect, top: Rect, rec: &RecordView) -> Rect {
-    let notes_h = if rec.notes_open && rec.view != views::ViewKind::Slide {
+    let desired = if rec.notes_open && rec.view != views::ViewKind::Slide {
         match rec.view {
             views::ViewKind::Teleprompter => (full.height() * 0.34).clamp(120.0, 420.0),
             views::ViewKind::Presenter => (full.height() * 0.22).clamp(100.0, 300.0),
@@ -322,6 +322,12 @@ fn notes_rect(full: Rect, top: Rect, rec: &RecordView) -> Rect {
         0.0
     };
     let notes_top = top.max.y + 12.0;
+    // Reserve room for a usable slide canvas before sizing the notes: in a short window the
+    // notes shrink (or collapse) instead of pushing the slide to zero height.
+    const MIN_SLIDE_H: f32 = 96.0;
+    let bottom_top = bottom_rect(full, top).min.y;
+    let room = (bottom_top - 14.0 - 12.0 - MIN_SLIDE_H - notes_top).max(0.0);
+    let notes_h = desired.min(room);
     Rect::from_min_max(pos2(full.min.x + EDGE, notes_top), pos2(full.max.x - EDGE, notes_top + notes_h))
 }
 
@@ -344,7 +350,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
-    ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
+    paint_backdrop(ui, layout);
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
@@ -367,9 +373,34 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         app.stop_mic();
+        show.mic_ok = false;
         show.stash_ink(doc, show.state.slide, true, now);
         show.stash_laser(show.state.slide, true);
         show.end_take_timing(now);
+    }
+    // The microphone follows the take's lifecycle: open it after a start or resume, report a
+    // stream that stopped (and a buffer that filled) while capturing, and close it when the user
+    // turns the device off. Samples already taken are kept by the pause/stop path above.
+    if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
+        if !show.mic_tried {
+            show.open_mic(app.services.mic.as_deref_mut());
+            if !show.mic_ok {
+                rec.devices.mic.status = devices::DeviceStatus::Unavailable;
+                rec.devices.mic.failed = true;
+            }
+        } else if show.mic_ok {
+            if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
+                show.mic_error = Some(e);
+                show.mic_ok = false;
+                rec.devices.mic.status = devices::DeviceStatus::Unavailable;
+                rec.devices.mic.failed = true;
+            }
+            if app.services.mic.as_ref().is_some_and(|mic| mic.dropped()) {
+                show.narration_cut = true;
+            }
+        }
+    } else if show.mic_ok {
+        show.close_mic(app.services.mic.as_deref_mut());
     }
     if !keep {
         notes::flush(app, &mut rec, doc, show.state.slide);
@@ -379,6 +410,28 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     show.record_view = rec;
     keep
+}
+
+/// Paint the shell's dark background around the slide. The show already painted the slide
+/// before this pass, so a full-window fill would hide it: fill only the areas outside it.
+fn paint_backdrop(ui: &Ui, layout: &Layout) {
+    let bg = Color32::from_rgb(16, 16, 18);
+    let full = layout.full;
+    let slide = layout.slide.intersect(full);
+    if !slide.is_positive() {
+        ui.painter().rect_filled(full, CornerRadius::ZERO, bg);
+        return;
+    }
+    for band in [
+        Rect::from_min_max(full.min, pos2(full.max.x, slide.min.y)),
+        Rect::from_min_max(pos2(full.min.x, slide.max.y), full.max),
+        Rect::from_min_max(pos2(full.min.x, slide.min.y), pos2(slide.min.x, slide.max.y)),
+        Rect::from_min_max(pos2(slide.max.x, slide.min.y), pos2(full.max.x, slide.max.y)),
+    ] {
+        if band.is_positive() {
+            ui.painter().rect_filled(band, CornerRadius::ZERO, bg);
+        }
+    }
 }
 
 /// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
