@@ -2421,3 +2421,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`) fast-forwarded and
   `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs: `docs/collab/adapters.md`. Next:
   SmartArt, or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — increment 6: chart type changes shared under the chart shape lock
+
+- **Wire.** `Op::ChartType { shape, kind }` carries the typed model `ChartType` on the chart's own
+  `shape:<slide>.<shape>` scope and is `Class::Structural`: a type change drops type-specific
+  options, so the shape lock serializes it and a replica applies it at the head; an unknown kind
+  does not decode.
+- **Exact write.** Engine `chart.exact` now also takes `type` beside `data`/`options` and runs the
+  shared deterministic `Chart::set_type` (the same setter `chart.type` uses), which explicitly
+  resets the options the new type cannot carry — histogram/Pareto `binCount`/`binSize`, waterfall
+  `subtotals`, treemap/sunburst `categoryLevels`, box-and-whisker `inclusiveQuartiles`, stock
+  `upDownBars`, combo per-series kinds/secondary axis — applies the vary-colours/gridlines rule
+  and clears `raw`. Unknown/absent type or a non-chart shape is `Invalid` without moving the
+  version; a gone chart is `Dead`.
+- **Capture, proof, undo.** `capture.rs` emits one `ChartType` step for a kind change and diffs
+  data/options from what that step deterministically leaves behind (no echoed reset); proof
+  requires byte equality. The step images the chart shape, so undo/redo restores the old options
+  and `raw` exactly and a crossing peer edit on the chart is `UndoConflict`.
+- **Tests.** Engine 1 (`chart.type`/exact `type` reset every incompatible option, keep data and
+  series formatting, refuse unknown/empty type and a plain shape); conformance 3 (wire/class/scope
+  + unknown kind decode refusal, shape-lock + stale + converge + exact reset + undo/redo +
+  crossing conflict, dead-slide refusal); `ui-egui` 1 new case + updated chart data test.
+- **Drift.** `origin/main` `3c91f392` (+23 commits in 17 files, no `.github`/pin/`Cargo.lock`
+  change) merged cleanly into truth `317cfa87` as `3a3086c4`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `3a3086c4` (2772 passed, 2 skipped)
+  — fmt, pdf-deps, clippy, test, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261217/deckcraft-gate-chart-type-3a3086c4.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
+  `docs/collab/adapters.md`. Next: SmartArt, or the four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
