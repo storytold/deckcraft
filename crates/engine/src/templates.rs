@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use deckcraft_geom::Size;
 use deckcraft_model::text::TextBody;
-use deckcraft_model::{Presentation, defaults};
+use deckcraft_model::{Geom, LayoutId, Presentation, SchemeSlot, Shape, ShapeId, ShapeKind, Xfrm, defaults};
+use deckcraft_model::style::{ColorRef, Fill, PictureFill};
 use serde_json::Value;
 
 use crate::Result;
@@ -201,6 +202,101 @@ fn text_with_levels(text: &str) -> TextBody {
     body
 }
 
+const TREATMENT: &str = "deckcraft.starter.treatment";
+
+// Original, deterministic abstract landscape. Rasterized locally so the cover is also
+// visible in PPTX readers without SVG support. The surrounding rules remain theme-bound.
+fn cover_art(doc: &Presentation, starter: &Starter) -> Result<Vec<u8>> {
+    let colors = &doc.masters[0].theme.colors;
+    let a = colors.get(SchemeSlot::Accent1);
+    let b = colors.get(SchemeSlot::Accent2);
+    let c = colors.get(SchemeSlot::Accent3);
+    let variant = starters().iter().position(|s| s.name == starter.name).unwrap_or(0) as f64;
+    let image = image::RgbaImage::from_fn(160, 120, |x, y| {
+        let ridge = 65.0 + 13.0 * (x as f64 / 29.0 + variant).sin();
+        let ridge2 = 88.0 + 10.0 * (x as f64 / 19.0 + variant).cos();
+        let color = if y as f64 > ridge2 { c } else if y as f64 > ridge { b } else { a };
+        image::Rgba([color.r, color.g, color.b, 255])
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .map_err(|e| bad("file.new", format!("cannot encode starter cover: {e}")))?;
+    Ok(bytes.into_inner())
+}
+
+/// Decoration lives on the built-in layouts of this new starter only. Slides retain their
+/// ordinary editable placeholders, and Select All continues to operate on slide shapes.
+fn decorate(doc: &mut Presentation, starter: &Starter) -> Result<()> {
+    let mut layouts: Vec<(LayoutId, &str)> = Vec::new();
+    for seed in starter.slides {
+        let id = find_layout(doc, &Value::String(seed.layout.into()), 0)
+            .ok_or_else(|| bad("file.new", "missing starter layout"))?;
+        if !layouts.iter().any(|(existing, _)| *existing == id) {
+            layouts.push((id, seed.layout));
+        }
+    }
+    let size = doc.slide_size;
+    let art = cover_art(doc, starter)?;
+    let media = doc.add_media("starter-cover.png", "image/png", art).ok_or_else(|| bad("file.new", crate::cmd::NO_ID_SPACE))?;
+    for (id, kind) in layouts {
+        let mut shapes = Vec::new();
+        let mut add = |rect: [f64; 4], slot: SchemeSlot, label: &str| -> Result<()> {
+            let sid = ShapeId(doc.alloc_id().ok_or_else(|| bad("file.new", crate::cmd::NO_ID_SPACE))?);
+            shapes.push(Shape {
+                id: sid,
+                name: format!("{} {label}", starter.name),
+                xfrm: Some(Xfrm { x: rect[0] * size.width, y: rect[1] * size.height, w: rect[2] * size.width, h: rect[3] * size.height, ..Default::default() }),
+                geom: Geom::preset("rect"),
+                fill: Some(Fill::solid(ColorRef::scheme(slot))),
+                decorative: true,
+                tags: vec![(TREATMENT.into(), format!("{}:{label}", starter.name))],
+                ..Default::default()
+            });
+            Ok(())
+        };
+        match kind {
+            "title" => {
+                add([0.12, 0.81, 0.52, 0.012], SchemeSlot::Accent1, "title ribbon")?;
+                add([0.65, 0.81, 0.23, 0.012], SchemeSlot::Accent2, "title ribbon end")?;
+            }
+            "sectionHeader" => {
+                add([0.07, 0.16, 0.17, 0.012], SchemeSlot::Accent1, "section bar")?;
+                add([0.07, 0.185, 0.10, 0.008], SchemeSlot::Accent2, "section bar end")?;
+            }
+            _ => {
+                add([0.065, 0.015, 0.13, 0.006], SchemeSlot::Accent1, "content rule")?;
+                add([0.20, 0.015, 0.035, 0.006], SchemeSlot::Accent2, "content rule end")?;
+            }
+        }
+        if kind == "title" {
+            let aspect = (size.width * 0.22 / (size.height * 0.10)).max(0.01);
+            let source_aspect = 160.0 / 120.0;
+            let crop = if aspect > source_aspect {
+                let inset = (1.0 - source_aspect / aspect) / 2.0;
+                [0.0, inset, 0.0, inset]
+            } else {
+                let inset = (1.0 - aspect / source_aspect) / 2.0;
+                [inset, 0.0, inset, 0.0]
+            };
+            shapes.push(Shape {
+                id: ShapeId(doc.alloc_id().ok_or_else(|| bad("file.new", crate::cmd::NO_ID_SPACE))?),
+                name: format!("{} cover", starter.name),
+                xfrm: Some(Xfrm { x: size.width * 0.66, y: size.height * 0.03, w: size.width * 0.22, h: size.height * 0.10, ..Default::default() }),
+                kind: ShapeKind::Picture { fill: PictureFill { media, crop, ..Default::default() } },
+                fill: Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent1))),
+                decorative: true,
+                tags: vec![(TREATMENT.into(), format!("{}:cover", starter.name))],
+                ..Default::default()
+            });
+        }
+        let master = Arc::make_mut(&mut doc.masters[0]);
+        let layout = master.layouts.iter_mut().find(|l| l.id == id).ok_or_else(|| bad("file.new", "missing starter layout"))?;
+        layout.shapes.extend(shapes);
+    }
+    Ok(())
+}
+
 /// A new presentation filled with `name`'s slides. `size` is the slide size in points.
 pub fn build(name: &str, size: Size) -> Result<Presentation> {
     let starter = find(name).ok_or_else(|| {
@@ -212,6 +308,7 @@ pub fn build(name: &str, size: Size) -> Result<Presentation> {
         .find(|t| t.name.eq_ignore_ascii_case(starter.theme))
         .ok_or_else(|| bad("file.new", format!("template `{}` names a missing theme `{}`", starter.name, starter.theme)))?;
     let mut doc = defaults::blank_presentation(size, theme, false);
+    decorate(&mut doc, starter)?;
     for seed in starter.slides {
         let key = Value::String(seed.layout.to_string());
         let layout = find_layout(&doc, &key, 0)
@@ -246,6 +343,95 @@ mod tests {
 
     use super::*;
     use crate::Session;
+
+    fn overlaps(a: Xfrm, b: Xfrm) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    fn cover_changes_render(doc: &Presentation) {
+        let slide = &doc.slides[0];
+        let layout = doc.layout(slide.layout).unwrap().1;
+        let cover = layout.shapes.iter().find(|s| {
+            s.tags.iter().any(|(key, value)| key == TREATMENT && value.ends_with(":cover"))
+        }).unwrap();
+        let ShapeKind::Picture { fill } = &cover.kind else { panic!("cover is not a picture") };
+        let media = doc.media(fill.media).unwrap();
+        assert_eq!(media.content_type, "image/png");
+        assert!(deckcraft_render::decode_image(&media.data).is_some());
+        assert!(fill.crop.iter().any(|v| *v > 0.0));
+        let mut without = doc.clone();
+        let (master, _) = without.layout(slide.layout).unwrap();
+        let master_id = master.id;
+        let master = without.masters.iter_mut().find(|m| m.id == master_id).unwrap();
+        let layout = Arc::make_mut(master).layouts.iter_mut().find(|l| l.id == slide.layout).unwrap();
+        layout.shapes.retain(|s| s.id != cover.id);
+        let opts = deckcraft_render::RenderOpts { scale: 0.5, ..Default::default() };
+        let with = deckcraft_render::render_slide(doc, 0, &opts);
+        let without = deckcraft_render::render_slide(&without, 0, &opts);
+        let frame = cover.xfrm.unwrap();
+        let x0 = (frame.x * opts.scale).ceil() as usize;
+        let y0 = (frame.y * opts.scale).ceil() as usize;
+        let x1 = ((frame.x + frame.w) * opts.scale).floor() as usize;
+        let y1 = ((frame.y + frame.h) * opts.scale).floor() as usize;
+        assert!((y0..y1).any(|y| (x0..x1).any(|x| {
+            let offset = (y * with.width as usize + x) * 4;
+            with.pixels[offset..offset + 4] != without.pixels[offset..offset + 4]
+        })), "cover picture did not paint its frame");
+    }
+
+    #[test]
+    fn starter_layout_art_is_visible_edit_safe_and_survives_pptx() {
+        let mut session = Session::new();
+        for starter in starters() {
+            session.execute("file.new", &json!({"template": starter.name})).unwrap();
+            let doc = &session.active().unwrap().doc;
+            let mut plain = (**doc).clone();
+            for master in &mut plain.masters {
+                for layout in &mut Arc::make_mut(master).layouts {
+                    layout.shapes.retain(|s| !s.tags.iter().any(|(key, _)| key == TREATMENT));
+                }
+            }
+            let saved = deckcraft_pptx::export(doc).unwrap();
+            let reopened = deckcraft_pptx::import(&saved).unwrap();
+            cover_changes_render(doc);
+            cover_changes_render(&reopened);
+            for (i, slide) in doc.slides.iter().enumerate() {
+                let layout = doc.layout(slide.layout).unwrap().1;
+                let art: Vec<_> = layout.shapes.iter().filter(|s| s.tags.iter().any(|(key, _)| key == TREATMENT)).collect();
+                assert!(!art.is_empty(), "{} slide {i}", starter.name);
+                assert!(art.iter().all(|s| s.decorative && matches!(&s.fill, Some(Fill::Solid { color: ColorRef { base: deckcraft_model::style::ColorBase::Scheme { .. }, .. } }))));
+                let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
+                for decoration in &art {
+                    for text in slide.shapes.iter().filter(|s| s.text.as_ref().is_some_and(|t| !t.text().is_empty())) {
+                        assert!(!overlaps(decoration.xfrm.unwrap(), deckcraft_model::resolve::xfrm(&ctx, text)),
+                            "{} slide {i}: {} overlaps {}", starter.name, decoration.name, text.name);
+                    }
+                }
+                let after = reopened.layout(reopened.slides[i].layout).unwrap().1;
+                for shape in &art {
+                    assert!(after.shapes.iter().any(|s| s.name == shape.name && s.decorative && s.tags == shape.tags && s.fill == shape.fill), "{} {}", starter.name, shape.name);
+                }
+                let opts = deckcraft_render::RenderOpts { scale: 0.3, ..Default::default() };
+                let rendered = deckcraft_render::render_slide(doc, i, &opts);
+                let undecorated = deckcraft_render::render_slide(&plain, i, &opts);
+                assert_ne!(rendered.pixels, undecorated.pixels, "{} slide {i}", starter.name);
+            }
+            let slide_ids: Vec<_> = doc.slides[0].shapes.iter().filter(|s| !s.hidden && !s.locked).map(|s| s.id).collect();
+            let original = Arc::clone(doc);
+            let issues = session.execute("review.accessibility", &json!({})).unwrap();
+            session.active_mut().unwrap().doc = Arc::new(plain);
+            let baseline = session.execute("review.accessibility", &json!({})).unwrap();
+            let contrast = |v: &Value| v.as_array().unwrap().iter()
+                .filter(|v| v["issue"].as_str().is_some_and(|s| s.starts_with("Hard-to-read text contrast")))
+                .cloned().collect::<Vec<_>>();
+            assert_eq!(contrast(&issues), contrast(&baseline), "{}", starter.name);
+            session.active_mut().unwrap().doc = original;
+            let selected = session.execute("edit.selectAll", &json!({})).unwrap();
+            assert_eq!(selected["ids"], json!(slide_ids));
+        }
+        let blank = defaults::blank_presentation(defaults::WIDE, Default::default(), true);
+        assert!(blank.masters.iter().flat_map(|m| &m.layouts).flat_map(|l| &l.shapes).all(|s| s.tags.iter().all(|(key, _)| key != TREATMENT)));
+    }
 
     fn body(doc: &Presentation, slide: usize, n: usize) -> (String, u8) {
         let para_slide = &doc.slides[slide];
