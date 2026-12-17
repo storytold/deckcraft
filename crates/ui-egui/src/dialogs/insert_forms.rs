@@ -109,29 +109,28 @@ fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, 
     form(ctx, id, title, fields, rows, "Rename")
 }
 
-/// The presentation shown, the id of the master chosen in its Slide Master view, and its layout's when one is chosen.
-fn chosen_in_master_view(app: &SlideApp) -> Option<(u64, u32, Option<u32>)> {
+/// The presentation shown and how many times it was put back (`restores`), the id of the master chosen in
+/// its Slide Master view, and its layout's when one is chosen.
+fn chosen_in_master_view(app: &SlideApp) -> Option<((u64, u64), u32, Option<u32>)> {
     let st = app.session.active()?;
+    let shown = (st.uid, st.restores);
     match st.selection.target {
-        deckcraft_engine::Target::Master { master } => Some((st.uid, st.doc.masters.get(master)?.id.0, None)),
+        deckcraft_engine::Target::Master { master } => Some((shown, st.doc.masters.get(master)?.id.0, None)),
         deckcraft_engine::Target::Layout { master, layout } => {
             let m = st.doc.masters.get(master)?;
-            Some((st.uid, m.id.0, Some(m.layouts.get(layout)?.id.0)))
+            Some((shown, m.id.0, Some(m.layouts.get(layout)?.id.0)))
         }
         _ => None,
     }
 }
 
 /// Where the master and layout a rename form opened on are now, or none when either is gone, another
-/// presentation is shown, or the presentation was undone past the form's opening and edited on, which can
-/// give their ids to others.
+/// presentation is shown, or Undo, Redo or Revert has put the presentation back since, which can give their
+/// ids to others.
 fn opened_on(app: &SlideApp, fields: &DialogFields) -> Option<(usize, Option<usize>)> {
     let st = app.session.active()?;
-    if fields.int("presentation").and_then(|n| u64::try_from(n).ok()) != Some(st.uid) {
-        return None;
-    }
-    let opened = app.dialogs.rename_opened_on.as_ref()?;
-    if !std::sync::Arc::ptr_eq(opened, &st.doc) && !st.history.undo.iter().any(|step| std::sync::Arc::ptr_eq(opened, &step.doc)) {
+    let read = |key| fields.int(key).and_then(|n| u64::try_from(n).ok());
+    if (read("presentation"), read("restores")) != (Some(st.uid), Some(st.restores)) {
         return None;
     }
     let doc = &st.doc;
@@ -150,9 +149,7 @@ fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String>
         ("shape.rename", json!({"id": fields.get("id"), "name": name}))
     } else if fields.contains("master") {
         // What was chosen when the form opened, whatever is chosen now.
-        let target = opened_on(app, fields);
-        app.dialogs.rename_opened_on = None;
-        match target.ok_or_else(|| tl!("The master or layout being renamed isn't in the presentation shown.").to_owned())? {
+        match opened_on(app, fields).ok_or_else(|| tl!("The master or layout being renamed isn't in the presentation shown.").to_owned())? {
             (master, Some(layout)) => ("master.renameLayout", json!({"master": master, "layout": layout, "name": name})),
             (master, None) => ("master.rename", json!({"master": master, "name": name})),
         }
@@ -200,16 +197,17 @@ pub(crate) mod rename_layout {
     pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
         let mut carried = params.as_object().cloned().unwrap_or_default();
         let chosen = chosen_in_master_view(app);
-        if let Some((presentation, master, layout)) = chosen {
+        if let Some(((presentation, restores), master, layout)) = chosen {
             carried.insert("presentation".into(), presentation.into());
+            carried.insert("restores".into(), restores.into());
             carried.insert("master".into(), master.into());
             if let Some(layout) = layout {
                 carried.insert("layout".into(), layout.into());
             }
         }
         let (title, targets): (_, &[_]) = match chosen {
-            Some((_, _, None)) => ("Rename Master", &["presentation", "master"]),
-            Some(_) => ("Rename Layout", &["presentation", "master", "layout"]),
+            Some((_, _, None)) => ("Rename Master", &["presentation", "restores", "master"]),
+            Some(_) => ("Rename Layout", &["presentation", "restores", "master", "layout"]),
             None => ("Rename Layout", &[]),
         };
         rename(ctx, &Value::Object(carried), "renameLayout", title, targets)

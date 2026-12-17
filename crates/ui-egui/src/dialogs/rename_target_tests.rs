@@ -1,5 +1,6 @@
-//! A rename form in Slide Master view renames what was chosen when it opened, whatever is chosen when
-//! it is accepted, and nothing once that is gone, undone or another presentation is shown.
+//! A rename form in Slide Master view renames what was chosen when it opened, whatever is chosen or
+//! edited when it is accepted, and nothing once that is gone, undone or another presentation is shown;
+//! it keeps no presentation of its own.
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
@@ -52,6 +53,12 @@ fn a_rename_form_renames_what_was_chosen_when_it_opened() {
     // Rename Master, a layout chosen before it is accepted: the master takes the name.
     rename(&mut h, "Revised master", &[("view.slideMaster", json!({"master": 0, "layout": 1}))]);
     assert_eq!(names(&h), ("Revised master".to_owned(), renamed.clone()));
+    // Notes typed on before and while Rename Master is open, joined in one undo step: the master takes the name.
+    h.state_mut().run("view.slideMaster", json!({"master": 0})).unwrap();
+    h.state_mut().run("slide.notes", json!({"index": 0, "text": "one", "coalesce": true})).unwrap();
+    h.run_steps(2);
+    rename(&mut h, "Noted master", &[("slide.notes", json!({"index": 0, "text": "two", "coalesce": true}))]);
+    assert_eq!(names(&h), ("Noted master".to_owned(), renamed.clone()));
     // A layout deleted while its Rename Layout is open: nothing is renamed, and the status says so.
     h.state_mut().run("master.insertLayout", json!({})).unwrap();
     h.run_steps(2);
@@ -83,4 +90,18 @@ fn a_rename_form_renames_what_was_chosen_when_it_opened() {
     let masters: Vec<String> = h.state().session.documents().iter().flat_map(|d| d.doc.masters.iter().map(|m| m.name.clone())).collect();
     assert!(h.state().session.documents().len() > 1 && masters.iter().all(|n| n != "Elsewhere"), "{masters:?}");
     assert!(h.state().status.is_some());
+}
+
+#[test]
+fn a_cancelled_rename_keeps_no_presentation() {
+    let mut h = harness();
+    let shown = std::sync::Arc::downgrade(&h.state().session.active().unwrap().doc);
+    h.state_mut().run("app.dialog", json!({"id": "renameLayout"})).unwrap();
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, "ui.dialog.cancel", &json!({"dialog": "top"})).unwrap().unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("file.close", &json!({})).unwrap();
+    h.run_steps(4);
+    assert!(shown.upgrade().is_none(), "the closed presentation is still kept");
 }
