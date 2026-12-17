@@ -147,8 +147,8 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Re
 }
 
 /// Save an in-progress edit before the pane or the Record view goes away.
-pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) {
-    save(app, rec, slide);
+pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) -> Result<(), String> {
+    save(app, rec, slide)
 }
 
 #[cfg(test)]
@@ -182,13 +182,13 @@ mod tests {
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
         rec.notes_edit.draft.edited = true;
 
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, &doc, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "the draft is written to the slide");
         assert!(!rec.notes_edit.draft.edited, "the edit is marked saved");
 
         // A second flush has nothing to save, even if the body is changed without an edit.
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("stale"));
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, &doc, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "an unedited draft does not overwrite the notes");
     }
 
@@ -199,7 +199,7 @@ mod tests {
         rec.notes_edit.reset(Some(doc.slides[0].id));
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("discarded"));
 
-        flush(&mut app, &mut rec, &doc, 0);
+        flush(&mut app, &mut rec, &doc, 0).unwrap();
         assert_eq!(notes_text(&app), "keep me");
     }
 

@@ -473,7 +473,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false, ink_until: None })
         } else {
             None
         };
@@ -1715,8 +1715,12 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
 /// text the presenter typed. The draft is kept when the write fails.
 pub(crate) fn flush_record_notes(app: &mut SlideApp) -> Result<(), String> {
     let Some(mut show) = app.show.take() else { return Ok(()) };
+    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else {
+        app.show = Some(show);
+        return Ok(());
+    };
     let mut rec = std::mem::take(&mut show.record_view);
-    let result = record::notes::flush(app, &mut rec, show.state.slide);
+    let result = record::notes::flush(app, &mut rec, &doc, show.state.slide);
     show.record_view = rec;
     app.show = Some(show);
     result

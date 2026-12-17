@@ -31,12 +31,6 @@ use super::{Layout as RecordLayout, RecordView, Show};
 use crate::SlideApp;
 
 pub(crate) use edit::State as EditState;
-
-/// Write a pending notes draft into its document before something else reads that document. The
-/// draft stays when the write fails, so the caller can refuse to go on.
-pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
-    edit::save(app, rec, slide)
-}
 pub(crate) use sizing::{NOTES_DEFAULT, NOTES_MAX, NOTES_MIN, clamp_size};
 pub(crate) use teleprompter::State as TeleprompterState;
 
@@ -103,7 +97,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let slide_id = doc.slides.get(slide).map(|s| s.id);
     // A new presentation can reuse the old slide id, so the document counts too.
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
-        edit::flush(app, rec, doc, slide);
+        let _ = edit::flush(app, rec, doc, slide);
         rec.notes_edit.reset_in(uid, slide_id);
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
@@ -111,7 +105,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
         // for the next time the pane opens.
-        edit::flush(app, rec, doc, slide);
+        let _ = edit::flush(app, rec, doc, slide);
         return;
     }
 
@@ -178,9 +172,10 @@ pub(super) fn has_focus(ctx: &egui::Context) -> bool {
     edit::has_focus(ctx)
 }
 
-/// Save an in-progress script edit before the Record view goes away.
-pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) {
-    edit::flush(app, rec, doc, slide);
+/// Save an in-progress script edit before the Record view goes away. The draft stays and the
+/// error is returned when the write fails, so a caller that must not save can refuse to go on.
+pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) -> Result<(), String> {
+    edit::flush(app, rec, doc, slide)
 }
 
 /// The notes pane's inner margin, shared by the header and the body.

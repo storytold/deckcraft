@@ -398,7 +398,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.end_take_timing(now);
     }
     if !keep {
-        notes::flush(app, &mut rec, doc, show.state.slide);
+        let _ = notes::flush(app, &mut rec, doc, show.state.slide);
     }
     if keep {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
