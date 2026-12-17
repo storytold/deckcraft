@@ -399,3 +399,42 @@ fn show_end_keeps_the_show_and_take_when_the_take_cannot_be_saved() {
     assert!(app.show.as_ref().unwrap().has_unsaved_take());
     assert!(app.session.active().unwrap().doc.slides[0].transition.is_none());
 }
+
+#[test]
+fn pause_and_resume_do_not_sum_one_visits_cumulative_timing_twice() {
+    let mut app = crate::test_harness::test_app(session_with(1), crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+        show.pause_recording(2.0);
+        show.end_take_timing(2.0);
+        show.resume_recording(7.0);
+        show.end_take_timing(10.0);
+        show.end_recording();
+    }
+    app.run("show.end", json!({})).expect("show.end saves the take");
+    assert_eq!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(5000),
+        "the 5 seconds of active capture are saved once, not 2 + 5"
+    );
+}
+
+#[test]
+fn a_partially_failed_take_rolls_back_and_keeps_the_take() {
+    let mut app = recorded_show_app(1);
+    {
+        let show = app.show.as_mut().unwrap();
+        // The points exceed the engine's coordinate bound, so `ink.stroke` fails after the
+        // clear and timing entries already ran.
+        show.recorded.push((0, vec![(2.0e7, 0.0), (3.0e7, 0.0)], crate::show::InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 2.0, 0));
+    }
+    let err = app.run("show.end", json!({})).expect_err("the replacement cannot be completed");
+    assert!(err.contains("could not be saved"), "{err}");
+    assert!(app.show.is_some(), "show.end keeps the show");
+    assert!(app.show.as_ref().unwrap().has_unsaved_take(), "the take stays retryable");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "the atomic batch rolled back the clear and timing it had applied");
+}

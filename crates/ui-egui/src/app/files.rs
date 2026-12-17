@@ -549,6 +549,10 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
+                    if record && deckcraft_engine::file_access::current().is_some() {
+                        self.set_status("Microphone recording is not available to agent requests: start it in the app");
+                        continue;
+                    }
                     let presenter = if self.ui.presenter_view { crate::show::PresenterStart::Setting } else { crate::show::PresenterStart::Off };
                     if self.try_start_show_with(from, false, presenter).is_err() {
                         continue;

@@ -11,18 +11,25 @@ use serde_json::json;
 
 use crate::SlideApp;
 use crate::app::files::SaveOutcome;
+use crate::record::ORPHAN_AUDIO_UID;
 use crate::show::Show;
 
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
-    let audio_uid = if app.audio_recording() { audio_owner_uid(app) } else { None };
+    let audio_uid = if app.audio_recording() { app.audio_owner_uid() } else { None };
     let unsaved = |app: &SlideApp, doc: &deckcraft_engine::DocState| {
         doc.is_dirty() || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid)) || audio_uid == Some(doc.uid)
     };
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).into_iter().collect(),
-        _ => app.session.documents().iter().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).collect(),
+        _ => {
+            let mut uids: Vec<u64> = app.session.documents().iter().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).collect();
+            if app.audio_orphaned() {
+                uids.push(ORPHAN_AUDIO_UID);
+            }
+            uids
+        }
     };
     app.start_closing(scope, uids);
     pump(app, ctx, host);
@@ -60,6 +67,16 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
 
     loop {
         step = match step {
+            GuardStep::Save(uid) if uid == ORPHAN_AUDIO_UID => {
+                match app.insert_audio_recording_here() {
+                    Ok(()) => step = closing.guard.saved(),
+                    Err(reason) => {
+                        closing.reason = Some(reason);
+                        step = closing.guard.retry_after_failure();
+                    }
+                }
+                continue;
+            }
             GuardStep::Save(uid) => {
                 // Save must write a standalone audio take and the show's recording before the
                 // document snapshot is serialized. Cancel at the question never reaches this
@@ -86,6 +103,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 let Some(next) = next else { break };
                 next
             }
+            GuardStep::Discard(uid) if uid == ORPHAN_AUDIO_UID => {
+                app.cancel_audio_recording();
+                step = closing.guard.discarded();
+                continue;
+            }
             GuardStep::Discard(uid) => {
                 if closing.scope != CloseScope::Close {
                     // Recovery stays until the Quit commits: a later Cancel keeps this presentation open.
@@ -101,6 +123,26 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 } else {
                     closing.guard.discarded()
                 }
+            }
+            GuardStep::Ask(uid) if uid == ORPHAN_AUDIO_UID => {
+                let note = if app.session.active().is_some() {
+                    tl!("Save inserts the recording on the current slide.")
+                } else {
+                    tl!("Save creates a new presentation for the recording.")
+                };
+                let mut prompt = UnsavedChangesDialog::new(closing.scope, tl!("Recording audio"))
+                    .document_wording(true)
+                    .remaining(closing.guard.remaining())
+                    .title(tl!("Unsaved audio recording"))
+                    .message(tl!("The slide or presentation this recording was made for is gone."))
+                    .note(note)
+                    .dont_save_label(tl!("Discard recording"));
+                if let Some(reason) = closing.reason.take() {
+                    prompt = prompt.reason(reason);
+                }
+                host.open(prompt);
+                closing.asked = true;
+                break;
             }
             GuardStep::Ask(uid) => {
                 let Some(doc) = app.session.documents().iter().find(|doc| doc.uid == uid) else {
@@ -141,7 +183,10 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 {
                     unanswered.push(uid);
                 }
-                if let Some(uid) = audio_owner_uid(app)
+                if app.audio_orphaned() {
+                    unanswered.push(ORPHAN_AUDIO_UID);
+                }
+                if let Some(uid) = app.audio_owner_uid()
                     && let Some(version) = app.audio_unsaved_version_for(uid)
                     && app.session.documents().iter().any(|doc| doc.uid == uid)
                     && !closing.answered.iter().any(|a| a.uid == uid && a.audio == Some(version))
@@ -242,17 +287,15 @@ impl Closing {
     }
 }
 
-/// Commits the show's unsaved take into `uid`'s document before a closing save snapshots it.
-/// The take belongs to the presentation the show was opened over, even if another document is
-/// active when the closing prompt is answered. Returns an error only when nothing could be
-/// written, leaving the take in place for a retry.
-fn audio_owner_uid(app: &SlideApp) -> Option<u64> {
-    app.audio_target_uid().or_else(|| app.session.active().map(|doc| doc.uid))
-}
-
 fn finalize_audio_for(app: &mut SlideApp, uid: u64) -> Result<(), String> {
-    if app.audio_recording() && audio_owner_uid(app) == Some(uid) {
-        app.stop_audio_recording()?;
+    if !app.audio_recording() {
+        return Ok(());
+    }
+    if app.audio_owner_uid() == Some(uid) {
+        return app.stop_audio_recording();
+    }
+    if app.audio_target_uid() == Some(uid) {
+        return Err("the slide this recording was made for is gone; insert it on the current slide or discard it first".into());
     }
     Ok(())
 }
@@ -308,7 +351,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
 /// Whether a take or an audio recording owned by `uid` is still unsaved, whichever started last.
 fn has_unsaved_capture(app: &SlideApp, uid: u64) -> bool {
     let take = app.show.as_ref().is_some_and(|show| show.doc_uid == Some(uid) && show.has_unsaved_take());
-    let audio = app.audio_recording() && app.audio_target_uid() == Some(uid);
+    let audio = app.audio_recording() && app.audio_owner_uid() == Some(uid);
     take || audio
 }
 
@@ -625,6 +668,43 @@ mod tests {
             "the saved snapshot contains the committed take"
         );
         let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap_or(Path::new(".")));
+    }
+
+    struct OneMic;
+    impl deckcraft_media::MicIn for OneMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, vec![0.0; 4_000])
+        }
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn orphaned_audio_gets_its_own_save_discard_prompt() {
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        session.execute("file.new", &json!({})).unwrap();
+        let mut h = harness(session, Services { mic: Some(Box::new(OneMic)), ..Default::default() });
+        h.run_steps(2);
+        h.state_mut().start_audio_recording().unwrap();
+        h.state_mut().tick_audio_recording();
+        // Close the recording's destination directly (bypassing the app guard).
+        h.state_mut().session.execute("file.close", &json!({})).unwrap();
+        let _ = h.state_mut().stop_audio_recording();
+        assert!(h.state().audio_orphaned(), "the retained recording has no destination");
+        assert_eq!(h.state_mut().close_decision(), CloseDecision::Hold);
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "orphaned audio asks for a decision");
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(6);
+        assert!(!h.state().audio_orphaned(), "Save resolved the orphaned recording");
+        let active = h.state().session.active().expect("an active presentation");
+        assert!(
+            active.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
+            "Save inserted the recording on the current slide"
+        );
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

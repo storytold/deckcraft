@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command_with_mic};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, InkStroke, LinkJump, LiveStroke, MicSlot, QueuedAction, Show, ShowZoomInputs};
+use super::{Blank, Click, InkMode, InkStroke, LinkJump, LiveStroke, MicSlot, QueuedAction, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -55,6 +55,7 @@ impl ShowTool<'_> {
     fn on_slide(&self) -> bool {
         !self.show.grid
             && !self.show.pen
+            && self.show.ink_mode != InkMode::Eraser
             && !self.show.laser
             && !self.show.ended
             && self.show.blank.is_none()
@@ -118,6 +119,7 @@ impl CanvasTool for ShowTool<'_> {
         }
         if !self.show.zoomed
             && !self.show.pen
+            && self.show.ink_mode != InkMode::Eraser
             && !self.show.grid
             && !self.show.wheel_taken
             && let Some(wheel) = space.wheel()
@@ -137,15 +139,21 @@ impl CanvasTool for ShowTool<'_> {
         }
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
-            // The laser is a live pointer, not a shape: sample it while the take records so a
-            // Preview or a later export can replay the trace on its recorded time.
-            if self.show.laser && !self.show.ended && self.show.keeps_recording() {
-                let at = self.show.view.to_doc(pointer.pos);
-                let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
-                self.show.note_laser(at.x, at.y, t_ms);
-            }
         } else {
             self.under = None;
+        }
+        // The laser is a live pointer, not a shape: sample it while the take records, and record
+        // when the dot disappears (laser off or pointer away) so a Preview replay hides it then.
+        if self.show.keeps_recording() && !self.show.ended {
+            let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+            if self.show.laser
+                && let Some(pointer) = cx.pointer
+            {
+                let at = self.show.view.to_doc(pointer.pos);
+                self.show.note_laser(at.x, at.y, t_ms);
+            } else {
+                self.show.note_laser_hidden(t_ms);
+            }
         }
         if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
             cx.request_repaint();
@@ -160,6 +168,15 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.grid {
             return ToolAction::Ignored;
         }
+        if pointer.button == PointerButton::Primary && self.show.ink_mode == InkMode::Eraser {
+            let at = self.show.view.to_doc(pointer.pos);
+            if !self.slide_point(at) {
+                return ToolAction::Ignored;
+            }
+            self.show.erase_ink_at(self.doc, at, ERASER_RADIUS);
+            cx.request_repaint();
+            return ToolAction::Claimed;
+        }
         if self.show.pen && pointer.button == PointerButton::Primary {
             let at = self.show.view.to_doc(pointer.pos);
             if !self.slide_point(at) {
@@ -169,7 +186,7 @@ impl CanvasTool for ShowTool<'_> {
             let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
             let mode = self.show.ink_mode;
             let color = self.show.ink_color;
-            let width = INK_WIDTH as f64 * mode.width_scale();
+            let width = slide_stroke_width(mode, self.show.view.zoom);
             let in_take = self.show.keeps_recording();
             self.show.strokes.push(LiveStroke { points: vec![at], mode, color, width });
             if w > 0.0 && h > 0.0 {
@@ -196,10 +213,20 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
-        if !self.show.pen || pointer.button != PointerButton::Primary {
+        if pointer.button != PointerButton::Primary {
             return;
         }
         let at = self.show.view.to_doc(pointer.pos);
+        if self.show.ink_mode == InkMode::Eraser {
+            if self.slide_point(at) {
+                self.show.erase_ink_at(self.doc, at, ERASER_RADIUS);
+                cx.request_repaint();
+            }
+            return;
+        }
+        if !self.show.pen {
+            return;
+        }
         if self.slide_point(at)
             && let Some(stroke) = self.show.strokes.last_mut()
             && stroke.points.last() != Some(&at)
@@ -222,6 +249,9 @@ impl CanvasTool for ShowTool<'_> {
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.show.grid {
+            return;
+        }
+        if self.show.ink_mode == InkMode::Eraser {
             return;
         }
         if pointer.button == PointerButton::Secondary {
@@ -349,7 +379,7 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn takes_every_move(&self) -> bool {
-        self.show.pen
+        self.show.pen || self.show.ink_mode == InkMode::Eraser
     }
 
     fn autoscrolls(&self) -> bool {
@@ -357,7 +387,7 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn cursor(&self, _: &ToolContext<'_>) -> Cursor {
-        let icon = if self.show.pen || self.show.zoom_arm || self.show.grid {
+        let icon = if self.show.pen || self.show.ink_mode == InkMode::Eraser || self.show.zoom_arm || self.show.grid {
             CursorIcon::Crosshair
         } else if self.show.laser {
             CursorIcon::None
@@ -384,7 +414,8 @@ impl CanvasTool for ShowTool<'_> {
                 let alpha = if stroke.mode == super::InkMode::Highlighter { 0.4 } else { 1.0 };
                 let color = stroke.color;
                 let ink = DataColor::new(Color32::from_rgba_unmultiplied(color.r, color.g, color.b, (f32::from(color.a) * alpha) as u8));
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(stroke.width as f32)), ink);
+                let width = screen_stroke_width(stroke.width, self.show.view.zoom);
+                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(width)), ink);
             }
         }
         if self.show.laser
@@ -427,7 +458,7 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn command_form(&self) -> ToolPath {
-        if self.show.pen {
+        if self.show.pen || self.show.ink_mode == InkMode::Eraser {
             ToolPath::Freehand("slide show ink has no keyboard equivalent; Erase ink clears it")
         } else {
             ToolPath::Command("show commands")
@@ -439,8 +470,23 @@ impl CanvasTool for ShowTool<'_> {
     }
 }
 
-/// The pen's stroke width in points, as the production show draws it.
+/// The pen's stroke width in screen points, as the production show draws it.
 const INK_WIDTH: f32 = 3.0;
+
+/// The eraser's reach on the slide, in slide points.
+const ERASER_RADIUS: f64 = 6.0;
+
+/// The width of a new show stroke in slide points: its screen width is divided by the view scale.
+fn slide_stroke_width(mode: InkMode, view_zoom: f64) -> f64 {
+    let scale = if view_zoom.is_finite() && view_zoom > 0.0 { view_zoom } else { 1.0 };
+    INK_WIDTH as f64 * mode.width_scale() / scale
+}
+
+/// A stored slide-point stroke width in screen points at the current view scale.
+fn screen_stroke_width(slide_width: f64, view_zoom: f64) -> f32 {
+    let scale = if view_zoom.is_finite() && view_zoom > 0.0 { view_zoom } else { 1.0 };
+    (slide_width * scale) as f32
+}
 
 /// The laser's translucent halo radius in points, as the production show draws it.
 const LASER_HALO_RADIUS: f32 = 16.0;
@@ -511,4 +557,17 @@ fn tenths(seconds: f64) -> String {
 fn seconds(seconds: f64) -> String {
     let whole = seconds.max(0.0).floor() as u64;
     format!("{:02}:{:02}", whole / 60, whole % 60)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ink_width_is_stored_in_slide_points_and_scaled_to_the_view() {
+        assert!((slide_stroke_width(InkMode::Pen, 0.5) - 6.0).abs() < 1e-9);
+        assert!((screen_stroke_width(slide_stroke_width(InkMode::Pen, 0.5), 0.5) - 3.0).abs() < 1e-6);
+        assert!((slide_stroke_width(InkMode::Highlighter, 1.0) - 9.0).abs() < 1e-9);
+        assert!((screen_stroke_width(slide_stroke_width(InkMode::Highlighter, 2.0), 2.0) - 9.0).abs() < 1e-6);
+    }
 }

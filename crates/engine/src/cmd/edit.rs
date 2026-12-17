@@ -15,7 +15,7 @@ use crate::{HistoryEntry, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("edit.batch", "Batch Edit", [], None, "{commands: [{id, params?}]} — runs the commands as one undo step", has_doc, batch),
+        cmd!("edit.batch", "Batch Edit", [], None, "{commands: [{id, params?}], atomic?: bool} — runs the commands as one undo step", has_doc, batch),
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
         cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
@@ -858,6 +858,8 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_none()) {
         return Err(bad("edit.batch", "each command needs an `id`"));
     }
+    let atomic = p.get("atomic").and_then(Value::as_bool).unwrap_or(false);
+    let original = if atomic { s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone())) } else { None };
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for c in commands {
@@ -932,6 +934,19 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 failed.push(format!("{id}: {e}"));
             }
         }
+    }
+    // An atomic batch is all-or-nothing: any failed entry restores the presentation and selection
+    // the batch started from, so a caller replacing a recording cannot leave half of it written.
+    if atomic && !failed.is_empty() {
+        if let (Some((uid, doc, sel)), Some(st)) = (original, s.active_mut())
+            && st.uid == uid
+            && !Arc::ptr_eq(&st.doc, &doc)
+        {
+            st.doc = doc;
+            st.selection = sel;
+            st.revision += 1;
+        }
+        ran = 0;
     }
     Ok(json!({"ran": ran, "failed": failed}))
 }

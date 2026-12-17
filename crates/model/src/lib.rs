@@ -338,6 +338,10 @@ pub struct LaserSample {
     pub y: f64,
     /// Milliseconds from the start of the slide.
     pub t_ms: u32,
+    /// A visibility change: the dot is hidden from this sample until the next visible one. A
+    /// hidden sample carries no position.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// The laser path recorded for one slide.

@@ -104,6 +104,11 @@ pub struct UiState {
 pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
+    /// The shape tree the object was selected in: slides, or a master/layout.
+    pub target: Target,
+    /// The slide whose tree contains the object, when `target` is `Slides` (or the current
+    /// slide index for a master selection).
+    pub slide: usize,
     pub base: String,
     pub text: String,
 }

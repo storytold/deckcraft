@@ -282,16 +282,19 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
                 return true;
             }
             if act {
-                if show.wheel_carry * delta.y < 0.0 {
-                    show.wheel_carry = 0.0;
-                }
-                show.wheel_carry += delta.y;
-                // The small slack keeps sums such as 10 × 0.1 from falling just short of a line.
-                let whole = (show.wheel_carry.abs() + 1e-4).floor();
-                show.wheel_carry -= whole.copysign(show.wheel_carry);
-                let count = whole.min(slides as f32) as usize;
-                if count > 0 {
-                    steps.push(if delta.y < 0.0 { count as i32 } else { -(count as i32) });
+                // The eraser is an ink tool like the pen: swallow the wheel so it does not page.
+                if show.ink_mode() != super::InkMode::Eraser {
+                    if show.wheel_carry * delta.y < 0.0 {
+                        show.wheel_carry = 0.0;
+                    }
+                    show.wheel_carry += delta.y;
+                    // The small slack keeps sums such as 10 × 0.1 from falling just short of a line.
+                    let whole = (show.wheel_carry.abs() + 1e-4).floor();
+                    show.wheel_carry -= whole.copysign(show.wheel_carry);
+                    let count = whole.min(slides as f32) as usize;
+                    if count > 0 {
+                        steps.push(if delta.y < 0.0 { count as i32 } else { -(count as i32) });
+                    }
                 }
             }
             handled = true;
@@ -447,6 +450,13 @@ fn commands(
     out: &mut Out,
     mic: &mut super::MicSlot,
 ) {
+    // An action queued earlier in this pass (a wheel notch or a grid pick) has already moved
+    // the show state; apply it before a keyboard command reads `from` and computes its own
+    // action, so two inputs in one frame advance twice from A to C and attribute A's dwell to A.
+    for queued in std::mem::take(&mut out.actions) {
+        super::before_slide_change_with(mic, show, doc, now, &queued.action, queued.from);
+        out.keep &= show.apply_with_source(queued.action, doc, now, queued.from);
+    }
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
         out.keep &= run_command_with_mic(show, doc, now, command, ShowWindow::Audience, zoom, mic);

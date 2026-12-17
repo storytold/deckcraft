@@ -75,6 +75,8 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 /// Opens rehearsal recording and its help link.
 pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     row.group(RibbonGroup::new("record.start", "Start", Icon::Record.id().into()), |ui| {
+        let busy = app.audio_recording();
+        let reason = tl!("Stop or cancel the audio recording first: it owns the microphone");
         Button::new(tl!("Cameo"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
@@ -85,12 +87,16 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .icon(Icon::PlayFromStart.id())
             .label(crate::i18n::t_flat("From Beginning"))
             .arrangement(Arrangement::Stacked)
+            .enabled(!busy)
+            .tooltip(TooltipSpec::new(crate::i18n::t_flat("From Beginning")).disabled_text(reason))
             .show(ui);
         let from = app.session.active().map_or(0, |d| d.selection.slide);
         Button::command(CommandRef::with_params("show.record", json!({"from": from})))
             .icon(Icon::PlayFromCurrent.id())
             .label(crate::i18n::t_flat("From Current Slide"))
             .arrangement(Arrangement::Stacked)
+            .enabled(!busy)
+            .tooltip(TooltipSpec::new(crate::i18n::t_flat("From Current Slide")).disabled_text(reason))
             .show(ui);
         Button::command("audio.record").icon(Icon::Audio.id()).label(crate::i18n::t_flat("Record Audio")).arrangement(Arrangement::Stacked).show(ui);
     });

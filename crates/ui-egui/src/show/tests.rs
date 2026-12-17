@@ -1834,6 +1834,106 @@ fn preview_ink_cutoff_changes_the_frame_and_schedules_a_wakeup() {
     assert_ne!(early_frame.pixels, due_frame.pixels, "the preview cache key notices the new ink cutoff");
 }
 
+/// A forward wheel notch and Next in one kept frame both advance (A to C); A's dwell stays on A.
+#[test]
+fn a_wheel_notch_and_next_in_one_frame_advance_twice() {
+    let mut h = show_of_three();
+    {
+        let now = h.ctx.input(|i| i.time);
+        let show = h.state_mut().show.as_mut().unwrap();
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(now);
+    }
+    h.run_steps(3);
+    h.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, -1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.input_mut().events.push(egui::Event::Key {
+        key: egui::Key::ArrowRight,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("showing");
+    assert_eq!(show.state.slide, 2, "both inputs advanced from A to C");
+    assert!(show.timings.iter().any(|(i, secs)| *i == 0 && *secs > 0.0), "A's dwell stays on slide A: {:?}", show.timings);
+    assert!(
+        show.timings.iter().filter(|(i, _)| *i == 1).all(|(_, secs)| *secs < 0.5),
+        "the second slide does not inherit A's dwell: {:?}",
+        show.timings
+    );
+}
+
+/// Clicking an empty slide with the eraser does not advance the show.
+#[test]
+fn clicking_with_the_eraser_does_not_advance_the_slide() {
+    let mut h = show_of_three();
+    h.state_mut().show.as_mut().unwrap().set_ink_mode(super::InkMode::Eraser);
+    h.run_steps(2);
+    click_at(&mut h, pos2(500.0, 350.0));
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 0, "an eraser tap does not navigate");
+}
+
+/// The show eraser removes whole strokes touching the pointer and leaves distant ones.
+#[test]
+fn the_eraser_removes_strokes_near_the_pointer() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let (w, hgt) = (doc.slide_size.width, doc.slide_size.height);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.set_ink_mode(super::InkMode::Eraser);
+    assert!(!show.pen, "the eraser is not the pen capture path");
+    show.strokes.push(crate::show::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(100.0, 10.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+    });
+    show.strokes.push(crate::show::LiveStroke {
+        points: vec![Point::new(10.0, 200.0), Point::new(100.0, 200.0)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+    });
+    show.ink_strokes.push(crate::show::InkStroke {
+        points: vec![pos2((10.0 / w) as f32, (10.0 / hgt) as f32), pos2((100.0 / w) as f32, (10.0 / hgt) as f32)],
+        mode: super::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    assert!(show.erase_ink_at(&doc, Point::new(50.0, 11.0), 6.0), "the near stroke is erased");
+    assert_eq!(show.strokes.len(), 1, "the whole near stroke is gone, the far one stays");
+    assert!(show.ink_strokes.is_empty(), "the recorded copy is gone too");
+    assert!(!show.erase_ink_at(&doc, Point::new(50.0, 50.0), 6.0), "nothing is near an empty spot");
+}
+
+/// Preview hides the laser at an off event and wakes at it, then shows a later visible sample.
+#[test]
+fn preview_hides_the_laser_at_an_off_event() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("show.laser", &json!({"index": 0, "points": [[10.0, 20.0, 1000], [0.0, 0.0, 2000, true], [30.0, 40.0, 3000]]})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert!(show.preview_laser(&doc, 1.5).is_some());
+    assert!(show.preview_laser(&doc, 2.5).is_none(), "the dot is hidden after its off event");
+    assert!(show.preview_laser(&doc, 3.5).is_some(), "a later visible sample shows again");
+    assert_eq!(show.next_wake(&doc, 1.5), Some(2.0), "Preview wakes when the dot disappears");
+}
+
 /// Record Preview replays the saved laser trace at its slide-relative times, independent of the
 /// live pointer toggle, and wakes when the active trace sample changes.
 #[test]

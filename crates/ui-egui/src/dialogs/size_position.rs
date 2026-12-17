@@ -65,44 +65,116 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         fields.set(key, value);
     }
     let units = LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0);
+    let target_count =
+        params.get("ids").and_then(Value::as_array).map(Vec::len).or_else(|| app.session.active().map(|d| d.selection.shapes.len())).unwrap_or(0);
+    let multiple = target_count > 1;
+    let base_ok = base.map(|b| b.is_finite() && b > 0.0);
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "sizePosition", fields, move |fields| {
-        let rows = vec![
-            Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false),
-            Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false),
-            Param::section(tl!("Size")),
-            Param::custom("size", tl!("Size"), move |ui, fields, context| {
-                let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
-                let mut lock = fields.bool("lock").unwrap_or(false);
-                let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
-                    .captions(DIMENSIONS.map(|(_, _, caption, _)| caption))
-                    .mode(LinkMode::Ratio)
-                    .layout(LinkedLayout::Column)
-                    .lengths(units)
-                    .scales(base, DIMENSIONS.map(|(_, _, _, caption)| caption.into()))
-                    .show(ui);
-                context.gesture(&output.events);
-                context.gesture(&output.link);
-                context.unparsed(output.unparsed);
-                if fields.bool("lock") != Some(lock) {
-                    fields.set("lock", lock);
+        let size_rows = |rows: &mut Vec<Param>| {
+            rows.push(Param::number(BASE_FIELDS[0], "", base[0], 1.0, 2).shown(false));
+            rows.push(Param::number(BASE_FIELDS[1], "", base[1], 1.0, 2).shown(false));
+            rows.push(Param::section(tl!("Size")));
+        };
+        let mut rows = vec![];
+        size_rows(&mut rows);
+        if !multiple || base_ok.iter().all(|ok| *ok) {
+            rows.push(
+                Param::custom("size", tl!("Size"), move |ui, fields, context| {
+                    let mut sizes = DIMENSIONS.map(|(key, _, _, _)| Mixed::Same(fields.number(key)));
+                    let mut lock = fields.bool("lock").unwrap_or(false);
+                    let output = LinkedFields::new("Size", Bind::bound(&mut sizes), Bind::bound(&mut lock))
+                        .captions(DIMENSIONS.map(|(_, _, caption, _)| caption))
+                        .mode(LinkMode::Ratio)
+                        .layout(LinkedLayout::Column)
+                        .lengths(units)
+                        .scales(base, DIMENSIONS.map(|(_, _, _, caption)| caption.into()))
+                        .show(ui);
+                    context.gesture(&output.events);
+                    context.gesture(&output.link);
+                    context.unparsed(output.unparsed);
+                    if fields.bool("lock") != Some(lock) {
+                        fields.set("lock", lock);
+                    }
+                    if !output.events.is_empty() {
+                        couple(fields, base, sizes);
+                    }
+                    output.edit.response
+                })
+                .companions(["w", "h", "scaleW", "scaleH", "lock"])
+                .on_set(set_size_field)
+                .full_width(),
+            );
+        } else {
+            // A multi-object selection has no absolute size, and a zero opening dimension has no
+            // percentage base. Disable that dimension and its scale up front, with the reason,
+            // instead of refusing the edit when OK is pressed.
+            for (i, (dimension, scale, label, scale_label)) in DIMENSIONS.iter().enumerate() {
+                let (default_dim, default_scale) = if i == 0 { (h, 100.0) } else { (w, 100.0) };
+                if base_ok[i] {
+                    let changed_dim = match i {
+                        0 => h_dimension_changed,
+                        _ => w_dimension_changed,
+                    };
+                    let changed_scale = match i {
+                        0 => h_scale_changed,
+                        _ => w_scale_changed,
+                    };
+                    rows.push(Param::number(*dimension, tl!(*label), default_dim, 1.0, 2).length(units).on_change(changed_dim));
+                    rows.push(Param::number(*scale, tl!(*scale_label), default_scale, 1.0, 2).unit(UnitKind::Percent).on_change(changed_scale));
+                } else {
+                    let note = match i {
+                        0 => tl!("Height and Scale Height are unavailable: the first selected object has zero height."),
+                        _ => tl!("Width and Scale Width are unavailable: the first selected object has zero width."),
+                    };
+                    rows.push(Param::number(*dimension, tl!(*label), default_dim, 1.0, 2).length(units).disabled().tooltip(note));
+                    rows.push(Param::number(*scale, tl!(*scale_label), default_scale, 1.0, 2).unit(UnitKind::Percent).disabled().tooltip(note));
+                    rows.push(Param::read_only_text(format!("{scale}Unavailable"), "", note).full_width());
                 }
-                if !output.events.is_empty() {
-                    couple(fields, base, sizes);
-                }
-                output.edit.response
-            })
-            .companions(["w", "h", "scaleW", "scaleH", "lock"])
-            .on_set(set_size_field)
-            .full_width(),
-            Param::new("rot", "Rotation", ParamKind::angle(rot)),
-            Param::section(tl!("Position")),
-            Param::read_only_text("origin", "", tl!("From the top-left corner of the slide")).full_width(),
-            Param::number("x", "Horizontal", x, 1.0, 2).length(units),
-            Param::number("y", "Vertical", y, 1.0, 2).length(units),
-        ];
+            }
+            rows.push(
+                Param::new("lock", tl!("Lock aspect ratio"), ParamKind::bool(false))
+                    .disabled()
+                    .tooltip(tl!("Aspect ratio scaling needs positive opening width and height.")),
+            );
+        }
+        rows.push(Param::new("rot", "Rotation", ParamKind::angle(rot)));
+        rows.push(Param::section(tl!("Position")));
+        rows.push(Param::read_only_text("origin", "", tl!("From the top-left corner of the slide")).full_width());
+        rows.push(Param::number("x", "Horizontal", x, 1.0, 2).length(units));
+        rows.push(Param::number("y", "Vertical", y, 1.0, 2).length(units));
         ParamDialog::command("sizePosition", tl!("Size and Position"), rows).values(Bind::bound(fields))
     })
+}
+
+fn sync_dimension(fields: &mut DialogFields, base_key: &str, dimension: &str, scale: &str) {
+    let Some(base) = fields.number(base_key).filter(|b| b.is_finite() && *b > 0.0) else { return };
+    if let Some(size) = fields.number(dimension) {
+        fields.set(scale, size / base * 100.0);
+    }
+}
+
+fn sync_scale(fields: &mut DialogFields, base_key: &str, dimension: &str, scale: &str) {
+    let Some(base) = fields.number(base_key).filter(|b| b.is_finite() && *b > 0.0) else { return };
+    if let Some(percent) = fields.number(scale) {
+        fields.set(dimension, base * percent / 100.0);
+    }
+}
+
+fn h_dimension_changed(fields: &mut DialogFields) {
+    sync_dimension(fields, "baseH", "h", "scaleH");
+}
+
+fn h_scale_changed(fields: &mut DialogFields) {
+    sync_scale(fields, "baseH", "h", "scaleH");
+}
+
+fn w_dimension_changed(fields: &mut DialogFields) {
+    sync_dimension(fields, "baseW", "w", "scaleW");
+}
+
+fn w_scale_changed(fields: &mut DialogFields) {
+    sync_scale(fields, "baseW", "w", "scaleW");
 }
 
 fn couple(fields: &mut DialogFields, base: [f64; 2], sizes: [Mixed<Option<f64>>; 2]) {

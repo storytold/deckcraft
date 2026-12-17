@@ -21,10 +21,10 @@ fn text_draft(stored: Option<(String, String)>, descr: &str) -> String {
 }
 
 /// The object the pane would describe now, if the selection has one.
-fn selected(app: &SlideApp) -> Option<(u64, u32)> {
+fn selected(app: &SlideApp) -> Option<(u64, u32, deckcraft_engine::Target, usize)> {
     let st = app.session.active()?;
     let id = st.selected_shapes().first()?.id.0;
-    Some((st.uid, id))
+    Some((st.uid, id, st.selection.target, st.selection.slide))
 }
 
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
@@ -37,9 +37,10 @@ pub(crate) fn flush(app: &mut SlideApp) {
         app.ui.alt_text_draft = None;
         return;
     };
-    let slide = {
+    {
         let doc = &app.session.documents()[target_idx];
-        let Some(sh) = doc.doc.slides.iter().find_map(|sl| sl.shape(shape)) else {
+        let sel = deckcraft_engine::Selection { target: draft.target, slide: draft.slide, ..Default::default() };
+        let Some(sh) = deckcraft_model::find_shape(deckcraft_engine::shapes_of(&doc.doc, &sel), shape) else {
             app.ui.alt_text_draft = None;
             return;
         };
@@ -49,38 +50,31 @@ pub(crate) fn flush(app: &mut SlideApp) {
             app.ui.alt_text_draft = None;
             return;
         }
-        doc.doc.slides.iter().position(|sl| sl.shape(shape).is_some())
-    };
-    let Some(slide) = slide else {
-        app.ui.alt_text_draft = None;
-        return;
-    };
+    }
     app.ui.alt_text_draft = None;
     let active_before = app.session.active_index();
-    let active_selection = active_before.and_then(|i| app.session.documents().get(i).map(|d| d.selection.clone()));
-    let target_selection = app.session.documents()[target_idx].selection.clone();
     if active_before != Some(target_idx) {
         app.session.set_active(target_idx);
     }
-    if let Some(doc) = app.session.active_mut() {
-        doc.selection.slide = slide;
-        doc.selection.target = deckcraft_engine::Target::Slides;
-        doc.selection.shapes = vec![shape];
-    }
-    let result = app.session.execute("shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] })).map(|_| ()).map_err(|e| e.to_string());
-    if let Some(doc) = app.session.active_mut() {
-        doc.selection = target_selection;
-    }
+    // The command targets the recorded shape tree explicitly, so the user's selection (and the
+    // selection Undo restores) is never replaced by the object being flushed.
+    let result = app
+        .session
+        .execute(
+            "shape.altText",
+            &json!({
+                "text": draft.text,
+                "ids": [draft.shape],
+                "target": draft.target,
+                "slide": draft.slide,
+            }),
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     if active_before != Some(target_idx)
         && let Some(i) = active_before
     {
         app.session.set_active(i);
-    }
-    if active_before == Some(target_idx)
-        && let Some(sel) = active_selection
-        && let Some(doc) = app.session.active_mut()
-    {
-        doc.selection = sel;
     }
     if let Err(e) = result {
         app.set_status(e);
@@ -92,14 +86,14 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // The draft belongs to the object it was typed for: another selection commits it first.
     let keeps = match (&app.ui.alt_text_draft, selected(app)) {
-        (Some(d), Some((uid, id))) => d.uid == uid && d.shape == id,
+        (Some(d), Some((uid, id, target, slide))) => d.uid == uid && d.shape == id && d.target == target && d.slide == slide,
         _ => false,
     };
     if !keeps {
         flush(app);
     }
     let Some(st) = app.session.active() else { return };
-    let uid = st.uid;
+    let (uid, target, slide) = (st.uid, st.selection.target, st.selection.slide);
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
         ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
         return;
@@ -110,14 +104,19 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
 
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
-    let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
+    let stored = app
+        .ui
+        .alt_text_draft
+        .as_ref()
+        .filter(|d| d.uid == uid && d.shape == sh.id.0 && d.target == target && d.slide == slide)
+        .map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
-    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, base: sh.descr.clone(), text: draft.clone() });
+    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target, slide, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;

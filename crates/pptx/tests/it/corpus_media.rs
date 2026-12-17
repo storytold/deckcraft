@@ -371,6 +371,39 @@ fn an_alternate_content_model_keeps_the_glb_and_its_poster() {
     }
 }
 
+/// A missing 3-D model part makes the reader import the fallback picture. The picture after
+/// the `AlternateContent` must still map to its own shape, or its Cameo marker lands on the
+/// fallback.
+#[test]
+fn a_missing_model_fallback_does_not_shift_a_later_cameo() {
+    let poster = png([40, 80, 120]);
+    let fallback = r#"<p:pic><p:nvPicPr><p:cNvPr id="5" name="Model poster"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let camera = r#"<p:pic><p:nvPicPr><p:cNvPr id="6" name="Camera 2"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/><a:extLst><a:ext uri="{51228E76-BA90-4043-B771-695A4F85340A}"><alf:liveFeedProps xmlns:alf="http://schemas.microsoft.com/office/drawing/2021/livefeed"/></a:ext></a:extLst></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPoster"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="914400" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let frame = format!(
+        r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:am3d="http://schemas.microsoft.com/office/drawing/2017/model3d" Requires="am3d"><p:contentPart r:id="rIdModel"><p:nvContentPartPr><p:cNvPr id="4" name="Missing model"/><p:cNvContentPartPr/><p:nvPr/></p:nvContentPartPr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm></p:contentPart></mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>{camera}"#
+    );
+    let bytes = with_parts(&[("ppt/media/poster.png", poster.clone())], |name, s| {
+        if name == "ppt/slides/slide1.xml" {
+            s.replacen("</p:spTree>", &format!("{frame}</p:spTree>"), 1)
+        } else if name == "ppt/slides/_rels/slide1.xml.rels" {
+            s.replacen(
+                "</Relationships>",
+                r#"<Relationship Id="rIdModel" Type="http://schemas.microsoft.com/office/2017/06/relationships/model3d" Target="../media/missing.glb"/><Relationship Id="rIdPoster" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/poster.png"/></Relationships>"#,
+                1,
+            )
+        } else {
+            s
+        }
+    });
+    let p = deckcraft_pptx::import(&bytes).expect("import");
+    let fallback = by_name(&p, "Model poster");
+    assert!(!fallback.is_cameo(), "the fallback picture kept the next picture's marker");
+    let camera = by_name(&p, "Camera 2");
+    assert!(camera.is_cameo(), "the Cameo marker stayed on its own picture");
+    assert_eq!(camera.cameo.as_ref().map(|c| c.live), Some(true));
+    assert!(matches!(fallback.kind, ShapeKind::Picture { .. }), "the missing model falls back to its picture");
+}
+
 #[test]
 fn an_ink_content_part_still_uses_its_fallback_picture() {
     let poster = png([10, 10, 10]);

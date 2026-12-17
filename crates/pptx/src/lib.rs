@@ -925,11 +925,11 @@ fn alternate_shape_id(el: &craft_xml::El, model: &deckcraft_model::Shape) -> Opt
 /// leave the shape index unchanged.
 fn alternate_shape_produced(el: &craft_xml::El, model: &deckcraft_model::Shape) -> bool {
     use craft_xml::Local;
-    if el.child(Local("Choice")).is_some_and(|c| c.find(Local("contentPart")).is_some()) {
-        return matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. });
-    }
-    el.child(Local("Fallback")).is_some_and(|f| f.elements().any(|c| c.is(Local("pic"))))
-        && matches!(model.kind, deckcraft_model::ShapeKind::Picture { .. })
+    let choice = el.child(Local("Choice")).is_some_and(|c| c.find(Local("contentPart")).is_some())
+        && matches!(model.kind, deckcraft_model::ShapeKind::Model3d { .. });
+    let fallback = el.child(Local("Fallback")).is_some_and(|f| f.elements().any(|c| c.is(Local("pic"))))
+        && matches!(model.kind, deckcraft_model::ShapeKind::Picture { .. });
+    choice || fallback
 }
 
 fn pair_shapes(
@@ -1035,7 +1035,8 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
         let x = p.x.clamp(-1.0e7, 1.0e7);
         let y = p.y.clamp(-1.0e7, 1.0e7);
         use std::fmt::Write as _;
-        let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"/>", p.t_ms.min(3_600_000));
+        let hidden = if p.hidden { " hidden=\"1\"" } else { "" };
+        let _ = write!(body, "<dc:pt x=\"{x:.3}\" y=\"{y:.3}\" t=\"{}\"{hidden}/>", p.t_ms.min(3_600_000));
     }
     if body.is_empty() {
         return bytes.to_vec();
@@ -1285,7 +1286,8 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
             continue;
         }
         let t_ms = pt.attr_f64("t").unwrap_or(0.0).clamp(0.0, 3_600_000.0) as u32;
-        points.push(deckcraft_model::LaserSample { x: x.clamp(-1.0e7, 1.0e7), y: y.clamp(-1.0e7, 1.0e7), t_ms });
+        let hidden = pt.attr_local("hidden").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        points.push(deckcraft_model::LaserSample { x: x.clamp(-1.0e7, 1.0e7), y: y.clamp(-1.0e7, 1.0e7), t_ms, hidden });
     }
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })

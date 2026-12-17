@@ -394,7 +394,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         app.stop_mic();
         show.mic_ok = false;
         show.stash_ink(doc, show.state.slide, true, now);
-        show.stash_laser(show.state.slide, true);
+        show.stash_laser(show.state.slide, true, now);
         show.end_take_timing(now);
     }
     if !keep {

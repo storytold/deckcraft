@@ -241,22 +241,19 @@ impl SlideApp {
             .as_ref()
             .filter(|show| show.has_unsaved_take())
             .and_then(|show| show.doc_uid.or_else(|| self.session.active().map(|doc| doc.uid)));
-        // A retained recorder UID only counts while it still names an open document: once that one
-        // is closed the take needs a decision of its own, not a silent fall-through.
-        let audio_uid = if self.audio_recording() {
-            self.audio_target_uid()
-                .filter(|uid| self.session.documents().iter().any(|doc| doc.uid == *uid))
-                .or_else(|| self.session.active().map(|doc| doc.uid))
-        } else {
-            None
-        };
-        let dirty: Vec<_> = self
+        // A recording whose presentation or slide is gone gets its own Save/Discard/Cancel prompt
+        // instead of being attributed to whichever presentation happens to be active.
+        let audio_uid = if self.audio_recording() { self.audio_owner_uid() } else { None };
+        let mut dirty: Vec<_> = self
             .session
             .documents()
             .iter()
             .filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid))
             .map(|doc| doc.uid)
             .collect();
+        if self.audio_orphaned() {
+            dirty.push(crate::record::ORPHAN_AUDIO_UID);
+        }
         if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {
             if self.dialogs.closing.is_none() && !dirty.is_empty() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);

@@ -1,7 +1,7 @@
 //! Size and Position dialog: the Shape Format launcher opens it, and OK applies one undo step.
 
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -85,4 +85,36 @@ fn dialog(h: &mut Harness<'_, SlideApp>, method: &str, params: serde_json::Value
     let ctx = h.ctx.clone();
     super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
     h.run_steps(4);
+}
+
+/// A horizontal line first has zero opening height. With a second object the height fields
+/// cannot scale from zero, so they are disabled with a reason instead of failing on OK; width
+/// stays available and relative.
+#[test]
+fn a_zero_opening_height_disables_height_before_ok() {
+    let mut h = harness();
+    let line =
+        h.state_mut().session.execute("shape.insert", &json!({"preset": "line", "rect": [10.0, 20.0, 100.0, 0.0]})).unwrap()["id"].as_u64().unwrap();
+    let rect = h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 50.0, 200.0, 100.0]})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [line, rect]})).unwrap();
+    h.state_mut().run("shape.sizePosition", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "sizePosition"), "the dialog opened");
+    assert!(h.get_by_label("Height").accesskit_node().is_disabled(), "Height is disabled for a zero opening height");
+    assert!(h.get_by_label("Scale Height").accesskit_node().is_disabled(), "Scale Height is disabled too");
+    assert!(!h.get_by_label("Width").accesskit_node().is_disabled(), "a positive opening width keeps Width");
+    assert!(h.query_by_label_contains("zero height").is_some(), "the dialog explains why");
+    let ctx = h.ctx.clone();
+    let refused = super::control(h.state_mut(), &ctx, "ui.dialog.set", &json!({"dialog": "top", "field": "h", "value": 60.0}))
+        .expect("a dialog method")
+        .expect_err("a disabled field cannot be set");
+    assert!(refused.contains("inactive") || refused.contains("disabled"), "{refused}");
+    // Width is still editable by its percentage and OK applies it to the selection.
+    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "scaleW", "value": 150.0}));
+    dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    assert!(super::open_keys(&h.ctx).is_empty(), "OK closes the dialog");
+    let w = h.state().session.active().unwrap().shape(deckcraft_model::ShapeId(line as u32)).unwrap().xfrm.unwrap().w;
+    assert!((w - 150.0).abs() < 1e-6, "the line scaled to 150 points wide: {w}");
 }

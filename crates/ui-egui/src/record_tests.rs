@@ -238,8 +238,8 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     assert_eq!(app.toast.as_ref().map(|t| t.text.clone()), Some("Saved".to_string()));
 }
 
-/// The take outlives the slide it started on: closing that presentation while recording stops the
-/// microphone and inserts the audio on the slide in view instead of losing it.
+/// The take outlives the presentation it started in: stopping it retains the WAV instead of
+/// silently inserting it into whichever presentation is active, and an explicit choice inserts it.
 #[test]
 fn a_take_survives_the_presentation_it_started_in_closing() {
     let mut s = Session::with_new();
@@ -250,10 +250,72 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.session.execute("file.close", &json!({})).expect("close the presentation the take was made for");
-    app.stop_audio_recording().expect("the take is kept");
+    let err = app.stop_audio_recording().expect_err("the destination is gone");
+    assert!(err.contains("gone"), "{err}");
+    assert!(app.record.has_pending(), "the take is retained as pending");
+    let d = app.session.active().expect("doc");
+    assert!(
+        d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).all(|sh| !matches!(sh.kind, ShapeKind::Media(_))),
+        "no silent transfer into the active presentation"
+    );
+    app.insert_audio_recording_here().expect("an explicit destination inserts it");
     let d = app.session.active().expect("doc");
     assert!(
         d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
-        "the audio lands on the slide in view"
+        "the audio lands where the user placed it"
     );
+}
+
+/// A direct `file.close` cannot drop a recorder take or a show take.
+#[test]
+fn a_direct_close_cannot_drop_a_recording_take() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.start_audio_recording().expect("start");
+    app.tick_audio_recording();
+    let err = app.run("file.close", json!({})).unwrap_err();
+    assert!(err.contains("recording"), "{err}");
+    assert_eq!(app.session.documents().len(), 1, "the presentation stays open");
+    assert!(app.audio_recording(), "the take is still held");
+}
+
+/// A folder-confined agent request cannot start the microphone, while the person's app can.
+#[test]
+fn agent_requests_cannot_start_microphone_capture() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    let dir = std::env::temp_dir().join(format!("deckcraft-agent-mic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).expect("temp folder");
+    let roots = AutomationRoots::new(&[dir.join("in")], &[]).expect("roots").expect("some roots");
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    let err = file_access::confine(Some(&roots), || app.run("audio.record", json!({}))).unwrap_err();
+    assert!(err.contains("agent requests"), "{err}");
+    assert!(!app.audio_recording(), "the microphone stayed off");
+    assert!(app.run("audio.record", json!({})).is_ok(), "the person can still start it");
+    app.cancel_audio_recording();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn record_show_buttons_disable_while_audio_owns_the_microphone() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+    let mic = FakeMic::ok(8_000, vec![0.0; 4_000]);
+    let mut h = crate::test_harness::harness(s, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    h.state_mut().ui.tab = "Record".into();
+    h.run_steps(2);
+    assert!(!h.get_by_label("From Beginning").accesskit_node().is_disabled());
+    h.state_mut().run("audio.record", json!({})).expect("Record Audio");
+    h.run_steps(2);
+    assert!(h.get_by_label("From Beginning").accesskit_node().is_disabled(), "From Beginning is disabled while audio records");
+    assert!(h.get_by_label("From Current Slide").accesskit_node().is_disabled(), "From Current Slide is disabled while audio records");
+    h.state_mut().cancel_audio_recording();
+    h.run_steps(2);
+    assert!(!h.get_by_label("From Beginning").accesskit_node().is_disabled(), "the button returns when audio stops");
 }

@@ -146,7 +146,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Record Laser",
             ["Slide Show", "Record"],
             None,
-            "{points: [[x, y, tMs]], index?: slide, color?: [r, g, b]} → replaces the slide's laser trace",
+            "{points: [[x, y, tMs, hidden?]], index?: slide, color?: [r, g, b]} → replaces the slide's laser trace",
             has_slide,
             laser
         ),
@@ -1256,7 +1256,8 @@ fn laser_points(p: &Value) -> Result<Vec<LaserSample>> {
             .get(2)
             .and_then(|v| v.as_u64().or_else(|| v.as_f64().filter(|x| x.is_finite() && *x >= 0.0).map(|x| x.round().clamp(0.0, 3_600_000.0) as u64)))
             .unwrap_or(0);
-        out.push(LaserSample { x, y, t_ms: t.min(3_600_000) as u32 });
+        let hidden = a.get(3).and_then(Value::as_bool).unwrap_or(false);
+        out.push(LaserSample { x, y, t_ms: t.min(3_600_000) as u32, hidden });
     }
     out.sort_by_key(|p| p.t_ms);
     Ok(out)
@@ -1972,8 +1973,11 @@ mod tests {
         let before = s.doc().unwrap().doc.slides[0].animations.len();
         let wav = tone(4000);
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
-        s.execute("show.laser", &json!({"index": 0, "points": [[30.0, 40.0, 500], [10.0, 20.0, 0], [1.0e20, 0.0, 1]], "color": [0, 180, 40]}))
-            .unwrap();
+        s.execute(
+            "show.laser",
+            &json!({"index": 0, "points": [[30.0, 40.0, 500], [10.0, 20.0, 0], [1.0e20, 0.0, 1], [0.0, 0.0, 750, true]], "color": [0, 180, 40]}),
+        )
+        .unwrap();
         let inserted = s.execute("insert.audio", &json!({"name": "tone.wav", "data": base64_encode(&wav)})).unwrap();
         let id = inserted["id"].as_u64().unwrap();
         s.execute("media.options", &json!({"autoplay": true, "ids": [id]})).unwrap();
@@ -1993,10 +1997,13 @@ mod tests {
         assert_eq!(&item.data[..], &wav[..]);
         let laser = q.slides[0].laser.as_ref().unwrap();
         assert_eq!(laser.color, Rgba::rgb(0, 180, 40));
-        assert_eq!(laser.points.len(), 2);
+        assert_eq!(laser.points.len(), 3);
         assert_eq!(laser.points[0].t_ms, 0);
         assert!((laser.points[0].x - 10.0).abs() < 0.01);
         assert_eq!(laser.points[1].t_ms, 500);
+        assert!(!laser.points[1].hidden);
+        assert_eq!(laser.points[2].t_ms, 750);
+        assert!(laser.points[2].hidden, "the laser-off event survives the PPTX round trip");
         let auto = q.slides[0]
             .shapes
             .iter()
@@ -2012,6 +2019,9 @@ mod tests {
     fn laser_replaces_and_undoes() {
         let mut s = Session::new();
         open_sample(&mut s).unwrap();
+        s.execute("show.laser", &json!({"index": 0, "points": [[1.0, 2.0, 10], [3.0, 4.0, 20], [0.0, 0.0, 25, true]]})).unwrap();
+        assert!(s.doc().unwrap().doc.slides[0].laser.as_ref().unwrap().points[2].hidden);
+        s.execute("edit.undo", &json!({})).unwrap();
         s.execute("show.laser", &json!({"index": 0, "points": [[1.0, 2.0, 10], [3.0, 4.0, 20]]})).unwrap();
         s.execute("show.laser", &json!({"index": 0, "points": [[8.0, 9.0, 30]]})).unwrap();
         let trace = s.doc().unwrap().doc.slides[0].laser.clone().unwrap();

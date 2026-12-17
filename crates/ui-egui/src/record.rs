@@ -13,6 +13,9 @@ use crate::SlideApp;
 use crate::clock::monotonic_secs;
 use crate::theme;
 
+/// The closing-guard key for a recording whose captured destination has gone.
+pub(crate) const ORPHAN_AUDIO_UID: u64 = u64::MAX;
+
 /// A take shorter than this is almost always an accidental click, not a recording.
 pub(crate) const MIN_SECONDS: f64 = 0.2;
 /// Longest recording kept on one slide.
@@ -104,11 +107,15 @@ impl Recorder {
     }
 
     fn doc_uid(&self) -> Option<u64> {
-        let target = self.pending.as_ref().map(|p| p.target).or_else(|| self.take.as_ref().map(|t| t.target))?;
+        let target = self.target()?;
         match target {
-            crate::FileTarget::Document { doc, .. } => Some(doc),
+            crate::FileTarget::Document { doc, .. } => Some(*doc),
             crate::FileTarget::Absent => None,
         }
+    }
+
+    fn target(&self) -> Option<&crate::FileTarget> {
+        self.pending.as_ref().map(|p| &p.target).or_else(|| self.take.as_ref().map(|t| &t.target))
     }
 
     pub(crate) fn unsaved_version_for(&self, uid: u64) -> Option<u64> {
@@ -233,6 +240,51 @@ impl SlideApp {
         self.record.doc_uid()
     }
 
+    /// Whether the recording's captured destination still resolves to an open presentation's
+    /// slide, layout, master or page.
+    pub(crate) fn audio_target_live(&self) -> bool {
+        let Some(crate::FileTarget::Document { doc, place }) = self.record.target() else {
+            return false;
+        };
+        let Some(d) = self.session.documents().iter().find(|d| d.uid == *doc) else {
+            return false;
+        };
+        match place {
+            crate::state::FilePlace::Slide(id) => d.doc.slide_index(*id).is_some(),
+            crate::state::FilePlace::Master(id) => d.doc.masters.iter().any(|m| m.id == *id),
+            crate::state::FilePlace::Layout { master, layout } => {
+                d.doc.masters.iter().any(|m| m.id == *master && m.layouts.iter().any(|l| l.id == *layout))
+            }
+            crate::state::FilePlace::NotesPage(t) => match t {
+                deckcraft_engine::Target::Handout => d.doc.handout_master.is_some(),
+                deckcraft_engine::Target::NotesMaster => d.doc.notes_master.is_some(),
+                _ => false,
+            },
+            crate::state::FilePlace::Unspecified => false,
+        }
+    }
+
+    /// The open presentation the recording belongs to, when its destination still exists there.
+    pub(crate) fn audio_owner_uid(&self) -> Option<u64> {
+        if !self.audio_recording() || !self.audio_target_live() {
+            return None;
+        }
+        self.audio_target_uid()
+    }
+
+    /// A recording or pending WAV whose captured destination has gone.
+    pub(crate) fn audio_orphaned(&self) -> bool {
+        self.audio_recording() && self.audio_owner_uid().is_none()
+    }
+
+    /// Whether anything the app holds (a dirty document, a show take or a recorder take) would
+    /// be lost if the window or host frame closed.
+    pub fn has_unsaved_work(&self) -> bool {
+        self.session.documents().iter().any(|d| d.is_dirty())
+            || self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
+            || self.audio_recording()
+    }
+
     pub(crate) fn audio_unsaved_version_for(&self, uid: u64) -> Option<u64> {
         self.record.unsaved_version_for(uid)
     }
@@ -303,35 +355,65 @@ impl SlideApp {
         };
         let name = self.next_recording_name();
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
-        // Inserted where the take started, not where the user happens to be now. When that slide
-        // or its presentation has gone the audio is still real, so keep the take on the slide in
-        // view; any other failure keeps the take until the user retries or discards it.
+        // Inserted where the take started, not wherever the user happens to be now. When that
+        // destination has gone the WAV is retained for an explicit destination choice.
         let primary = if self.viewing_target(&target) {
             self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string())
         } else {
             self.execute_on_target(&target, "The recording", "insert.audio", &params)
         };
-        let (result, fallback) = match primary {
-            Ok(()) => (Ok(()), false),
-            Err(e) if target_gone(&e) => (self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string()), true),
-            Err(e) => (Err(e), false),
-        };
-        match result {
+        match primary {
             Ok(()) => {
-                self.set_status(if fallback {
-                    "Recording inserted on the current slide: the one it was made for is gone"
-                } else {
-                    "Recording inserted on the slide it was made for"
-                });
+                self.set_status("Recording inserted on the slide it was made for");
             }
             Err(e) => {
+                let gone = target_gone(&e);
                 self.record.store_pending(wav, target);
-                let text = format!("Couldn't insert the recording: {e}");
+                let text = if gone {
+                    "The slide or presentation this recording was made for is gone; insert the recording on the current slide or discard it"
+                        .to_string()
+                } else {
+                    format!("Couldn't insert the recording: {e}")
+                };
                 self.set_status(text.clone());
                 return Err(text);
             }
         }
         Ok(())
+    }
+
+    /// Insert the retained or active recording on the active slide (or a new presentation) —
+    /// an explicit destination choice for a take whose recorded slide or presentation is gone.
+    pub(crate) fn insert_audio_recording_here(&mut self) -> Result<(), String> {
+        let wav = if let Some(pending) = self.record.take_pending() {
+            pending.wav
+        } else {
+            match self.record.finish(self.services.mic.as_deref_mut()) {
+                Ok((wav, _)) => wav,
+                Err(e) => {
+                    self.set_status(e.clone());
+                    return Err(e);
+                }
+            }
+        };
+        if self.session.active().is_none() {
+            self.session.execute("file.new", &serde_json::json!({})).map_err(|e| e.to_string())?;
+        }
+        let target = self.capture_file_target();
+        let name = self.next_recording_name();
+        let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
+        match self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| e.to_string()) {
+            Ok(()) => {
+                self.set_status("Recording inserted on the current slide");
+                Ok(())
+            }
+            Err(e) => {
+                self.record.store_pending(wav, target);
+                let text = format!("Couldn't insert the recording: {e}");
+                self.set_status(text.clone());
+                Err(text)
+            }
+        }
     }
 
     /// Cancel the take: stop the microphone and insert nothing.
@@ -358,6 +440,7 @@ impl SlideApp {
 pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
     if app.record.has_pending() {
         let t = theme::Tokens::get(ctx);
+        let target_live = app.audio_target_live();
         egui::Area::new(egui::Id::unique("record_audio_bar")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -56.0]).order(egui::Order::Foreground).show(
             ctx,
             |ui| {
@@ -368,9 +451,9 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label("Recording ready to insert");
-                            if ui.button("Retry").clicked() {
-                                let _ = app.stop_audio_recording();
+                            ui.label(if target_live { "Recording ready to insert" } else { "Recording kept: its slide is gone" });
+                            if ui.button(if target_live { "Retry" } else { "Insert on current slide" }).clicked() {
+                                let _ = if target_live { app.stop_audio_recording() } else { app.insert_audio_recording_here() };
                             }
                             if ui.button("Discard").clicked() {
                                 app.cancel_audio_recording();
@@ -417,8 +500,7 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
 }
 
 /// `execute_on_target`'s refusals for a target that no longer exists: the presentation was closed,
-/// or the slide (the place) it points at is gone. A recording that took either still has real
-/// audio, so it is inserted in view rather than lost.
+/// or the slide (the place) it points at is gone.
 fn target_gone(e: &str) -> bool {
     e.contains("the presentation it was chosen for is closed") || e.contains("was not applied:")
 }

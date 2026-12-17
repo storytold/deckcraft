@@ -537,16 +537,39 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
     .unwrap_or_default()
 }
 
-/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
+/// Run `f` on each target shape (copy-on-write), materialising inherited boxes first. An explicit
+/// `target` (and `slide` for a slide target) edits that shape tree without moving the session
+/// selection, so an explicit-ID edit keeps the user's selection in the undo step.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
     }
+    let target_override: Option<(crate::Target, Option<usize>)> = match p.get("target") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let target: crate::Target =
+                serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
+            let slide = p.get("slide").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+            Some((target, slide))
+        }
+    };
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
     s.edit(|doc, sel| {
+        let local;
+        let sel: &crate::Selection = if let Some((target, slide)) = target_override {
+            let mut over = sel.clone();
+            over.target = target;
+            if let Some(slide) = slide {
+                over.slide = slide;
+            }
+            local = over;
+            &local
+        } else {
+            &*sel
+        };
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
             .iter()

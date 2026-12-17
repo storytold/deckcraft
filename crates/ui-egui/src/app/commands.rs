@@ -29,6 +29,30 @@ impl SlideApp {
         if id != "shape.altText" {
             crate::panels::flush_alt_text(self);
         }
+        // A direct `file.close` (a control client or script) must not drop a take owned by the
+        // document it closes; File ▸ Close and Quit go through the closing guard instead.
+        if id == "file.close"
+            && let Some(uid) = self.session.active().map(|d| d.uid)
+        {
+            let take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && show.doc_uid.is_none_or(|owner| owner == uid));
+            let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
+            if take || audio {
+                let message = "Finish or discard the recording before closing the presentation".to_string();
+                self.set_status(message.clone());
+                return Err(message);
+            }
+        }
+        // Microphone capture is the person's decision: folder-confined agent requests can edit
+        // and navigate the open presentation, but cannot start the host microphone.
+        if deckcraft_engine::file_access::current().is_some() {
+            let captures =
+                id == "audio.record" || id == "show.record" || (id == "show.start" && params.get("rehearse").and_then(Value::as_bool) == Some(true));
+            if captures {
+                let message = "Microphone recording is not available to agent requests: start it in the app".to_string();
+                self.set_status(message.clone());
+                return Err(message);
+            }
+        }
         if matches!(id, "show.record" | "show.preview") {
             if self.audio_recording() {
                 let message = "Stop or cancel the audio recording first: it owns the microphone".to_string();
@@ -361,6 +385,11 @@ impl SlideApp {
             "app.changePictureDialog" => self.pick_and_insert("picture", "picture.change"),
             "app.insertAudioDialog" => self.pick_and_insert("audio", "insert.audio"),
             "audio.record" => {
+                if deckcraft_engine::file_access::current().is_some() {
+                    let message = "Microphone recording is not available to agent requests: start it in the app".to_string();
+                    self.set_status(message.clone());
+                    return Err(message);
+                }
                 self.start_audio_recording()?;
                 return Ok(json!({"recording": self.audio_recording()}));
             }

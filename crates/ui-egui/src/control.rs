@@ -566,6 +566,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if (record || any_preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }
+    if record && deckcraft_engine::file_access::current().is_some() {
+        return Err("microphone recording is not available to agent requests: start it in the app".into());
+    }
 
     let reading = flag("reading")? || any_preview;
     let from = app.show_from(params)?;

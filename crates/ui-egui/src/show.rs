@@ -172,9 +172,10 @@ pub struct Show {
     ink_strokes: Vec<InkStroke>,
     /// Pen strokes kept while recording, in slide points with the time drawn.
     recorded: Vec<(usize, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
-    /// Laser samples on the current slide, and the traces saved with a take.
-    laser_live: Vec<(f64, f64, u32)>,
-    laser_saved: Vec<(usize, Vec<(f64, f64, u32)>)>,
+    /// Laser samples on the current slide, and the traces saved with a take. The flag marks a
+    /// hidden/off sample, which carries no position and hides the dot until the next visible one.
+    laser_live: Vec<(f64, f64, u32, bool)>,
+    laser_saved: Vec<(usize, Vec<(f64, f64, u32, bool)>)>,
     /// A live laser segment hit its 4096-sample cap before it was stashed.
     laser_live_cut: bool,
     /// Slides whose laser trace lost samples to a cap.
@@ -196,6 +197,9 @@ pub struct Show {
     /// Speaker-notes size in presenter view, in points.
     notes_px: f32,
     timings: Vec<(usize, f64)>,
+    /// Index in `timings` of the current slide visit's entry, so Pause/Resume replaces the
+    /// cumulative value instead of summing it again. `None` on entering a new visit.
+    timing_entry: Option<usize>,
     last_move: f64,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
@@ -287,6 +291,34 @@ pub(super) fn preview_next_ink_ms(doc: &Presentation, slide: usize, elapsed_ms: 
 pub(super) fn preview_elapsed_ms(show: &Show, now: f64) -> u32 {
     let secs = (now - show.slide_start).max(0.0);
     if secs.is_finite() { (secs * 1000.0).min(f64::from(u32::MAX)) as u32 } else { 0 }
+}
+
+/// Distance from `at` to the polyline `points`, in slide points.
+fn stroke_distance(points: &[Point], at: Point) -> f64 {
+    if points.is_empty() {
+        return f64::INFINITY;
+    }
+    if points.len() == 1 {
+        return (points[0] - at).hypot();
+    }
+    points
+        .windows(2)
+        .map(|pair| {
+            let (a, b) = (pair[0], pair[1]);
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let len2 = dx * dx + dy * dy;
+            if len2 <= 0.0 {
+                return (a - at).hypot();
+            }
+            let t = (((at.x - a.x) * dx + (at.y - a.y) * dy) / len2).clamp(0.0, 1.0);
+            (Point::new(a.x + dx * t, a.y + dy * t) - at).hypot()
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether a stroke comes within `radius` of `at`.
+fn stroke_hit(points: &[Point], at: Point, radius: f64) -> bool {
+    stroke_distance(points, at) <= radius
 }
 
 /// The next recorded laser sample time after `now`, for Preview wakeups.
@@ -448,6 +480,7 @@ impl Show {
             timer: PresenterTimer::start(0.0),
             notes_px: NOTES_DEFAULT,
             timings: vec![],
+            timing_entry: None,
             last_move: 0.0,
             wheel_carry: 0.0,
             wheel_taken: false,
@@ -748,6 +781,7 @@ impl Show {
         self.committed_version = None;
         self.committed_at = None;
         self.timings.clear();
+        self.timing_entry = None;
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
@@ -822,8 +856,29 @@ impl Show {
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
-        if secs.is_finite() && secs >= 0.0 {
-            self.timings.push((self.state.slide, secs));
+        let slide = self.state.slide;
+        self.record_timing(slide, secs);
+    }
+
+    /// Record the current visit's cumulative dwell, replacing an earlier checkpoint in the same
+    /// visit (Pause/Resume shifts `slide_start`, so every reading is cumulative for the visit).
+    fn record_timing(&mut self, slide: usize, secs: f64) {
+        if !secs.is_finite() || secs < 0.0 {
+            return;
+        }
+        let changed = match self.timing_entry {
+            Some(i) if i < self.timings.len() && self.timings[i].0 == slide => {
+                let changed = self.timings[i].1 != secs;
+                self.timings[i] = (slide, secs);
+                changed
+            }
+            _ => {
+                self.timing_entry = Some(self.timings.len());
+                self.timings.push((slide, secs));
+                true
+            }
+        };
+        if changed {
             self.capture_changed();
         }
     }
@@ -891,10 +946,21 @@ impl Show {
         }
     }
 
-    fn stash_laser(&mut self, slide: usize, keep: bool) {
-        let pts = std::mem::take(&mut self.laser_live);
-        let cut = std::mem::take(&mut self.laser_live_cut);
+    fn stash_laser(&mut self, slide: usize, keep: bool, now: f64) {
+        let mut pts = std::mem::take(&mut self.laser_live);
+        let mut cut = std::mem::take(&mut self.laser_live_cut);
         if keep {
+            // A stashed segment ends with the dot hidden: the presenter stopped drawing or
+            // paused, so a Preview replay must not leave the last dot standing.
+            if !pts.is_empty() && !pts.last().is_some_and(|p| p.3) {
+                if pts.len() < 4096 {
+                    let end_ms = ((now - self.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32;
+                    let t = pts.last().map(|p| p.2).unwrap_or(0).max(end_ms);
+                    pts.push((0.0, 0.0, t, true));
+                } else {
+                    cut = true;
+                }
+            }
             if cut {
                 self.laser_cut_slides.insert(slide);
             }
@@ -913,14 +979,64 @@ impl Show {
             self.laser_live_cut = true;
             return;
         }
-        if let Some((px, py, pt)) = self.laser_live.last() {
+        if let Some((px, py, pt, hidden)) = self.laser_live.last() {
             let moved = (x - px).hypot(y - py) >= 1.5;
-            if t_ms.saturating_sub(*pt) < 40 && !moved {
+            if !*hidden && t_ms.saturating_sub(*pt) < 40 && !moved {
                 return;
             }
         }
-        self.laser_live.push((x, y, t_ms));
+        self.laser_live.push((x, y, t_ms, false));
         self.capture_changed();
+    }
+
+    /// Record that the live laser dot is hidden from `t_ms` on, if it was showing.
+    fn note_laser_hidden(&mut self, t_ms: u32) {
+        if self.laser_live.last().is_some_and(|p| p.3) {
+            return;
+        }
+        let visible = self.laser_live.last().is_some_and(|p| !p.3)
+            || self.laser_saved.iter().rev().find(|(i, _)| *i == self.state.slide).and_then(|(_, pts)| pts.last()).is_some_and(|p| !p.3);
+        if !visible {
+            return;
+        }
+        if self.laser_live.len() >= 4096 {
+            self.laser_live_cut = true;
+            return;
+        }
+        let last = self.laser_live.last().map(|p| p.2).unwrap_or(0);
+        self.laser_live.push((0.0, 0.0, t_ms.max(last), true));
+        self.capture_changed();
+    }
+
+    /// Remove the whole live or recorded strokes on this slide passing near `at`, in slide
+    /// points. Returns whether anything was removed.
+    pub(crate) fn erase_ink_at(&mut self, doc: &Presentation, at: Point, radius: f64) -> bool {
+        let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+        let slide = self.state.slide;
+        let before_strokes = self.strokes.len();
+        self.strokes.retain(|stroke| !stroke_hit(&stroke.points, at, radius + stroke.width / 2.0));
+        let before_ink = self.ink_strokes.len();
+        self.ink_strokes.retain(|stroke| {
+            if stroke.in_take && w > 0.0 && h > 0.0 {
+                let pts: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
+                return !stroke_hit(&pts, at, radius + stroke.width / 2.0);
+            }
+            true
+        });
+        let before_recorded = self.recorded.len();
+        self.recorded.retain(|(s, pts, _, _, width, _)| {
+            if *s != slide {
+                return true;
+            }
+            let pts: Vec<Point> = pts.iter().map(|(x, y)| Point::new(*x, *y)).collect();
+            !stroke_hit(&pts, at, radius + width / 2.0)
+        });
+        self.ink_active = None;
+        let removed = self.strokes.len() != before_strokes || self.ink_strokes.len() != before_ink || self.recorded.len() != before_recorded;
+        if removed && self.keeps_recording() {
+            self.capture_changed();
+        }
+        removed
     }
 
     #[allow(dead_code)]
@@ -978,11 +1094,9 @@ impl Show {
                     let outgoing =
                         source.or_else(|| self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0))).unwrap_or(self.state.slide);
                     let secs = now - self.slide_start;
-                    if secs.is_finite() && secs >= 0.0 {
-                        self.timings.push((outgoing, secs));
-                        self.capture_changed();
-                    }
+                    self.record_timing(outgoing, secs);
                 }
+                self.timing_entry = None;
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -1127,6 +1241,9 @@ impl Show {
         let elapsed = preview_elapsed_ms(self, now);
         let trace = doc.slides.get(self.state.slide)?.laser.as_ref()?;
         let sample = trace.points.iter().filter(|p| p.t_ms <= elapsed).max_by_key(|p| p.t_ms)?;
+        if sample.hidden {
+            return None;
+        }
         Some((sample.x, sample.y, trace.color))
     }
 }
@@ -1366,7 +1483,7 @@ pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, doc: 
         let left = from.or_else(|| show.state.departed()).unwrap_or(show.state.slide);
         take_narration(mic.as_deref_mut(), show, left, now);
         show.stash_ink(doc, left, true, now);
-        show.stash_laser(left, true);
+        show.stash_laser(left, true, now);
     }
 }
 
@@ -1534,10 +1651,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
     }
     show.stash_ink(doc, show.state.slide, live, now);
-    show.stash_laser(show.state.slide, live);
+    show.stash_laser(show.state.slide, live, now);
     if live {
-        show.timings.push((show.state.slide, now - show.slide_start));
-        show.capture_changed();
+        let slide = show.state.slide;
+        let secs = now - show.slide_start;
+        show.record_timing(slide, secs);
     }
     let mut source_indices: Vec<usize> = Vec::new();
     source_indices.extend(show.timings.iter().map(|(i, _)| *i));
@@ -1613,7 +1731,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         let lc = doc.show.laser_color;
         // `show.laser` replaces the slide's whole trace, so Pause/Stop segments on one slide
         // are concatenated in recorded order before emitting one command per slide.
-        let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = Default::default();
+        let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32, bool)>> = Default::default();
         for (i, pts) in &show.laser_saved {
             if let Some(&index) = slide_map.get(i) {
                 laser_by_slide.entry(index).or_default().extend_from_slice(pts);
@@ -1624,7 +1742,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 pts.truncate(4096);
                 laser_cut_slides.insert(i);
             }
-            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+            let points: Vec<_> = pts.iter().map(|(x, y, t, hidden)| if *hidden { json!([x, y, t, true]) } else { json!([x, y, t]) }).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
@@ -1645,7 +1763,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         if batch_refused {
             failed.push("the take is larger than the 10,000-command batch limit".to_string());
         } else {
-            match app.run("edit.batch", json!({"commands": commands})) {
+            match app.run("edit.batch", json!({"commands": commands, "atomic": true})) {
                 Ok(v) => {
                     ran = v.get("ran").and_then(|r| r.as_u64()).and_then(|r| usize::try_from(r).ok()).unwrap_or(0);
                     failed = v
@@ -1660,7 +1778,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     let outcome = TakeSave { commands: command_count, ran, failed, refused: batch_refused };
     let total_failure = outcome.failed_totally();
-    if !total_failure {
+    // A partial replacement is still a failed commit: the batch rolled back atomically and the
+    // take buffers stay unsaved so the user can retry instead of saving half a recording.
+    if outcome.failed.is_empty() {
         show.committed_version = Some(show.capture_version);
         show.committed_at = Some(now);
     }
@@ -1693,7 +1813,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             format!("Recording could not be saved: {}", outcome.failure_reason())
         } else if !outcome.failed.is_empty() {
             let n = outcome.failed.len();
-            format!("Recording saved, but {n} part{} of the take could not be saved ({})", if n == 1 { "" } else { "s" }, outcome.failed[0])
+            format!(
+                "Recording could not be saved completely: {n} part{} failed ({}); the take is kept to retry",
+                if n == 1 { "" } else { "s" },
+                outcome.failed[0]
+            )
         } else {
             match (&show.mic_error, &limit) {
                 (Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),
@@ -1703,7 +1827,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }
         };
         app.set_status(status);
-    } else if total_failure {
+    } else if !outcome.failed.is_empty() {
         app.set_status(format!("Slide timings could not be saved: {}", outcome.failure_reason()));
     } else {
         app.set_status("Slide timings recorded.");
@@ -1758,7 +1882,7 @@ pub(crate) fn finalize_show_take_for(app: &mut SlideApp, show: &mut Show, uid: u
     };
     let outcome = save_take(app, show, &doc, now);
     restore_active(app, previous);
-    if outcome.failed_totally() {
+    if !outcome.failed.is_empty() {
         return Err(format!("the recording could not be saved: {}", outcome.failure_reason()));
     }
     Ok(outcome)
