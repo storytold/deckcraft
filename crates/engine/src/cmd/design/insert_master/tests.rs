@@ -69,7 +69,8 @@ fn inserting_master_rejects_wrong_views_and_exhausted_ids_atomically() {
     s.edit(|doc, _| {
         doc.next_id = u32::MAX - 2;
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     let before = Arc::clone(&s.doc().unwrap().doc);
     let history = s.doc().unwrap().history.undo.len();
     assert!(s.execute("master.insert", &json!({})).is_err());
