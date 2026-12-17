@@ -1619,21 +1619,59 @@ fn negative_zero_content_still_pairs() {
 #[test]
 fn many_same_name_pictures_with_distinct_alpha_stay_linear() {
     let n = 20_000u32;
-    let pic = |id, alpha, x| Shape {
+    let pic = |id, media, alpha, x| Shape {
         xfrm: Some(Xfrm::new(x, 100.0, 200.0, 100.0)),
         geom: deckcraft_model::Geom::preset("rect"),
         kind: deckcraft_model::ShapeKind::Picture {
-            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(10), alpha: Some(alpha), ..Default::default() },
+            fill: deckcraft_model::style::PictureFill { media: deckcraft_model::MediaId(media), alpha: Some(alpha), ..Default::default() },
         },
         ..shape(id, "Picture 1")
     };
     let mut a = Slide::default();
     let mut b = Slide::default();
-    // Same name, media, geometry and crop; only the alpha differs, so no pair exists and the
-    // named and geometry passes must not scan all 20,000 candidates.
-    a.shapes = (0..n).map(|i| pic(i + 1, 0.5, 0.0)).collect();
-    b.shapes = (0..n).map(|i| pic(n + i + 1, 1.0, 400.0)).collect();
+    // Same name and geometry, but distinct media and alpha prevent pairing. The strict
+    // buckets and presentation fallback must not scan all 20,000 candidates.
+    a.shapes = (0..n).map(|i| pic(i + 1, 10, 0.5, 0.0)).collect();
+    b.shapes = (0..n).map(|i| pic(n + i + 1, 11, 1.0, 400.0)).collect();
     assert!(morph_pairs(&a, &b).is_empty());
+
+    // Without names, the same-media alpha difference exercises the strict geometry
+    // buckets without the named presentation fallback admitting these pictures.
+    for s in a.shapes.iter_mut().chain(&mut b.shapes) {
+        s.name.clear();
+        if let deckcraft_model::ShapeKind::Picture { fill } = &mut s.kind {
+            fill.media = deckcraft_model::MediaId(10);
+        }
+    }
+    assert!(morph_pairs(&a, &b).is_empty());
+}
+
+#[test]
+fn picture_alpha_changes_pair_after_exact_matches() {
+    use deckcraft_model::{MediaId, ShapeKind, style::PictureFill};
+
+    let pic = |id, media, alpha, name: &str, x| Shape {
+        xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
+        kind: ShapeKind::Picture { fill: PictureFill { media: MediaId(media), alpha: Some(alpha), ..Default::default() } },
+        ..shape(id, name)
+    };
+    let a = Slide { shapes: vec![pic(1, 10, 0.5, "Picture", 0.0), pic(2, 10, 1.0, "Picture", 0.0)], ..Default::default() };
+    let mut b = Slide { shapes: vec![pic(3, 10, 1.0, "Picture", 200.0), pic(4, 10, 0.5, "Picture", 200.0)], ..Default::default() };
+    assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(4)), (ShapeId(2), ShapeId(3))]);
+
+    let a = Slide { shapes: vec![pic(1, 10, 0.5, "Picture", 0.0)], ..Default::default() };
+    b.shapes = vec![pic(3, 10, 1.0, "Picture", 200.0)];
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(3))));
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let frame = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    let boxes: Vec<_> = frame.shapes.iter().map(|(s, _)| s.xfrm.unwrap()).collect();
+    assert_eq!(boxes.len(), 2);
+    assert!(boxes[0] == boxes[1] && boxes[0].x > 0.0 && boxes[0].x < 200.0);
+    b.shapes = vec![pic(3, 11, 1.0, "Picture", 200.0)];
+    assert!(morph_pairs(&a, &b).is_empty(), "different media stays unpaired");
+    b.shapes = vec![pic(3, 10, 1.0, "", 200.0)];
+    let unnamed = Slide { shapes: vec![pic(1, 10, 0.5, "", 0.0)], ..Default::default() };
+    assert!(morph_pairs(&unnamed, &b).is_empty(), "unnamed alpha changes retain strict matching");
 }
 
 #[test]

@@ -48,6 +48,9 @@ fn picture(s: &Shape) -> bool {
 /// unless the name starts with `!!` (#2467). A text box with neither a name nor its text on the
 /// other slide stays unpaired and fades in place, as in PowerPoint (#119). Each shape is used
 /// once; top-level shapes only (groups move whole).
+/// After exact matches, named shapes with the same payload can also pair when their presentation
+/// changes. Their differing layers cross-fade in the same moving box. Group references require
+/// unique internal targets or already-established external pairs.
 /// Ordinary connectors compare their ordered attachments after the shapes they connect are paired.
 ///
 /// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
