@@ -671,4 +671,30 @@ mod tests {
         s.execute("shape.rotate", &json!({"gesture": "end", "ids": []})).unwrap();
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
     }
+
+    /// A malformed slide override on `shape.altText` is refused instead of editing the shape on
+    /// whichever slide happens to be selected; omission and null keep the selection default.
+    #[test]
+    fn a_malformed_slide_override_is_rejected() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        let shape = ShapeId(id as u32);
+        let at = s.active().unwrap().selection.slide;
+        let other = 1 - at;
+        let descr = |s: &Session| s.doc().unwrap().doc.slides[at].shapes.iter().find(|sh| sh.id == shape).map(|sh| sh.descr.clone());
+        let before = descr(&s);
+
+        s.execute("slide.go", &json!({"index": other})).unwrap();
+        let err = s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": -1, "ids": [id], "text": "new"})).unwrap_err();
+        assert!(err.to_string().contains("`slide` is not a valid index"), "{err}");
+        assert_eq!(descr(&s), before, "the malformed request changed nothing");
+
+        // null keeps the default (the selection's slide), and a valid numeric override works.
+        s.execute("slide.go", &json!({"index": at})).unwrap();
+        s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": null, "ids": [id], "text": "null slide"})).unwrap();
+        assert_eq!(descr(&s).as_deref(), Some("null slide"));
+        s.execute("shape.altText", &json!({"target": {"kind": "slides"}, "slide": at, "ids": [id], "text": "numeric slide"})).unwrap();
+        assert_eq!(descr(&s).as_deref(), Some("numeric slide"));
+    }
 }

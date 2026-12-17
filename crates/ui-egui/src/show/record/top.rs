@@ -359,14 +359,15 @@ mod tests {
     #[test]
     fn the_record_shell_owns_escape_while_a_take_or_its_confirmation_is_live() {
         let mut show = show();
+        let ctx = egui::Context::default();
         show.record = true;
-        assert!(!crate::show::ui::record_owns_escape(&show), "an idle Record view closes at once");
+        assert!(!crate::show::ui::record_owns_escape(&show, &ctx), "an idle Record view closes at once");
         show.record_view.status = RecordStatus::Recording;
-        assert!(crate::show::ui::record_owns_escape(&show), "a running take asks before closing");
+        assert!(crate::show::ui::record_owns_escape(&show, &ctx), "a running take asks before closing");
         show.record_view.status = RecordStatus::Paused;
-        assert!(crate::show::ui::record_owns_escape(&show), "a paused take asks before closing");
+        assert!(crate::show::ui::record_owns_escape(&show, &ctx), "a paused take asks before closing");
         show.record_view.status = RecordStatus::Idle;
         show.record_view.close_confirm = true;
-        assert!(crate::show::ui::record_owns_escape(&show), "Escape keeps an open confirmation");
+        assert!(crate::show::ui::record_owns_escape(&show, &ctx), "Escape keeps an open confirmation");
     }
 }

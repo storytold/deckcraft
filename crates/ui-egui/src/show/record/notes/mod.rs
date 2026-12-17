@@ -87,25 +87,42 @@ pub(super) fn editor(
 }
 
 /// Draw the notes pane. `show` supplies the current slide index; `doc` its notes.
-pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, doc: &Arc<Presentation>, layout: &RecordLayout) {
+pub(super) fn ui(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    show: &mut Show,
+    rec: &mut RecordView,
+    doc: &Arc<Presentation>,
+    doc_uid: u64,
+    layout: &RecordLayout,
+) {
     let rect = layout.notes;
     let slide = show.state.slide;
-    // The draft is bound to the presentation it was written in, not only to its slide.
-    let uid = app.session.active().map(|d| d.uid).unwrap_or(0);
+    // The draft is bound to the presentation that supplied the notes (the show's owner), not to
+    // whichever tab happens to be active in the editor window.
+    let uid = doc_uid;
     // Follow the slide and the view even while the pane is hidden: the Teleprompter overlay
     // stays active and must not keep the previous slide's scroll offset.
     let slide_id = doc.slides.get(slide).map(|s| s.id);
     // A new presentation can reuse the old slide id, so the document counts too.
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
-        let _ = edit::flush(app, rec, doc, slide);
-        rec.notes_edit.reset_in(uid, slide_id);
-        rec.notes_scroll = 0.0;
-        rec.teleprompter.rewind();
+        match edit::flush(app, rec, slide) {
+            Ok(()) => {
+                rec.notes_edit.reset_in(uid, slide_id);
+                rec.notes_scroll = 0.0;
+                rec.teleprompter.rewind();
+            }
+            // A draft that cannot be written stays in the field (and says why) instead of being
+            // dropped for the next slide's notes.
+            Err(e) => app.set_status(e),
+        }
     }
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
         // for the next time the pane opens.
-        let _ = edit::flush(app, rec, doc, slide);
+        if let Err(e) = edit::flush(app, rec, slide) {
+            app.set_status(e);
+        }
         return;
     }
 
@@ -174,8 +191,8 @@ pub(super) fn has_focus(ctx: &egui::Context) -> bool {
 
 /// Save an in-progress script edit before the Record view goes away. The draft stays and the
 /// error is returned when the write fails, so a caller that must not save can refuse to go on.
-pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) -> Result<(), String> {
-    edit::flush(app, rec, doc, slide)
+pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
+    edit::flush(app, rec, slide)
 }
 
 /// The notes pane's inner margin, shared by the header and the body.

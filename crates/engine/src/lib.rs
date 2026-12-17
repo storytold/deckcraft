@@ -744,11 +744,14 @@ impl Session {
                 if outer
                     && let (Some((uid, old, sel)), Some(st)) = (before, self.active_mut())
                     && st.uid == uid
-                    && !Arc::ptr_eq(&old, &st.doc)
                 {
-                    st.doc = old;
-                    st.selection = sel;
-                    st.revision += 1;
+                    let doc_changed = !Arc::ptr_eq(&old, &st.doc);
+                    let selection_changed = st.selection != sel;
+                    if doc_changed || selection_changed {
+                        st.doc = old;
+                        st.selection = sel;
+                        st.revision += 1;
+                    }
                 }
                 if outer {
                     self.tool.vertex_kind = vertex_kind;

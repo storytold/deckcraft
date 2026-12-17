@@ -940,11 +940,14 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if atomic && !failed.is_empty() {
         if let (Some((uid, doc, sel)), Some(st)) = (original, s.active_mut())
             && st.uid == uid
-            && !Arc::ptr_eq(&st.doc, &doc)
         {
-            st.doc = doc;
-            st.selection = sel;
-            st.revision += 1;
+            let doc_changed = !Arc::ptr_eq(&st.doc, &doc);
+            let selection_changed = st.selection != sel;
+            if doc_changed || selection_changed {
+                st.doc = doc;
+                st.selection = sel;
+                st.revision += 1;
+            }
         }
         ran = 0;
     }
@@ -1055,6 +1058,63 @@ mod batch_tests {
         let err = s.execute("edit.batch", &json!({"commands": commands})).unwrap_err();
         assert!(err.to_string().contains("each command needs an `id`"), "{err}");
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "nothing ran before the refusal");
+    }
+
+    /// A failed atomic batch puts back selection-only changes too: `slide.go`, `edit.select` and
+    /// `edit.deselect` leave the presentation Arc alone, so an Arc equality check alone missed them.
+    #[test]
+    fn a_failed_atomic_batch_restores_a_selection_change() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let shape = s.execute("insert.textBox", &json!({"rect": [100, 50, 400, 40]})).unwrap()["id"].as_u64().unwrap();
+        let shape_slide = s.active().unwrap().selection.slide;
+        let other = 1 - shape_slide;
+
+        // slide.go moves only the selection; the failed batch returns to the starting slide.
+        s.execute("edit.deselect", &json!({})).unwrap();
+        s.execute("slide.go", &json!({"index": other})).unwrap();
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "slide.go", "params": {"index": shape_slide}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert_eq!(s.active().unwrap().selection.slide, other, "slide.go is rolled back");
+
+        // edit.select inside a failed atomic batch leaves the selection as it was.
+        s.execute("slide.go", &json!({"index": shape_slide})).unwrap();
+        s.execute("edit.deselect", &json!({})).unwrap();
+        assert!(s.active().unwrap().selection.shapes.is_empty());
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "edit.select", "params": {"ids": [shape]}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert!(s.active().unwrap().selection.shapes.is_empty(), "edit.select is rolled back: {:?}", s.active().unwrap().selection.shapes);
+
+        // edit.deselect inside a failed atomic batch keeps the selected shape.
+        s.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        assert_eq!(s.active().unwrap().selection.shapes, vec![deckcraft_model::ShapeId(shape as u32)]);
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "edit.deselect"},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert_eq!(s.active().unwrap().selection.shapes, vec![deckcraft_model::ShapeId(shape as u32)], "edit.deselect is rolled back");
     }
 
     /// Document-changing entries cannot run inside a batch: they are reported and the later

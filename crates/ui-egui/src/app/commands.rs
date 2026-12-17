@@ -22,6 +22,39 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
+/// Commands that can insert, remove or reorder slides, or replace the whole deck. A recording take
+/// is keyed by slide position, so changing the deck order while it is unsaved would move captured
+/// material to another slide or make the take unfinalizable.
+fn changes_deck_order(id: &str) -> bool {
+    matches!(
+        id,
+        "slide.new"
+            | "slide.duplicate"
+            | "slide.delete"
+            | "slide.move"
+            | "slide.fromOutline"
+            | "slide.reuse"
+            | "section.add"
+            | "section.remove"
+            | "section.removeAll"
+            | "section.move"
+            | "edit.undo"
+            | "edit.redo"
+            | "file.revert"
+    )
+}
+
+/// A batch can carry slide-order changes as children; those run in the engine and would otherwise
+/// bypass the app's direct-command check. Nested batches are inspected too.
+fn batch_changes_deck_order(p: &Value) -> bool {
+    p.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+        commands.iter().any(|c| {
+            let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
+            changes_deck_order(id) || (id == "edit.batch" && c.get("params").is_some_and(batch_changes_deck_order))
+        })
+    })
+}
+
 impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
@@ -67,21 +100,9 @@ impl SlideApp {
         }
         // A take buffers ink, narration, laser and timings by slide index; deck-order changes
         // during a captured recording would move that data to another slide. Refuse structural
-        // edits until the take is committed or discarded.
-        if matches!(
-            id,
-            "slide.new"
-                | "slide.duplicate"
-                | "slide.delete"
-                | "slide.move"
-                | "slide.fromOutline"
-                | "slide.reuse"
-                | "section.add"
-                | "section.remove"
-                | "section.removeAll"
-                | "section.move"
-        ) && self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take())
-        {
+        // edits until the take is committed or discarded, including children of an engine batch.
+        let order_change = changes_deck_order(id) || (id == "edit.batch" && batch_changes_deck_order(&params));
+        if order_change && self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take()) {
             let message = "finish the recording before changing the slide order".to_string();
             self.set_status(message.clone());
             return Err(message);

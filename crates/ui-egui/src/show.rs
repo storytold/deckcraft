@@ -1032,11 +1032,12 @@ impl Show {
             !stroke_hit(&pts, at, radius + width / 2.0)
         });
         self.ink_active = None;
-        let removed = self.strokes.len() != before_strokes || self.ink_strokes.len() != before_ink || self.recorded.len() != before_recorded;
-        if removed && self.keeps_recording() {
+        let removed_live = self.strokes.len() != before_strokes;
+        let removed_captured = self.ink_strokes.len() != before_ink || self.recorded.len() != before_recorded;
+        if removed_captured || (removed_live && self.keeps_recording()) {
             self.capture_changed();
         }
-        removed
+        removed_live || removed_captured
     }
 
     #[allow(dead_code)]
@@ -1495,6 +1496,15 @@ pub(crate) fn before_slide_change(app: &mut SlideApp, show: &mut Show, doc: &Pre
 /// the host's services alone; the stream must actually start, or a recorded show quietly saves
 /// timings and ink with no narration.
 pub(crate) fn start_show_mic(mic: &mut MicSlot, show: &mut Show) {
+    // Starting host capture is the person's decision: a folder-confined agent request may resume
+    // a take, but no path under confinement may open the microphone. Record the refusal so later
+    // frames do not retry it until the person acts.
+    if deckcraft_engine::file_access::current().is_some() {
+        show.mic_tried = true;
+        show.mic_ok = false;
+        show.mic_error = Some("Microphone recording is not available to agent requests: start it in the app".to_string());
+        return;
+    }
     show.mic_tried = true;
     let Some(mic) = mic.as_mut() else {
         show.mic_ok = false;
@@ -1848,12 +1858,8 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
 /// text the presenter typed. The draft is kept when the write fails.
 pub(crate) fn flush_record_notes(app: &mut SlideApp) -> Result<(), String> {
     let Some(mut show) = app.show.take() else { return Ok(()) };
-    let Some(doc) = app.session.active().map(|d| d.doc.clone()) else {
-        app.show = Some(show);
-        return Ok(());
-    };
     let mut rec = std::mem::take(&mut show.record_view);
-    let result = record::notes::flush(app, &mut rec, &doc, show.state.slide);
+    let result = record::notes::flush(app, &mut rec, show.state.slide);
     show.record_view = rec;
     app.show = Some(show);
     result
@@ -1900,6 +1906,14 @@ pub(crate) fn finalize_show_take(app: &mut SlideApp, show: &mut Show, now: f64) 
 /// Finish a closing show: commit its take once, close presenter/media and return the editor to the
 /// slide the show ended on. On total save failure `Err` leaves the take in `show` for a retry.
 pub(crate) fn finish_show(app: &mut SlideApp, show: &mut Show, now: f64) -> Result<(), String> {
+    // An edit still in the Record view's notes field belongs to the document too: write it before
+    // the take is finalized and the show closes. A failed write keeps the show open with the draft.
+    {
+        let mut rec = std::mem::take(&mut show.record_view);
+        let result = record::notes::flush(app, &mut rec, show.state.slide);
+        show.record_view = rec;
+        result?;
+    }
     finalize_show_take(app, show, now)?;
     if let Some(host) = app.services.presenter.as_mut() {
         host.close();

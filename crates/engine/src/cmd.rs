@@ -550,7 +550,7 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
         Some(v) => {
             let target: crate::Target =
                 serde_json::from_value(v.clone()).map_err(|e| bad(cmd, format!("`target` is not a valid shape tree: {e}")))?;
-            let slide = p.get("slide").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+            let slide = opt_usize_param(p, "slide", cmd)?;
             Some((target, slide))
         }
     };

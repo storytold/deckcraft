@@ -195,6 +195,69 @@ fn undo_after_changing_slides_does_not_restore_the_previous_slides_notes() {
     assert_eq!(doc.slides[1].notes_text(), "Second", "the second slide's notes are not overwritten");
 }
 
+/// Escape in the focused script field leaves the field and keeps the Record view open, even in
+/// the Idle state where it would otherwise reach the show's Cancel command.
+#[test]
+fn escape_in_the_focused_script_leaves_the_field_and_keeps_the_record_view_open() {
+    let mut h = harness(session_with(&["First"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.has_focus(super::editor_id_for_tests())), "the script field owns the keyboard");
+    press(&mut h, egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().show.is_some(), "Escape in the script field must not end the show");
+    assert!(!h.ctx.memory(|m| m.has_focus(super::editor_id_for_tests())), "Escape leaves the field");
+}
+
+/// `show.end` writes a focused Record-view script draft before closing the show.
+#[test]
+fn show_end_writes_a_focused_notes_draft_before_closing() {
+    let mut h = harness(session_with(&["Start"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" typed");
+    h.run_steps(2);
+    assert!(h.ctx.memory(|m| m.has_focus(super::editor_id_for_tests())), "the draft is still being edited");
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), "Start", "not written yet");
+    h.state_mut().run("show.end", json!({})).expect("show.end");
+    assert!(h.state().show.is_none(), "the show closed");
+    assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), "Start typed", "show.end wrote the focused draft first");
+}
+
+/// Switching the active tab while the Record view runs does not rebind the script draft to the
+/// other presentation: the edit saves to the show's owner and leaves the other tab untouched.
+#[test]
+fn a_script_edit_saves_to_the_documents_owner_after_a_tab_switch() {
+    let mut session = deckcraft_engine::Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Owner script"})).unwrap();
+    let owner_uid = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Other script"})).unwrap();
+    let other_uid = session.active().unwrap().uid;
+    session.set_active(0);
+    let mut h = harness(session);
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    // Window control activates the other tab while the show keeps rendering the owner deck.
+    h.state_mut().session.set_active(1);
+    h.run_steps(2);
+    assert_eq!(h.state().session.active().unwrap().uid, other_uid);
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("Owner script edit"), "the field keeps the owner's draft");
+    h.get_by_label("A+").click();
+    h.run_steps(3);
+    let docs = h.state().session.documents();
+    assert_eq!(docs.iter().find(|d| d.uid == owner_uid).unwrap().doc.slides[0].notes_text(), "Owner script edit");
+    assert_eq!(docs.iter().find(|d| d.uid == other_uid).unwrap().doc.slides[0].notes_text(), "Other script");
+    assert_eq!(h.state().session.active().unwrap().uid, other_uid, "the active tab stays active");
+    assert!(h.state().show.is_some(), "the Record view stays open");
+}
+
 #[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(session_with(&["Keep this"]));

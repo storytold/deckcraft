@@ -407,6 +407,11 @@ impl SlideApp {
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
+        if self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take()) {
+            let message = "finish the recording before changing the slide order".to_string();
+            self.set_status(message.clone());
+            return Err(message);
+        }
         let mut args = if source.is_object() { source.clone() } else { json!({}) };
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
@@ -864,6 +869,13 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
+        // A script typed into the Record view is held in its draft until saved: write it before
+        // the snapshot, and report a failed write instead of dropping the text.
+        if let Err(reason) = crate::show::flush_record_notes(self) {
+            let outcome = SaveOutcome::Failed(reason);
+            self.save_settled(uid, outcome.clone());
+            return outcome;
+        }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
             self.save_settled(uid, outcome.clone());

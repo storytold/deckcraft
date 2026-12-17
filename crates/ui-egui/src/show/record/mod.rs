@@ -333,7 +333,7 @@ fn views_rect(bottom: Rect) -> Rect {
 
 /// Draw the shell. Returns false when Edit asked to leave the Record view (the show's normal
 /// finish path then saves the recording and returns to the editor).
-pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {
+pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, doc_uid: u64, now: f64, layout: &Layout) -> bool {
     // Take the state out of the show so its sections can borrow both `show` and the shell state.
     let mut rec = std::mem::take(&mut show.record_view);
     devices::connect(&mut rec, &app.services);
@@ -341,7 +341,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
     // The slide is drawn by the show before this call; the shell background was painted under it.
-    notes::ui(app, ui, show, &mut rec, doc, layout);
+    notes::ui(app, ui, show, &mut rec, doc, doc_uid, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
@@ -397,9 +397,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.stash_laser(show.state.slide, true, now);
         show.end_take_timing(now);
     }
-    if !keep {
-        let _ = notes::flush(app, &mut rec, doc, show.state.slide);
-    }
     if keep {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -408,7 +405,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
 }
 
 /// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
-#[allow(dead_code)]
 pub(super) fn notes_has_focus(ctx: &egui::Context) -> bool {
     notes::has_focus(ctx)
 }

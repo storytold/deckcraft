@@ -1962,3 +1962,106 @@ fn preview_replays_saved_laser_with_sample_wakeups() {
     show.recording_preview = false;
     assert!(show.preview_laser(&doc, 2.0).is_none(), "ordinary playback does not replay the trace");
 }
+
+/// Erasing a captured stroke while the take is paused marks the take unsaved, so finalizing it
+/// writes the deletion instead of dropping it as an unchanged checkpoint.
+#[test]
+fn erasing_captured_ink_while_paused_marks_the_take_unsaved() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.begin_recording(10.0);
+    show.recorded.push((0, vec![(w * 0.1, h * 0.1), (w * 0.5, h * 0.1)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(0, 0, 0), 2.0, 0));
+    show.pause_recording(11.0);
+    show.committed_version = Some(show.capture_version);
+    show.committed_at = Some(11.0);
+    assert!(!show.has_unsaved_take(), "the checkpointed take is not dirty");
+
+    assert!(show.erase_ink_at(&doc, Point::new(w * 0.3, h * 0.1), 6.0), "the captured stroke is erased");
+    assert!(show.recorded.is_empty(), "the erased stroke is gone from the take");
+    assert!(show.has_unsaved_take(), "the deletion marks the paused take unsaved");
+}
+
+/// A folder-confined agent request cannot open the show microphone; the person's app still can.
+#[test]
+fn a_confined_agent_cannot_start_the_show_microphone() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    struct SpyMic(Rc<Cell<bool>>);
+    impl MicIn for SpyMic {
+        fn start(&mut self) -> Result<(), String> {
+            self.0.set(true);
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (8_000, Vec::new())
+        }
+        fn stop(&mut self) {}
+    }
+
+    let dir = std::env::temp_dir().join(format!("deckcraft-agent-show-mic-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in")).expect("temp folder");
+    let roots = AutomationRoots::new(&[dir.join("in")], &[]).expect("roots").expect("some roots");
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.begin_recording(1.0);
+    show.mic_tried = false;
+
+    let started = Rc::new(Cell::new(false));
+    let mut mic: super::MicSlot = Some(Box::new(SpyMic(started.clone())));
+    file_access::confine(Some(&roots), || super::start_show_mic(&mut mic, &mut show));
+    assert!(!started.get(), "a folder-confined agent request did not open the microphone");
+    assert!(!show.mic_ok, "the microphone is not marked live");
+    assert!(show.mic_tried, "the refusal is recorded so a later frame does not retry it");
+    assert!(show.mic_error.as_deref().is_some_and(|e| e.contains("agent requests")), "{:?}", show.mic_error);
+
+    // The person's own app (unconfined) still starts it.
+    let started = Rc::new(Cell::new(false));
+    let mut mic: super::MicSlot = Some(Box::new(SpyMic(started.clone())));
+    show.mic_tried = false;
+    super::start_show_mic(&mut mic, &mut show);
+    assert!(started.get() && show.mic_ok, "the person can still start the microphone");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An unsaved take refuses slide-order changes that arrive as children of an engine batch, whether
+/// direct or nested, while saving the take itself still runs.
+#[test]
+fn an_unsaved_take_refuses_slide_order_changes_inside_a_batch() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let order = |app: &SlideApp| app.session.active().unwrap().doc.slides.iter().map(|s| s.id).collect::<Vec<_>>();
+    let before = order(&app);
+    for commands in [
+        vec![json!({"id": "slide.move", "params": {"from": 0, "to": 1}})],
+        vec![json!({"id": "slide.delete", "params": {"index": 2}})],
+        vec![json!({"id": "slide.new", "params": {"layout": "blank"}})],
+        vec![json!({"id": "edit.batch", "params": {"commands": [{"id": "slide.move", "params": {"from": 0, "to": 1}}]}})],
+    ] {
+        let err = app.run("edit.batch", json!({"commands": commands, "atomic": true})).unwrap_err();
+        assert!(err.contains("changing the slide order"), "{err}");
+        assert_eq!(order(&app), before, "the deck order is unchanged");
+    }
+    app.run("show.end", json!({})).expect("show.end saves the take");
+    assert!(app.show.is_none(), "the take was saved and the show closed");
+    assert_eq!(order(&app), before);
+}

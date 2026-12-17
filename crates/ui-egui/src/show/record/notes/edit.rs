@@ -65,7 +65,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     // document holds now. An edited draft is kept until it is saved.
     let stale = !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    if rec.notes_edit.slide != slide_id || stale {
+    if rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited {
+        rec.notes_edit.slide = slide_id;
+        rec.notes_edit.draft = Draft::new(&notes);
+    } else if stale {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
     }
@@ -98,7 +101,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
             ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
         }
         if !has_focus(ui.ctx()) {
-            let _ = save(app, rec, slide);
+            if let Err(e) = save(app, rec, slide) {
+                app.set_status(e);
+            }
         }
     }
 }
@@ -109,45 +114,58 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Re
     if !rec.notes_edit.draft.edited {
         return Ok(());
     }
-    // Resolve the draft's slide id against the document as it is now. A slide deleted meanwhile
-    // means the edit has nowhere to go: skip it rather than write to whichever slide took the
-    // index.
-    let index = match (rec.notes_edit.slide, app.session.active()) {
-        (Some(id), Some(d)) if rec.notes_edit.doc.is_none_or(|uid| uid == d.uid) => match d.doc.slide_index(id) {
+    // The Record view can keep showing its owning presentation while another tab is active: the
+    // document the draft was written in, not the active tab, decides where the script is saved.
+    let uid = rec.notes_edit.doc.or_else(|| app.session.active().map(|d| d.uid));
+    let Some(target_idx) = uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) else {
+        let reason = "the presentation this note belongs to is not open".to_string();
+        log::warn!("record notes: {reason}");
+        return Err(reason);
+    };
+    // Resolve the draft's slide id against that document as it is now. A slide deleted meanwhile
+    // has nowhere to go: keep the draft and report why rather than write to whichever slide took
+    // the index.
+    let index = match rec.notes_edit.slide {
+        Some(id) => match app.session.documents()[target_idx].doc.slide_index(id) {
             Some(i) => i,
             None => {
-                log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
-                rec.notes_edit.draft.edited = false;
-                return Ok(());
+                let reason = "the slide this note was written on is no longer in the presentation".to_string();
+                log::warn!("record notes: {reason}");
+                return Err(reason);
             }
         },
-        // The draft belongs to another presentation: writing it here would overwrite a fresh
-        // slide that happens to reuse the id.
-        (Some(_), Some(_)) => {
-            log::warn!("record notes: the draft belongs to another presentation; the edit is dropped");
-            rec.notes_edit.draft.edited = false;
-            return Ok(());
-        }
-        _ => slide,
+        None => slide,
     };
     // The editor holds plain text; the command takes the formatted body. Rebuild it from what
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
     let body = rec.notes_edit.draft.body.clone();
-    match app.run("slide.notes", json!({"body": body, "index": index})) {
-        Ok(_) => {
+    // Write to the draft's own document, restoring the active tab afterwards. The command acts on
+    // the active document only, so another tab must not be the target (or left active).
+    let active_before = app.session.active_index();
+    if active_before != Some(target_idx) {
+        app.session.set_active(target_idx);
+    }
+    let result = app.session.execute("slide.notes", &json!({"body": body, "index": index})).map(|_| ()).map_err(|e| e.to_string());
+    if active_before != Some(target_idx)
+        && let Some(i) = active_before
+    {
+        app.session.set_active(i);
+    }
+    match result {
+        Ok(()) => {
             rec.notes_edit.draft.edited = false;
             Ok(())
         }
         Err(e) => {
             log::warn!("record notes: edit to slide {index} not saved: {e}");
-            Err(e.to_string())
+            Err(e)
         }
     }
 }
 
 /// Save an in-progress edit before the pane or the Record view goes away.
-pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) -> Result<(), String> {
+pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
     save(app, rec, slide)
 }
 
@@ -182,13 +200,13 @@ mod tests {
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
         rec.notes_edit.draft.edited = true;
 
-        flush(&mut app, &mut rec, &doc, 0).unwrap();
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "the draft is written to the slide");
         assert!(!rec.notes_edit.draft.edited, "the edit is marked saved");
 
         // A second flush has nothing to save, even if the body is changed without an edit.
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("stale"));
-        flush(&mut app, &mut rec, &doc, 0).unwrap();
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "edited", "an unedited draft does not overwrite the notes");
     }
 
@@ -199,8 +217,58 @@ mod tests {
         rec.notes_edit.reset(Some(doc.slides[0].id));
         rec.notes_edit.draft = Draft::new(&TextBody::from_text("discarded"));
 
-        flush(&mut app, &mut rec, &doc, 0).unwrap();
+        flush(&mut app, &mut rec, 0).unwrap();
         assert_eq!(notes_text(&app), "keep me");
+    }
+
+    /// The notes draft is written to the document that supplied the notes even when another tab
+    /// is active, and the active tab is left as it was.
+    #[test]
+    fn a_draft_saves_to_its_own_document_not_the_active_tab() {
+        let mut session = deckcraft_engine::Session::new();
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.notes", &json!({"index": 0, "text": "owner notes"})).unwrap();
+        let owner_uid = session.active().unwrap().uid;
+        let owner_slide = session.active().unwrap().doc.slides[0].id;
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.notes", &json!({"index": 0, "text": "other notes"})).unwrap();
+        let other_uid = session.active().unwrap().uid;
+        let mut app = crate::test_harness::test_app(session, crate::Services::default());
+        assert_eq!(app.session.active().unwrap().uid, other_uid);
+
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(owner_uid, Some(owner_slide));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("owner notes edited"));
+        rec.notes_edit.draft.edited = true;
+        flush(&mut app, &mut rec, 0).unwrap();
+
+        assert!(!rec.notes_edit.draft.edited, "the edit is saved");
+        let docs = app.session.documents();
+        assert_eq!(docs.iter().find(|d| d.uid == owner_uid).unwrap().doc.slides[0].notes_text(), "owner notes edited");
+        assert_eq!(docs.iter().find(|d| d.uid == other_uid).unwrap().doc.slides[0].notes_text(), "other notes");
+        assert_eq!(app.session.active().unwrap().uid, other_uid, "the active tab stays active");
+    }
+
+    /// A draft that cannot be written (its document or slide is gone) is kept and reported, never
+    /// silently dropped or written to another slide.
+    #[test]
+    fn a_draft_that_cannot_be_written_is_kept_and_reported() {
+        let (mut app, _doc) = app_with("original");
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(u64::MAX, Some(deckcraft_model::SlideId(1)));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("unsaved script"));
+        rec.notes_edit.draft.edited = true;
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("not open"), "{err}");
+        assert!(rec.notes_edit.draft.edited, "the unwritable draft is retained");
+        assert_eq!(notes_text(&app), "original", "nothing was written elsewhere");
+
+        rec.notes_edit.doc = app.session.active().map(|d| d.uid);
+        rec.notes_edit.slide = Some(deckcraft_model::SlideId(424_242));
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("no longer in the presentation"), "{err}");
+        assert!(rec.notes_edit.draft.edited, "the draft stays for the user to recover");
+        assert_eq!(notes_text(&app), "original", "no other slide was overwritten");
     }
 
     #[test]
