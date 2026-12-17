@@ -2393,3 +2393,34 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Next:
   SmartArt or per-index animation/`applyAll`, or the four-crate re-pin when craft-libs
   #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — increment 5: per-index animation edits and transition apply-all shared
+
+- **Wire.** `Op::AnimationEdit { slide, edit }` carries `Set { index, animation }`, `Add`,
+  `Remove { index }`, `Move { index, to }`, `Timing { index, timing }` (every timing field as a
+  final value: start, duration/delay/repeat/rewind, trigger, easing), `Options { index, options }`
+  (final option, text build, path) and `Clear`: `Class::Structural` on `slide:<key>`, since index
+  edits shift the list (slide lock serializes them); `Op::Animations` stays the whole-list wire.
+  `Op::TransitionApply { slides }` is presentation-scoped `Class::Command` with each slide's final
+  `Option<Transition>` (`SlideTransition`), last accepted wins, a gone slide `Dead`.
+- **Exact write.** Engine `animation.exact` (`{index?, edit}`) writes each index change in one
+  `Session::edit` and refuses an out-of-range index, animation shape/trigger not on the slide,
+  sound absent from the document, `Add` at `MAX_ANIMATIONS` or a bad edit without touching the
+  document; `Timing`/`Options` keep every untouched rich field (`presetId`, `sound`, `amount`…).
+  `TransitionApply` writes each slide through `slide.playback`, keeping `raw`, sound and flags.
+- **Capture, proof, undo.** `capture.rs` turns `animation.*` into per-index `AnimationEdit` steps
+  (generic exact list transform as fallback) and `transition.applyAll` into one `TransitionApply`;
+  `slide.playback` keeps `Op::Animations`. Proof requires byte equality; both steps image every
+  touched slide, so undo/redo restores it and a crossing peer edit is `UndoConflict`; a shape
+  delete that strips animations stays a barrier.
+- **Tests.** Engine 2 (`animation.exact` rich values, refusals, cap), conformance 4 (wire/class/
+  scope, slide-lock + stale + converge + rich fields + snapshot/compaction, apply-all undo/redo +
+  conflict, invalid + dead slide + cap), `ui-egui` 3 (per-index and apply-all capture, proof).
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `670a68f2` — fmt, pdf-deps, clippy,
+  test **2761 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261217/deckcraft-gate-animation-670a68f2.log` (first try: clippy
+  `cognitive_complexity` 31/30 in the engine test; split into two tests).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
+  `docs/collab/adapters.md`. Next: SmartArt, or the four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
