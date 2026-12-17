@@ -56,11 +56,7 @@ impl Files for RecordingFiles {
 #[test]
 fn render_and_settled_screenshot_write_copies_to_the_page() {
     for page in [true, false] {
-        let files = Arc::new(RecordingFiles {
-            inner: ScriptedFiles::new().failing_writes("refused.png"),
-            page,
-            writes: Mutex::new(Vec::new()),
-        });
+        let files = Arc::new(RecordingFiles { inner: ScriptedFiles::new().failing_writes("refused.png"), page, writes: Mutex::new(Vec::new()) });
         let (sender, receiver) = mpsc::channel();
         let mut h = crate::test_harness::harness_with(
             deckcraft_engine::Session::with_new(),
@@ -71,11 +67,7 @@ fn render_and_settled_screenshot_write_copies_to_the_page() {
                 platform.control = Some(ControlChannel::new(receiver));
             },
         );
-        let cases = [
-            (json!({"path": "render.png"}), true, false),
-            (json!({}), true, true),
-            (json!({"path": "refused.png"}), false, false),
-        ];
+        let cases = [(json!({"path": "render.png"}), true, false), (json!({}), true, true), (json!({"path": "refused.png"}), false, false)];
         for (params, expected_ok, inline) in cases {
             let (request, reply) = ControlRequest::new("ui.render", params);
             sender.send(request).unwrap();

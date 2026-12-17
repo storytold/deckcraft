@@ -496,9 +496,7 @@ fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craf
 
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
-    channel.finish_captures(finished, &mut |path, bytes| {
-        write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string())
-    });
+    channel.finish_captures(finished, &mut |path, bytes| write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string()));
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {
