@@ -438,7 +438,18 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
         let target = if show.media_controls_focused {
             show.media_controls_clip
-                .and_then(|id| bars.iter().find(|(candidate, _, _, _)| *candidate == id).map(|(id, clip, _, rect)| (*id, clip.clone(), *rect)))
+                .and_then(|id| {
+                    bars.iter()
+                        .find(|(candidate, _, _, _)| {
+                            *candidate == id && app.media.status(*candidate).is_none_or(|status| status.state != deckcraft_media::PlayState::Ended)
+                        })
+                        .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
+                })
+                .or_else(|| {
+                    bars.iter()
+                        .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
+                        .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
+                })
         } else if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) {
             media_bar_target(doc, show, view, at, height)
         } else {
@@ -467,7 +478,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         }
     }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
-    for gif in gifs {
+    for gif in gifs.into_iter().filter(|_| !show.pen) {
         let x = gif.rect;
         let rect = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
         if !pointer_awake || !pointer.is_some_and(|p| rect.contains(p)) {

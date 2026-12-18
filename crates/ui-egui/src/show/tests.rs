@@ -630,6 +630,21 @@ fn gif_button_click_needs_an_awake_pointer() {
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 2, "the click advanced the show");
 }
 
+#[test]
+fn gif_button_is_hidden_while_pen_is_active() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, button) = show_with_gif();
+    harness.state_mut().show.as_mut().unwrap().pen = true;
+    harness.hover_at(button);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Pause animated GIF").is_none(), "pen mode must not offer a clickable GIF control");
+    click_at(&mut harness, button);
+    harness.run_steps(2);
+    assert!(!harness.state().session.gif_paused.contains(&id), "the drawing press must not pause the GIF");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the drawing press must not advance the show");
+}
+
 /// Presenter keys navigate once, including when the Next button has focus.
 #[test]
 fn presenter_navigation_uses_its_own_keyboard_events() {
