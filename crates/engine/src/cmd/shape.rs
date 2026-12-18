@@ -803,4 +803,44 @@ mod home_chart_fill_tests {
         assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
         assert_eq!(s.active().unwrap().history.undo.len(), undo_before);
     }
+
+    #[test]
+    fn home_shape_fill_reset_clears_imported_classic_chart_fill_after_round_trip() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.chart", &json!({"type": "column"})).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+        s.execute("file.openBytes", &json!({"name": "chart-fill.pptx", "data": saved["data"]})).unwrap();
+
+        let chart_id = s
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|slide| &slide.shapes)
+            .find_map(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)).then_some(shape.id))
+            .unwrap();
+        let expected = Fill::solid(ColorRef::rgb(deckcraft_model::Rgba::rgb(0x33, 0x66, 0x99)));
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()) && c.raw.is_some())
+        );
+
+        s.execute("selection.select", &json!({"ids": [chart_id.0]})).unwrap();
+        s.execute("shape.fill", &json!({"reset": true, "homeShapeFill": true})).unwrap();
+        assert!(matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        let reset = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+        s.execute("file.openBytes", &json!({"name": "chart-fill-reset.pptx", "data": reset["data"]})).unwrap();
+        let reopened_chart = s
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|slide| &slide.shapes)
+            .find(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)))
+            .unwrap();
+        assert!(matches!(&reopened_chart.kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none() && c.raw.is_some()));
+    }
 }
