@@ -1,8 +1,8 @@
 use craft::behavior::{Selection, SelectionChange, keyed};
 use craft::ui::contract::{Bind, CollectionEvent, Props as _, SelectMode, ShowCollection as _};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::runtime::env::Env;
-use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid};
+use craft::ui::tile_grid::{CaptionPlace, PictureEdge, Tile, TileGrid};
 
 /// Shows preview tiles and returns only a change of the selected preset.
 pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
@@ -11,6 +11,31 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     presets: &[(K, craft::ui::runtime::env::Label)],
     current: Option<K>,
     aspect: craft::ui::list::ThumbAspect,
+    paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
+) -> Option<K> {
+    preset_grid_with_style(ui, label, presets, current, aspect, (ThumbSize::Small, PictureEdge::Open), paint)
+}
+
+/// Shows framed preset previews at the requested picture width in points.
+pub(crate) fn framed_preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    label: &str,
+    presets: &[(K, craft::ui::runtime::env::Label)],
+    current: Option<K>,
+    aspect: craft::ui::list::ThumbAspect,
+    width: u16,
+    paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
+) -> Option<K> {
+    preset_grid_with_style(ui, label, presets, current, aspect, (ThumbSize::Custom(ThumbPoints::new(width)), PictureEdge::Framed), paint)
+}
+
+fn preset_grid_with_style<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
+    ui: &mut egui::Ui,
+    label: &str,
+    presets: &[(K, craft::ui::runtime::env::Label)],
+    current: Option<K>,
+    aspect: craft::ui::list::ThumbAspect,
+    (size, edge): (ThumbSize, PictureEdge),
     paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
 ) -> Option<K> {
     let env = Env::of(ui);
@@ -23,7 +48,8 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)
         .natural_height(true)
-        .thumb_size(ThumbSize::Small)
+        .thumb_size(size)
+        .picture_edge(edge)
         .natural_height(true)
         .selection(Bind::given(selection))
         .show_items(ui, &source, &mut |key, item| {
