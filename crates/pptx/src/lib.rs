@@ -1208,7 +1208,7 @@ mod import_theme_tests {
 
     #[test]
     fn explicit_false_rewrite_preserves_untouched_binary_and_relationship_parts() {
-        let generated = crate::export(&defaults::new_presentation(None)).unwrap();
+        let generated = crate::export(&deckcraft_model::defaults::new_presentation(None)).unwrap();
         let input = add_binary_part(&generated);
         let binary = zip_entry(&input, "ppt/media/retained.bin");
         let rels = zip_entry(&input, "ppt/slides/_rels/slide1.xml.rels");
