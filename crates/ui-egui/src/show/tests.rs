@@ -1844,6 +1844,7 @@ fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late()
     assert_eq!(show.narration_mark, Some((slide, 2.5)), "the buffer began 2.5 s into the slide");
     let first = vec![0.25f32; 4_000];
     let (mut mic, _) = TestMic::new(rate, first.clone());
+    deckcraft_media::MicIn::start(&mut mic).unwrap();
     super::take_narration(Some(&mut mic), &mut show);
     let kept = &show.narration[0].2;
     assert_eq!(kept.len(), (2.5 * f64::from(rate)) as usize + first.len(), "leading silence is kept");
@@ -1854,6 +1855,7 @@ fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late()
     show.start_narration(14.0);
     let second = vec![-0.5f32; 2_000];
     let (mut mic, _) = TestMic::new(rate, second.clone());
+    deckcraft_media::MicIn::start(&mut mic).unwrap();
     super::take_narration(Some(&mut mic), &mut show);
     let kept = &show.narration[0].2;
     let gap_start = (2.5 * f64::from(rate)) as usize + first.len();
