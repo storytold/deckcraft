@@ -102,6 +102,9 @@ fn format_resolved_body(
     range: Option<(Pos, Pos)>,
     f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
 ) {
+    if body.paragraphs.is_empty() {
+        body.paragraphs.push(Default::default());
+    }
     let Some(last) = body.paragraphs.len().checked_sub(1) else { return };
     let (start, end) = range.unwrap_or(((0, 0), (last, usize::MAX)));
     let start_para = start.0.min(last);

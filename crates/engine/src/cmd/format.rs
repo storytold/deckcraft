@@ -486,6 +486,19 @@ mod tests {
     }
 
     #[test]
+    fn resolved_text_effect_formatting_materializes_an_empty_caret_body() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("text.edit", &json!({"notes": true}))?;
+        s.execute("format.textOutlineWidth", &json!({"width": 2.5}))?;
+        let state = s.doc()?;
+        let notes = &state.current_slide().ok_or_else(|| crate::EngineError::Other("slide is missing".into()))?.notes;
+        assert_eq!(notes.paragraphs.len(), 1);
+        assert!(notes.paragraphs[0].runs.is_empty());
+        assert!(state.selection.text.as_ref().is_some_and(|selection| selection.notes));
+        Ok(())
+    }
+
+    #[test]
     fn resolved_text_effect_range_leaves_cross_paragraph_endpoint_untouched() -> crate::Result<()> {
         let mut s = shape();
         s.execute("format.textShadow", &json!({"on": true}))?;
