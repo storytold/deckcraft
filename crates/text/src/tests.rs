@@ -535,6 +535,19 @@ fn rtl_left_and_center_alignment() {
 }
 
 #[test]
+fn inherited_alignment_uses_the_paragraph_start_edge() {
+    for rtl in [false, true] {
+        let (p, mut sh) = bidi_setup(vec![Run::new(MIXED)], 400.0, rtl, Align::Left);
+        sh.text.as_mut().unwrap().paragraphs[0].props.align = None;
+        let l = lay(&p, &sh, 400.0, 300.0);
+        let line = &l.lines[0];
+        let edge = if rtl { line.extent.1 } else { line.extent.0 };
+        let start = if rtl { l.inner.x1 } else { l.inner.x0 };
+        assert!((edge - start).abs() < 0.5, "rtl={rtl}: text start {edge}, paragraph start {start}");
+    }
+}
+
+#[test]
 fn bidi_caret_stops_round_trip_through_hit_testing() {
     for rtl in [true, false] {
         let (p, sh) = bidi_setup(vec![Run::new(MIXED)], 2000.0, rtl, if rtl { Align::Right } else { Align::Left });
