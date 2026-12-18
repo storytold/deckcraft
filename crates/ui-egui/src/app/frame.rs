@@ -42,11 +42,10 @@ impl SlideApp {
     /// Media clocks. Voices belong to the open presentation: closing the last one, or switching
     /// decks, stops them. The editor's media also stops when its slide is left. This runs from
     /// `logic` on every call so a minimized window keeps playing; texture upload stays in `ui`.
-    pub(super) fn tick_media_clock(&mut self, ctx: &egui::Context) {
+    pub(super) fn tick_media_clock(&mut self) {
         let uid = self.session.active().map(|d| d.uid);
         self.media.set_document(uid);
         if !self.media.any_active() {
-            self.session.media_status.clear();
             return;
         }
         if self.show.is_none()
@@ -63,9 +62,6 @@ impl SlideApp {
                 self.media.stop(id);
             }
         }
-        let playing = self.media.tick_clock(self.clock.now(), &mut self.session);
-        if playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(15));
-        }
+        self.media.tick_clock(self.clock.now());
     }
 }

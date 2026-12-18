@@ -10,6 +10,18 @@ use deckcraft_model::Presentation;
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
 
+pub(crate) fn smaller_pdf_label() -> &'static str {
+    tl!("Smaller PDF (150 DPI)")
+}
+
+/// Keep the exporter default unless the user opted into a smaller raster.
+pub(crate) fn pdf_resolution(mut params: Value, smaller: bool) -> Value {
+    if smaller {
+        params["dpi"] = json!(150);
+    }
+    params
+}
+
 /// The operation retained until its picker answers.
 #[derive(Clone)]
 pub(crate) enum FileOperation {
@@ -469,14 +481,25 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let suggested = self.suggested_name(ext);
+        self.save_as_outcome_for(uid, ext, &suggested, instance)
+    }
+
+    /// Ask for a new file for the named document, even if another document is now active.
+    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        };
+        let snapshot = doc.doc.clone();
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = self.suggested_name(ext);
+        let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
+        let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
@@ -520,9 +543,10 @@ impl SlideApp {
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
         let opened = deckcraft_engine::cmd::file::loaded_file(shown, bytes).and_then(|mut f| {
-            // `file.adopt` keeps the path only for a native file; a name the page didn't send
-            // for a presentation must not become one.
-            f.native &= named;
+            // `file.adopt` only retains a presentation path when the page supplied such a name.
+            if !named {
+                f.format = None;
+            }
             let token = self.session.stage_loaded(f);
             self.session.execute("file.adopt", &json!({"path": shown, "token": token}))
         });
@@ -869,8 +893,7 @@ impl SlideApp {
         };
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
-        let title = d.title();
-        let (name, format, refused) = save_target(own.as_deref(), &title);
+        let (name, format, refused) = save_target(d);
         if let Some(original) = refused {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
@@ -922,7 +945,7 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files
             .iter()
             .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
@@ -985,7 +1008,21 @@ impl SlideApp {
                 tickets.push(ticket);
             }
         } else {
-            let ticket = self.host.files().pick(request(suggested));
+            let mut request = request(suggested);
+            if source.document_snapshot().is_some()
+                && let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid)
+                && let Some(origin) = &doc.powerpoint_source_directory
+            {
+                let directory = doc
+                    .path
+                    .as_deref()
+                    .filter(|path| presentation_save_format(path).is_some())
+                    .and_then(|path| std::path::absolute(path).ok())
+                    .and_then(|path| path.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| origin.clone());
+                request = request.directory(directory);
+            }
+            let ticket = self.host.files().pick(request);
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
@@ -1041,6 +1078,12 @@ impl SlideApp {
         };
         if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            match &outcome {
+                SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),
+                SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
+                SaveOutcome::Cancelled | SaveOutcome::Pending => {}
+            }
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
@@ -1114,23 +1157,24 @@ fn presentation_save_format(path: &str) -> Option<&'static str> {
     writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
 }
 
-/// The file name Save writes or suggests for a document at `path` titled `title`, the format it
-/// is written in, and, when the file at `path` can't be saved as a presentation, that file's
-/// name: Save never writes it in place but asks for `<title>.pptx` (`<title>.deckcraft` for a
-/// legacy `.slidecraft`) instead. An untitled document is suggested `<title>.deckcraft`.
-pub(crate) fn save_target(path: Option<&str>, title: &str) -> (String, &'static str, Option<String>) {
-    let Some(current) = path.and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
-        let name = format!("{title}.deckcraft");
-        let format = format_for_path(&name);
-        return (name, format, None);
+/// The name and format for Save, plus the original filename when it needs a separate destination.
+/// If the original suffix cannot be written, use the detected family to suggest a copy.
+pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static str, Option<String>) {
+    use deckcraft_engine::cmd::file::OpenedFileFormat;
+
+    let Some(current) = doc.path.as_deref().and_then(|p| Path::new(p).file_name()).map(|n| n.to_string_lossy().into_owned()) else {
+        return (format!("{}.deckcraft", doc.title()), "deckcraft", None);
     };
     match presentation_save_format(&current) {
         Some(format) => (current, format, None),
         None => {
-            let ext = if current.to_ascii_lowercase().ends_with(".slidecraft") { "deckcraft" } else { "pptx" };
-            let name = format!("{title}.{ext}");
-            let format = format_for_path(&name);
-            (name, format, Some(current))
+            let format = match doc.opened_format {
+                Some(OpenedFileFormat::DeckCraft) => "deckcraft",
+                Some(OpenedFileFormat::OpenXml) => "pptx",
+                None if current.to_ascii_lowercase().ends_with(".slidecraft") => "deckcraft",
+                None => "pptx",
+            };
+            (format!("{}.{format}", doc.title()), format, Some(current))
         }
     }
 }

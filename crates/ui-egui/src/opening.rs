@@ -32,16 +32,6 @@ impl Opening {
     }
 }
 
-/// A path as compared for "the same file": resolved on disk where it exists (so `a/../deck.pptx`
-/// and a different case on Windows match), else as given.
-fn same_file_key(path: &str) -> std::path::PathBuf {
-    #[cfg(not(target_arch = "wasm32"))]
-    if let Ok(p) = std::fs::canonicalize(path) {
-        return p;
-    }
-    std::path::PathBuf::from(path)
-}
-
 impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
     /// The browser opens through its host bytes immediately.
@@ -51,7 +41,8 @@ impl SlideApp {
 
     /// Request an open and report whether the presentation is ready to show in this pass.
     pub(crate) fn request_path_open(&mut self, path: &str) -> bool {
-        if self.show_if_open(path) {
+        let roots = deckcraft_engine::file_access::current();
+        if roots.is_none() && self.show_exact_path_if_open(path) {
             return true;
         }
         if let Some(o) = &self.opening {
@@ -69,24 +60,47 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            match self.opening_jobs.submit(path, &self.host) {
-                Ok(key) => {
-                    self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
-                }
-                Err(error) => self.notify(error),
-            }
+            self.queue_open(path, roots);
             false
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn queue_open(&mut self, path: &str, roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>) {
+        let snapshot = document_snapshot(&self.session);
+        match self.opening_jobs.submit(path, &self.host, snapshot, roots) {
+            Ok(key) => self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key }),
+            Err(error) => self.notify(error),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn opening_scope_is_active(&self, roots: &std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>) -> bool {
+        self.control.is_some() && self.control_roots.as_ref().is_some_and(|active| std::sync::Arc::ptr_eq(active, roots))
     }
 
     /// When the presentation at `path` is already open, bring it forward instead of reading the
     /// file again, as PowerPoint does: a second copy from disk would show none of the unsaved
     /// edits, which look lost (#2191). Returns whether it was open.
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
-        let wanted = same_file_key(path);
-        let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| same_file_key(p) == wanted)) else {
-            return false;
-        };
+        self.show_if_open_index(path).is_some_and(|i| {
+            self.activate_open_document(i, path);
+            true
+        })
+    }
+
+    fn show_exact_path_if_open(&mut self, path: &str) -> bool {
+        let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) else { return false };
+        self.activate_open_document(i, path);
+        true
+    }
+
+    fn show_if_open_index(&self, path: &str) -> Option<usize> {
+        let wanted = deckcraft_engine::io::same_file_key(path);
+        self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| deckcraft_engine::io::same_file_key(p) == wanted))
+    }
+
+    fn activate_open_document(&mut self, i: usize, path: &str) {
         self.session.set_active(i);
         // Bring it forward out of the File view too: the view only closes itself when the
         // document count or active document changes, and reopening the active one changes
@@ -95,7 +109,6 @@ impl SlideApp {
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
         self.note_recent(path);
         self.set_status(format!("{title} is already open"));
-        true
     }
 
     /// Stop waiting for the file being opened; the presentation stays as it is.
@@ -115,8 +128,33 @@ impl SlideApp {
                 continue;
             }
             let Some(o) = self.opening.take() else { continue };
-            match finished.result {
-                Ok(f) => {
+            let FinishedOpen { snapshot, roots, result } = finished.result;
+            if roots.as_ref().is_some_and(|roots| !self.opening_scope_is_active(roots)) {
+                self.set_status(format!("Stopped opening {} because its authorized scope ended", o.name()));
+                continue;
+            }
+            if document_snapshot(&self.session) != snapshot {
+                if matches!(&result, Ok(OpenResult::AlreadyOpen(uid, _)) if !self.session.documents().iter().any(|document| document.uid == *uid)) {
+                    // The user closed the document whose activation this request was waiting for.
+                    // Do not turn that completed activation into a fresh read and reopen.
+                    continue;
+                }
+                // Re-read against the current document set while retaining the original scope.
+                // The path may have changed since the first read, so do not reuse stale bytes.
+                self.queue_open(&o.path, roots);
+                // The user has been waiting since the first attempt, so the counter keeps running.
+                if let Some(retry) = self.opening.as_mut() {
+                    retry.started_ms = o.started_ms;
+                }
+                continue;
+            }
+            match result {
+                Ok(OpenResult::AlreadyOpen(uid, existing_path)) => {
+                    if let Some(i) = self.session.documents().iter().position(|d| d.uid == uid && d.path.as_deref() == Some(existing_path.as_str())) {
+                        self.activate_open_document(i, &o.path);
+                    }
+                }
+                Ok(OpenResult::Loaded(f)) => {
                     // Adoption belongs to the command path so it remains journaled and guarded.
                     let token = self.session.stage_loaded(f);
                     match self.session.execute("file.adopt", &serde_json::json!({"path": o.path, "token": token})) {
@@ -139,10 +177,10 @@ impl SlideApp {
         let shown = BlockingOverlay::new("Opening presentation")
             .scrim(true)
             .opened(Bind::bound(&mut open))
-            .message(format!("Opening {name}…"))
+            .message(crate::i18n::fmt(tl!("Opening {name}…"), &[("name", name.as_str())]))
             .cancel(tl!("Cancel"))
             .show(ui, |ui, _| {
-                Text::new(format!("Reading the file: {secs:.0} s")).shade(Shade::Muted).show(ui);
+                Text::new(crate::i18n::fmt(tl!("Reading the file: {seconds} s"), &[("seconds", &format!("{secs:.0}"))])).shade(Shade::Muted).show(ui);
             });
         // BlockingOverlay::cancel emits Requested for its button and Escape for the key.
         if shown.output.closed.is_some() {
@@ -155,8 +193,26 @@ impl SlideApp {
 /// The native open queue and its monotonic attempt-key allocator.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpeningJobs {
-    queue: craft::host::queue::JobQueue<u64, Result<LoadedFile, String>>,
+    queue: craft::host::queue::JobQueue<u64, FinishedOpen>,
     next_key: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum OpenResult {
+    AlreadyOpen(u64, String),
+    Loaded(LoadedFile),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FinishedOpen {
+    snapshot: Vec<(u64, Option<String>)>,
+    roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>,
+    result: Result<OpenResult, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn document_snapshot(session: &deckcraft_engine::Session) -> Vec<(u64, Option<String>)> {
+    session.documents().iter().map(|d| (d.uid, d.path.clone())).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -166,21 +222,37 @@ impl OpeningJobs {
         Self { queue: craft::host::queue::JobQueue::new(jobs, wake, Default::default()), next_key: 0 }
     }
 
-    fn submit(&mut self, path: &str, host: &craft::host::Host) -> Result<u64, String> {
+    fn submit(
+        &mut self,
+        path: &str,
+        host: &craft::host::Host,
+        snapshot: Vec<(u64, Option<String>)>,
+        roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>,
+    ) -> Result<u64, String> {
         let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
         self.next_key = key;
         let path = path.to_owned();
         let host = host.clone();
-        let roots = deckcraft_engine::file_access::current();
         self.queue.submit(key, craft::host::queue::Priority::VISIBLE, move |_| {
-            deckcraft_engine::file_access::confine(roots.as_ref(), || {
+            let result = deckcraft_engine::file_access::confine(roots.as_ref(), || {
+                deckcraft_engine::file_access::check_read(&path)?;
+                let wanted = deckcraft_engine::io::same_file_key(&path);
+                if let Some((uid, Some(existing))) = snapshot.iter().find(|(_, existing)| {
+                    existing.as_deref().is_some_and(|existing| {
+                        deckcraft_engine::file_access::check_read(existing).is_ok() && deckcraft_engine::io::same_file_key(existing) == wanted
+                    })
+                }) {
+                    return Ok(OpenResult::AlreadyOpen(*uid, existing.clone()));
+                }
                 deckcraft_engine::cmd::file::read_presentation_file_with(
                     &path,
                     |path| host.files().read_metadata(std::path::Path::new(path)).map_err(|error| error.to_string()),
                     |path| host.files().read(std::path::Path::new(path)).map_err(|error| error.to_string()),
                 )
+                .map(OpenResult::Loaded)
                 .map_err(|error| error.to_string())
-            })
+            });
+            FinishedOpen { snapshot, roots, result }
         });
         Ok(key)
     }
@@ -192,8 +264,8 @@ mod tests {
 
     use super::*;
     use crate::test_harness::{harness, harness_with};
-    use craft::host::ScriptedFiles;
     use craft::host::queue::{JobQueue, QueueOptions};
+    use craft::host::{Files as _, ScriptedFiles};
     use deckcraft_engine::Session;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT as _, Queryable};
@@ -216,6 +288,16 @@ mod tests {
             QueueOptions { lanes: 0, ..Default::default() },
         );
         h.state_mut().opening_jobs = OpeningJobs { queue, next_key: 0 };
+    }
+
+    fn bind_control_roots(
+        h: &mut egui_kittest::Harness<'static, SlideApp>,
+        roots: Arc<deckcraft_engine::file_access::AutomationRoots>,
+    ) -> std::sync::mpsc::Sender<craft::automation::control::ControlRequest> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        h.state_mut().control = Some(craft::automation::control::ControlChannel::new(receiver));
+        h.state_mut().control_roots = Some(roots);
+        sender
     }
 
     fn finish(h: &mut egui_kittest::Harness<'static, SlideApp>) {
@@ -504,5 +586,134 @@ mod tests {
             assert_eq!(harness.state().session.documents().len(), 1, "{leave:?}: the deck stays open");
             assert_eq!(harness.state().ui.view, crate::ViewMode::Normal);
         }
+    }
+
+    /// A read result is retried against the current document set and reads the current path again.
+    #[test]
+    fn queued_open_does_not_adopt_after_document_snapshot_drift() {
+        let (path, bytes) = saved_as("snapshot-drift.deckcraft", 2);
+        let root = std::path::PathBuf::from(&path).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&root).unwrap();
+        let roots = deckcraft_engine::file_access::AutomationRoots::new(&[root], &[]).unwrap().unwrap();
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files.clone());
+        inline_jobs(&mut h);
+        let _control_sender = bind_control_roots(&mut h, roots.clone());
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
+        let started_ms = h.state().opening.as_ref().unwrap().started_ms;
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        let before_finish = h.state().session.documents().len();
+        h.state().opening_jobs.queue.run_inline(usize::MAX);
+        // The retry must read the current valid bytes rather than reusing the earlier parse.
+        let (_, refreshed_bytes) = saved_as("refreshed-snapshot-drift.deckcraft", 4);
+        files.write(std::path::Path::new(&path), &refreshed_bytes, craft::host::WriteIntent::Save).unwrap();
+        h.run_steps(1);
+        assert_eq!(h.state().session.documents().len(), before_finish);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(h.state().opening.is_some(), "the same request was queued against the current snapshot");
+        assert_eq!(h.state().opening.as_ref().unwrap().started_ms, started_ms, "the elapsed-time counter is not restarted");
+        finish(&mut h);
+        assert_eq!(h.state().session.documents().len(), before_finish + 1);
+        assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 4, "the retry uses the refreshed bytes");
+    }
+
+    /// A stale retry retains a deny-all read scope instead of reacquiring ambient access.
+    #[test]
+    fn queued_retry_preserves_empty_read_roots() {
+        let (path, bytes) = saved_as("restricted-snapshot-drift.deckcraft", 2);
+        let roots = deckcraft_engine::file_access::AutomationRoots::none();
+        let mut h = scripted(Session::new(), Arc::new(ScriptedFiles::new().with_file(&path, bytes)));
+        inline_jobs(&mut h);
+        let _control_sender = bind_control_roots(&mut h, roots.clone());
+        let before_docs = h.state().session.documents().len();
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        finish(&mut h);
+        assert!(h.state().opening.is_some(), "snapshot drift queues a retry");
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        finish(&mut h);
+        assert!(h.state().opening.is_none());
+        assert_eq!(h.state().session.documents().len(), before_docs + 1);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(craft::ui::runtime::toast::snapshot(&h.ctx).iter().any(|(_, card)| {
+            card.toast.message.as_str().contains("read authority is absent")
+                || card.toast.title.as_ref().is_some_and(|title| title.as_str().contains("read authority is absent"))
+        }));
+    }
+
+    /// Alias identity is resolved by the queued job and preserves the dirty open document.
+    #[test]
+    fn queued_alias_reuses_the_open_document_without_adoption() {
+        let (path, bytes) = saved_as("alias.deckcraft", 2);
+        let original = std::path::PathBuf::from(&path);
+        let parent = original.parent().unwrap();
+        let subdirectory = parent.join("alias-subdirectory");
+        let alias = subdirectory.join("..").join("alias.deckcraft");
+        let resolved_alias = parent.join("alias.deckcraft");
+        let _ = std::fs::remove_file(&resolved_alias);
+        std::fs::create_dir_all(&subdirectory).unwrap();
+        std::fs::write(&original, &bytes).unwrap();
+        let alias = alias.to_string_lossy().into_owned();
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        h.state_mut().open_path_in_background(&path);
+        finish(&mut h);
+        h.state_mut().run("slide.new", serde_json::json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        let other_uid = h.state().session.active().unwrap().uid;
+        assert_ne!(uid, other_uid);
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        h.state_mut().open_path_in_background(&alias);
+        assert_eq!(h.state().session.active().unwrap().uid, other_uid, "identity is not resolved synchronously");
+        h.state().opening_jobs.queue.run_inline(1);
+        h.run_steps(1);
+        assert_eq!(h.state().session.documents().len(), 2);
+        assert_eq!(h.state().session.active().unwrap().uid, uid);
+        assert!(h.state().session.active().unwrap().is_dirty());
+        assert!(h.state().fresh_status().is_some_and(|status| status.ends_with("is already open")));
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        let _ = std::fs::remove_file(resolved_alias);
+        let _ = std::fs::remove_file(original);
+    }
+
+    /// Closing a matched non-active document wins over a queued request to activate it.
+    #[test]
+    fn queued_already_open_activation_does_not_reopen_a_closed_document() {
+        let (path, bytes) = saved_as("closed-before-activation.deckcraft", 2);
+        let original = std::path::PathBuf::from(&path);
+        let parent = original.parent().unwrap();
+        let subdirectory = parent.join("closed-activation-alias");
+        let alias = subdirectory.join("..").join("closed-before-activation.deckcraft");
+        std::fs::create_dir_all(&subdirectory).unwrap();
+        std::fs::write(&original, &bytes).unwrap();
+        let alias = alias.to_string_lossy().into_owned();
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes.clone()).with_file(&alias, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        h.state_mut().open_path_in_background(&path);
+        finish(&mut h);
+        let opened_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        let other_uid = h.state().session.active().unwrap().uid;
+        assert_ne!(opened_uid, other_uid);
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+
+        h.state_mut().open_path_in_background(&alias);
+        h.state().opening_jobs.queue.run_inline(1);
+        let opened_index = h.state().session.documents().iter().position(|document| document.uid == opened_uid).unwrap();
+        h.state_mut().session.close_document(opened_index);
+        h.run_steps(1);
+        assert!(h.state().opening.is_none(), "a closed already-open result does not schedule a fresh read");
+        h.run_steps(1);
+
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().session.active().unwrap().uid, other_uid);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(h.state().opening.is_none());
+        let _ = std::fs::remove_file(original);
     }
 }

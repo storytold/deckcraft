@@ -211,6 +211,8 @@ pub struct SlideApp {
     pub last_fill: Value,
     /// Shape Outline's last command colour, initially Text 1.
     pub last_outline: Value,
+    /// The last colour picked from Font Color's menu, which its button applies again; `None` until one is picked.
+    pub last_font_color: Option<deckcraft_model::ColorRef>,
     /// Table border pen parameters for `table.borders`.
     pub table_pen: Value,
     /// The open presentations and their engine state.
@@ -223,6 +225,10 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
+    /// Whether the embedding host has disabled Presenter View for this app instance.
+    pub(crate) presenter_disabled: bool,
+    /// Hide only the community link in the About dialog and File page for embedded Web startup.
+    pub(crate) hide_about_community_link: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
     anim_preview: Option<AnimPreview>,

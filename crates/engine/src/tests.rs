@@ -11,6 +11,206 @@ fn session() -> Session {
 }
 
 #[test]
+fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_view() {
+    let mut s = session();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [180, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.fill", &json!({"ids": [source], "color": "#0000ff"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [target, source]})).unwrap();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    let _ = group;
+    let target_id = deckcraft_model::ShapeId(target as u32);
+
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let duplicate =
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 50, 80, 40], "text": "Visible"})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(duplicate as u32)).unwrap().id = target_id;
+        st.selection.shapes = vec![target_id];
+    }
+    let visible_before = s.doc().unwrap().selection.clone();
+    let x_before = s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x;
+    let target_x_before = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x;
+
+    s.execute("shape.move", &json!({"ids": [target], "slide": 0, "dx": 10})).unwrap();
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x, target_x_before + 10.0);
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before);
+    s.execute("shape.move", &json!({"dx": 5})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before + 5.0, "omitting slide retains current-slide behavior");
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().xfrm.unwrap().x, target_x_before + 10.0);
+    s.execute("shape.setBounds", &json!({"ids": [target], "slide": 0, "x": 70, "y": 80, "w": 120, "h": 60})).unwrap();
+    s.execute("text.set", &json!({"id": target, "slide": 0, "text": "Edited offscreen"})).unwrap();
+    s.execute("shape.fill", &json!({"ids": [target], "slide": 0, "color": "#ff0000"})).unwrap();
+
+    assert_eq!(s.doc().unwrap().selection, visible_before, "explicit targets do not change slide, selection, or target mode");
+    assert_eq!(s.doc().unwrap().doc.slides[1].shapes[0].xfrm.unwrap().x, x_before + 5.0);
+    let slide_zero = &s.doc().unwrap().doc.slides[0];
+    let target_shape = deckcraft_model::find_shape(&slide_zero.shapes, target_id).unwrap();
+    assert_eq!(target_shape.xfrm.unwrap().x, 70.0);
+    assert_eq!(target_shape.text.as_ref().unwrap().text(), "Edited offscreen");
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().text.as_ref().unwrap().text(), "Visible");
+
+    s.execute("format.painter", &json!({})).unwrap();
+    let before_paint_fill = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill.clone();
+    s.execute("format.painterApply", &json!({"ids": [target], "slide": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+    assert_eq!(
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill,
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().fill
+    );
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(
+        deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap().fill,
+        before_paint_fill,
+        "one Undo restores only the painter operation"
+    );
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, target_id).unwrap().locked = true;
+    }
+    let locked_before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+    assert!(s.execute("shape.move", &json!({"ids": [target], "slide": 0, "dx": 1})).is_err(), "locked off-screen geometry remains refused");
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), locked_before);
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    let before_bad_target = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+    assert!(s.execute("shape.move", &json!({"ids": [target], "slide": 9, "dx": 1})).is_err());
+    assert!(s.execute("shape.move", &json!({"slide": 0, "dx": 1})).is_err());
+    assert!(s.execute("shape.move", &json!({"ids": [999999], "slide": 0, "dx": 1})).is_err());
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before_bad_target);
+    assert_eq!(s.doc().unwrap().selection, visible_before);
+
+    s.execute("slide.notes", &json!({"index": 0, "text": "Notes remain explicitly indexed"})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_before, "indexed notes do not switch the visible slide");
+    let reopened = deckcraft_pptx::import(&deckcraft_pptx::export(s.doc().unwrap().doc.as_ref()).unwrap()).unwrap();
+    let texts = |shapes: &[deckcraft_model::Shape]| {
+        let mut found = Vec::new();
+        deckcraft_model::walk(shapes, &mut |shape, _| {
+            if let Some(text) = &shape.text {
+                found.push(text.text());
+            }
+        });
+        found
+    };
+    assert!(texts(&reopened.slides[0].shapes).iter().any(|text| text == "Edited offscreen"));
+    assert!(texts(&reopened.slides[1].shapes).iter().any(|text| text == "Visible"));
+    assert_eq!(reopened.slides[0].notes.text(), "Notes remain explicitly indexed");
+}
+
+#[test]
+fn offscreen_placeholder_geometry_uses_its_slide_layout() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Agenda", "body": "First point"})).unwrap();
+    let body_id = s.doc().unwrap().doc.slides[1].shapes.iter().find(|shape| shape.ph_type().is_some_and(|k| !k.is_title())).unwrap().id;
+    assert!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, body_id).unwrap().xfrm.is_none());
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let selection = crate::Selection { slide: 1, ..s.doc().unwrap().selection.clone() };
+    let original = {
+        let st = s.doc().unwrap();
+        let shape = deckcraft_model::find_shape(&st.doc.slides[1].shapes, body_id).unwrap();
+        cmd::xfrm_of(&st.doc, &selection, shape)
+    };
+    let visible = s.doc().unwrap().selection.clone();
+    s.execute("shape.move", &json!({"id": body_id.0, "slide": 1, "dx": 12})).unwrap();
+    let st = s.doc().unwrap();
+    let moved = deckcraft_model::find_shape(&st.doc.slides[1].shapes, body_id).unwrap().xfrm.unwrap();
+    assert_eq!(moved.x, original.x + 12.0, "an inherited placeholder box is materialized from its own layout");
+    assert_eq!(moved.y, original.y);
+    assert_eq!(st.selection, visible, "editing an offscreen placeholder leaves the displayed slide and selection intact");
+}
+
+#[test]
+fn offscreen_geometry_edits_reroute_glued_connectors_without_changing_the_view() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let target = rect(&mut s, [100, 100, 100, 50]);
+    let other = rect(&mut s, [400, 300, 100, 50]);
+    let unrelated_a = rect(&mut s, [100, 500, 100, 50]);
+    let unrelated_b = rect(&mut s, [400, 500, 100, 50]);
+    let connector = s.execute("shape.connect", &json!({"from": target, "to": other})).unwrap()["id"].as_u64().unwrap();
+    let unrelated = s.execute("shape.connect", &json!({"from": unrelated_a, "to": unrelated_b})).unwrap()["id"].as_u64().unwrap();
+    let target_id = ShapeId(target as u32);
+    let connector_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, ShapeId(connector as u32)).unwrap();
+    let target_endpoint = match &connector_shape.kind {
+        deckcraft_model::ShapeKind::Connector { start: Some((id, site)), .. } if *id == target_id => (0, *site),
+        deckcraft_model::ShapeKind::Connector { end: Some((id, site)), .. } if *id == target_id => (1, *site),
+        _ => panic!("connector is not glued to the target"),
+    };
+    let point_at = |ends: (deckcraft_geom::Point, deckcraft_geom::Point), index| if index == 0 { ends.0 } else { ends.1 };
+    let endpoints_on = |s: &Session, id: u64, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        let shape = deckcraft_model::find_shape(&st.doc.slides[slide].shapes, ShapeId(id as u32)).unwrap();
+        connect::endpoints(&cmd::xfrm_of(&st.doc, &selection, shape))
+    };
+    let sites_on = |s: &Session, id: ShapeId, slide: usize| {
+        let st = s.doc().unwrap();
+        let selection = crate::Selection { slide, ..st.selection.clone() };
+        connect::sites_of(&st.doc, &selection, &st.doc.slides[slide].shapes, id).unwrap()
+    };
+    let original_endpoints = endpoints_on(&s, connector, 0);
+    let unrelated_endpoints = endpoints_on(&s, unrelated, 0);
+
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let duplicate = rect(&mut s, [40, 40, 80, 40]);
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let visible = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        deckcraft_model::find_shape_mut(&mut visible.shapes, ShapeId(duplicate as u32)).unwrap().id = target_id;
+        st.selection.shapes = vec![target_id];
+    }
+    let visible_selection = s.doc().unwrap().selection.clone();
+    let visible_x = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x;
+
+    s.execute("shape.move", &json!({"id": target, "slide": 0, "dx": 20, "dy": 30})).unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let moved_endpoints = endpoints_on(&s, connector, 0);
+    assert!(
+        ((point_at(moved_endpoints, target_endpoint.0) - point_at(original_endpoints, target_endpoint.0)) - deckcraft_geom::Vec2::new(20.0, 30.0))
+            .hypot()
+            < 1e-6
+    );
+    assert!((point_at(moved_endpoints, 1 - target_endpoint.0) - point_at(original_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), original_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+
+    let target_shape = deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[0].shapes, target_id).unwrap();
+    let bounds = target_shape.xfrm.unwrap();
+    s.execute(
+        "shape.setBounds",
+        &json!({"id": target, "slide": 0, "x": bounds.x + 15.0, "y": bounds.y + 10.0, "w": bounds.w + 20.0, "h": bounds.h + 10.0}),
+    )
+    .unwrap();
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    assert_eq!(deckcraft_model::find_shape(&s.doc().unwrap().doc.slides[1].shapes, target_id).unwrap().xfrm.unwrap().x, visible_x);
+    let bounded_endpoints = endpoints_on(&s, connector, 0);
+    let expected_site = sites_on(&s, target_id, 0)[target_endpoint.1 as usize];
+    assert!((point_at(bounded_endpoints, target_endpoint.0) - expected_site).hypot() < 1e-6);
+    assert!((point_at(bounded_endpoints, 1 - target_endpoint.0) - point_at(moved_endpoints, 1 - target_endpoint.0)).hypot() < 1e-6);
+    assert_eq!(endpoints_on(&s, unrelated, 0), unrelated_endpoints);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), moved_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(endpoints_on(&s, connector, 0), bounded_endpoints);
+    assert_eq!(s.doc().unwrap().selection, visible_selection);
+}
+
+#[test]
 fn new_presentation_and_slides() {
     let mut s = session();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
@@ -1155,6 +1355,16 @@ fn ungrouping_a_top_level_group_with_a_group_inside_it_frees_both() {
 /// .deckcraft file no longer opens, and past 64 commands such as format.languageAll miss the text.
 #[test]
 fn groups_nest_only_as_deep_as_a_saved_file_reopens() {
+    std::thread::Builder::new()
+        .name("groups_nest_only_as_deep_as_a_saved_file_reopens".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack)
+        .expect("spawn the deep nesting regression with enough stack")
+        .join()
+        .expect("the deep nesting regression passes");
+}
+
+fn groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack() {
     let mut s = session();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     // A table (deeper in the file than a text box) at the bottom of the nesting.
@@ -1346,6 +1556,115 @@ fn a_cancelled_drag_inserts_nothing_and_puts_a_resize_back() {
     s.cancel_drag();
     assert!(width(&mut s) < resized, "the cancelled resize is put back");
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
+}
+
+/// Escape cancels a live shape move, even if more pointer events arrive before the next press.
+#[test]
+fn escape_cancels_shape_move_without_committing_or_deselecting() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the move is live");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert!(!s.tool.dragging());
+    s.pointer(ev(PointerKind::Drag, 200.0, 165.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 200.0, 165.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the next move commits normally");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&mut s), before);
+}
+
+/// Cancelling a connector endpoint also clears its live connection-site previews.
+#[test]
+fn escape_clears_line_end_sites_without_changing_attachments() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [700, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let line = s.execute("shape.connect", &json!({"from": a, "to": b, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [line]})).unwrap();
+    let (_, end) = line_ends(&s, line);
+    let (doc, selection, undo) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 4.0, pressure: None };
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty(), "the target's sites are visible");
+    assert!(s.tool.glue.is_some(), "the endpoint snaps to the target");
+    assert!(!std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "the endpoint moved");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none(), "previews disappear immediately");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "geometry and attachments are restored");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    s.pointer(ev(PointerKind::Drag, 720.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 720.0, 150.0)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "late release does not commit");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 700.0, 150.0)).unwrap();
+    let sh = s.doc().unwrap().shape(ShapeId(line as u32)).unwrap();
+    assert!(
+        matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c)
+    );
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none());
+
+    s.set_tool(ToolKind::Shape { preset: "straightConnector1".into() });
+    s.pointer(ev(PointerKind::Move, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "ordinary hover still shows sites");
+    s.cancel_drag();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "idle cancellation preserves hover");
+}
+
+/// Resize uses the same rollback, while Escape without a drag still leaves the selection.
+#[test]
+fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    s.pointer(ev(PointerKind::Down, 200.0, 180.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 250.0, 200.0)).unwrap();
+    assert_ne!(bounds(&mut s), before);
+    assert_eq!(s.key("Esc", Mods::default()).unwrap()["handled"], true);
+    s.pointer(ev(PointerKind::Up, 250.0, 200.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.shapes.is_empty());
+
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_none(), "Escape still exits text editing");
 }
 
 /// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
@@ -1633,6 +1952,235 @@ fn connectors_follow_glued_shapes() {
     let st = s.doc().unwrap();
     let sh = st.shape(deckcraft_model::ShapeId(c as u32)).unwrap();
     assert!(matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: None, end: Some(_) }));
+}
+
+#[test]
+fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
+    use deckcraft_geom::{PathEl, Point};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let close = |point: Point, expected: Point| assert!((point - expected).hypot() < 1e-6, "{point:?} versus {expected:?}");
+    let route = |shape: &Shape, start: Point, end: Point, vertical: bool| {
+        let x = shape.xfrm.unwrap();
+        let affine = x.affine();
+        let geo = deckcraft_render::shape_geometry(shape, x.w, x.h);
+        let points: Vec<_> = geo.paths[0]
+            .path
+            .elements()
+            .iter()
+            .map(|el| match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => affine * *p,
+                other => panic!("unexpected elbow path: {other:?}"),
+            })
+            .collect();
+        let [first, bend1, bend2, last] = points.as_slice() else { panic!("expected a three-leg elbow: {points:?}") };
+        close(*first, start);
+        close(*last, end);
+        let mid = start + (end - start) * 0.5;
+        if vertical {
+            close(*bend1, Point::new(start.x, mid.y));
+            close(*bend2, Point::new(end.x, mid.y));
+        } else {
+            close(*bend1, Point::new(mid.x, start.y));
+            close(*bend2, Point::new(mid.x, end.y));
+        }
+    };
+
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let connect = |s: &mut Session, from, to, from_site, to_site, preset: &str| {
+        s.execute("shape.connect", &json!({"from": from, "to": to, "fromSite": from_site, "toSite": to_site, "preset": preset})).unwrap()["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let c = rect(&mut s, [40, 400, 100, 80]);
+    let forward = connect(&mut s, a, b, 2, 0, "bentConnector3");
+    let reverse = connect(&mut s, b, a, 0, 2, "bentConnector3");
+    let horizontal = connect(&mut s, a, b, 3, 1, "bentConnector3");
+    let curved = connect(&mut s, a, b, 2, 0, "curvedConnector3");
+
+    let top = Point::new(300.0, 160.0);
+    let bottom = Point::new(620.0, 300.0);
+    let st = s.doc().unwrap();
+    route(st.shape(ShapeId(forward as u32)).unwrap(), top, bottom, true);
+    route(st.shape(ShapeId(reverse as u32)).unwrap(), bottom, top, true);
+    route(st.shape(ShapeId(horizontal as u32)).unwrap(), Point::new(400.0, 120.0), Point::new(520.0, 340.0), false);
+    assert_eq!(st.shape(ShapeId(curved as u32)).unwrap().xfrm.unwrap().rot, 0.0);
+    let (curved_start, curved_end) = line_ends(&s, curved);
+    close(curved_start, top);
+    close(curved_end, bottom);
+
+    // Drag the selected end across the source to the top of a different box.
+    s.execute("edit.select", &json!({"ids": [forward]})).unwrap();
+    let left = Point::new(90.0, 400.0);
+    for (kind, p) in [(PointerKind::Down, bottom), (PointerKind::Drag, left), (PointerKind::Up, left)] {
+        s.pointer(PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 4.0, pressure: None }).unwrap();
+    }
+    let st = s.doc().unwrap();
+    let dragged = st.shape(ShapeId(forward as u32)).unwrap();
+    assert!(matches!(&dragged.kind, ShapeKind::Connector { end: Some((id, 0)), .. } if id.0 as u64 == c));
+    route(dragged, top, left, true);
+
+    s.execute("edit.select", &json!({"ids": [c]})).unwrap();
+    s.execute("shape.move", &json!({"dx": 30, "dy": 20})).unwrap();
+    let moved_end = Point::new(120.0, 420.0);
+    let st = s.doc().unwrap();
+    route(st.shape(ShapeId(forward as u32)).unwrap(), top, moved_end, true);
+
+    let bytes = cmd::file::save_bytes(&st.doc, "pptx").unwrap();
+    let mut reopened = session();
+    reopened.execute("file.openBytes", &json!({"name": "connectors.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+    let st = reopened.doc().unwrap();
+    let imported = st
+        .shapes()
+        .iter()
+        .find(|shape| {
+            shape.geom.preset_name() == Some("bentConnector3") && shape.xfrm.is_some_and(|x| (connect::endpoints(&x).1 - moved_end).hypot() < 1e-6)
+        })
+        .unwrap();
+    route(imported, top, moved_end, true);
+    let ShapeKind::Connector { start: Some((a, 2)), end: Some((c, 0)) } = &imported.kind else {
+        panic!("PPTX reopen did not preserve the connector's glued sites");
+    };
+    close(connect::sites(&st.doc, &st.selection, st.shape(*a).unwrap())[2], top);
+    close(connect::sites(&st.doc, &st.selection, st.shape(*c).unwrap())[0], moved_end);
+}
+
+#[test]
+fn rotating_glued_rectangles_reroutes_an_elbow_with_the_same_box_and_flips() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [90, 100, 20, 20]);
+    let b = rect(&mut s, [190, 40, 20, 20]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 0, "toSite": 2, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let before = s.doc().unwrap().shape(ShapeId(elbow as u32)).unwrap().xfrm.unwrap();
+    assert!((before.rot - 90.0).abs() < 1e-6);
+
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("arrange.rotateLeft", &json!({"ids": [group]})).unwrap();
+
+    let st = s.doc().unwrap();
+    let shape = st.shape(ShapeId(elbow as u32)).unwrap();
+    let after = shape.xfrm.unwrap();
+    for (was, now) in [(before.x, after.x), (before.y, after.y), (before.w, after.w), (before.h, after.h)] {
+        assert!((was - now).abs() < 1e-6);
+    }
+    assert_eq!((before.flip_h, before.flip_v), (after.flip_h, after.flip_v));
+    assert!(after.rot.abs() < 1e-6);
+
+    let site = |id: u64, index: usize| connect::sites_of(&st.doc, &st.selection, st.shapes(), ShapeId(id as u32)).unwrap()[index];
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - site(a, 0)).hypot() < 1e-6);
+    assert!((end - site(b, 2)).hypot() < 1e-6);
+    let deckcraft_model::ShapeKind::Connector { start, end } = &shape.kind else { panic!("expected a glued elbow") };
+    assert_eq!(*start, Some((ShapeId(a as u32), 0)));
+    assert_eq!(*end, Some((ShapeId(b as u32), 2)));
+}
+
+#[test]
+fn a_vertical_elbow_keeps_its_frame_when_its_middle_leg_passes_an_end() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let id = ShapeId(elbow as u32);
+    let before = s.doc().unwrap().shape(id).unwrap().xfrm.unwrap();
+    assert!((before.rot - 90.0).abs() < 1e-6);
+
+    for value in [-25_000, 125_000] {
+        s.execute("shape.adjust", &json!({"ids": [elbow], "value": value})).unwrap();
+        assert_eq!(s.doc().unwrap().shape(id).unwrap().xfrm, Some(before));
+    }
+
+    s.execute("shape.move", &json!({"ids": [b], "dx": 30, "dy": 20})).unwrap();
+    assert!((s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().rot - 90.0).abs() < 1e-6);
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - deckcraft_geom::Point::new(300.0, 160.0)).hypot() < 1e-6);
+    assert!((end - deckcraft_geom::Point::new(650.0, 320.0)).hypot() < 1e-6);
+}
+
+#[test]
+fn regluing_a_vertical_elbow_with_its_middle_leg_past_an_end_keeps_it_vertical() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let c = rect(&mut s, [100, 400, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    s.execute("shape.adjust", &json!({"ids": [elbow], "value": 125_000})).unwrap();
+    s.execute("shape.connect", &json!({"id": elbow, "from": a, "to": c, "fromSite": 2, "toSite": 0})).unwrap();
+    let x = s.doc().unwrap().shape(ShapeId(elbow as u32)).unwrap().xfrm.unwrap();
+    assert!((x.rot - 90.0).abs() < 1e-6);
+    let (start, end) = line_ends(&s, elbow);
+    assert!((start - deckcraft_geom::Point::new(300.0, 160.0)).hypot() < 1e-6);
+    assert!((end - deckcraft_geom::Point::new(200.0, 400.0)).hypot() < 1e-6);
+}
+
+#[test]
+fn a_half_glued_vertical_elbow_stays_put_after_pptx_reopen_with_fractional_positions() {
+    for k in 0..12 {
+        let f = f64::from(k) * 0.137;
+        let mut s = session();
+        let rect = |s: &mut Session, bounds: [f64; 4]| {
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap()
+        };
+        let a = rect(&mut s, [200.3 + f, 80.7 + f, 200.1 + f, 80.9 - f]);
+        let b = rect(&mut s, [520.7 - f, 300.3 + f, 200.9 + f, 80.1 + f]);
+        s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap();
+        s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+        s.execute("edit.delete", &json!({})).unwrap();
+        let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+        let mut reopened = session();
+        reopened.execute("file.openBytes", &json!({"name": "connectors.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+        let find = |s: &Session| s.doc().unwrap().shapes().iter().find(|sh| sh.geom.preset_name() == Some("bentConnector3")).unwrap().xfrm.unwrap();
+        let before = find(&reopened);
+        assert!((before.rot - 90.0).abs() < 1e-6);
+        rect(&mut reopened, [40.0, 400.0, 100.0, 80.0]);
+        assert_eq!(find(&reopened), before, "offset {f}");
+    }
+}
+
+#[test]
+fn deleting_one_glued_target_keeps_a_stationary_elbow_until_the_other_moves() {
+    let mut s = session();
+    let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();
+    let a = rect(&mut s, [200, 80, 200, 80]);
+    let b = rect(&mut s, [520, 300, 200, 80]);
+    let elbow = s.execute("shape.connect", &json!({"from": a, "to": b, "fromSite": 2, "toSite": 0, "preset": "bentConnector3"})).unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let id = ShapeId(elbow as u32);
+    let before = s.doc().unwrap().shape(id).unwrap().clone();
+    let (start, end) = line_ends(&s, elbow);
+    assert!((before.xfrm.unwrap().rot - 90.0).abs() < 1e-6);
+
+    s.execute("edit.select", &json!({"ids": [a]})).unwrap();
+    s.execute("edit.delete", &json!({})).unwrap();
+    let check_stationary = |s: &Session| {
+        let shape = s.doc().unwrap().shape(id).unwrap();
+        assert_eq!(shape.xfrm, before.xfrm);
+        assert_eq!(shape.geom, before.geom);
+        let deckcraft_model::ShapeKind::Connector { start, end } = &shape.kind else { panic!("expected a glued elbow") };
+        assert_eq!(*start, None);
+        assert_eq!(*end, Some((ShapeId(b as u32), 0)));
+    };
+    check_stationary(&s);
+    rect(&mut s, [40, 400, 100, 80]);
+    check_stationary(&s);
+
+    s.execute("shape.move", &json!({"ids": [b], "dx": 30, "dy": 20})).unwrap();
+    let (now_start, now_end) = line_ends(&s, elbow);
+    assert!((now_start - start).hypot() < 1e-6);
+    assert!(((now_end - end) - deckcraft_geom::Vec2::new(30.0, 20.0)).hypot() < 1e-6);
 }
 
 #[test]
@@ -4053,6 +4601,65 @@ fn edit_points_right_click_on_a_handle_keeps_the_picked_vertex() {
     assert_eq!((s.tool.edit_segment, s.tool.edit_vertex), (None, Some((path, index))));
 }
 
+/// #2576: reopening a file that is already open shows the open copy, unsaved edits and all,
+/// instead of a second clean copy read from disk.
+#[test]
+fn opening_an_already_open_file_shows_the_open_copy_with_its_edits() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("deckcraft-already-open-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let path = dir.join("deck.deckcraft").to_string_lossy().into_owned();
+    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 100, 50]})).unwrap();
+    let shapes = s.doc().unwrap().doc.slides[0].shapes.len();
+
+    // Another spelling of the same file still matches, and keeps the unsaved edit.
+    let other = dir.join("sub").join("..").join("deck.deckcraft").to_string_lossy().into_owned();
+    let r = s.execute("file.open", &json!({"path": other})).unwrap();
+    assert_eq!(r["alreadyOpen"], true, "{r}");
+    assert_eq!(s.documents().len(), 1, "no second copy");
+    assert_eq!(s.doc().unwrap().doc.slides[0].shapes.len(), shapes, "the unsaved edit is kept");
+    for key in ["document", "slides", "missingFonts", "damagedMedia", "lostSlides", "importWarnings", "title", "path"] {
+        assert!(r.get(key).is_some(), "{key} missing from {r}");
+    }
+    assert!(r["damagedMedia"].is_array(), "{r}");
+
+    // A different file with the same name opens as its own document.
+    let twin = dir.join("sub").join("deck.deckcraft");
+    std::fs::write(&twin, std::fs::read(&path).unwrap()).unwrap();
+    let r = s.execute("file.open", &json!({"path": twin.to_string_lossy()})).unwrap();
+    assert!(r.get("alreadyOpen").is_none(), "{r}");
+    assert_eq!(s.documents().len(), 2, "a different file is a different document");
+
+    // Opening the first one again activates it, not the newer document.
+    let r = s.execute("file.open", &json!({"path": path})).unwrap();
+    assert_eq!(r["alreadyOpen"], true, "{r}");
+    assert_eq!(r["document"], 0, "{r}");
+    assert_eq!(s.active_index(), Some(0), "the open copy is shown");
+
+    // The listing names both open documents, with their state.
+    let list = s.execute("file.list", &json!({})).unwrap();
+    let docs = list["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 2, "{list}");
+    assert_eq!(docs[0]["index"], 0, "{list}");
+    assert_eq!(docs[0]["path"], json!(path), "{list}");
+    assert_eq!(docs[0]["dirty"], true, "{list}");
+    assert_eq!(docs[0]["active"], true, "{list}");
+    assert_eq!(docs[1]["active"], false, "{list}");
+
+    // A path outside the automation read root is refused even when it is open.
+    let root = dir.join("root");
+    std::fs::create_dir_all(&root).unwrap();
+    let roots = crate::file_access::AutomationRoots::new(std::slice::from_ref(&root), &[]).unwrap().unwrap();
+    let refused = crate::file_access::confine(Some(&roots), || s.execute("file.open", &json!({"path": path})));
+    assert!(refused.is_err(), "an open path outside the read root is still refused: {refused:?}");
+    let enclosing = crate::file_access::AutomationRoots::new(std::slice::from_ref(&dir), &[]).unwrap().unwrap();
+    let inside = crate::file_access::confine(Some(&enclosing), || s.execute("file.open", &json!({"path": path})));
+    assert_eq!(inside.unwrap()["alreadyOpen"], true, "a path inside the read root still opens the open copy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #392: a `.deckcraft` whose embedded picture is damaged opens as an untitled "(Repaired)"
 /// copy with a message, so Save can't overwrite the original with the empty media.
 #[test]
@@ -4944,6 +5551,26 @@ fn a_png_export_records_the_slide_resolution() {
     let jpg = dir.join("slide.jpg");
     s.execute("file.export", &json!({"path": jpg.to_str().unwrap(), "format": "jpeg"})).unwrap();
     assert_eq!(deckcraft_render::image_dpi(&std::fs::read(&jpg).unwrap()), Some((144.0, 144.0)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_picture_export_adds_the_formats_extension_when_the_path_has_none() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("deckcraft-no-ext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, format, ext) in [("slide", "png", "png"), ("picture", "jpeg", "jpeg"), ("clip", "jpg", "jpg"), ("dot.", "png", "png")] {
+        let answer = s.execute("file.export", &json!({"path": dir.join(name).to_str().unwrap(), "format": format, "scale": 0.1})).unwrap();
+        let written = answer["files"][0].as_str().unwrap();
+        let name = std::path::Path::new(written).file_name().unwrap().to_string_lossy().into_owned();
+        assert!(written.ends_with(&format!(".{ext}")), "{format}: {written}");
+        assert!(!name.contains(".."), "{format}: {name} keeps one dot before the extension");
+        assert!(std::path::Path::new(written).is_file(), "{format}: {written} was not written");
+    }
+    // A path that names its extension keeps it.
+    let named = dir.join("slide.png");
+    let answer = s.execute("file.export", &json!({"path": named.to_str().unwrap(), "format": "png", "scale": 0.1})).unwrap();
+    assert_eq!(answer["files"][0], json!(named.to_str().unwrap()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -6018,22 +6645,71 @@ fn a_long_ink_stroke_is_extended_in_place_and_capped() {
 
 #[test]
 fn double_clicking_a_capped_freeform_keeps_its_vertices() {
+    use deckcraft_geom::Point;
+
     let mut s = session();
-    let ev = |kind, x: f64, y: f64| tools::PointerEvent { kind, x, y, mods: Default::default(), tol: 3.0, pressure: None };
-    let point_cap = 16;
-    s.set_tool(tools::ToolKind::Shape { preset: "freeform".into() });
-    assert_eq!(s.tool.press_point_cap(), tools::MAX_GESTURE_POINTS);
-    s.tool.freeform_press_point_cap = Some(point_cap);
-    s.pointer(ev(tools::PointerKind::Down, 100.0, 100.0)).unwrap();
-    // Densely clicked vertices, each within the double-click tolerance of the last.
-    // The first press counts toward the cap, so 11 of these presses add no point.
-    for i in 0..point_cap + 10 {
-        s.pointer(ev(tools::PointerKind::Down, 300.0 + i as f64 * 0.001, 100.0)).unwrap();
+    let before = s.doc().unwrap().shapes().len();
+    let undo = s.doc().unwrap().history.undo.len();
+    let ev = |kind, p: Point| PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 3.0, pressure: None };
+    let start = Point::new(40.0, 40.0);
+    let last = Point::new(701.0, 350.0);
+    let excess = Point::new(702.0, 350.0);
+    s.set_tool(ToolKind::Shape { preset: "freeform".into() });
+    s.pointer(ev(PointerKind::Down, start)).unwrap();
+    // The last two accepted vertices are close enough to be mistaken for duplicate clicks.
+    tools::seed_freeform_below_point_cap(&mut s.tool, Point::new(700.0, 350.0));
+    s.pointer(ev(PointerKind::Up, start)).unwrap();
+    s.pointer(ev(PointerKind::Down, last)).unwrap();
+    s.pointer(ev(PointerKind::Up, last)).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS);
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    for _ in 0..2 {
+        s.pointer(ev(PointerKind::Down, excess)).unwrap();
+        s.pointer(ev(PointerKind::Up, excess)).unwrap();
     }
-    s.pointer(ev(tools::PointerKind::DoubleClick, 300.0, 100.0)).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS, "excess presses must be rejected before commit");
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    let result = s.pointer(ev(PointerKind::DoubleClick, excess)).unwrap();
+    let id = ShapeId(result["id"].as_u64().unwrap() as u32);
     let st = s.doc().unwrap();
-    let deckcraft_model::Geom::Custom { paths } = &st.shapes().last().unwrap().geom else { panic!("no freeform") };
-    assert_eq!(paths[0].d.matches(" L ").count(), point_cap - 1);
+    let deckcraft_model::Geom::Custom { paths } = &st.shape(id).unwrap().geom else { panic!("no freeform") };
+    assert_eq!(paths[0].d.matches(" L ").count(), tools::MAX_GESTURE_POINTS - 1);
+    assert!(paths[0].d.ends_with(" L 700 350 L 701 350"), "double-click must retain both dense tail vertices");
+    assert!(!s.tool.drawing_freeform());
+    assert!(s.tool.path_preview.is_empty());
+    assert_eq!(st.history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().shapes().len(), before);
+}
+
+#[test]
+fn cancelling_a_capped_freeform_drag_preserves_the_document() {
+    use deckcraft_geom::Point;
+
+    let mut s = session();
+    let st = s.doc().unwrap();
+    let (revision, undo) = (st.revision, st.history.undo.len());
+    let doc = st.doc.clone();
+    let ev = |kind, p: Point| PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 3.0, pressure: None };
+    let last = Point::new(704.0, 350.0);
+    s.set_tool(ToolKind::Shape { preset: "freeform".into() });
+    s.pointer(ev(PointerKind::Down, Point::new(40.0, 40.0))).unwrap();
+    tools::seed_freeform_below_point_cap(&mut s.tool, Point::new(700.0, 350.0));
+    s.pointer(ev(PointerKind::Drag, last)).unwrap();
+    s.pointer(ev(PointerKind::Drag, Point::new(708.0, 350.0))).unwrap();
+    assert_eq!(s.tool.path_preview.len(), tools::MAX_GESTURE_POINTS);
+    assert_eq!(s.tool.path_preview.last(), Some(&last));
+
+    s.cancel_drag();
+    s.pointer(ev(PointerKind::Up, last)).unwrap();
+    assert!(!s.tool.drawing_freeform());
+    assert!(s.tool.path_preview.is_empty());
+    let st = s.doc().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
+    assert_eq!(st.revision, revision);
+    assert_eq!(st.history.undo.len(), undo);
 }
 
 #[test]
@@ -6131,8 +6807,13 @@ fn background_loads_are_adopted_through_a_command() {
     replay.execute(&id, &params).unwrap();
     assert_eq!(replay.doc().unwrap().doc.slides.len(), 2);
     // A token staged for another path is not taken for this one.
-    let other =
-        s.stage_loaded(cmd::file::LoadedFile { path: "/elsewhere.pptx".into(), doc: Default::default(), native: true, damaged: Default::default() });
+    let other = s.stage_loaded(cmd::file::LoadedFile {
+        path: "/elsewhere.pptx".into(),
+        doc: Default::default(),
+        format: Some(cmd::file::OpenedFileFormat::OpenXml),
+        powerpoint_source_directory: None,
+        damaged: Default::default(),
+    });
     s.execute("file.adopt", &json!({"path": path, "token": other})).unwrap();
     assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
     assert!(s.execute("file.adopt", &json!({})).is_err());
@@ -6934,6 +7615,83 @@ fn box_of(s: &mut Session, id: u64) -> serde_json::Value {
     s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone()
 }
 
+fn two_selected_pictures() -> (Session, [u64; 2]) {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    s.prefs.smart_guides = false;
+    s.prefs.snap_to_grid = false;
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 80, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let data = cmd::base64_encode(&png.into_inner());
+    let ids = [[110, 140, 160, 100], [400, 170, 130, 95]]
+        .map(|rect| s.execute("insert.picture", &json!({"name": "picture.png", "data": data, "rect": rect})).unwrap()["id"].as_u64().unwrap());
+    s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    (s, ids)
+}
+
+#[test]
+fn shift_before_pointer_down_moves_both_selected_pictures() {
+    let (mut s, ids) = two_selected_pictures();
+    let before = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.shapes.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let boxes = ids.map(|id| box_of(&mut s, id));
+
+    for (down_shift, drag_shift) in [(true, true), (false, true), (false, false)] {
+        for (kind, x, y, shift) in [
+            (PointerKind::Down, 178.0, 181.0, down_shift),
+            (PointerKind::Drag, 242.0, 197.0, drag_shift),
+            (PointerKind::Up, 242.0, 197.0, drag_shift),
+        ] {
+            s.pointer(PointerEvent { kind, x, y, mods: Mods { shift, ..Default::default() }, tol: 3.0, pressure: None }).unwrap();
+            assert_eq!(s.doc().unwrap().selection.shapes, selection, "{kind:?} keeps both pictures selected");
+        }
+        for (id, original) in ids.into_iter().zip(&boxes) {
+            let actual = box_of(&mut s, id);
+            assert_eq!(actual["x"].as_f64().unwrap() - original["x"].as_f64().unwrap(), 64.0);
+            let expected_y = if drag_shift { 0.0 } else { 16.0 };
+            assert_eq!(actual["y"].as_f64().unwrap() - original["y"].as_f64().unwrap(), expected_y);
+            assert_eq!((actual["w"].clone(), actual["h"].clone()), (original["w"].clone(), original["h"].clone()));
+        }
+        assert_eq!(s.doc().unwrap().history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before, "one Undo restores both transforms");
+        assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    }
+}
+
+#[test]
+fn shift_click_deselects_on_release_and_cancel_keeps_the_selection() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let both = [ShapeId(a as u32), ShapeId(b as u32)];
+    let before = s.doc().unwrap().doc.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let shift = Mods { shift: true, ..Default::default() };
+    let event = |kind, x, mods| PointerEvent { kind, x, y: 181.0, mods, tol: 3.0, pressure: None };
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.cancel_drag();
+    s.pointer(event(PointerKind::Up, 178.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, both);
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.pointer(event(PointerKind::Drag, 179.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, both);
+    s.pointer(event(PointerKind::Up, 179.0, Mods::default())).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]]);
+
+    s.pointer(event(PointerKind::Down, 178.0, shift)).unwrap();
+    s.pointer(event(PointerKind::Up, 178.0, shift)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1], both[0]]);
+    let cmd = Mods { cmd: true, ..Default::default() };
+    s.pointer(event(PointerKind::Down, 178.0, cmd)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]], "Cmd/Ctrl still toggles on press");
+    s.pointer(event(PointerKind::Up, 178.0, cmd)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [both[1]]);
+    assert_eq!(s.doc().unwrap().doc, before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), steps);
+}
+
 /// Two selected boxes with different sizes and aligned right edges, on a blank slide.
 fn resize_selection_scene() -> (Session, [u64; 2]) {
     let mut s = session();
@@ -7561,6 +8319,45 @@ fn connector_default_sites_follow_the_dominant_direction() {
     assert_eq!((r["fromSite"].as_u64(), r["toSite"].as_u64()), (Some(2), Some(3)), "both given: {r}");
 }
 
+/// A wide header over a narrow child near its right end: the facing sites are the header's right
+/// side and the child's left side, and that segment enters the child through its top edge and
+/// runs inside the box. The default sites must instead join sites whose segment crosses the
+/// interior of neither box.
+#[test]
+fn connector_default_sites_do_not_cross_either_box() {
+    fn crosses(p0: [f64; 2], p1: [f64; 2], b: [f64; 4]) -> bool {
+        let (mut lo, mut hi) = (0.0f64, 1.0f64);
+        for axis in 0..2 {
+            let (p, d, (min, max)) = (p0[axis], p1[axis] - p0[axis], (b[axis], b[axis + 2]));
+            if d.abs() <= 1e-12 {
+                if !(p > min && p < max) {
+                    return false;
+                }
+            } else {
+                let (t1, t2) = ((min - p) / d, (max - p) / d);
+                lo = lo.max(t1.min(t2));
+                hi = hi.min(t1.max(t2));
+            }
+        }
+        hi - lo > 1e-9
+    }
+    let mut s = session();
+    let header = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 400, 50]})).unwrap()["id"].as_u64().unwrap();
+    let child = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+    for (from, to) in [(header, child), (child, header)] {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        let mut sites = |id: u64| s.execute("shape.sites", &json!({"id": id})).unwrap();
+        let pick = |v: &Value, i: u64| {
+            let q = &v[i as usize];
+            [q[0].as_f64().unwrap(), q[1].as_f64().unwrap()]
+        };
+        let p0 = pick(&sites(from), r["fromSite"].as_u64().unwrap());
+        let p1 = pick(&sites(to), r["toSite"].as_u64().unwrap());
+        assert!(!crosses(p0, p1, [0.0, 0.0, 400.0, 50.0]), "segment {p0:?}->{p1:?} runs through the header box: {r}");
+        assert!(!crosses(p0, p1, [300.0, 100.0, 400.0, 150.0]), "segment {p0:?}->{p1:?} runs through the child box: {r}");
+    }
+}
+
 #[test]
 fn style_commands_given_nothing_to_set_are_refused() {
     let mut s = session();
@@ -7894,8 +8691,8 @@ fn table_insert_column_beside_a_two_row_merge_copies_the_anchor_format() {
 }
 
 /// A table near the slide's right edge, with no room for another column: by default an inserted
-/// column widens it past the edge, as PowerPoint's Insert Right does (the frame keeps its left and
-/// grows), and `keepWidth: true` keeps it on the slide.
+/// column widens it past the edge (the frame keeps its left and grows), and `keepWidth: true`
+/// keeps it on the slide.
 #[test]
 fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_width() {
     let mut s = session();
@@ -7917,7 +8714,7 @@ fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_wid
     assert!(kept.x + kept.w <= slide_w, "still on the slide");
 }
 
-/// PowerPoint inserts a column as wide as its neighbour and widens the table by that amount; the
+/// An inserted column is as wide as its neighbour and widens the table by that amount; the
 /// other widths stay. Deleting a column narrows the table by its width, the others untouched.
 #[test]
 fn table_insert_and_delete_column_leave_other_widths_alone() {
@@ -8153,7 +8950,9 @@ fn extensionless_export_with_an_explicit_format_still_writes() {
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("out").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": path, "format": "png", "slide": 0})).unwrap();
-    assert!(std::path::Path::new(&path).exists());
+    let written = dir.join("out.png");
+    assert!(std::fs::read(&written).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "the extensionless png export writes out.png");
+    assert!(!std::path::Path::new(&path).exists(), "nothing is written under the bare name");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -8215,7 +9014,8 @@ fn extensionless_and_alias_export_formats_still_write() {
 
     let out = dir.join("out").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": out, "format": "png", "slide": 0})).unwrap();
-    assert!(std::fs::read(&out).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "an extensionless png export writes PNG bytes");
+    assert!(std::fs::read(dir.join("out.png")).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"), "an extensionless png export writes PNG bytes to out.png");
+    assert!(!std::path::Path::new(&out).exists(), "nothing is written under the bare name");
 
     let jpg = dir.join("photo.jpeg").to_string_lossy().to_string();
     s.execute("file.export", &json!({"path": jpg, "format": "jpg", "slide": 0})).unwrap();
@@ -8573,6 +9373,13 @@ fn editor_replacements_report_autocorrection_and_cancel_only_the_open_session() 
     assert_eq!(s.doc().unwrap().history.undo.len(), undo);
 }
 
+fn smartart_child_ids(s: &Session, id: &Value) -> Vec<u32> {
+    let gid = deckcraft_model::ShapeId(id.as_u64().expect("diagram group id") as u32);
+    let g = s.doc().unwrap().shape(gid).expect("diagram group");
+    let deckcraft_model::ShapeKind::Group { children, .. } = &g.kind else { panic!("group") };
+    children.iter().map(|c| c.id.0).collect()
+}
+
 #[test]
 fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
     let mut s = session();
@@ -8585,15 +9392,78 @@ fn smartart_colors_layout_and_style_answer_the_regenerated_ids() {
     ] {
         let a = s.execute(cmd, &params).unwrap();
         assert_eq!(a["id"], gid, "{cmd}: {a}");
-        let st = s.doc().unwrap();
-        let g = st
-            .doc
-            .slides
-            .iter()
-            .find_map(|sl| deckcraft_model::find_shape(&sl.shapes, deckcraft_model::ShapeId(gid.as_u64().unwrap() as u32)))
-            .unwrap();
-        let deckcraft_model::ShapeKind::Group { children, .. } = &g.kind else { panic!("group") };
-        let kids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
+        let kids = smartart_child_ids(&s, &gid);
         assert_eq!(a["ids"], json!(kids), "{cmd}: {a}");
     }
+}
+
+/// Preset sites sit on the outline, not on the box: a triangle's edge midpoints and an ellipse's
+/// diagonal points are inside its bounding rectangle. Judging the segment against the box alone
+/// counted those as crossing, so the default left the facing pair for a worse one even with
+/// nothing in the way; the outline test keeps it, as before the crossing check.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_inset_sites() {
+    let mut s = session();
+    let add = |s: &mut Session, preset: &str, r: [f64; 4]| {
+        s.execute("shape.insert", &json!({"preset": preset, "rect": r})).unwrap()["id"].as_u64().unwrap()
+    };
+    let tri = add(&mut s, "triangle", [0.0, 0.0, 100.0, 100.0]);
+    let rect = add(&mut s, "rect", [300.0, 25.0, 100.0, 50.0]);
+    let ell = add(&mut s, "ellipse", [0.0, 0.0, 100.0, 100.0]);
+    let ell2 = add(&mut s, "ellipse", [150.0, 150.0, 100.0, 100.0]);
+    let pick = |s: &mut Session, a: u64, b: u64| {
+        let r = s.execute("shape.connect", &json!({"from": a, "to": b})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, tri, rect), (5, 1), "the triangle's slanted right side faces the rect");
+    assert_eq!(pick(&mut s, rect, tri), (1, 5), "and back");
+    assert_eq!(pick(&mut s, ell, ell2), (5, 1), "the ellipse's right site faces the other ellipse");
+    assert_eq!(pick(&mut s, ell2, ell), (1, 5), "and back");
+}
+
+/// Two touching boxes: the facing sites are the same point on the shared edge, so the segment
+/// between them is empty and must not be counted as crossing either box.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_for_touching_boxes() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    let pick = |s: &mut Session, from: u64, to: u64| {
+        let r = s.execute("shape.connect", &json!({"from": from, "to": to})).unwrap();
+        (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+    };
+    assert_eq!(pick(&mut s, a, b), (3, 1), "right side to left side, the same point");
+    assert_eq!(pick(&mut s, b, a), (1, 3), "and back");
+}
+
+/// Only a filled path has an interior to cross: the multidocument's open outline of its back
+/// pages must not count. And a segment that merely starts in the cloud's outline, which reaches
+/// a fraction of a point past its bottom site, does not run through the cloud.
+#[test]
+fn connector_default_sites_keep_the_facing_pair_with_nothing_in_the_way() {
+    let cases = [
+        ("flowChartMultidocument", [300.0, 25.0, 100.0, 50.0], (3, 1)),
+        ("cloud", [0.0, 200.0, 100.0, 100.0], (2, 0)),
+        ("cloud", [150.0, 200.0, 100.0, 100.0], (2, 0)),
+    ];
+    for (preset, rect, (from, to)) in cases {
+        let mut s = session();
+        let a = s.execute("shape.insert", &json!({"preset": preset, "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": rect})).unwrap()["id"].as_u64().unwrap();
+        let mut pick = |x: u64, y: u64| {
+            let r = s.execute("shape.connect", &json!({"from": x, "to": y})).unwrap();
+            (r["fromSite"].as_u64().unwrap(), r["toSite"].as_u64().unwrap())
+        };
+        assert_eq!(pick(a, b), (from, to), "{preset} to {rect:?}");
+        assert_eq!(pick(b, a), (to, from), "{rect:?} back to {preset}");
+    }
+}
+
+#[test]
+fn insert_smartart_answers_the_generated_shape_ids() {
+    let mut s = session();
+    let r = s.execute("insert.smartArt", &json!({"kind": "process"})).unwrap();
+    let kids = smartart_child_ids(&s, &r["id"]);
+    assert!(!kids.is_empty(), "{r}");
+    assert_eq!(r["ids"], json!(kids), "{r}");
 }
