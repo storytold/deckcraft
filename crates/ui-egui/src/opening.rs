@@ -85,9 +85,6 @@ impl SlideApp {
     }
 
     fn show_exact_path_if_open(&mut self, path: &str) -> bool {
-        if deckcraft_engine::file_access::current().is_some() {
-            return false;
-        }
         let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) else { return false };
         self.activate_open_document(i, path);
         true
@@ -584,6 +581,29 @@ mod tests {
         assert_eq!(h.state().session.documents().len(), before_finish + 1);
     }
 
+    /// A stale retry retains a deny-all read scope instead of reacquiring ambient access.
+    #[test]
+    fn queued_retry_preserves_empty_read_roots() {
+        let (path, bytes) = saved_as("restricted-snapshot-drift.deckcraft", 2);
+        let roots = deckcraft_engine::file_access::AutomationRoots::none();
+        let mut h = scripted(Session::new(), Arc::new(ScriptedFiles::new().with_file(&path, bytes)));
+        inline_jobs(&mut h);
+        let before_docs = h.state().session.documents().len();
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        finish(&mut h);
+        assert!(h.state().opening.is_some(), "snapshot drift queues a retry");
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        finish(&mut h);
+        assert!(h.state().opening.is_none());
+        assert_eq!(h.state().session.documents().len(), before_docs + 1);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(craft::ui::runtime::toast::snapshot(&h.ctx).iter().any(|(_, card)| {
+            card.toast.message.as_str().contains("root") || card.toast.title.as_ref().is_some_and(|title| title.as_str().contains("root"))
+        }));
+    }
+
     /// Alias identity is resolved by the queued job and preserves the dirty open document.
     #[test]
     fn queued_alias_reuses_the_open_document_without_adoption() {
@@ -593,7 +613,6 @@ mod tests {
         let subdirectory = parent.join("alias-subdirectory");
         let alias = subdirectory.join("..").join("alias.deckcraft");
         let resolved_alias = parent.join("alias.deckcraft");
-        let _ = std::fs::remove_file(&original);
         let _ = std::fs::remove_file(&resolved_alias);
         std::fs::create_dir_all(&subdirectory).unwrap();
         std::fs::write(&original, &bytes).unwrap();
