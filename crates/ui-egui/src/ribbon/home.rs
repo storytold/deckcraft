@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::arrange::arrange_menu;
 use super::galleries::{
-    self, LayoutPick, apply_fill, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery,
+    self, LayoutPick, apply_home_fill, cref_param, effects_menu, layout_gallery, outline_menu, quick_styles, shapes_gallery, smartart_gallery,
 };
 use super::{fmt_state, fonts};
 use crate::SlideApp;
@@ -426,10 +426,10 @@ fn drawing(app: &mut SlideApp, ui: &mut Ui) {
     Stack::new().gap(Gap::None).show(ui, |ui, _| {
         let last = app.last_fill.clone();
         SplitButton::<()>::command(
-            CommandRef::with_params("shape.fill", json!({"color": last})),
+            CommandRef::with_params("shape.fill", json!({"color": last, "homeShapeFill": true})),
             SplitMenu::Body(Box::new(|ui, cx| {
                 if let Some(pick) = color_menu(app, ui, cx, SHAPE_FILL_KEY, Some(tl!("No Fill"))) {
-                    apply_fill(app, pick);
+                    apply_home_fill(app, pick);
                 }
             })),
         )
@@ -477,7 +477,7 @@ pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
     });
     if let Some(pick) = take_color_answer(app, SHAPE_FILL_KEY) {
-        apply_fill(app, pick);
+        apply_home_fill(app, pick);
     }
     galleries::apply_line_answer(app, SHAPE_OUTLINE_KEY);
     row.group(RibbonGroup::new("home.drawing", Word::plain(tl!("Drawing")), Icon::Shapes.id().into()), |ui| drawing(app, ui));

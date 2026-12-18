@@ -180,6 +180,22 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
             return Ok(());
         }
+        if bool_or(p, "homeShapeFill", false)
+            && let deckcraft_model::ShapeKind::Chart(chart) = &mut sh.kind
+        {
+            if chart.verbatim || chart.kind.is_chartex() {
+                return Ok(());
+            }
+            let Some(requested) = new_fill.as_ref() else {
+                return Ok(());
+            };
+            let fill = requested.as_ref();
+            if fill.is_some_and(|fill| !matches!(fill, Fill::None | Fill::Solid { .. })) {
+                return Ok(());
+            }
+            chart.chart_fill.clone_from(requested);
+            return Ok(());
+        }
         apply_fill(sh, new_fill.as_ref(), pic_props, transparency, &inherited)
     })
 }

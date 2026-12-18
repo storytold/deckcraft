@@ -681,3 +681,74 @@ mod tests {
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
     }
 }
+
+#[cfg(test)]
+mod home_chart_fill_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use deckcraft_model::{ColorRef, Fill, ShapeId};
+    use serde_json::json;
+
+    #[test]
+    fn home_shape_fill_formats_classic_chart_with_mixed_selection_and_round_trips() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let chart = ShapeId(s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let shape = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.execute("selection.select", &json!({"ids": [chart.0, shape.0]})).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        let expected = Fill::solid(ColorRef::rgb(deckcraft_model::Rgba::rgb(0x33, 0x66, 0x99)));
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()))
+        );
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(expected.clone()));
+
+        let bytes = deckcraft_pptx::export(&s.doc().unwrap().doc).unwrap();
+        let reopened = deckcraft_pptx::import(&bytes).unwrap();
+        let reopened_chart =
+            reopened.slides.iter().flat_map(|slide| &slide.shapes).find(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Chart(_))).unwrap();
+        assert!(matches!(&reopened_chart.kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone())));
+
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before, "reapplying the same fill is a no-op");
+        s.execute("shape.fill", &json!({"reset": true, "homeShapeFill": true})).unwrap();
+        assert!(matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, None);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()))
+        );
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(expected));
+    }
+
+    #[test]
+    fn home_shape_fill_skips_verbatim_and_chartex_but_keeps_mixed_slide_background() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let verbatim = ShapeId(s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let chartex = ShapeId(s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let shape = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.edit(|doc, _| {
+            let chart =
+                doc.slides.iter_mut().flat_map(|slide| std::sync::Arc::make_mut(slide).shapes.iter_mut()).find(|sh| sh.id == verbatim).unwrap();
+            if let deckcraft_model::ShapeKind::Chart(chart) = &mut chart.kind {
+                chart.verbatim = true;
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("selection.select", &json!({"ids": [verbatim.0, chartex.0, shape.0]})).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        for id in [verbatim, chartex] {
+            assert!(matches!(&s.doc().unwrap().shape(id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        }
+        assert!(matches!(&s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Solid { .. })));
+        s.execute("shape.fill", &json!({"background": true, "homeShapeFill": true})).unwrap();
+        for id in [verbatim, chartex] {
+            assert!(matches!(&s.doc().unwrap().shape(id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        }
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Background));
+    }
+}
