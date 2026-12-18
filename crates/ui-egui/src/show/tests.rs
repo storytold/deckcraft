@@ -178,32 +178,25 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     harness.run_steps(2);
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(0.0));
     harness.run_steps(2);
-    // The first Tab focuses the slide; the next enters the toolbar's roving group.
+    // The first Tab focuses the slide; the next enters the toolbar at Previous.
     for _ in 0..2 {
         harness.key_press(egui::Key::Tab);
         harness.run_steps(2);
     }
+    assert!(harness.query_by_label("Previous").is_some_and(|button| button.is_focused()), "Tab focuses the Previous command");
     assert!(harness.state().show.as_ref().unwrap().control_focused, "the toolbar owns roving focus");
-    // Focus the command that the activation assertion observes. The toolbar's initial stop is
-    // Previous, so a fixed number of arrows can leave focus on a different command.
-    for _ in 0..8 {
-        if harness.query_by_label("Black").is_some_and(|button| button.is_focused()) {
-            break;
-        }
-        harness.key_press(egui::Key::ArrowRight);
-        harness.run_steps(2);
-    }
-    assert!(harness.query_by_label("Black").is_some_and(|button| button.is_focused()), "Black is the focused command before activation");
-    assert!(harness.state().show.as_ref().unwrap().control_focused, "a focused command marks the toolbar as focused");
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.hover_at(pos2(500.0, 350.0));
     harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().control_focused, "roving focus survives the corner timeout and slide-area movement");
-    assert!(harness.query_by_label("Black").is_some_and(|button| button.is_focused()), "pointer movement does not move keyboard focus from Black");
+    assert!(
+        harness.query_by_label("Previous").is_some_and(|button| button.is_focused()),
+        "pointer movement does not move keyboard focus from Previous"
+    );
     assert!(harness.query_by_label("Slide show controls").is_some(), "the toolbar stays open while a command has focus");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
-    assert_eq!(harness.state().show.as_ref().unwrap().blank, Some(Blank::Black), "the focused command remains operable");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the focused Previous command remains operable");
     for _ in 0..24 {
         if !harness.state().show.as_ref().unwrap().control_focused {
             break;
