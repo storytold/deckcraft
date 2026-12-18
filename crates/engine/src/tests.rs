@@ -2803,17 +2803,21 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
     let centered = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "center"})).unwrap()["id"].as_u64().unwrap();
     let left = s.execute("shape.insert", &json!({"preset": "rect", "rect": [120, 30, 80, 40], "text": "left"})).unwrap()["id"].as_u64().unwrap();
     let unset = s.execute("shape.insert", &json!({"preset": "rect", "rect": [220, 30, 80, 40], "text": "unset"})).unwrap()["id"].as_u64().unwrap();
+    let justified =
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [320, 30, 80, 40], "text": "justified"})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [centered]})).unwrap();
     s.execute("format.align", &json!({"align": "center"})).unwrap();
     s.execute("edit.select", &json!({"ids": [left]})).unwrap();
     s.execute("format.align", &json!({"align": "left"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [justified]})).unwrap();
+    s.execute("format.align", &json!({"align": "justify"})).unwrap();
     {
         let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
         let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
         let shape = slide.shapes.iter_mut().find(|shape| shape.id.0 == unset as u32).unwrap();
         shape.text.as_mut().unwrap().paragraphs[0].props.align = None;
     }
-    s.execute("edit.select", &json!({"ids": [centered, left, unset]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [centered, left, unset, justified]})).unwrap();
 
     s.execute("format.rtl", &json!({"on": true})).unwrap();
     let st = s.doc().unwrap();
@@ -2822,12 +2826,44 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
     };
     assert_eq!(alignment(centered), Some(deckcraft_model::text::Align::Center));
     assert_eq!(alignment(left), Some(deckcraft_model::text::Align::Right));
-    assert_eq!(alignment(unset), None);
+    assert_eq!(alignment(unset), Some(deckcraft_model::text::Align::Right));
+    assert_eq!(alignment(justified), Some(deckcraft_model::text::Align::Justify));
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == unset as u32).unwrap().text.as_ref().unwrap().paragraphs
+            [0]
+        .props
+        .align,
+        Some(deckcraft_model::text::Align::Right)
+    );
     s.execute("format.rtl", &json!({"on": false})).unwrap();
     let st = s.doc().unwrap();
     let unset_alignment =
         st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == unset as u32).unwrap().text.as_ref().unwrap().paragraphs[0].props.align;
-    assert_eq!(unset_alignment, None);
+    assert_eq!(unset_alignment, Some(deckcraft_model::text::Align::Left));
+}
+
+#[test]
+fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
+    let mut s = session();
+    let body = s.doc().unwrap().current_slide().unwrap().shapes[1].id.0;
+    s.execute("text.edit", &json!({"id": body})).unwrap();
+    let doc = &s.doc().unwrap().doc;
+    let slide = &doc.slides[0];
+    let shape = &slide.shapes[1];
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
+    assert_eq!(
+        deckcraft_model::resolve::para(&ctx, shape, &shape.text.as_ref().unwrap().paragraphs[0]).align,
+        Some(deckcraft_model::text::Align::Left)
+    );
+
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(
+        s.doc().unwrap().current_slide().unwrap().shapes[1].text.as_ref().unwrap().paragraphs[0].props.align,
+        Some(deckcraft_model::text::Align::Right)
+    );
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes[1].text.as_ref().unwrap().paragraphs[0].props.align, None);
 }
 
 #[test]

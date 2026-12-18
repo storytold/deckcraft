@@ -358,7 +358,7 @@ pub fn level_style(ctx: &Ctx, shape: &Shape, level: u8) -> LevelStyle {
     }
     // Last resort.
     out.run.inherit(&RunProps { size: Some(18.0), font: Some("+mn-lt".into()), bold: Some(false), italic: Some(false), ..Default::default() });
-    out.para.inherit(&ParaProps { margin_left: Some(0.0), indent: Some(0.0), ..Default::default() });
+    out.para.inherit(&ParaProps { margin_left: Some(0.0), indent: Some(0.0), align: Some(crate::text::Align::Left), ..Default::default() });
     out
 }
 
@@ -432,9 +432,6 @@ pub fn para(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph) -> ParaProp
     let mut p = para.props.clone();
     let lvl = level_style(ctx, shape, para.level);
     p.inherit(&lvl.para);
-    if p.align.is_none() {
-        p.align = Some(if p.rtl == Some(true) { crate::text::Align::Right } else { crate::text::Align::Left });
-    }
     p
 }
 
