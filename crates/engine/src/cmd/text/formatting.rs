@@ -20,12 +20,16 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
     let selection = st.selection.clone();
     let ctx = crate::cmd::text::ctx_for(&doc, &selection);
     if let Some(t) = selection.text.clone() {
-        let Some(shape) = st.shape(t.shape).cloned() else { return ok() };
         let (a, b) = format_range(st, &t);
+        if t.notes {
+            edit_text(s, |body, _| format_resolved_body(body, None, None, Some((a, b)), f))?;
+            return ok();
+        }
+        let Some(shape) = st.shape(t.shape).cloned() else { return ok() };
         let level_end = if b.0 > a.0 && b.1 == 0 { (b.0 - 1, usize::MAX) } else { b };
         let levels = if a == b { Vec::new() } else { master_levels(st, &t, (a, level_end)) };
         edit_text(s, |body, _| {
-            format_resolved_body(body, &shape, ctx.as_ref(), Some((a, b)), f);
+            format_resolved_body(body, Some(&shape), ctx.as_ref(), Some((a, b)), f);
             for (level, effective) in &levels {
                 let mut style = body.list_style.level(*level).cloned().unwrap_or_default();
                 f(&mut style.run, effective);
@@ -62,7 +66,7 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
                             if cell.text.paragraphs.is_empty() {
                                 cell.text.paragraphs.push(Default::default());
                             }
-                            format_resolved_body(&mut cell.text, &shape, ctx.as_ref(), None, f);
+                            format_resolved_body(&mut cell.text, Some(&shape), ctx.as_ref(), None, f);
                         }
                     }
                 }
@@ -72,7 +76,7 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
                     if body.paragraphs.is_empty() {
                         body.paragraphs.push(Default::default());
                     }
-                    format_resolved_body(body, &shape, ctx.as_ref(), None, f);
+                    format_resolved_body(body, Some(&shape), ctx.as_ref(), None, f);
                     if let Some((_, effective)) = master_effective.iter().find(|(id, _)| *id == sh.id) {
                         for (level, effective) in (0..LIST_LEVELS).zip(effective) {
                             let mut style = body.list_style.level(level).cloned().unwrap_or_default();
@@ -93,7 +97,7 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
 
 fn format_resolved_body(
     body: &mut TextBody,
-    shape: &deckcraft_model::Shape,
+    shape: Option<&deckcraft_model::Shape>,
     ctx: Option<&deckcraft_model::resolve::Ctx<'_>>,
     range: Option<(Pos, Pos)>,
     f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
@@ -108,7 +112,8 @@ fn format_resolved_body(
         let original = paragraph.clone();
         let from = if pi == start_para { start.1.min(original.char_len()) } else { 0 };
         let to = if pi == end_para { end.1.min(original.char_len()) } else { original.char_len() };
-        let cell_level = matches!(shape.kind, ShapeKind::Table(_)).then(|| body.list_style.level(original.level).cloned()).flatten();
+        let cell_level =
+            shape.is_some_and(|shape| matches!(shape.kind, ShapeKind::Table(_))).then(|| body.list_style.level(original.level).cloned()).flatten();
         let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };
         ed::format(&mut one, (0, from), (0, to), &|raw| {
             let mut effective = raw.clone();
@@ -116,7 +121,7 @@ fn format_resolved_body(
             if let Some(level) = &cell_level {
                 effective.inherit(&level.run);
             }
-            if let Some(ctx) = ctx {
+            if let (Some(ctx), Some(shape)) = (ctx, shape) {
                 effective.inherit(&deckcraft_model::resolve::run(ctx, shape, &original, raw));
             }
             f(raw, &effective);

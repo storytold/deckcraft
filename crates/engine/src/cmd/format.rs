@@ -467,6 +467,25 @@ mod tests {
     }
 
     #[test]
+    fn resolved_text_effect_formatting_handles_notes_without_a_shape() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("text.edit", &json!({"notes": true}))?;
+        s.execute("text.insert", &json!({"text": "Speaker note"}))?;
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        s.execute("format.textShadow", &json!({"transparency": 0.35}))?;
+        let state = s.doc()?;
+        let note = state
+            .current_slide()
+            .and_then(|slide| slide.notes.paragraphs.first())
+            .and_then(|para| para.runs.first())
+            .ok_or_else(|| crate::EngineError::Other("note text was not retained".into()))?;
+        assert_eq!(note.text, "Speaker note");
+        assert_eq!(note.props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.65));
+        assert!(state.selection.text.as_ref().is_some_and(|selection| selection.notes));
+        Ok(())
+    }
+
+    #[test]
     fn font_dialog_applies_character_formatting_in_one_undo() {
         let mut s = shape();
         let before = s.doc().unwrap().history.undo.len();
