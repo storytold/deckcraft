@@ -438,12 +438,14 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         show.media_controls_focus_handoff = false;
         show.media_controls_focused = false;
         show.media_controls_clip = None;
+        show.media_controls_rendered = None;
         return;
     }
     if show.pen || show.laser {
         show.media_controls_focus_handoff = false;
         show.media_controls_focused = false;
         show.media_controls_clip = None;
+        show.media_controls_rendered = None;
     }
     if !show.pen && !show.laser {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
@@ -451,14 +453,24 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
         let pointer_target =
             if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) { media_bar_target(doc, show, view, at, height) } else { None };
-        if show.media_controls_focused
+        let pointer_would_release = show.media_controls_focused
             && pointer_awake
             && pointer_moved
             && !show.media_controls_focus_handoff
-            && pointer_target.as_ref().is_none_or(|(id, _, _)| Some(*id) != show.media_controls_clip)
-        {
+            && pointer_target.as_ref().is_none_or(|(id, _, _)| Some(*id) != show.media_controls_clip);
+        let pointer_in_rendered_controls = pointer_would_release
+            && pointer.zip(show.media_controls_rendered.as_ref()).is_some_and(|(point, rendered)| {
+                rendered.doc_uid == doc_uid
+                    && rendered.slide == show.state.slide
+                    && Some(rendered.clip) == show.media_controls_clip
+                    && bars.iter().any(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
+                    && rendered.response_bounds.contains(point)
+                    && rendered.error == app.media.status(rendered.clip).and_then(|status| status.error)
+            });
+        if pointer_would_release && !pointer_in_rendered_controls {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
+            show.media_controls_rendered = None;
         }
         let target = if show.media_controls_focused {
             show.media_controls_clip
@@ -490,7 +502,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
-            let (focused, next_media) = media_bar(app, ui, doc, doc_uid, target, focus_handoff);
+            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff);
             if next_media && let Some(next) = next_active_media(&active_ids, id) {
                 show.media_controls_focused = true;
                 show.media_controls_clip = Some(next);
@@ -502,10 +514,13 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                 show.media_controls_focused = focused;
                 show.media_controls_clip = focused.then_some(id);
             }
+            show.media_controls_rendered = (show.media_controls_focused && show.media_controls_clip == Some(id))
+                .then_some(super::RenderedMediaControls { doc_uid, slide: show.state.slide, clip: id, predicted_bar: rect, response_bounds, error });
         } else {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
             show.media_controls_focus_handoff = false;
+            show.media_controls_rendered = None;
         }
     }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
@@ -529,7 +544,14 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     }
 }
 
-fn media_bar(app: &mut SlideApp, ui: &mut Ui, doc: &Presentation, doc_uid: u64, target: MediaBarTarget<'_>, focus_handoff: bool) -> (bool, bool) {
+fn media_bar(
+    app: &mut SlideApp,
+    ui: &mut Ui,
+    doc: &Presentation,
+    doc_uid: u64,
+    target: MediaBarTarget<'_>,
+    focus_handoff: bool,
+) -> (bool, bool, Rect, Option<String>) {
     let MediaBarTarget { id, clip, rect, has_other_media } = target;
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
@@ -585,7 +607,9 @@ fn media_bar(app: &mut SlideApp, ui: &mut Ui, doc: &Presentation, doc_uid: u64, 
         || volume.response.has_focus()
         || craft::ui::runtime::focus::is_focused(ui.ctx(), volume.response.id)
         || next_focused;
-    (controls_focused, next_clicked || keyboard_activation)
+    let response_bounds =
+        result.response.rect.union(mute.response.rect).union(volume.response.rect).union(next.response.rect).intersect(child.clip_rect());
+    (controls_focused, next_clicked || keyboard_activation, response_bounds, status.and_then(|status| status.error))
 }
 
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {

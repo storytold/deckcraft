@@ -569,6 +569,39 @@ fn next_media_pointer_click_selects_other_active_clip() {
     harness.get_by_label("Next media").hover();
     harness.run_steps(1);
     assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "pointer movement within the selected bar preserves focus");
+
+    let response = harness.get_by_label("Next media").rect();
+    let (doc, view, slide, hidden) = {
+        let state = harness.state();
+        let show = state.show.as_ref().unwrap();
+        let doc = state.session.active().unwrap().doc.clone();
+        let hidden = super::media::current_hidden(show, &doc, show.state.slide).into_owned();
+        (doc, show.view, show.state.slide, hidden)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let predicted = slide_media_bars(view, &doc, slide, height, &hidden)
+        .into_iter()
+        .find(|(id, _, _, _)| *id == second_id)
+        .expect("selected clip has a predicted bar")
+        .3;
+    let overhang = response.max.y - predicted.max.y;
+    assert!(overhang > 0.0, "the rendered Next response extends below the predicted bar");
+    let overhang_point = pos2(response.center().x, predicted.max.y + overhang / 2.0);
+    assert!(response.contains(overhang_point), "the test point is inside the rendered Next response");
+    assert!(!predicted.contains(overhang_point), "the test point is outside the predicted media bar");
+    let heuristic_target = super::media::media_bar_target(&doc, harness.state().show.as_ref().unwrap(), view, view.to_doc(overhang_point), height);
+    assert!(heuristic_target.is_none(), "the heuristic target misses the overhanging response");
+    harness.event(egui::Event::PointerMoved(overhang_point));
+    harness.run_steps(1);
+    assert_eq!(
+        harness.state().show.as_ref().unwrap().media_controls_clip,
+        Some(second_id),
+        "moving within the rendered control keeps its clip selected"
+    );
+    assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "the rendered control stays mounted in its overhang");
+    assert!(harness.query_by_label("Next media").is_some(), "the overhanging Next control remains available");
+
     harness.event(egui::Event::PointerMoved(pos2(0.0, 0.0)));
     harness.run_steps(1);
     assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "moving the pointer away leaves the selected bar");

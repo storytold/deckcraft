@@ -23,6 +23,15 @@ pub(crate) use presenter::format_elapsed;
 use presenter::{NOTES_DEFAULT, PresenterTimer};
 pub(crate) use ui::ui;
 
+pub(crate) struct RenderedMediaControls {
+    pub(crate) doc_uid: u64,
+    pub(crate) slide: usize,
+    pub(crate) clip: ShapeId,
+    pub(crate) predicted_bar: Rect,
+    pub(crate) response_bounds: Rect,
+    pub(crate) error: Option<String>,
+}
+
 /// Playback state shared by the audience and presenter windows.
 pub struct Show {
     view: craft::behavior::CanvasView,
@@ -93,6 +102,8 @@ pub struct Show {
     pub(crate) media_controls_clip: Option<ShapeId>,
     /// Transfer focus to the corresponding control after moving the bar to another clip.
     pub(crate) media_controls_focus_handoff: bool,
+    /// Actual clipped bounds from the selected clip's last visible controls render.
+    pub(crate) media_controls_rendered: Option<RenderedMediaControls>,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
     wheel_carry: f32,
@@ -253,6 +264,7 @@ impl Show {
             media_controls_focused: false,
             media_controls_clip: None,
             media_controls_focus_handoff: false,
+            media_controls_rendered: None,
             wheel_carry: 0.0,
             wheel_taken: false,
             ended: false,
