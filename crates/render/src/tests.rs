@@ -2843,7 +2843,7 @@ fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_cha
     add_layout_picture(&mut p, media);
     std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(chart_shape);
     let chart_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
-    assert!(chart_content.pixels.chunks_exact(4).any(|px| px[3] != 0), "the populated chart is retained in content");
+    assert!(chart_content.pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0), "the populated chart is retained in content");
 
     let table_shape = Shape {
         id: ShapeId(5),
@@ -2857,7 +2857,7 @@ fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_cha
     add_layout_picture(&mut p, media);
     std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(table_shape);
     let table_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
-    assert!(table_content.pixels.chunks_exact(4).any(|px| px[3] != 0), "the populated table is retained in content");
+    assert!(table_content.pixels.as_chunks::<4>().0.iter().any(|px| px[3] != 0), "the populated table is retained in content");
 }
 
 #[test]
