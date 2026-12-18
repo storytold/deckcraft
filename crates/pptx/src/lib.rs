@@ -1049,23 +1049,34 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 
 fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
     let mut pkg = craft_opc::LazyPackage::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
-    let root_rels = pkg.rels("");
+    let root_rels = pkg.rels("").map_err(|e| PptxError::Write(e.to_string()))?;
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
-    let Some(pres_bytes) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64).map_err(|e| PptxError::Write(e.to_string()))? else {
+    let stored_pres_path = pkg
+        .canonical(&pres_path)
+        .map(str::to_owned)
+        .ok_or_else(|| PptxError::Write("presentation part missing during explicit font-setting write".into()))?;
+    let Some(pres_bytes) = pkg.read(&stored_pres_path).map_err(|e| PptxError::Write(e.to_string()))? else {
         return Err(PptxError::Write("presentation part missing during explicit font-setting write".into()));
     };
     let mut xml = String::from_utf8(pres_bytes).map_err(|e| PptxError::Write(e.to_string()))?;
     set_explicit_false_on_presentation_root(&mut xml)?;
     let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| PptxError::Write(e.to_string()))?;
     let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut replaced_presentation = false;
     for index in 0..source.len() {
-        let file = source.by_index(index).map_err(|e| PptxError::Write(e.to_string()))?;
-        if file.name() == pres_path {
-            output.start_file(file.name(), zip::write::SimpleFileOptions::default()).map_err(|e| PptxError::Write(e.to_string()))?;
+        let file = source.by_index_raw(index).map_err(|e| PptxError::Write(e.to_string()))?;
+        if file.name() == stored_pres_path {
+            let options = file.options();
+            drop(file);
+            output.start_file(stored_pres_path.clone(), options).map_err(|e| PptxError::Write(e.to_string()))?;
             output.write_all(xml.as_bytes()).map_err(|e| PptxError::Write(e.to_string()))?;
+            replaced_presentation = true;
         } else {
             output.raw_copy_file(file).map_err(|e| PptxError::Write(e.to_string()))?;
         }
+    }
+    if !replaced_presentation {
+        return Err(PptxError::Write("presentation entry was not replaced during explicit font-setting write".into()));
     }
     output.finish().map(|cursor| cursor.into_inner()).map_err(|e| PptxError::Write(e.to_string()))
 }
@@ -1199,7 +1210,7 @@ mod import_theme_tests {
 
     #[test]
     fn explicit_false_rewrite_preserves_untouched_binary_and_relationship_parts() {
-        let generated = crate::export(&Presentation::default()).unwrap();
+        let generated = crate::export(&defaults::new_presentation(None)).unwrap();
         let input = add_binary_part(&generated);
         let binary = zip_entry(&input, "ppt/media/retained.bin");
         let rels = zip_entry(&input, "ppt/slides/_rels/slide1.xml.rels");
