@@ -289,6 +289,57 @@ fn import_report_warns_for_active_x_fallback_pictures_only() {
 }
 
 #[test]
+fn import_warning_follows_presentation_slide_relationships() {
+    let active_x = deck();
+    let renamed = rewrite_package(&active_x, |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            ("ppt/slides/custom-name.xml".into(), data)
+        } else if name == "ppt/_rels/presentation.xml.rels" {
+            (name.into(), String::from_utf8(data).unwrap().replace("slides/slide1.xml", "slides/custom-name.xml").into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&renamed).expect("import renamed slide");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
+    let orphaned = rewrite_package(&ordinary, |name, data| (name.into(), data));
+    let orphaned = add_package_part(&orphaned, "ppt/slides/orphan.xml", b"<p:sld><p:cSld><p:controls><p:control/></p:controls></p:cSld></p:sld>");
+    let (_, _, warnings) = deckcraft_pptx::import_report(&orphaned).expect("import orphan control part");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+fn rewrite_package(bytes: &[u8], mut rewrite: impl FnMut(&str, Vec<u8>) -> (String, Vec<u8>)) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip input");
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).expect("entry");
+        let mut data = vec![];
+        file.read_to_end(&mut data).expect("read entry");
+        let (name, data) = rewrite(file.name(), data);
+        output.start_file(name, zip::write::SimpleFileOptions::default()).expect("start entry");
+        output.write_all(&data).expect("write entry");
+    }
+    output.finish().expect("finish zip").into_inner()
+}
+
+fn add_package_part(bytes: &[u8], name: &str, data: &[u8]) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip input");
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).expect("entry");
+        let mut content = vec![];
+        file.read_to_end(&mut content).expect("read entry");
+        output.start_file(file.name(), zip::write::SimpleFileOptions::default()).expect("start entry");
+        output.write_all(&content).expect("write entry");
+    }
+    output.start_file(name, zip::write::SimpleFileOptions::default()).expect("start orphan");
+    output.write_all(data).expect("write orphan");
+    output.finish().expect("finish zip").into_inner()
+}
+
+#[test]
 fn many_objects_sharing_one_vml_drawing_each_get_their_preview() {
     // 200 frames look up the same drawing (it is parsed once); every other one names a shape id
     // the drawing doesn't have.

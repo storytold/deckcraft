@@ -708,22 +708,34 @@ fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
     let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
         return false;
     };
-    let slides: Vec<String> = pkg
-        .names()
-        .into_iter()
-        .filter(|name| {
-            let name = name.to_ascii_lowercase();
-            name.starts_with("ppt/slides/slide") && name.ends_with(".xml") && !name.contains("/_rels/")
-        })
-        .take(MAX_SLIDE_ENTRIES + 1)
-        .map(str::to_string)
-        .collect();
-    for slide in slides {
+    let root_rels = pkg.rels("").unwrap_or_default();
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
+        return false;
+    };
+    let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else {
+        return false;
+    };
+    let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
+        return false;
+    };
+    for (index, entry) in list.children(craft_xml::Local("sldId")).enumerate() {
+        if index >= MAX_SLIDE_ENTRIES {
+            break;
+        }
+        let Some(slide) = entry.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
+            continue;
+        };
         let Ok(Some(raw)) = pkg.read_limited(&slide, craft_pptx::MAX_XML_PART as u64) else {
             continue;
         };
         let utf8 = craft_xml::to_utf8(&raw);
-        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|root| root.find(craft_xml::Local("control")).is_some()) {
+        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|root| {
+            root.child(craft_xml::Local("cSld"))
+                .and_then(|slide| slide.child(craft_xml::Local("controls")))
+                .is_some_and(|controls| controls.children(craft_xml::Local("control")).next().is_some())
+        }) {
             return true;
         }
     }
