@@ -284,20 +284,7 @@ impl MediaHost {
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
     /// when the video cannot be decoded (the shape then plays its sound only).
     fn new_feed(&mut self, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
-        // One decoder and frame queue per video shape: past the cap a shape plays its sound only.
-        let mut live =
-            self.videos.iter().filter(|(vid, v)| **vid != id && v.feed.is_some()).count() + if self.trim_preview_has_video_feed() { 1 } else { 0 };
-        if live >= MAX_VIDEO_FEEDS {
-            // Videos that have ended no longer need their decoder: free it and keep the last
-            // picture (a replay makes a new feed).
-            for (vid, v) in self.videos.iter_mut() {
-                if *vid != id && v.feed.is_some() && self.player.status(key(*vid)).is_some_and(|s| s.state == PlayState::Ended) {
-                    v.feed = None;
-                    live -= 1;
-                }
-            }
-        }
-        if live >= MAX_VIDEO_FEEDS {
+        if !self.reserve_video_slot(Some(id), true) {
             log::info!("video {id}: more than {MAX_VIDEO_FEEDS} videos playing; showing no picture");
             None
         } else {
@@ -309,6 +296,35 @@ impl MediaHost {
                 }
             }
         }
+    }
+
+    /// Reserve from the shared decoder budget. Ordinary playback may reclaim a preview decoder.
+    pub(super) fn reserve_video_slot(&mut self, exclude: Option<ShapeId>, ordinary_priority: bool) -> bool {
+        let live = self.videos.iter().filter(|(id, video)| Some(**id) != exclude && video.feed.is_some()).count()
+            + if self.trim_preview_has_video_feed() { 1 } else { 0 };
+        let mut live = live;
+        if live >= MAX_VIDEO_FEEDS {
+            let ended: Vec<_> = self
+                .videos
+                .iter()
+                .filter(|(id, video)| {
+                    Some(**id) != exclude
+                        && video.feed.is_some()
+                        && self.player.status(key(**id)).is_some_and(|status| status.state == PlayState::Ended)
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in ended {
+                if let Some(video) = self.videos.get_mut(&id) {
+                    video.feed = None;
+                    live -= 1;
+                }
+            }
+        }
+        if live >= MAX_VIDEO_FEEDS && ordinary_priority && self.trim_preview_has_video_feed() && self.release_trim_preview_video() {
+            live -= 1;
+        }
+        live < MAX_VIDEO_FEEDS
     }
 
     pub fn pause(&mut self, id: ShapeId) {

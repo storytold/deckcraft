@@ -210,6 +210,7 @@ impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
         self.anim_preview = None;
+        self.media.stop_trim_preview();
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);

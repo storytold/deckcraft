@@ -7,6 +7,7 @@ use deckcraft_media::ClipParams;
 use deckcraft_model::ShapeKind;
 use serde_json::json;
 
+use crate::FilePlace;
 use crate::media::{TrimPreviewFrame, TrimTarget};
 
 pub(super) fn target(st: Option<&DocState>) -> Option<TrimTarget> {
@@ -19,11 +20,12 @@ pub(super) fn targets(st: Option<&DocState>) -> Vec<TrimTarget> {
         .into_iter()
         .filter_map(|shape| {
             let ShapeKind::Media(clip) = &shape.kind else { return None };
+            let place = FilePlace::capture(st);
+            if place == FilePlace::Unspecified {
+                return None;
+            }
             let source = st.doc.media(clip.media).map(|item| item.data.clone());
-            let slide = (st.selection.target == deckcraft_engine::Target::Slides)
-                .then(|| st.doc.slides.get(st.selection.slide).map(|slide| slide.id))
-                .flatten();
-            Some(TrimTarget { document: st.uid, target: st.selection.target, slide, shape: shape.id, media: clip.media, source })
+            Some(TrimTarget { document: st.uid, place, shape: shape.id, media: clip.media, source })
         })
         .collect()
 }
@@ -79,9 +81,7 @@ fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFi
     let st = app.session.active().ok_or("No presentation is open.")?;
     let shape = st.shape(target.shape).ok_or("The clip is no longer selected.")?;
     let ShapeKind::Media(clip) = &shape.kind else { return Err("The selected object is no longer a media clip.".into()) };
-    let slide =
-        (st.selection.target == deckcraft_engine::Target::Slides).then(|| st.doc.slides.get(st.selection.slide).map(|slide| slide.id)).flatten();
-    if !target.matches(st.uid, st.selection.target, slide, shape.id, clip, &st.doc) {
+    if !target.matches(st.uid, FilePlace::capture(st), shape.id, clip, &st.doc) {
         return Err("The selected media changed while Trim Media was open.".into());
     }
     let trim = ClipParams::from_ms(trim_ms(fields, "start"), trim_ms(fields, "end"), trim_ms(fields, "fin"), trim_ms(fields, "fout"), clip.volume);
@@ -118,6 +118,9 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
             dialog.set_notes(vec![Label::from(error)]);
         }
     }
+    if let Some(warning) = app.media.trim_preview_warning() {
+        dialog.set_notes(vec![Label::from(warning.to_owned())]);
+    }
 }
 
 /// Stores accepted seconds as rounded milliseconds for the selected media.
@@ -135,21 +138,15 @@ mod trim_media_tests {
 
     use deckcraft_engine::{DocState, Session};
     use deckcraft_geom::Xfrm;
-    use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId, ShapeKind, SlideId};
+    use deckcraft_model::{Layout, LayoutId, LayoutType, MasterId, MediaClip, MediaId, Presentation, Shape, ShapeId, ShapeKind, SlideId};
     use serde_json::json;
 
     use super::{same_targets, trim_seed};
+    use crate::FilePlace;
     use crate::media::TrimTarget;
 
     fn target(shape: u32, media: u32, source: Arc<Vec<u8>>) -> TrimTarget {
-        TrimTarget {
-            document: 1,
-            target: deckcraft_engine::Target::Slides,
-            slide: Some(SlideId(1)),
-            shape: ShapeId(shape),
-            media: MediaId(media),
-            source: Some(source),
-        }
+        TrimTarget { document: 1, place: FilePlace::Slide(SlideId(1)), shape: ShapeId(shape), media: MediaId(media), source: Some(source) }
     }
 
     fn session_with_two_clips() -> (Session, ShapeId, ShapeId) {
@@ -197,6 +194,42 @@ mod trim_media_tests {
         (session, shared)
     }
 
+    fn session_with_adjacent_media_layouts() -> (Session, usize, ShapeId, LayoutId, LayoutId) {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("layout.wav", "audio/wav", vec![1, 2, 3]).expect("media");
+        let first = LayoutId(doc.alloc_id().expect("first layout id"));
+        let second = LayoutId(doc.alloc_id().expect("second layout id"));
+        let shared = ShapeId(500_000);
+        let shape = Shape {
+            id: shared,
+            name: "Shared local media id".into(),
+            kind: ShapeKind::Media(MediaClip { media, trim_start_ms: 100, ..Default::default() }),
+            ..Default::default()
+        };
+        let master = Arc::make_mut(&mut doc.masters[0]);
+        let first_index = master.layouts.len();
+        master.layouts.push(Layout {
+            id: first,
+            name: "First unused layout".into(),
+            kind: LayoutType::Custom,
+            shapes: vec![shape.clone()],
+            ..Default::default()
+        });
+        master.layouts.push(Layout {
+            id: second,
+            name: "Adjacent unused layout".into(),
+            kind: LayoutType::Custom,
+            shapes: vec![shape],
+            ..Default::default()
+        });
+        let mut state = DocState::new(doc, None, "trim layout identity test".into());
+        state.selection.target = deckcraft_engine::Target::Layout { master: 0, layout: first_index };
+        state.selection.shapes = vec![shared];
+        let mut session = Session::new();
+        session.add_document(state);
+        (session, first_index, shared, first, second)
+    }
+
     fn dialog_control(harness: &mut egui_kittest::Harness<'static, crate::SlideApp>, method: &str, params: serde_json::Value) {
         let ctx = harness.ctx.clone();
         crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap().unwrap();
@@ -240,7 +273,7 @@ mod trim_media_tests {
         let source = Arc::new(vec![1, 2, 3]);
         let opened = target(10, 1, source.clone());
         let mut active_elsewhere = target(10, 1, source);
-        active_elsewhere.slide = Some(SlideId(2));
+        active_elsewhere.place = FilePlace::Slide(SlideId(2));
 
         assert!(opened != active_elsewhere);
     }
@@ -250,7 +283,7 @@ mod trim_media_tests {
         let source = Arc::new(vec![1, 2, 3]);
         let opened = target(10, 1, source.clone());
         let mut in_layout_tree = target(10, 1, source);
-        in_layout_tree.target = deckcraft_engine::Target::Layout { master: 0, layout: 0 };
+        in_layout_tree.place = FilePlace::Layout { master: MasterId(1), layout: LayoutId(2) };
 
         assert!(opened != in_layout_tree);
     }
@@ -304,6 +337,33 @@ mod trim_media_tests {
             assert_eq!(clip.trim_start_ms, 100);
         }
         assert_eq!(state.history.undo.len(), before_history);
+    }
+
+    #[test]
+    fn trim_apply_rejects_same_local_shape_id_after_layout_slot_rebinds() {
+        let (session, layout_index, shared, removed_layout, retained_layout) = session_with_adjacent_media_layouts();
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        harness.state_mut().session.execute("master.deleteLayout", &json!({})).expect("delete the unreferenced layout while Trim remains open");
+        let state = harness.state().session.active().unwrap();
+        assert_eq!(state.selection.target, deckcraft_engine::Target::Layout { master: 0, layout: layout_index });
+        let master = &state.doc.masters[0];
+        assert!(master.layout(removed_layout).is_none());
+        assert!(master.layout(retained_layout).is_some());
+        assert_eq!(FilePlace::capture(state), FilePlace::Layout { master: master.id, layout: retained_layout });
+        let after_delete_history = state.history.undo.len();
+
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+
+        let state = harness.state().session.active().unwrap();
+        let master = &state.doc.masters[0];
+        let replacement = master.layout(retained_layout).expect("replacement layout remains");
+        let clip = match &replacement.shapes.iter().find(|shape| shape.id == shared).expect("same local ID").kind {
+            ShapeKind::Media(clip) => clip,
+            _ => panic!("replacement target remains media"),
+        };
+        assert_eq!(clip.trim_start_ms, 100, "Apply rejects a changed stable layout target");
+        assert_eq!(state.history.undo.len(), after_delete_history, "Apply adds no edit to the delete command");
     }
 
     #[test]

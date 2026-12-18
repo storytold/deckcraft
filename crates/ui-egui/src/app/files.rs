@@ -610,24 +610,7 @@ impl SlideApp {
         let Some(d) = self.session.active() else {
             return FileTarget::Absent;
         };
-        let place = match d.selection.target {
-            Target::Slides => match d.current_slide() {
-                Some(s) => FilePlace::Slide(s.id),
-                None => FilePlace::Unspecified,
-            },
-            Target::Master { master } => match d.doc.masters.get(master) {
-                Some(m) => FilePlace::Master(m.id),
-                None => FilePlace::Unspecified,
-            },
-            Target::Layout { master, layout } => match d.doc.masters.get(master) {
-                Some(m) => match m.layouts.get(layout) {
-                    Some(l) => FilePlace::Layout { master: m.id, layout: l.id },
-                    None => FilePlace::Unspecified,
-                },
-                None => FilePlace::Unspecified,
-            },
-            t @ (Target::Handout | Target::NotesMaster) => FilePlace::NotesPage(t),
-        };
+        let place = FilePlace::capture(d);
         FileTarget::Document { doc: d.uid, place }
     }
 
