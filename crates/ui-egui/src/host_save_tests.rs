@@ -134,25 +134,6 @@ fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("Couldn't save deck.pptx")));
 }
 
-/// A retry stays bound to the document whose save failed even after focus moves to another tab.
-#[test]
-fn save_as_retry_targets_the_named_document_after_focus_changes() {
-    let (mut h, got) = host_app(false);
-    let app = h.state_mut();
-    app.open_from_host(Some("Original.pptx"), &pptx(1));
-    let original = app.session.active().unwrap().uid;
-    app.session.execute("file.new", &json!({})).unwrap();
-    let other = app.session.active().unwrap().uid;
-    assert_ne!(original, other);
-
-    let outcome = app.save_as_outcome_for(original, "deckcraft", None);
-
-    assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
-    assert_eq!(calls(&got), [("Original.deckcraft".to_string(), true)]);
-    assert_eq!(app.session.documents().iter().find(|doc| doc.uid == original).and_then(|doc| doc.path.as_deref()), Some("Original.deckcraft"));
-    assert_eq!(app.session.active().unwrap().uid, other);
-}
-
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
 #[test]
 fn an_edited_start_presentation_stays_open() {
@@ -291,4 +272,41 @@ fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
     let written = files.file(Path::new(name)).unwrap();
     let reopened = deckcraft_engine::cmd::file::loaded_file(name, &written).unwrap();
     assert_eq!(reopened.doc.slides.len(), edited.slides.len());
+}
+
+/// A native save failure remains actionable across a cancelled Save As and clears only after success.
+#[test]
+fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
+    let files = ScriptedFiles::answering([
+        Picked::Failed("permission denied".into()),
+        Picked::Cancelled,
+        Picked::Saved { path: "Original.pptx".into(), file_type: None },
+    ])
+    .hosted();
+    let (mut h, got) = host_app_with(files);
+    let app = h.state_mut();
+    app.open_from_host(Some("Original.pptx"), &pptx(1));
+    let original = app.session.active().unwrap().uid;
+    edit(app);
+    app.save();
+    assert!(app.session.active().unwrap().is_dirty());
+    assert!(app.dialogs.save_failures.contains_key(&original));
+    h.run_steps(2);
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the failed save opens its persistent modal");
+
+    let app = h.state_mut();
+    app.session.execute("file.new", &json!({})).unwrap();
+    let other = app.session.active().unwrap().uid;
+    let target = app.session.documents().iter().find(|doc| doc.uid == original).unwrap();
+    let (name, format, _) = crate::app::files::save_target(target);
+    let cancelled = app.save_as_outcome_for(original, format, &name, None);
+    assert!(matches!(cancelled, crate::app::files::SaveOutcome::Cancelled));
+    assert!(app.dialogs.save_failures.contains_key(&original));
+    assert_eq!(app.session.active().unwrap().uid, other);
+
+    let saved = app.save_as_outcome_for(original, format, &name, None);
+    assert!(matches!(saved, crate::app::files::SaveOutcome::Saved));
+    assert!(!app.dialogs.save_failures.contains_key(&original));
+    assert_eq!(app.session.active().unwrap().uid, other);
+    assert_eq!(calls(&got), [("Original.pptx".to_string(), false), ("Original.pptx".to_string(), true), ("Original.pptx".to_string(), true)]);
 }

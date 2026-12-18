@@ -479,11 +479,13 @@ impl SlideApp {
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
-        self.save_as_outcome_for(uid, format, instance)
+        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let suggested = self.suggested_name(ext);
+        self.save_as_outcome_for(uid, format, &suggested, instance)
     }
 
     /// Ask for a new file for the named document, even if another document is now active.
-    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
         let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
             return SaveOutcome::Failed("the presentation is no longer open".into());
         };
@@ -492,7 +494,7 @@ impl SlideApp {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = format!("{}.{}", snapshot.title, ext);
+        let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
@@ -1068,6 +1070,8 @@ impl SlideApp {
                 SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
                 SaveOutcome::Cancelled | SaveOutcome::Pending => {}
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::super::dialogs::save_failure::settled(self, uid);
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
