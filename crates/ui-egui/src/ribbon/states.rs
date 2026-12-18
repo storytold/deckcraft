@@ -109,6 +109,7 @@ mod tests {
     use deckcraft_engine::{Session, Target};
     use egui::accesskit::{Role, Toggled};
     use egui_kittest::kittest::{NodeT, Queryable};
+    use serde_json::json;
 
     use crate::{Services, test_harness::harness};
 
