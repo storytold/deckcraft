@@ -4,7 +4,6 @@ use craft::ui::runtime::env::{LengthUnits, UnitKind, Word};
 use deckcraft_model::defaults::SLIDE_SIZES;
 use serde_json::json;
 
-// PLAN: assumed deckcraft_engine::cmd::design::SLIDE_SIZE_RANGE re-export (ribbon-w3)
 use deckcraft_engine::cmd::design::SLIDE_SIZE_RANGE;
 
 fn oriented(w: f64, h: f64, portrait: bool) -> (f64, f64) {
@@ -12,18 +11,21 @@ fn oriented(w: f64, h: f64, portrait: bool) -> (f64, f64) {
 }
 
 fn preset_size(label: &str, portrait: bool) -> Option<(f64, f64)> {
-    if let Some((_, w, h)) = SLIDE_SIZES.iter().find(|(name, _, _)| *name == label) {
-        return Some(oriented(*w, *h, portrait));
-    }
-    let (_, dimensions) = label.split_once("::")?;
-    let (w, h) = dimensions.split_once('x')?;
-    Some(oriented(w.parse().ok()?, h.parse().ok()?, portrait))
+    SLIDE_SIZES.iter().find(|(name, _, _)| *name == label).map(|(_, w, h)| oriented(*w, *h, portrait))
 }
 
 fn follow_size(fields: &mut DialogFields) {
     let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
     let portrait = h > w;
     let selected = fields.text("preset").unwrap_or("custom");
+    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
+        let saved_width = fields.number(format!("savedPreset{index}Width").as_str());
+        let saved_height = fields.number(format!("savedPreset{index}Height").as_str());
+        if saved_width == Some(w) && saved_height == Some(h) {
+            fields.set("orient", if portrait { "portrait" } else { "landscape" });
+            return;
+        }
+    }
     // Labels can share dimensions; keeping a matching choice preserves the user's selection.
     let preset = if preset_size(selected, portrait) == Some((w, h)) {
         selected.to_owned()
@@ -35,7 +37,17 @@ fn follow_size(fields: &mut DialogFields) {
 }
 
 fn apply_preset(fields: &mut DialogFields) {
-    if let Some(size) = preset_size(fields.text("preset").unwrap_or("custom"), fields.text("orient") == Some("portrait")) {
+    let selected = fields.text("preset").unwrap_or("custom");
+    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
+        let width = fields.number(format!("savedPreset{index}Width").as_str());
+        let height = fields.number(format!("savedPreset{index}Height").as_str());
+        if let (Some(width), Some(height)) = (width, height)
+            && SLIDE_SIZE_RANGE.contains(&width) && SLIDE_SIZE_RANGE.contains(&height) {
+            fields.set("w", width);
+            fields.set("h", height);
+            follow_size(fields);
+        }
+    } else if let Some(size) = preset_size(selected, fields.text("orient") == Some("portrait")) {
         fields.set("w", size.0);
         fields.set("h", size.1);
         follow_size(fields);
@@ -48,6 +60,25 @@ fn swap(fields: &mut DialogFields) {
         fields.set("w", w);
         fields.set("h", h);
         follow_size(fields);
+    }
+}
+
+fn validated_save_name(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(tl!("Enter a name for the saved slide-size preset.").into());
+    }
+    if name.chars().count() > 40 || name.chars().any(char::is_control) {
+        return Err(tl!("Preset names must be 40 characters or fewer and contain no control characters.").into());
+    }
+    Ok(name.to_owned())
+}
+
+fn validate_preset_capacity(presets: &[(String, f64, f64)], name: &str) -> Result<(), String> {
+    if presets.iter().any(|(saved, _, _)| saved.eq_ignore_ascii_case(name)) || presets.len() < 100 {
+        Ok(())
+    } else {
+        Err(tl!("The saved slide-size preset limit has been reached.").into())
     }
 }
 
@@ -64,12 +95,16 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     fields.set("w", size.width);
     fields.set("h", size.height);
     follow_size(&mut fields);
+    let saved_presets = app.session.prefs.slide_size_presets.clone();
+    for (index, (_, width, height)) in saved_presets.iter().enumerate() {
+        fields.set(format!("savedPreset{index}Width"), *width);
+        fields.set(format!("savedPreset{index}Height"), *height);
+    }
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "slideSize", fields, move |fields| {
         let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
-        for (name, w, h) in &app.session.prefs.slide_size_presets {
-            let key = format!("Saved: {name}::{w}x{h}");
-            options.push((key.clone(), Word::plain(format!("Saved: {name}")).into()));
+        for (index, (name, _, _)) in saved_presets.iter().enumerate() {
+            options.push((format!("saved:{index}"), Word::plain(format!("{} {name}", tl!("Saved:"))).into()));
         }
         options.push(("custom".into(), Word::plain("Custom").into()));
         let rows = vec![
@@ -93,24 +128,87 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
             .options_in_row()
             .on_change(swap),
             Param::new("max", Word::plain(tl!("Maximize content (else ensure fit)")), ParamKind::bool(false)),
-            Param::new("savePreset", Word::plain("Save current size as preset:"), ParamKind::text("")),
+            Param::new("savePreset", Word::plain(tl!("Save or update named size preset:")), ParamKind::text("")),
         ];
         ParamDialog::new("slideSize", Word::plain(tl!("Slide Size")), rows)
             .layout(ParamLayout::Document)
             .caption_column(true)
             .values(Bind::bound(fields))
     })
+    .held_ok()
 }
 
 /// Applies the accepted point dimensions with the chosen content scaling rule.
 pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
     let fields = &result.fields;
+    let width = fields.number("w").ok_or_else(|| tl!("Enter a valid slide width.").to_owned())?;
+    let height = fields.number("h").ok_or_else(|| tl!("Enter a valid slide height.").to_owned())?;
+    if !SLIDE_SIZE_RANGE.contains(&width) || !SLIDE_SIZE_RANGE.contains(&height) {
+        return Err(tl!("Slide dimensions are outside the supported range.").into());
+    }
+    let save_name = fields.text("savePreset").map(str::trim).filter(|name| !name.is_empty())
+        .map(validated_save_name).transpose()?;
+    if let Some(name) = &save_name {
+        validate_preset_capacity(&app.session.prefs.slide_size_presets, name)?;
+    }
     app.run(
         "design.slideSize",
-        json!({"w": fields.number("w"), "h": fields.number("h"), "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }}),
+        json!({"w": width, "h": height, "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }}),
     )?;
-    if let Some(name) = fields.text("savePreset").filter(|name| !name.trim().is_empty()) {
-        app.save_slide_size_preset(name.to_owned(), fields.number("w").unwrap_or(0.0), fields.number("h").unwrap_or(0.0));
+    if let Some(name) = save_name {
+        app.save_slide_size_preset(name, width, height);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_choice_uses_owned_indexed_dimensions_and_preserves_orientation() {
+        let mut fields = DialogFields::new();
+        fields.set("preset", "saved:0");
+        fields.set("orient", "landscape");
+        fields.set("savedPreset0Width", 420.0);
+        fields.set("savedPreset0Height", 595.0);
+        apply_preset(&mut fields);
+        assert_eq!((fields.number("w"), fields.number("h")), (Some(420.0), Some(595.0)));
+        assert_eq!(fields.text("orient"), Some("portrait"));
+        assert_eq!(fields.text("preset"), Some("saved:0"));
+        fields.set("w", 500.0);
+        follow_size(&mut fields);
+        assert_eq!(fields.text("preset"), Some("custom"));
+    }
+
+    #[test]
+    fn saved_choice_does_not_parse_user_controlled_text_as_dimensions() {
+        let mut fields = DialogFields::new();
+        fields.set("preset", "saved:0::960x540");
+        fields.set("w", 800.0);
+        fields.set("h", 600.0);
+        apply_preset(&mut fields);
+        assert_eq!((fields.number("w"), fields.number("h")), (Some(800.0), Some(600.0)));
+    }
+
+    #[test]
+    fn stock_and_a5_presets_keep_the_expected_dimensions() {
+        assert_eq!(preset_size("A5 Paper (148x210 mm)", false), Some((595.0, 420.0)));
+        assert_eq!(preset_size("A5 Paper (148x210 mm)", true), Some((420.0, 595.0)));
+    }
+
+    #[test]
+    fn preset_names_allow_odd_punctuation_and_reject_invalid_limits() {
+        assert_eq!(validated_save_name("  Floor :: A / B  ").unwrap(), "Floor :: A / B");
+        assert!(validated_save_name(" ").is_err());
+        assert!(validated_save_name(&"x".repeat(41)).is_err());
+        assert!(validated_save_name("bad\nname").is_err());
+    }
+
+    #[test]
+    fn same_name_update_remains_available_at_capacity() {
+        let presets = (0..100).map(|index| (format!("Preset {index}"), 960.0, 540.0)).collect::<Vec<_>>();
+        assert!(validate_preset_capacity(&presets, "preset 12").is_ok());
+        assert!(validate_preset_capacity(&presets, "A new preset").is_err());
+    }
 }

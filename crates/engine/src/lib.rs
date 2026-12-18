@@ -430,7 +430,7 @@ impl Prefs {
         self.slide_size_presets = self.slide_size_presets.drain(..).filter_map(|(name, w, h)| {
             let name = name.trim().to_owned();
             ( !name.is_empty() && name.chars().count() <= 40 && name.chars().all(|c| !c.is_control())
-                && (72.0..=4032.0).contains(&w) && (72.0..=4032.0).contains(&h))
+                && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&w) && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&h))
                 .then_some((name, w, h))
         }).take(100).collect();
         if self.author.chars().count() > 256 {

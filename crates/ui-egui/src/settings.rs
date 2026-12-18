@@ -97,6 +97,26 @@ mod tests {
     }
 
     #[test]
+    fn saved_slide_size_presets_round_trip_and_old_preferences_default() -> TestResult {
+        let old: Prefs = serde_json::from_str("{}")?;
+        assert!(old.slide_size_presets.is_empty());
+
+        let path = dir("slide-size-presets")?;
+        let mut settings = DeckSettings::default();
+        settings.prefs.slide_size_presets.push(("Floor :: A/B".into(), 420.0, 595.0));
+        let (mut store, _) = SettingsStore::open_with(options(&path));
+        store.set(settings.clone());
+        store.flush()?;
+        drop(store);
+        let (reopened, report) = SettingsStore::open_with(options(&path));
+        assert!(report.section_errors.is_empty());
+        assert_eq!(reopened.get().prefs.slide_size_presets, settings.prefs.slide_size_presets);
+        drop(reopened);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
     fn out_of_range_values_are_brought_into_range() -> TestResult {
         let recent: Vec<String> = (0..5000).map(|i| format!("/tmp/deck{i}.pptx")).collect();
         let ui = serde_json::json!({
