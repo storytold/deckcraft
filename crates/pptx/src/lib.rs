@@ -1051,10 +1051,8 @@ fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, 
     let mut pkg = craft_opc::LazyPackage::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
     let root_rels = pkg.rels("").map_err(|e| PptxError::Write(e.to_string()))?;
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
-    let stored_pres_path = pkg
-        .canonical(&pres_path)
-        .map(str::to_owned)
-        .ok_or_else(|| PptxError::Write("presentation part missing during explicit font-setting write".into()))?;
+    let stored_pres_path =
+        pkg.canonical(&pres_path).ok_or_else(|| PptxError::Write("presentation part missing during explicit font-setting write".into()))?;
     let Some(pres_bytes) = pkg.read(&stored_pres_path).map_err(|e| PptxError::Write(e.to_string()))? else {
         return Err(PptxError::Write("presentation part missing during explicit font-setting write".into()));
     };
@@ -1068,7 +1066,7 @@ fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, 
         if file.name() == stored_pres_path {
             let options = file.options();
             drop(file);
-            output.start_file(stored_pres_path.clone(), options).map_err(|e| PptxError::Write(e.to_string()))?;
+            output.start_file(&stored_pres_path, options).map_err(|e| PptxError::Write(e.to_string()))?;
             output.write_all(xml.as_bytes()).map_err(|e| PptxError::Write(e.to_string()))?;
             replaced_presentation = true;
         } else {
