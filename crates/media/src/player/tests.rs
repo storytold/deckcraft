@@ -77,6 +77,30 @@ fn mixer_applies_volume_fade_and_channel_mapping() {
 }
 
 #[test]
+fn live_volume_change_preserves_voice_position_and_state() {
+    let pcm = Arc::new(Pcm { rate: 10, channels: 1, samples: vec![1.0; 10] });
+    let slot: Slot = Arc::new(OnceLock::new());
+    let _ = slot.set(Ok(pcm));
+    let mut m = Mixer {
+        voices: vec![Voice {
+            key: 7,
+            media_key: 9,
+            audio: Some(slot),
+            spec: VoiceSpec { clip: ClipParams::default(), looping: false, duration: 1.0, audio: true },
+            t: 0.4,
+            state: PlayState::Playing,
+        }],
+    };
+    m.set_volume(7, 0.25);
+    assert_eq!(m.voices[0].t, 0.4);
+    assert_eq!(m.voices[0].state, PlayState::Playing);
+    let mut buf = [0.0; 2];
+    m.mix(Some(&mut buf), 1, 2, 10);
+    assert_eq!(buf, [0.25, 0.25]);
+    assert_eq!(m.voices[0].t, 0.5);
+}
+
+#[test]
 fn device_clock_drives_position() {
     struct Fake(Arc<Mutex<Option<Box<dyn FnMut(&mut [f32], usize, u32) + Send>>>>);
     impl AudioOut for Fake {

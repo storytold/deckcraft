@@ -117,6 +117,12 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    pub fn set_volume(&mut self, key: u64, volume: f64) {
+        if let Some(v) = self.voices.iter_mut().find(|v| v.key == key) {
+            v.spec.clip.volume = volume.clamp(0.0, 1.0) as f32;
+        }
+    }
+
     /// Mix `frames` frames at `rate` into `out` (interleaved, `channels` wide; `None`: advance the
     /// clocks only).
     pub fn mix(&mut self, mut out: Option<&mut [f32]>, frames: usize, channels: usize, rate: u32) {
@@ -376,6 +382,21 @@ impl Player {
         });
     }
 
+    /// Change a voice's gain without resetting its clock or playback state.
+    pub fn set_volume(&mut self, key: u64, media_key: u64, bytes: &Bytes, volume: f64) {
+        let audio = (volume > 0.0).then(|| self.slot(media_key, bytes));
+        self.with(|m| {
+            m.set_volume(key, volume);
+            if let Some(v) = m.voices.iter_mut().find(|v| v.key == key)
+                && volume > 0.0
+                && v.audio.is_none()
+            {
+                v.audio = audio;
+                v.spec.audio = true;
+            }
+        });
+    }
+
     pub fn status(&self, key: u64) -> Option<VoiceStatus> {
         self.with(|m| {
             m.voices.iter().find(|v| v.key == key).map(|v| VoiceStatus {
@@ -385,6 +406,10 @@ impl Player {
                 error: v.audio.as_ref().and_then(|s| s.get()).and_then(|r| r.as_ref().err().cloned()),
             })
         })
+    }
+
+    pub fn volume(&self, key: u64) -> Option<f32> {
+        self.with(|m| m.voices.iter().find(|v| v.key == key).map(|v| v.spec.clip.volume))
     }
 
     /// Keys of all voices (playing, paused or ended).

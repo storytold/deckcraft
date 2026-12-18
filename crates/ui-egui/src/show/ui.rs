@@ -476,6 +476,19 @@ fn media_bar(
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
     }
+    let volume = f64::from(app.media.volume(id).unwrap_or(clip.volume as f32));
+    let mute = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(if volume <= 0.0 { "Unmute" } else { "Mute" })).show(&mut child);
+    let mute_clicked = craft::ui::contract::clicked(&mute);
+    if mute_clicked {
+        let next = if volume <= 0.0 { app.media.restore_volume(id) } else { 0.0 };
+        app.media.set_volume(doc_uid, doc, id, next);
+    }
+    let volume = craft::ui::value_drag::Slider::new(craft::ui::contract::Bind::given(volume), 0.0..=1.0)
+        .label(craft::ui::runtime::env::Word::plain("Volume"))
+        .show(&mut child);
+    if !mute_clicked && let Some(volume) = volume.events.value().copied() {
+        app.media.set_volume(doc_uid, doc, id, volume);
+    }
 }
 
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
