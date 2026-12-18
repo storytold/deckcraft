@@ -126,9 +126,6 @@ mod tests {
         h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
-        h.state_mut().session.execute("edit.undo", &json!({}))?;
-        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
-
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
         h.run_steps(3);
@@ -136,6 +133,8 @@ mod tests {
         h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
+        h.state_mut().session.execute("edit.undo", &json!({}))?;
+        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
         Ok(())
     }
 
