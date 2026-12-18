@@ -2767,6 +2767,9 @@ fn right_to_left_paragraphs() {
     // Explicitly left-to-right first, so typing Arabic doesn't already turn it right-to-left (#169).
     s.execute("format.rtl", &json!({"on": false})).unwrap();
     s.execute("text.insert", &json!({"text": "سنة 2024 (Retrait) فقط"})).unwrap();
+    // The default alignment is inherited (None). Set Left explicitly to verify the direction
+    // toggle mirrors an explicit start-edge alignment without materializing an inherited value.
+    s.execute("format.align", &json!({"align": "left"})).unwrap();
     s.execute("format.rtl", &json!({})).unwrap();
     let para = |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.clone();
     assert_eq!(para(&s).rtl, Some(true));
@@ -2799,11 +2802,12 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
     let mut s = session();
     let centered = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "center"})).unwrap()["id"].as_u64().unwrap();
     let left = s.execute("shape.insert", &json!({"preset": "rect", "rect": [120, 30, 80, 40], "text": "left"})).unwrap()["id"].as_u64().unwrap();
+    let unset = s.execute("shape.insert", &json!({"preset": "rect", "rect": [220, 30, 80, 40], "text": "unset"})).unwrap()["id"].as_u64().unwrap();
     s.execute("edit.select", &json!({"ids": [centered]})).unwrap();
     s.execute("format.align", &json!({"align": "center"})).unwrap();
     s.execute("edit.select", &json!({"ids": [left]})).unwrap();
     s.execute("format.align", &json!({"align": "left"})).unwrap();
-    s.execute("edit.select", &json!({"ids": [centered, left]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [centered, left, unset]})).unwrap();
 
     s.execute("format.rtl", &json!({"on": true})).unwrap();
     let st = s.doc().unwrap();
@@ -2812,6 +2816,12 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
     };
     assert_eq!(alignment(centered), Some(deckcraft_model::text::Align::Center));
     assert_eq!(alignment(left), Some(deckcraft_model::text::Align::Right));
+    assert_eq!(alignment(unset), None);
+    s.execute("format.rtl", &json!({"on": false})).unwrap();
+    let st = s.doc().unwrap();
+    let unset_alignment =
+        st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == unset as u32).unwrap().text.as_ref().unwrap().paragraphs[0].props.align;
+    assert_eq!(unset_alignment, None);
 }
 
 #[test]
