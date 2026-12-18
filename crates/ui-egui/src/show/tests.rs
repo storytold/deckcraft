@@ -200,7 +200,7 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     assert!(harness.query_by_label("Slide show controls").is_some(), "the toolbar stays open while a command has focus");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
-    assert_eq!(harness.state().show.as_ref().unwrap().state.blank, Some(Blank::Black), "the focused command remains operable");
+    assert_eq!(harness.state().show.as_ref().unwrap().blank, Some(Blank::Black), "the focused command remains operable");
     for _ in 0..24 {
         if !harness.state().show.as_ref().unwrap().control_focused {
             break;
