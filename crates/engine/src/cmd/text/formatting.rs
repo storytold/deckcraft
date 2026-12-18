@@ -229,14 +229,9 @@ fn format_para_inner(
     let st = s.doc()?;
     if let Some(t) = st.selection.text.clone() {
         let (a, b) = t.ordered();
-        let (shape, ctx) = if resolve_alignment {
-            let doc = st.doc.clone();
-            let shape = st.shape(t.shape).cloned();
-            let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
-            (shape, ctx)
-        } else {
-            (None, None)
-        };
+        let doc = resolve_alignment.then(|| st.doc.clone());
+        let shape = resolve_alignment.then(|| st.shape(t.shape).cloned()).flatten();
+        let ctx = doc.as_ref().and_then(|doc| doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(doc, slide)));
         // Only the list-style levels of the paragraphs touched, on a layout or master placeholder.
         let levels: Vec<u8> = master_levels(st, &t, (a, b)).into_iter().map(|(l, _)| l).collect();
         edit_text(s, |body, _| {
@@ -263,13 +258,8 @@ fn format_para_inner(
     }
     let cells = st.selection.cells;
     let on_master = editing_master(st);
-    let (_doc, ctx) = if resolve_alignment {
-        let doc = st.doc.clone();
-        let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
-        (Some(doc), ctx)
-    } else {
-        (None, None)
-    };
+    let doc = resolve_alignment.then(|| st.doc.clone());
+    let ctx = doc.as_ref().and_then(|doc| doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(doc, slide)));
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let id = sh.id;
         let inherited = on_master && sh.ph.is_some();
