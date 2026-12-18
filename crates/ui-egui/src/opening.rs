@@ -59,8 +59,8 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let open_paths = self.session.documents().iter().filter_map(|d| d.path.clone()).collect::<Vec<_>>();
-            match self.opening_jobs.submit(path, &self.host, open_paths) {
+            let snapshot = document_snapshot(&self.session);
+            match self.opening_jobs.submit(path, &self.host, snapshot) {
                 Ok(key) => {
                     self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
                 }
@@ -122,19 +122,15 @@ impl SlideApp {
                 continue;
             }
             let Some(o) = self.opening.take() else { continue };
+            if document_snapshot(&self.session) != finished.snapshot {
+                // The read or identity comparison belongs to the exact document set it saw.
+                // Discard on drift. A later user request can retry with fresh roots and state.
+                continue;
+            }
             match finished.result {
-                Ok(OpenResult::AlreadyOpen(existing_path)) => {
-                    // The snapshot can become stale while the worker runs. Recheck on the UI
-                    // thread using exact strings only, then resubmit rather than opening a copy.
-                    let path = o.path;
-                    if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(existing_path.as_str())) {
-                        self.opening.take();
-                        self.activate_open_document(i, &path);
-                    } else {
-                        // The matched document disappeared or changed while the worker ran.
-                        // Recheck the current set in another background job.
-                        self.opening.take();
-                        self.request_path_open(&path);
+                Ok(OpenResult::AlreadyOpen(uid, existing_path)) => {
+                    if let Some(i) = self.session.documents().iter().position(|d| d.uid == uid && d.path.as_deref() == Some(existing_path.as_str())) {
+                        self.activate_open_document(i, &o.path);
                     }
                 }
                 Ok(OpenResult::Loaded(f)) => {
@@ -176,14 +172,25 @@ impl SlideApp {
 /// The native open queue and its monotonic attempt-key allocator.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpeningJobs {
-    queue: craft::host::queue::JobQueue<u64, Result<OpenResult, String>>,
+    queue: craft::host::queue::JobQueue<u64, FinishedOpen>,
     next_key: u64,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 enum OpenResult {
-    AlreadyOpen(String),
+    AlreadyOpen(u64, String),
     Loaded(LoadedFile),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct FinishedOpen {
+    snapshot: Vec<(u64, Option<String>)>,
+    result: Result<OpenResult, String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn document_snapshot(session: &deckcraft_engine::Session) -> Vec<(u64, Option<String>)> {
+    session.documents().iter().map(|d| (d.uid, d.path.clone())).collect()
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -193,21 +200,23 @@ impl OpeningJobs {
         Self { queue: craft::host::queue::JobQueue::new(jobs, wake, Default::default()), next_key: 0 }
     }
 
-    fn submit(&mut self, path: &str, host: &craft::host::Host, open_paths: Vec<String>) -> Result<u64, String> {
+    fn submit(&mut self, path: &str, host: &craft::host::Host, snapshot: Vec<(u64, Option<String>)>) -> Result<u64, String> {
         let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
         self.next_key = key;
         let path = path.to_owned();
         let host = host.clone();
         let roots = deckcraft_engine::file_access::current();
         self.queue.submit(key, craft::host::queue::Priority::VISIBLE, move |_| {
-            deckcraft_engine::file_access::confine(roots.as_ref(), || {
+            let result = deckcraft_engine::file_access::confine(roots.as_ref(), || {
                 deckcraft_engine::file_access::check_read(&path)?;
                 let wanted = deckcraft_engine::io::same_file_key(&path);
-                if let Some(index) = open_paths.iter().position(|existing| {
-                    deckcraft_engine::file_access::check_read(existing).is_ok()
-                        && deckcraft_engine::io::same_file_key(existing) == wanted
+                if let Some((uid, Some(existing))) = snapshot.iter().find(|(_, existing)| {
+                    existing.as_deref().is_some_and(|existing| {
+                        deckcraft_engine::file_access::check_read(existing).is_ok()
+                            && deckcraft_engine::io::same_file_key(existing) == wanted
+                    })
                 }) {
-                    return Ok(OpenResult::AlreadyOpen(open_paths[index].clone()));
+                    return Ok(OpenResult::AlreadyOpen(*uid, existing.clone()));
                 }
                 deckcraft_engine::cmd::file::read_presentation_file_with(
                     &path,
@@ -216,7 +225,8 @@ impl OpeningJobs {
                 )
                 .map(OpenResult::Loaded)
                 .map_err(|error| error.to_string())
-            })
+            });
+            FinishedOpen { snapshot, result }
         });
         Ok(key)
     }
@@ -540,5 +550,52 @@ mod tests {
             assert_eq!(harness.state().session.documents().len(), 1, "{leave:?}: the deck stays open");
             assert_eq!(harness.state().ui.view, crate::ViewMode::Normal);
         }
+    }
+
+    /// A read result is discarded if the open-document identity set changed while it was queued.
+    #[test]
+    fn queued_open_does_not_adopt_after_document_snapshot_drift() {
+        let (path, bytes) = saved_as("snapshot-drift.deckcraft", 2);
+        let mut h = scripted(Session::new(), Arc::new(ScriptedFiles::new().with_file(&path, bytes)));
+        inline_jobs(&mut h);
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        h.state_mut().open_path_in_background(&path);
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        let before_finish = h.state().session.documents().len();
+        finish(&mut h);
+        assert_eq!(h.state().session.documents().len(), before_finish);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(h.state().opening.is_none());
+    }
+
+    /// Alias identity is resolved by the queued job and preserves the dirty open document.
+    #[test]
+    fn queued_alias_reuses_the_open_document_without_adoption() {
+        let (path, bytes) = saved_as("alias.deckcraft", 2);
+        let original = std::path::PathBuf::from(&path);
+        let alias = original.with_file_name("alias-link.deckcraft");
+        let _ = std::fs::remove_file(&original);
+        let _ = std::fs::remove_file(&alias);
+        std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+        std::fs::write(&original, &bytes).unwrap();
+        std::fs::hard_link(&original, &alias).unwrap();
+        let alias = alias.to_string_lossy().into_owned();
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        h.state_mut().open_path_in_background(&path);
+        finish(&mut h);
+        h.state_mut().run("slide.new", serde_json::json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+        h.state_mut().open_path_in_background(&alias);
+        h.state().opening_jobs.queue.run_inline(1);
+        h.run_steps(1);
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().session.active().unwrap().uid, uid);
+        assert!(h.state().session.active().unwrap().is_dirty());
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        let _ = std::fs::remove_file(alias);
+        let _ = std::fs::remove_file(original);
     }
 }
