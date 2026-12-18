@@ -187,6 +187,7 @@ impl Renderer {
                     && s.ph.is_some()
                     && !slide.shapes.iter().any(|child| {
                         matches!(&child.kind, ShapeKind::Picture { .. })
+                            && (!child.hidden || f.opts.show_hidden)
                             && resolve::parents(rctx, child).0.is_some_and(|parent| std::ptr::eq(parent, s))
                     });
                 if s.ph.is_none() || inherited_picture {

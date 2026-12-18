@@ -2771,6 +2771,26 @@ fn layout_picture_placeholders_draw_template_artwork_without_overriding_slide_pi
     let opaque = img.pixel(400, 200);
     assert!(opaque[2] > 140 && opaque[0] < 40, "the slide picture wins: {opaque:?}");
 
+    // A hidden matching slide picture does not replace the layout picture unless hidden shapes
+    // are explicitly included in the render.
+    let mut p = Presentation::default();
+    let template = p.add_media("template.png", "image/png", half(false, image::Rgba([200, 20, 20, 255]))).expect("media");
+    let slide_picture = p.add_media("slide.png", "image/png", half(false, image::Rgba([20, 20, 160, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(template));
+    let hidden_child = Shape {
+        id: ShapeId(3),
+        ph: placeholder(),
+        hidden: true,
+        kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media: slide_picture, ..Default::default() } },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(hidden_child);
+    let shown_layout = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() }).pixel(400, 200);
+    assert!(shown_layout[0] > 180 && shown_layout[2] < 50, "the visible layout picture remains when its child is hidden: {shown_layout:?}");
+    let shown_child = render_slide(&p, 0, &RenderOpts { scale: 1.0, show_hidden: true, ..Default::default() }).pixel(400, 200);
+    assert!(shown_child[2] > 140 && shown_child[0] < 40, "show_hidden lets the slide picture override its layout parent: {shown_child:?}");
+
     // Non-picture empty layout placeholders remain hidden.
     let mut p = Presentation::default();
     let lid = p.slides[0].layout;
