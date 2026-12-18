@@ -17,6 +17,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{UnitKind, Word};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, StepArrows};
+use deckcraft_model::text::RunProps;
 use deckcraft_model::{Fill, Shape, ShapeKind};
 use egui::Ui;
 use serde_json::json;
@@ -621,5 +622,57 @@ pub(crate) fn text_transparency_of(sh: &deckcraft_model::Shape) -> f64 {
 pub(crate) fn text_transparency_slider(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
     if let Some(value) = slider(ui, "Transparency", text_transparency_of(sh) * 100.0, 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS) {
         run(app, "format.textTransparency", json!({"value": value / 100.0}));
+    }
+}
+
+fn selected_run_props(app: &SlideApp) -> Option<RunProps> {
+    let doc = app.session.active()?;
+    if let Some(selection) = doc.selection.text.as_ref() {
+        if selection.notes {
+            return None;
+        }
+        let shape = doc.shape(selection.shape)?;
+        let body = match (&shape.kind, selection.cell) {
+            (ShapeKind::Table(table), Some((row, column))) => &table.cell(row, column)?.text,
+            (ShapeKind::Table(table), None) => &table.cell(0, 0)?.text,
+            _ => shape.text.as_ref()?,
+        };
+        let (paragraph, character) = selection.ordered().0;
+        let position = if selection.is_range() { (paragraph, character + 1) } else { (paragraph, character) };
+        return Some(deckcraft_model::edit::props_at(body, position));
+    }
+    let shape = doc.selected_shapes().into_iter().next()?;
+    let body = match &shape.kind {
+        ShapeKind::Table(table) => &table.cell(0, 0)?.text,
+        _ => shape.text.as_ref()?,
+    };
+    let para = body.paragraphs.first()?;
+    Some(para.runs.first().map(|run| run.props.clone()).unwrap_or_else(|| para.end_props.clone()))
+}
+
+/// Adjust the selected text outline without changing its colour.
+pub(crate) fn text_outline_width_slider(app: &mut SlideApp, ui: &mut Ui) {
+    let Some(line) = selected_run_props(app).and_then(|props| props.outline).filter(|line| line.fill.as_ref().is_some_and(|fill| !fill.is_none()))
+    else {
+        return;
+    };
+    Divider::horizontal().show(ui);
+    let width = line.width.unwrap_or(0.75).clamp(0.25, 100.0);
+    let output = SliderField::new(tl!("Width"), Bind::given(width), 0.25..=100.0).unit_kind(UnitKind::Points).step(0.25).show(ui);
+    if let Some(value) = output.edit.events.committed() {
+        run(app, "format.textOutlineWidth", json!({"width": value}));
+    }
+}
+
+/// Adjust the selected text shadow's opacity through its transparency value.
+pub(crate) fn text_shadow_transparency_slider(app: &mut SlideApp, ui: &mut Ui) {
+    let Some(shadow) = selected_run_props(app).and_then(|props| props.shadow) else {
+        return;
+    };
+    Divider::horizontal().show(ui);
+    let transparency = (1.0 - shadow.color.alpha()) * 100.0;
+    let output = SliderField::new(tl!("Transparency"), Bind::given(transparency), 0.0..=100.0).unit_kind(UnitKind::Percent).step(1.0).show(ui);
+    if let Some(value) = output.edit.events.committed() {
+        run(app, "format.textShadow", json!({"transparency": value / 100.0}));
     }
 }

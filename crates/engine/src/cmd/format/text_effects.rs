@@ -1,8 +1,23 @@
 use super::{
-    Line, Result, Session, Value, bad, color_param, current_run, ed, edit_shapes, f64_or, format_body, format_run, json, ok, on_param, str_param,
+    Line, Result, Session, Value, bad, color_param, current_run, ed, edit_shapes, f64_or, f64_param, format_body, format_run, json, ok, on_param,
+    str_param,
 };
 
 pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("transparency").is_some() {
+        if p.get("on").is_some() {
+            return Err(bad("format.textShadow", "give either `on` or `transparency`, not both"));
+        }
+        let transparency = f64_param(p, "transparency")
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| bad("format.textShadow", "`transparency` must be a number from 0 to 1"))?
+            .clamp(0.0, 1.0);
+        return format_run(s, &move |r| {
+            if let Some(shadow) = r.shadow.as_mut() {
+                super::font::with_transparency(&mut shadow.color, transparency);
+            }
+        });
+    }
     let v = on_param(p, Some(current_run(s).shadow.is_some()));
     let sh = deckcraft_model::style::Shadow {
         color: deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::BLACK).with(deckcraft_color::ColorTransform::Alpha(43000)),
@@ -22,8 +37,22 @@ pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn text_outline(s: &mut Session, p: &Value) -> Result<Value> {
     let c = color_param(p, "color");
-    let w = f64_or(p, "width", 0.75);
-    format_run(s, &move |r| r.outline = c.clone().map(|c| Line::solid(c, w)))
+    let width = p.get("width").map(|_| f64_or(p, "width", 0.75));
+    format_run(s, &move |r| {
+        let current_width = r.outline.as_ref().and_then(|line| line.width).unwrap_or(0.75);
+        r.outline = c.clone().map(|color| Line::solid(color, width.unwrap_or(current_width)));
+    })
+}
+
+pub(super) fn text_outline_width(s: &mut Session, p: &Value) -> Result<Value> {
+    let width = f64_param(p, "width")
+        .filter(|value| value.is_finite() && (0.25..=100.0).contains(value))
+        .ok_or_else(|| bad("format.textOutlineWidth", "`width` must be a number from 0.25 to 100 points"))?;
+    format_run(s, &move |r| {
+        if let Some(outline) = r.outline.as_mut() {
+            outline.width = Some(width);
+        }
+    })
 }
 
 pub(super) fn text_warp(s: &mut Session, p: &Value) -> Result<Value> {

@@ -37,7 +37,7 @@ use paragraph::{
     align, align_to, anchor, autofit, bullets, columns, direction, level, line_spacing, margins, numbering, paragraph, paragraph_dialog, rtl, wrap,
 };
 use ruler::{ruler, tabs};
-use text_effects::{case, text_outline, text_shadow, text_warp};
+use text_effects::{case, text_outline, text_outline_width, text_shadow, text_warp};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -135,7 +135,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text_or_shapes,
             font_dialog
         ),
-        cmd!("format.textShadow", "Text Shadow", ["Home", "Font"], None, "{on?: bool}", has_text_or_shapes, text_shadow),
+        cmd!(
+            "format.textShadow",
+            "Text Shadow",
+            ["Home", "Font"],
+            None,
+            "{on?: bool} toggles the outer text shadow; {transparency: 0..1} adjusts an existing shadow's transparency without changing its colour",
+            has_text_or_shapes,
+            text_shadow
+        ),
         cmd!(
             "format.textOutline",
             "Text Outline",
@@ -144,6 +152,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{color?, width?: pt} (no color = none)",
             has_text_or_shapes,
             text_outline
+        ),
+        cmd!(
+            "format.textOutlineWidth",
+            "Text Outline Width",
+            ["Shape Format", "Decorative Text Styles"],
+            None,
+            "{width: 0.25..100 pt} changes the width of an existing text outline without changing its colour",
+            has_text_or_shapes,
+            text_outline_width
         ),
         cmd!(
             "format.textWarp",

@@ -160,7 +160,7 @@ pub(super) fn color(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// `a:alpha` for `transparency` (0–1) on `c`, replacing any alpha it had; fully opaque drops it.
-fn with_transparency(c: &mut ColorRef, transparency: f64) {
+pub(super) fn with_transparency(c: &mut ColorRef, transparency: f64) {
     c.mods.retain(|m| !matches!(m, ColorTransform::Alpha(_)));
     if transparency > 0.0 {
         c.mods.push(ColorTransform::Alpha(((1.0 - transparency) * 100_000.0).round() as i32));
