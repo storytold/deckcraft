@@ -8,7 +8,6 @@ use craft::ui::dialog::BlockingOverlay;
 use craft::ui::display::{Shade, Text};
 #[cfg(not(target_arch = "wasm32"))]
 use deckcraft_engine::cmd::file::LoadedFile;
-use deckcraft_engine::io::same_file_key;
 
 /// A presentation whose read has not yet been adopted.
 pub struct Opening {
@@ -42,7 +41,7 @@ impl SlideApp {
 
     /// Request an open and report whether the presentation is ready to show in this pass.
     pub(crate) fn request_path_open(&mut self, path: &str) -> bool {
-        if self.show_if_open(path) {
+        if self.show_exact_path_if_open(path) {
             return true;
         }
         if let Some(o) = &self.opening {
@@ -60,7 +59,8 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            match self.opening_jobs.submit(path, &self.host) {
+            let open_paths = self.session.documents().iter().filter_map(|d| d.path.clone()).collect::<Vec<_>>();
+            match self.opening_jobs.submit(path, &self.host, open_paths) {
                 Ok(key) => {
                     self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
                 }
@@ -74,10 +74,27 @@ impl SlideApp {
     /// file again, as PowerPoint does: a second copy from disk would show none of the unsaved
     /// edits, which look lost (#2191). Returns whether it was open.
     pub(crate) fn show_if_open(&mut self, path: &str) -> bool {
-        let wanted = same_file_key(path);
-        let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| same_file_key(p) == wanted)) else {
+        self.show_if_open_index(path).is_some_and(|i| {
+            self.activate_open_document(i, path);
+            true
+        })
+    }
+
+    fn show_exact_path_if_open(&mut self, path: &str) -> bool {
+        if deckcraft_engine::file_access::current().is_some() {
             return false;
-        };
+        }
+        let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(path)) else { return false };
+        self.activate_open_document(i, path);
+        true
+    }
+
+    fn show_if_open_index(&self, path: &str) -> Option<usize> {
+        let wanted = deckcraft_engine::io::same_file_key(path);
+        self.session.documents().iter().position(|d| d.path.as_deref().is_some_and(|p| deckcraft_engine::io::same_file_key(p) == wanted))
+    }
+
+    fn activate_open_document(&mut self, i: usize, path: &str) {
         self.session.set_active(i);
         // Bring it forward out of the File view too: the view only closes itself when the
         // document count or active document changes, and reopening the active one changes
@@ -86,7 +103,6 @@ impl SlideApp {
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
         self.note_recent(path);
         self.set_status(format!("{title} is already open"));
-        true
     }
 
     /// Stop waiting for the file being opened; the presentation stays as it is.
@@ -107,7 +123,21 @@ impl SlideApp {
             }
             let Some(o) = self.opening.take() else { continue };
             match finished.result {
-                Ok(f) => {
+                Ok(OpenResult::AlreadyOpen(existing_path)) => {
+                    // The snapshot can become stale while the worker runs. Recheck on the UI
+                    // thread using exact strings only, then resubmit rather than opening a copy.
+                    let path = o.path;
+                    if let Some(i) = self.session.documents().iter().position(|d| d.path.as_deref() == Some(existing_path.as_str())) {
+                        self.opening.take();
+                        self.activate_open_document(i, &path);
+                    } else {
+                        // The matched document disappeared or changed while the worker ran.
+                        // Recheck the current set in another background job.
+                        self.opening.take();
+                        self.request_path_open(&path);
+                    }
+                }
+                Ok(OpenResult::Loaded(f)) => {
                     // Adoption belongs to the command path so it remains journaled and guarded.
                     let token = self.session.stage_loaded(f);
                     match self.session.execute("file.adopt", &serde_json::json!({"path": o.path, "token": token})) {
@@ -146,8 +176,14 @@ impl SlideApp {
 /// The native open queue and its monotonic attempt-key allocator.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpeningJobs {
-    queue: craft::host::queue::JobQueue<u64, Result<LoadedFile, String>>,
+    queue: craft::host::queue::JobQueue<u64, Result<OpenResult, String>>,
     next_key: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum OpenResult {
+    AlreadyOpen(String),
+    Loaded(LoadedFile),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -157,7 +193,7 @@ impl OpeningJobs {
         Self { queue: craft::host::queue::JobQueue::new(jobs, wake, Default::default()), next_key: 0 }
     }
 
-    fn submit(&mut self, path: &str, host: &craft::host::Host) -> Result<u64, String> {
+    fn submit(&mut self, path: &str, host: &craft::host::Host, open_paths: Vec<String>) -> Result<u64, String> {
         let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
         self.next_key = key;
         let path = path.to_owned();
@@ -165,11 +201,20 @@ impl OpeningJobs {
         let roots = deckcraft_engine::file_access::current();
         self.queue.submit(key, craft::host::queue::Priority::VISIBLE, move |_| {
             deckcraft_engine::file_access::confine(roots.as_ref(), || {
+                deckcraft_engine::file_access::check_read(&path)?;
+                let wanted = deckcraft_engine::io::same_file_key(&path);
+                if let Some(index) = open_paths.iter().position(|existing| {
+                    deckcraft_engine::file_access::check_read(existing).is_ok()
+                        && deckcraft_engine::io::same_file_key(existing) == wanted
+                }) {
+                    return Ok(OpenResult::AlreadyOpen(open_paths[index].clone()));
+                }
                 deckcraft_engine::cmd::file::read_presentation_file_with(
                     &path,
                     |path| host.files().read_metadata(std::path::Path::new(path)).map_err(|error| error.to_string()),
                     |path| host.files().read(std::path::Path::new(path)).map_err(|error| error.to_string()),
                 )
+                .map(OpenResult::Loaded)
                 .map_err(|error| error.to_string())
             })
         });
