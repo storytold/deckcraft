@@ -20,7 +20,10 @@ pub(super) fn targets(st: Option<&DocState>) -> Vec<TrimTarget> {
         .filter_map(|shape| {
             let ShapeKind::Media(clip) = &shape.kind else { return None };
             let source = st.doc.media(clip.media).map(|item| item.data.clone());
-            Some(TrimTarget { document: st.uid, shape: shape.id, media: clip.media, source })
+            let slide = (st.selection.target == deckcraft_engine::Target::Slides)
+                .then(|| st.doc.slides.get(st.selection.slide).map(|slide| slide.id))
+                .flatten();
+            Some(TrimTarget { document: st.uid, target: st.selection.target, slide, shape: shape.id, media: clip.media, source })
         })
         .collect()
 }
@@ -76,11 +79,13 @@ fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFi
     let st = app.session.active().ok_or("No presentation is open.")?;
     let shape = st.shape(target.shape).ok_or("The clip is no longer selected.")?;
     let ShapeKind::Media(clip) = &shape.kind else { return Err("The selected object is no longer a media clip.".into()) };
-    if !target.matches(st.uid, shape.id, clip, &st.doc) {
+    let slide =
+        (st.selection.target == deckcraft_engine::Target::Slides).then(|| st.doc.slides.get(st.selection.slide).map(|slide| slide.id)).flatten();
+    if !target.matches(st.uid, st.selection.target, slide, shape.id, clip, &st.doc) {
         return Err("The selected media changed while Trim Media was open.".into());
     }
     let trim = ClipParams::from_ms(trim_ms(fields, "start"), trim_ms(fields, "end"), trim_ms(fields, "fin"), trim_ms(fields, "fout"), clip.volume);
-    app.media.start_trim_preview(target, &st.doc, clip, trim)
+    app.media.start_trim_preview(target, &st.doc, clip, trim, app.clock.now())
 }
 
 pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: &mut HostedParamDialog) {
@@ -130,14 +135,21 @@ mod trim_media_tests {
 
     use deckcraft_engine::{DocState, Session};
     use deckcraft_geom::Xfrm;
-    use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId, ShapeKind};
+    use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId, ShapeKind, SlideId};
     use serde_json::json;
 
     use super::{same_targets, trim_seed};
     use crate::media::TrimTarget;
 
     fn target(shape: u32, media: u32, source: Arc<Vec<u8>>) -> TrimTarget {
-        TrimTarget { document: 1, shape: ShapeId(shape), media: MediaId(media), source: Some(source) }
+        TrimTarget {
+            document: 1,
+            target: deckcraft_engine::Target::Slides,
+            slide: Some(SlideId(1)),
+            shape: ShapeId(shape),
+            media: MediaId(media),
+            source: Some(source),
+        }
     }
 
     fn session_with_two_clips() -> (Session, ShapeId, ShapeId) {
@@ -159,6 +171,30 @@ mod trim_media_tests {
         let mut session = Session::new();
         session.add_document(state);
         (session, first, second)
+    }
+
+    fn session_with_same_shape_id_on_two_slides() -> (Session, ShapeId) {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("shared.wav", "audio/wav", vec![1]).expect("media");
+        let shared = ShapeId(101);
+        let second_slide = {
+            let slide = Arc::make_mut(&mut doc.slides[0]);
+            let mut shape = slide.shapes[0].clone();
+            shape.id = shared;
+            shape.xfrm = Some(Xfrm::new(0.0, 0.0, 100.0, 60.0));
+            shape.kind = ShapeKind::Media(MediaClip { media, trim_start_ms: 100, ..Default::default() });
+            slide.shapes.push(shape);
+            let mut second = slide.clone();
+            second.id = SlideId(2);
+            second
+        };
+        doc.slides.push(Arc::new(second_slide));
+        let mut state = DocState::new(doc, None, "duplicate local shape id".into());
+        state.selection.slide = 0;
+        state.selection.shapes = vec![shared];
+        let mut session = Session::new();
+        session.add_document(state);
+        (session, shared)
     }
 
     fn dialog_control(harness: &mut egui_kittest::Harness<'static, crate::SlideApp>, method: &str, params: serde_json::Value) {
@@ -200,6 +236,26 @@ mod trim_media_tests {
     }
 
     #[test]
+    fn trim_target_binds_same_local_shape_id_to_its_slide() {
+        let source = Arc::new(vec![1, 2, 3]);
+        let opened = target(10, 1, source.clone());
+        let mut active_elsewhere = target(10, 1, source);
+        active_elsewhere.slide = Some(SlideId(2));
+
+        assert!(opened != active_elsewhere);
+    }
+
+    #[test]
+    fn trim_target_binds_same_local_shape_id_to_its_shape_tree() {
+        let source = Arc::new(vec![1, 2, 3]);
+        let opened = target(10, 1, source.clone());
+        let mut in_layout_tree = target(10, 1, source);
+        in_layout_tree.target = deckcraft_engine::Target::Layout { master: 0, layout: 0 };
+
+        assert!(opened != in_layout_tree);
+    }
+
+    #[test]
     fn trim_acceptance_rejects_replaced_media_on_the_same_shape() {
         let opened = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
         let current = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
@@ -227,6 +283,26 @@ mod trim_media_tests {
         };
         assert_eq!(first_clip.trim_start_ms, 100);
         assert_eq!(second_clip.trim_start_ms, 100);
+        assert_eq!(state.history.undo.len(), before_history);
+    }
+
+    #[test]
+    fn trim_apply_rejects_same_shape_id_on_a_different_slide() {
+        let (session, shared) = session_with_same_shape_id_on_two_slides();
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        let before_history = harness.state().session.active().unwrap().history.undo.len();
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        let state = harness.state_mut().session.active_mut().unwrap();
+        state.selection.slide = 1;
+        state.selection.shapes = vec![shared];
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+
+        let state = harness.state().session.active().unwrap();
+        for slide in &state.doc.slides {
+            let clip = slide.shapes.iter().find(|shape| shape.id == shared).expect("same-id clip on each slide");
+            let ShapeKind::Media(clip) = &clip.kind else { panic!("same-id shape remains media") };
+            assert_eq!(clip.trim_start_ms, 100);
+        }
         assert_eq!(state.history.undo.len(), before_history);
     }
 

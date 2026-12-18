@@ -253,6 +253,11 @@ impl Player {
         self.out.is_some()
     }
 
+    /// Whether the audio output is currently open and needs idle cleanup ticks.
+    pub fn is_streaming(&self) -> bool {
+        self.streaming
+    }
+
     fn with<R>(&self, f: impl FnOnce(&mut Mixer) -> R) -> R {
         let mut g = self.mixer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         f(&mut g)

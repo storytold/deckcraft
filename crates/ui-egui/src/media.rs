@@ -285,7 +285,8 @@ impl MediaHost {
     /// when the video cannot be decoded (the shape then plays its sound only).
     fn new_feed(&mut self, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
         // One decoder and frame queue per video shape: past the cap a shape plays its sound only.
-        let mut live = self.videos.iter().filter(|(vid, v)| **vid != id && v.feed.is_some()).count();
+        let mut live =
+            self.videos.iter().filter(|(vid, v)| **vid != id && v.feed.is_some()).count() + if self.trim_preview_has_video_feed() { 1 } else { 0 };
         if live >= MAX_VIDEO_FEEDS {
             // Videos that have ended no longer need their decoder: free it and keep the last
             // picture (a replay makes a new feed).
@@ -367,6 +368,9 @@ impl MediaHost {
     /// Run the media clocks and apply loop/rewind with monotonic seconds, even when hidden.
     pub fn tick_clock(&mut self, now: f64) {
         self.player.tick(now);
+        if self.trim_preview_ended() {
+            self.stop_trim_preview();
+        }
         let mut ended = vec![];
         for (id, owned) in &self.owners {
             if let Some(st) = self.player.status(key(*id))
@@ -380,6 +384,10 @@ impl MediaHost {
         for id in ended {
             self.stop(id);
         }
+    }
+
+    pub(crate) fn needs_clock_wake(&self) -> bool {
+        self.player.any_playing() || self.player.is_streaming() || self.trim_preview.is_some()
     }
 
     /// Report the voices after applying hidden cues and whether a media wake is needed.
