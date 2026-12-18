@@ -123,13 +123,16 @@ mod tests {
         h.run_steps(3);
 
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
         h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
         h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
         h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
