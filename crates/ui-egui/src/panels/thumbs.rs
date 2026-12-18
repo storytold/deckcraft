@@ -461,6 +461,14 @@ mod tests {
         h.get_by_role_and_label(Role::TreeItem, &layout_name).click();
         h.run_steps(3);
         assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        h.state_mut().ui.thumbs_width = 320.0;
+        h.run_steps(5);
+        let wide = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        h.state_mut().ui.thumbs_width = 420.0;
+        h.run_steps(5);
+        let wider = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        assert!(wider.height() > wide.height(), "the preview grows when pane width exceeds the 100-point base cap");
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
         h.state_mut().ui.thumbs_width = 120.0;
         h.run_steps(5);
         let narrow = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
