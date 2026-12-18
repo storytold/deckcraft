@@ -600,7 +600,8 @@ mod tests {
         assert_eq!(h.state().session.documents().len(), before_docs + 1);
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
         assert!(craft::ui::runtime::toast::snapshot(&h.ctx).iter().any(|(_, card)| {
-            card.toast.message.as_str().contains("root") || card.toast.title.as_ref().is_some_and(|title| title.as_str().contains("root"))
+            card.toast.message.as_str().contains("read authority is absent")
+                || card.toast.title.as_ref().is_some_and(|title| title.as_str().contains("read authority is absent"))
         }));
     }
 
