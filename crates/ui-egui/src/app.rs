@@ -212,6 +212,7 @@ impl SlideApp {
             print_preview_ctx: ctx.clone(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             print_preview_sequence: 0,
+            status_generation: 0,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             pending_print_preview_status: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -281,7 +282,10 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        self.invalidate_pending_print_preview_status();
+        {
+            self.status_generation = self.status_generation.wrapping_add(1);
+            self.invalidate_pending_print_preview_status();
+        }
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
     }
 

@@ -302,7 +302,7 @@ impl SlideApp {
             let ctx = self.print_preview_ctx.clone();
             let opened = self.print_preview_with(params, move |path| Self::open_print_preview(path, sequence, status, ctx));
             if opened {
-                self.pending_print_preview_status = Some(sequence);
+                self.pending_print_preview_status = Some((sequence, self.status_generation));
             }
             opened
         }
@@ -383,7 +383,12 @@ impl SlideApp {
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(super) fn poll_print_preview_status(&mut self) {
         while let Ok((sequence, result)) = self.print_preview_status_rx.try_recv() {
-            if !should_apply_print_preview_completion(sequence, self.print_preview_sequence, self.pending_print_preview_status) {
+            if !should_apply_print_preview_completion(
+                sequence,
+                self.print_preview_sequence,
+                self.pending_print_preview_status,
+                self.status_generation,
+            ) {
                 continue;
             }
             self.pending_print_preview_status = None;
@@ -858,8 +863,14 @@ impl SlideApp {
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn should_apply_print_preview_completion(completion_sequence: u64, current_sequence: u64, pending_status: Option<u64>) -> bool {
-    completion_sequence == current_sequence && pending_status == Some(completion_sequence)
+fn should_apply_print_preview_completion(
+    completion_sequence: u64,
+    current_sequence: u64,
+    pending_status: Option<(u64, u64)>,
+    current_status_generation: u64,
+) -> bool {
+    completion_sequence == current_sequence
+        && pending_status.is_some_and(|(sequence, generation)| sequence == completion_sequence && generation == current_status_generation)
 }
 
 /// Images for the browser download: the current slide, or every slide (named `<name>1.png`,
@@ -1337,14 +1348,16 @@ mod xdg_open_print_preview_reaper_tests {
         let newest_error = Err("newest launcher failed".to_owned());
         let completions = [(2, newest_error.clone()), (1, Ok(()))];
         let current: Vec<_> =
-            completions.into_iter().filter(|(sequence, _)| super::should_apply_print_preview_completion(*sequence, 2, Some(2))).collect();
+            completions.into_iter().filter(|(sequence, _)| super::should_apply_print_preview_completion(*sequence, 2, Some((2, 7)), 7)).collect();
 
         assert_eq!(current, [(2, newest_error)]);
     }
 
     #[test]
     fn a_launcher_result_does_not_replace_a_newer_unrelated_status() {
-        assert!(!super::should_apply_print_preview_completion(2, 2, None));
-        assert!(super::should_apply_print_preview_completion(2, 2, Some(2)));
+        assert!(!super::should_apply_print_preview_completion(2, 2, None, 4));
+        assert!(super::should_apply_print_preview_completion(2, 2, Some((2, 4)), 4));
+        assert!(!super::should_apply_print_preview_completion(2, 2, Some((2, 3)), 4));
+        assert!(!super::should_apply_print_preview_completion(2, 2, Some((1, 4)), 4));
     }
 }
