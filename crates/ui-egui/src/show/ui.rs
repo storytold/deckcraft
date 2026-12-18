@@ -45,7 +45,7 @@ struct MediaBarTarget<'a> {
     has_other_media: bool,
 }
 
-pub(super) fn next_active_media(active_ids: &[ShapeId], current: ShapeId) -> Option<ShapeId> {
+pub(super) fn next_active_media(active_ids: &[deckcraft_model::ShapeId], current: deckcraft_model::ShapeId) -> Option<deckcraft_model::ShapeId> {
     if active_ids.len() < 2 {
         return None;
     }
