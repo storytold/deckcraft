@@ -1155,14 +1155,14 @@ mod import_theme_tests {
     fn explicit_false_patch_is_root_scoped_and_preserves_namespaced_extensions() {
         let extension = "<p:extLst><p:ext uri=\"urn:test\"><x:setting saveSubsetFonts=\"1\"/></p:ext></p:extLst>";
         let mut xml = format!("<p:presentation xmlns:p=\"urn:p\" xmlns:x=\"urn:x\" x:saveSubsetFonts=\"true\">{extension}</p:presentation>");
-        set_explicit_false_on_presentation_root(&mut xml).unwrap();
+        super::set_explicit_false_on_presentation_root(&mut xml).unwrap();
         let root = craft_drawingml::xmlx::parse(xml.as_bytes()).unwrap();
         assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
         assert!(xml.contains("x:saveSubsetFonts=\"true\""));
         assert!(xml.contains(extension));
 
         let mut already_present = format!("<p:presentation xmlns:p=\"urn:p\" saveSubsetFonts=\"1\">{extension}</p:presentation>");
-        set_explicit_false_on_presentation_root(&mut already_present).unwrap();
+        super::set_explicit_false_on_presentation_root(&mut already_present).unwrap();
         let root = craft_drawingml::xmlx::parse(already_present.as_bytes()).unwrap();
         assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
         assert!(already_present.contains(extension));
