@@ -219,11 +219,15 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
+    pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
     pub saved_doc: Arc<Presentation>,
     pub interaction: Option<Interaction>,
     pub uid: u64,
     pub title: String,
+    /// The detected format of a retained opened path, for Save's copy suggestion.
+    pub opened_format: Option<cmd::file::OpenedFileFormat>,
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
@@ -263,10 +267,12 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },
             path,
+            powerpoint_source_directory: None,
             revision: 1,
             interaction: None,
             uid: next_uid(),
             title,
+            opened_format: None,
             missing_fonts: Vec::new(),
             composition: None,
             compare: None,
@@ -814,12 +820,23 @@ impl Session {
 
     /// Mutate the active presentation (copy-on-write) and bump the revision.
     pub fn edit<T>(&mut self, f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>) -> Result<T> {
+        self.edit_with_reroute_selection(None, f)
+    }
+
+    /// Edit the active presentation while optionally routing connectors on a target selection.
+    /// The target is kept separate from the visible selection so off-screen edits can update their
+    /// glued connectors without changing the current view.
+    pub(crate) fn edit_with_reroute_selection<T>(
+        &mut self,
+        reroute_selection: Option<&Selection>,
+        f: impl FnOnce(&mut Presentation, &mut Selection) -> Result<T>,
+    ) -> Result<T> {
         let st = self.doc_mut()?;
         let mut doc = (*st.doc).clone();
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
-        connect::reroute(&mut doc, &sel);
+        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;

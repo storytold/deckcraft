@@ -197,17 +197,17 @@ impl SnapshotDelta {
 }
 
 /// Keeps omitted images and grid thumbnails from the previous accepted snapshot.
-pub fn merge(previous: Option<&Snapshot>, delta: SnapshotDelta) -> Snapshot {
+pub fn merge(previous: Option<Snapshot>, delta: SnapshotDelta) -> Snapshot {
     let SnapshotDelta { mut snapshot, current_changed, next_changed, .. } = delta;
     if let Some(previous) = previous {
         if !current_changed {
-            snapshot.current = previous.current.clone();
+            snapshot.current = previous.current;
         }
         if !next_changed {
-            snapshot.next = previous.next.clone();
+            snapshot.next = previous.next;
         }
         if snapshot.slides.is_none() {
-            snapshot.slides = previous.slides.clone();
+            snapshot.slides = previous.slides;
         }
     }
     snapshot
@@ -515,25 +515,25 @@ mod tests {
             let delta = SnapshotDelta { snapshot, current_changed, next_changed, seq: 0 };
             SnapshotDelta::from_payload(&delta.to_payload()).unwrap()
         };
-        let kept = merge(Some(&previous), decode(incoming.clone(), false, false));
+        let kept = merge(Some(previous.clone()), decode(incoming.clone(), false, false));
         assert_eq!(kept.current, previous.current);
         assert_eq!(kept.next, previous.next);
         assert_eq!(kept.slides, previous.slides);
         assert!(kept.elapsed > previous.elapsed);
 
-        let current_cleared = merge(Some(&previous), decode(incoming.clone(), true, false));
+        let current_cleared = merge(Some(previous.clone()), decode(incoming.clone(), true, false));
         assert!(current_cleared.current.is_none());
         assert_eq!(current_cleared.next, previous.next);
-        let next_cleared = merge(Some(&previous), decode(incoming.clone(), false, true));
+        let next_cleared = merge(Some(previous.clone()), decode(incoming.clone(), false, true));
         assert_eq!(next_cleared.current, previous.current);
         assert!(next_cleared.next.is_none());
 
         // Arrival order matters: omission after an explicit clear must preserve the clear.
-        let cleared = merge(Some(&kept), decode(incoming.clone(), true, true));
-        let after_clear = merge(Some(&cleared), decode(incoming.clone(), false, false));
+        let cleared = merge(Some(kept.clone()), decode(incoming.clone(), true, true));
+        let after_clear = merge(Some(cleared), decode(incoming.clone(), false, false));
         assert!(after_clear.current.is_none() && after_clear.next.is_none());
         incoming.slides = Some(Vec::new());
-        let grid_cleared = merge(Some(&previous), decode(incoming.clone(), false, false));
+        let grid_cleared = merge(Some(previous.clone()), decode(incoming.clone(), false, false));
         assert!(grid_cleared.slides.as_ref().unwrap().is_empty());
 
         // Without a previous window state, even false flags retain the payload's pictures.
@@ -592,4 +592,5 @@ mod tests {
         }
         assert!(SnapshotDelta::from_payload("not JSON").is_none());
     }
+    mod receive_tests;
 }
