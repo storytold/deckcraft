@@ -310,7 +310,6 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
 }
 
 fn master_thumb_size(points: f32) -> (ThumbPoints, f32) {
-    let points = if points.is_finite() { points.max(ThumbPoints::MIN as f32) } else { ThumbPoints::MIN as f32 };
     let size = ThumbPoints::new(points as u16);
     let scale = if points.is_finite() && points > ThumbPoints::MAX as f32 { points / size.get() as f32 } else { 1.0 };
     (size, scale)
@@ -399,7 +398,8 @@ mod tests {
         assert_eq!(master_thumb_size(80.0), (ThumbPoints::new(80), 1.0));
         assert_eq!(master_thumb_size(240.0), (ThumbPoints::new(100), 2.4));
         assert_eq!(master_thumb_size(400.0), (ThumbPoints::new(100), 4.0));
-        assert_eq!(master_thumb_size(f32::INFINITY), (ThumbPoints::new(12), 1.0));
+        assert_eq!(master_thumb_size(f32::INFINITY), (ThumbPoints::new(u16::MAX), 1.0));
+        assert_eq!(master_thumb_size(f32::NAN), (ThumbPoints::new(12), 1.0));
     }
 
     fn slides(count: usize) -> Result<Session, String> {
