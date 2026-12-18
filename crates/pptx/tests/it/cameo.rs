@@ -248,6 +248,29 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");
 }
 
+/// A relationship-free extension child (unknown metadata inside `a:extLst`) is kept rather than
+/// rejecting the whole feed: the exporter resolves namespaces and only rejects relationship refs.
+#[test]
+fn a_relationship_free_extension_child_survives_export() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:x=\"urn:custom-metadata\">",
+        "<alf:backgroundProps><a:extLst><a:ext uri=\"{11111111-2222-3333-4444-555555555555}\"><x:meta x:kind=\"camera\"/></a:ext></a:extLst></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<a:extLst><a:ext uri=\"{11111111-2222-3333-4444-555555555555}\"><x:meta x:kind=\"camera\"/></a:ext></a:extLst>"), "{xml}");
+    assert!(xml.contains("xmlns:x=\"urn:custom-metadata\""), "its prefix stays bound: {xml}");
+}
+
 #[test]
 fn an_unrelated_href_in_a_feed_survives_export() {
     let raw = concat!(
