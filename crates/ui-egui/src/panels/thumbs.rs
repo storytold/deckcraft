@@ -309,6 +309,11 @@ fn section_menu(ui: &mut Ui, app: &mut SlideApp, at: usize, opener: &Response, a
     }
 }
 
+fn master_thumb_size(points: f32) -> (ThumbPoints, f32) {
+    let size = ThumbPoints::new(points as u16);
+    (size, points / size.get() as f32)
+}
+
 fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let Some(state) = app.session.active() else { return };
     let doc = state.doc.clone();
@@ -321,8 +326,10 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let aspect = ThumbAspect::from_ratio(ratio);
     // Leave room for the tree disclosure, indentation and thumbnail frame at narrow pane widths.
     let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
-    let points = (((ui.available_width() - 64.0).max(0.0) / ratio) + 8.0).floor() as u16;
-    let size = ThumbSize::Custom(ThumbPoints::new(points));
+    let points = (((ui.available_width() - 64.0).max(0.0) / ratio) + 8.0).floor();
+    let (size, scale) = master_thumb_size(points);
+    // ThumbPoints caps the base size at 100; scale by the requested width so wide panes keep growing.
+    let size = ThumbSize::Custom(size);
     let mut rows = Vec::new();
     for (mi, master) in doc.masters.iter().enumerate() {
         rows.push(((mi, None), words.master.fill(&[("name", &master.name)])));
@@ -348,7 +355,7 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             } else {
                 words.master.fill(&[("name", &doc.masters[master].name)])
             };
-            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumbnails_only().thumb_aspect(
+            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumbnails_only().thumb_scale(scale).thumb_aspect(
                 size,
                 aspect,
                 move |cx, rect| thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures),
@@ -382,6 +389,13 @@ mod tests {
     use super::*;
     use crate::Services;
     use crate::test_harness::Framed;
+
+    #[test]
+    fn master_thumbnail_widths_grow_beyond_the_shared_cap() {
+        assert_eq!(master_thumb_size(80.0), (ThumbPoints::new(80), 1.0));
+        assert_eq!(master_thumb_size(240.0), (ThumbPoints::new(100), 2.4));
+        assert_eq!(master_thumb_size(400.0), (ThumbPoints::new(100), 4.0));
+    }
 
     fn slides(count: usize) -> Result<Session, String> {
         let mut session = Session::with_new();
