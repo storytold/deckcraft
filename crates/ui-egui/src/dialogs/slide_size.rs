@@ -135,7 +135,6 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
             .caption_column(true)
             .values(Bind::bound(fields))
     })
-    .held_ok()
 }
 
 /// Applies the accepted point dimensions with the chosen content scaling rule.

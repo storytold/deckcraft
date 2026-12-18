@@ -178,15 +178,9 @@ fn named_slide_sizes_save_reuse_cancel_and_recover_from_validation() {
 
     h.state_mut().open_dialog("slideSize", serde_json::Value::Null);
     h.run_steps(2);
+    // A landscape draft must not rotate the exact dimensions of the selected saved portrait preset.
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"w", "value":595.0}));
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"h", "value":420.0}));
-    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"savePreset", "value":"floor :: a/b"}));
-    dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
-    h.run_steps(3);
-    assert_eq!(h.state().session.prefs.slide_size_presets, vec![("floor :: a/b".into(), 595.0, 420.0)]);
-
-    h.state_mut().open_dialog("slideSize", serde_json::Value::Null);
-    h.run_steps(2);
     dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"preset", "value":"saved:0"}));
     h.run_steps(2);
     let fields = dialog_fields(&h, "slideSize");
@@ -195,6 +189,24 @@ fn named_slide_sizes_save_reuse_cancel_and_recover_from_validation() {
     dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
     h.run_steps(3);
     assert_eq!((h.state().session.active().unwrap().doc.slide_size.width, h.state().session.active().unwrap().doc.slide_size.height), (420.0, 595.0));
+
+    // An explicit same-name save replaces the preset in place and can be selected again.
+    h.state_mut().open_dialog("slideSize", serde_json::Value::Null);
+    h.run_steps(2);
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"w", "value":595.0}));
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"h", "value":420.0}));
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"savePreset", "value":"floor :: a/b"}));
+    dialog_method(&mut h, "ui.dialog.confirm", json!({"dialog":"top"}));
+    h.run_steps(3);
+    assert_eq!(h.state().session.prefs.slide_size_presets, vec![("floor :: a/b".into(), 595.0, 420.0)]);
+    h.state_mut().open_dialog("slideSize", serde_json::Value::Null);
+    h.run_steps(2);
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"preset", "value":"saved:0"}));
+    h.run_steps(2);
+    let fields = dialog_fields(&h, "slideSize");
+    assert_eq!((fields["w"].as_f64(), fields["h"].as_f64()), (Some(595.0), Some(420.0)));
+    dialog_method(&mut h, "ui.dialog.cancel", json!({"dialog":"top"}));
+    h.run_steps(2);
 
     h.state_mut().open_dialog("slideSize", serde_json::Value::Null);
     h.run_steps(2);
