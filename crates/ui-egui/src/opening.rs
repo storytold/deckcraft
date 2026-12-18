@@ -134,6 +134,11 @@ impl SlideApp {
                 continue;
             }
             if document_snapshot(&self.session) != snapshot {
+                if matches!(&result, Ok(OpenResult::AlreadyOpen(uid, _)) if !self.session.documents().iter().any(|document| document.uid == *uid)) {
+                    // The user closed the document whose activation this request was waiting for.
+                    // Do not turn that completed activation into a fresh read and reopen.
+                    continue;
+                }
                 // Re-read against the current document set while retaining the original scope.
                 // The path may have changed since the first read, so do not reuse stale bytes.
                 self.queue_open(&o.path, roots);
@@ -672,6 +677,41 @@ mod tests {
         assert!(h.state().fresh_status().is_some_and(|status| status.ends_with("is already open")));
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
         let _ = std::fs::remove_file(resolved_alias);
+        let _ = std::fs::remove_file(original);
+    }
+
+    /// Closing a matched non-active document wins over a queued request to activate it.
+    #[test]
+    fn queued_already_open_activation_does_not_reopen_a_closed_document() {
+        let (path, bytes) = saved_as("closed-before-activation.deckcraft", 2);
+        let original = std::path::PathBuf::from(&path);
+        let parent = original.parent().unwrap();
+        let subdirectory = parent.join("closed-activation-alias");
+        let alias = subdirectory.join("..").join("closed-before-activation.deckcraft");
+        std::fs::create_dir_all(&subdirectory).unwrap();
+        std::fs::write(&original, &bytes).unwrap();
+        let alias = alias.to_string_lossy().into_owned();
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let mut h = scripted(Session::new(), files);
+        inline_jobs(&mut h);
+        h.state_mut().open_path_in_background(&path);
+        finish(&mut h);
+        let opened_uid = h.state().session.active().unwrap().uid;
+        h.state_mut().run("file.new", serde_json::json!({})).unwrap();
+        let other_uid = h.state().session.active().unwrap().uid;
+        assert_ne!(opened_uid, other_uid);
+        let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
+
+        h.state_mut().open_path_in_background(&alias);
+        h.state().opening_jobs.queue.run_inline(1);
+        h.state_mut().session.close_document(0);
+        h.run_steps(1);
+        h.run_steps(1);
+
+        assert_eq!(h.state().session.documents().len(), 1);
+        assert_eq!(h.state().session.active().unwrap().uid, other_uid);
+        assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
+        assert!(h.state().opening.is_none());
         let _ = std::fs::remove_file(original);
     }
 }
