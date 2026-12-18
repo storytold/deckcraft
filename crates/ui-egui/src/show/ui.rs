@@ -477,7 +477,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                         .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
                         .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
                 })
-        } else if pointer_awake {
+        } else if pointer_awake && pointer.is_some() {
             pointer_target
         } else {
             bars.iter()
