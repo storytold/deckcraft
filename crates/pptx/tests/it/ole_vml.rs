@@ -372,7 +372,7 @@ fn import_warning_resolves_fallback_presentation_slide_list_and_duplicate_target
                 .replacen("</p:sldIdLst>", "</p:sldIdLst></mc:Fallback></mc:AlternateContent>", 1)
                 .replacen(
                     "<p:sldIdLst>",
-                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:p14=\"urn:deckcraft:test\"><mc:Choice Requires=\"p14\"></mc:Choice><mc:Fallback><p:sldIdLst>",
+                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:p17=\"urn:deckcraft:test\"><mc:Choice Requires=\"p17\"></mc:Choice><mc:Fallback><p:sldIdLst>",
                     1,
                 );
             (name.into(), xml.into_bytes())
