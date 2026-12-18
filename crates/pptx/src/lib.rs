@@ -1046,24 +1046,7 @@ fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, 
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let Some(pres_bytes) = pkg.get(&pres_path) else { return Ok(bytes) };
     let mut xml = String::from_utf8(pres_bytes.to_vec()).map_err(|e| PptxError::Write(e.to_string()))?;
-    if let Some(start) = xml.find("saveSubsetFonts") {
-        let value_start =
-            xml[start..].find('=').map(|n| start + n + 1).ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
-        let quote = xml[value_start..].chars().next().ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
-        if quote != '\'' && quote != '"' {
-            return Err(PptxError::Write("malformed saveSubsetFonts attribute".into()));
-        }
-        let value_end = xml[value_start + 1..]
-            .find(quote)
-            .map(|n| value_start + 1 + n)
-            .ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
-        xml.replace_range(value_start + 1..value_end, "0");
-    } else {
-        let root =
-            xml.find("<p:presentation").or_else(|| xml.find("<presentation")).ok_or_else(|| PptxError::Write("presentation root missing".into()))?;
-        let close = xml[root..].find('>').map(|n| root + n).ok_or_else(|| PptxError::Write("presentation root is unterminated".into()))?;
-        xml.insert_str(close, " saveSubsetFonts=\"0\"");
-    }
+    set_explicit_false_on_presentation_root(&mut xml)?;
     let mut patches = std::collections::HashMap::new();
     patches.insert(pres_path.clone(), xml.into_bytes());
     let entries: Vec<(String, Vec<u8>)> = pkg
@@ -1074,6 +1057,35 @@ fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, 
         })
         .collect();
     craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
+}
+
+fn set_explicit_false_on_presentation_root(xml: &mut String) -> Result<(), PptxError> {
+    let root =
+        xml.find("<p:presentation").or_else(|| xml.find("<presentation")).ok_or_else(|| PptxError::Write("presentation root missing".into()))?;
+    let close = xml[root..].find('>').map(|n| root + n).ok_or_else(|| PptxError::Write("presentation root is unterminated".into()))?;
+    let opening = &xml[root..close];
+    let attr = "saveSubsetFonts";
+    for (offset, _) in opening.match_indices(attr) {
+        let before = opening[..offset].chars().last();
+        let tail = &opening[offset + attr.len()..];
+        let before_equals = tail.trim_start();
+        if before.is_some_and(char::is_whitespace) && before_equals.starts_with('=') {
+            let after_equals = before_equals[1..].trim_start();
+            let value_start = root + offset + attr.len() + tail.len() - before_equals.len() + 1 + before_equals[1..].len() - after_equals.len();
+            let quote = xml[value_start..].chars().next().ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
+            if quote != '\'' && quote != '"' {
+                return Err(PptxError::Write("malformed saveSubsetFonts attribute".into()));
+            }
+            let value_end = xml[value_start + 1..]
+                .find(quote)
+                .map(|n| value_start + 1 + n)
+                .ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
+            xml.replace_range(value_start + 1..value_end, "0");
+            return Ok(());
+        }
+    }
+    xml.insert_str(close, " saveSubsetFonts=\"0\"");
+    Ok(())
 }
 
 /// Write a `.pptx` package.
@@ -1105,6 +1117,23 @@ mod import_theme_tests {
         archive.by_name("ppt/presentation.xml").unwrap().read_to_string(&mut xml).unwrap();
         let root = craft_drawingml::xmlx::parse(xml.as_bytes()).unwrap();
         root.attr("saveSubsetFonts").map(str::to_owned)
+    }
+
+    #[test]
+    fn explicit_false_patch_is_root_scoped_and_preserves_namespaced_extensions() {
+        let extension = "<p:extLst><p:ext uri=\"urn:test\"><x:setting saveSubsetFonts=\"1\"/></p:ext></p:extLst>";
+        let mut xml = format!("<p:presentation xmlns:p=\"urn:p\" xmlns:x=\"urn:x\" x:saveSubsetFonts=\"true\">{extension}</p:presentation>");
+        set_explicit_false_on_presentation_root(&mut xml).unwrap();
+        let root = craft_drawingml::xmlx::parse(xml.as_bytes()).unwrap();
+        assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
+        assert!(xml.contains("x:saveSubsetFonts=\"true\""));
+        assert!(xml.contains(extension));
+
+        let mut already_present = format!("<p:presentation xmlns:p=\"urn:p\" saveSubsetFonts=\"1\">{extension}</p:presentation>");
+        set_explicit_false_on_presentation_root(&mut already_present).unwrap();
+        let root = craft_drawingml::xmlx::parse(already_present.as_bytes()).unwrap();
+        assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
+        assert!(already_present.contains(extension));
     }
 
     fn custom() -> Presentation {
