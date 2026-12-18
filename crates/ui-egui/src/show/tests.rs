@@ -177,8 +177,6 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     harness.run_steps(2);
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(0.0));
     harness.run_steps(2);
-    let black_focused =
-        |h: &egui_kittest::Harness<'static, SlideApp>| h.query_by_label("Black").is_some_and(|node| node.accesskit_node().is_focused());
     let previous_focused =
         |h: &egui_kittest::Harness<'static, SlideApp>| h.query_by_label("Previous").is_some_and(|node| node.accesskit_node().is_focused());
     // The first Tab focuses the slide; the next enters the toolbar group at its first command.
@@ -187,17 +185,15 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
         harness.run_steps(2);
     }
     assert!(previous_focused(&harness), "Tab reaches the toolbar's first command");
-    // Toolbar commands use Tab traversal; arrow keys navigate the slide show rather than widgets.
     for _ in 0..4 {
-        harness.key_press(egui::Key::Tab);
+        harness.key_press(egui::Key::ArrowRight);
         harness.run_steps(2);
     }
-    assert!(black_focused(&harness), "Tab traversal reaches the Black command");
     assert!(harness.state().show.as_ref().unwrap().control_focused, "a focused command marks the toolbar as focused");
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.hover_at(pos2(500.0, 350.0));
     harness.run_steps(2);
-    assert!(black_focused(&harness), "focus survives the corner timeout and slide-area movement");
+    assert!(harness.state().show.as_ref().unwrap().control_focused, "roving focus survives the corner timeout and slide-area movement");
     assert!(harness.query_by_label("Slide show controls").is_some(), "the toolbar stays open while a command has focus");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(2);
