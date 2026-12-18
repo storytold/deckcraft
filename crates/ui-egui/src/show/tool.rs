@@ -263,6 +263,10 @@ impl CanvasTool for ShowTool<'_> {
     /// The canvas routes the arrows to its tool, not to the scope's shortcuts: they run the show commands
     /// that bind them. Enter, Escape and the deletes stay with the show scope.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
+        // While a roving toolbar command owns focus, let its navigation consume the arrows.
+        if self.show.control_focused {
+            return false;
+        }
         let command = match key {
             ToolKey::Nudge { direction, mods, .. } if mods.is_none() => {
                 if direction.x > 0.0 || direction.y > 0.0 {
