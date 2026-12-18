@@ -1060,14 +1060,20 @@ fn ink_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(sl) = doc.slides.get_mut(index) else {
             return Err(bad("ink.stroke", format!("no slide {index}")));
         };
+        if replace {
+            // A duplicated recorded-ink layer keeps its tag: clearing only the last one would
+            // leave the earlier take's ink in the deck. Untagged user ink is never touched.
+            let shapes = &mut Arc::make_mut(sl).shapes;
+            for sh in shapes.iter_mut() {
+                if is_recorded_ink(sh)
+                    && let ShapeKind::Ink { strokes } = &mut sh.kind
+                {
+                    strokes.clear();
+                }
+            }
+        }
         let existing = Arc::make_mut(sl).shapes.iter().rev().find(|sh| is_recorded_ink(sh)).map(|sh| sh.id);
         let id = if let Some(id) = existing {
-            if replace
-                && let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id)
-                && let ShapeKind::Ink { strokes } = &mut sh.kind
-            {
-                strokes.clear();
-            }
             id
         } else {
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("ink.stroke", NO_ID_SPACE))?);
@@ -1963,6 +1969,42 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(ink_on(&s, 0).len(), 1);
         assert_eq!(ink_on(&s, 0)[0].points[0].0, 0.0, "undo restores the replaced layer");
+    }
+
+    /// Duplicating the recorded ink layer keeps its tag, so a later take must clear every tagged
+    /// layer — otherwise the earlier take's ink survives beside the replacement.
+    #[test]
+    fn recorded_ink_replace_clears_every_tagged_layer() {
+        fn layers(s: &Session) -> Vec<Vec<InkStroke>> {
+            s.doc().unwrap().doc.slides[0]
+                .shapes
+                .iter()
+                .filter(|sh| is_recorded_ink(sh))
+                .filter_map(|sh| match &sh.kind {
+                    ShapeKind::Ink { strokes } => Some(strokes.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]]})).unwrap();
+        let ink = s.doc().unwrap().doc.slides[0].shapes.iter().find(|sh| is_recorded_ink(sh)).unwrap().id.0;
+        s.execute("edit.duplicate", &json!({"ids": [ink]})).unwrap();
+        let before = layers(&s);
+        assert_eq!(before.len(), 2, "the duplicate keeps the recording tag");
+        assert!(before.iter().all(|l| l.len() == 1), "{before:?}");
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[20.0, 20.0], [30.0, 30.0]], "replace": true})).unwrap();
+        let after = layers(&s);
+        assert_eq!(after.len(), 2);
+        let kept: Vec<_> = after.iter().filter(|l| !l.is_empty()).collect();
+        assert_eq!(kept.len(), 1, "only the replacement layer keeps strokes: {after:?}");
+        assert_eq!(kept[0].len(), 1);
+        assert_eq!(kept[0][0].points[0].0, 20.0);
+        s.execute("edit.undo", &json!({})).unwrap();
+        let undone = layers(&s);
+        assert_eq!(undone.len(), 2);
+        assert!(undone.iter().all(|l| l.len() == 1 && l[0].points[0].0 == 0.0), "undo restores every layer: {undone:?}");
     }
 
     #[test]

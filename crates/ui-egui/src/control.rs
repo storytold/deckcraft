@@ -241,8 +241,12 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
             if let Some(mut show) = app.show.take() {
-                let now = show.last_now;
-                crate::show::save_take(app, &mut show, now);
+                let now = show.end_time();
+                if let Some(problem) = crate::show::save_take(app, &mut show, now) {
+                    // The take is retained in the show: leave it open so ending it again retries.
+                    app.show = Some(show);
+                    return err(problem);
+                }
                 app.show = Some(show);
             }
             if app.show.is_some() {

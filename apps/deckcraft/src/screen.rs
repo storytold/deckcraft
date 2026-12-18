@@ -9,7 +9,34 @@
 use std::sync::{Arc, Mutex};
 
 use craft::host::Wake;
+use craft::platform::screen::ScreenImage;
 use deckcraft_screen::{CaptureOptions, CaptureStatus, CaptureTarget, ScreenError, ScreenFrame, ScreenIn, TargetKind};
+
+/// What identifies a display across captures: its system name and pixel size. A display the
+/// system gives no name gets its position in the virtual desktop instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DisplayKey {
+    name: String,
+    origin: [i32; 2],
+    size: [u32; 2],
+}
+
+impl DisplayKey {
+    fn of(image: &ScreenImage) -> Self {
+        DisplayKey { name: image.name.clone(), origin: image.origin, size: image.size }
+    }
+
+    fn matches(&self, image: &ScreenImage) -> bool {
+        self.size == image.size && if self.name.is_empty() { self.origin == image.origin } else { self.name == image.name }
+    }
+}
+
+/// The source a take records: the host's first display, or one particular display.
+#[derive(Clone, Debug)]
+enum Chosen {
+    First,
+    Display { id: u64, key: DisplayKey },
+}
 
 /// The host's screen-capture device, or `None` where the platform has no capture.
 pub fn host(wake: Wake) -> Option<Box<dyn ScreenIn>> {
@@ -34,6 +61,10 @@ struct Shared {
     frame: Option<ScreenFrame>,
     /// The monitors the last capture saw, with the ids the picker uses.
     targets: Vec<CaptureTarget>,
+    /// Every display id handed out, so a display keeps its id and identity when the capture order
+    /// changes (the platform lists the primary display first).
+    target_keys: Vec<(u64, DisplayKey)>,
+    next_target_id: u64,
     /// The capture failed; the UI shows this.
     error: Option<ScreenError>,
     /// What the last capture said about permission and support; [`ScreenIn::status`] reports it,
@@ -45,7 +76,16 @@ impl Default for Shared {
     fn default() -> Self {
         // The device starts out ready: the native platforms capture, and a capture that fails says
         // why.
-        Shared { running: false, generation: 0, frame: None, targets: Vec::new(), error: None, status: CaptureStatus::Ready }
+        Shared {
+            running: false,
+            generation: 0,
+            frame: None,
+            targets: Vec::new(),
+            target_keys: Vec::new(),
+            next_target_id: 0,
+            error: None,
+            status: CaptureStatus::Ready,
+        }
     }
 }
 
@@ -78,17 +118,45 @@ fn classify(result: &Result<craft::platform::screen::Capture, craft::platform::s
     }
 }
 
-/// The picture the take records: the target the picker chose, or the first when the host picks its
-/// own source. A chosen target that is gone fails the take instead of quietly recording another
-/// display.
-fn pick_image<T>(images: &[T], target: Option<u64>) -> Result<usize, ScreenError> {
-    match target {
-        None => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
-        Some(id) => usize::try_from(id)
-            .ok()
-            .and_then(|i| images.get(i).map(|_| i))
+/// The picture the take records: the display the picker chose, matched by identity, or the first
+/// when the host picks its own source. A chosen display that is gone fails the take instead of
+/// quietly recording whichever display now holds its old place in the capture order.
+fn pick_image(images: &[ScreenImage], chosen: &Chosen) -> Result<usize, ScreenError> {
+    match chosen {
+        Chosen::First => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
+        Chosen::Display { id, key } => images
+            .iter()
+            .position(|image| key.matches(image))
             .ok_or_else(|| ScreenError::Failed(format!("the chosen capture target {id} is gone"))),
     }
+}
+
+/// The target list for one capture, keeping each display's id from earlier captures.
+fn targets_for(images: &[ScreenImage], keys: &mut Vec<(u64, DisplayKey)>, next: &mut u64) -> Vec<CaptureTarget> {
+    images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            let key = DisplayKey::of(image);
+            let existing = keys.iter().find(|(_, known)| known.matches(image)).map(|(id, _)| *id);
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    let id = *next;
+                    *next = next.wrapping_add(1);
+                    keys.push((id, key));
+                    id
+                }
+            };
+            CaptureTarget {
+                id,
+                kind: TargetKind::Display,
+                title: if image.name.is_empty() { format!("Display {}", i + 1) } else { image.name.clone() },
+                width: image.size[0],
+                height: image.size[1],
+            }
+        })
+        .collect()
 }
 
 /// The craft-platform-backed capture device.
@@ -141,6 +209,22 @@ impl ScreenIn for PlatformScreen {
         let shared = self.shared.clone();
         let wake = self.wake.clone();
         let options = options.clone();
+        let chosen = match options.target {
+            None => Chosen::First,
+            Some(id) => {
+                let key = shared
+                    .lock()
+                    .map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?
+                    .target_keys
+                    .iter()
+                    .find(|(known, _)| *known == id)
+                    .map(|(_, key)| key.clone());
+                let Some(key) = key else {
+                    return Err(ScreenError::Failed(format!("the chosen capture target {id} is gone")));
+                };
+                Chosen::Display { id, key }
+            }
+        };
         let generation = {
             let mut state = shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
             state.running = true;
@@ -150,7 +234,7 @@ impl ScreenIn for PlatformScreen {
             state.generation
         };
         std::thread::spawn(move || {
-            capture_loop(wake, options, shared, generation);
+            capture_loop(wake, options, chosen, shared, generation);
         });
         Ok(())
     }
@@ -185,25 +269,14 @@ impl PlatformScreen {
             return Err(timeout);
         };
         let (error, status) = classify(&result);
-        let targets = match &result {
-            Ok(craft::platform::screen::Capture::Images(images)) => images
-                .iter()
-                .enumerate()
-                .map(|(i, image)| CaptureTarget {
-                    id: i as u64,
-                    kind: TargetKind::Display,
-                    title: if image.name.is_empty() { format!("Display {}", i + 1) } else { image.name.clone() },
-                    width: image.size[0],
-                    height: image.size[1],
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
         let mut state = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
         state.status = status;
         state.error = error.clone();
         if error.is_none() {
-            state.targets = targets;
+            state.targets = match &result {
+                Ok(craft::platform::screen::Capture::Images(images)) => targets_for(images, &mut state.target_keys, &mut state.next_target_id),
+                _ => Vec::new(),
+            };
         }
         match error {
             Some(error) => Err(error),
@@ -227,7 +300,7 @@ fn fail(shared: &Arc<Mutex<Shared>>, generation: u64, error: ScreenError, status
 
 /// The capture worker: one platform capture after another, until the recording stops or the take
 /// is replaced.
-fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>, generation: u64) {
+fn capture_loop(wake: Wake, options: CaptureOptions, chosen: Chosen, shared: Arc<Mutex<Shared>>, generation: u64) {
     let running = || shared.lock().map(|s| s.running && s.generation == generation).unwrap_or(false);
     while running() {
         let handle = craft::platform::screen::capture(1.0, wake.clone());
@@ -245,7 +318,7 @@ fn capture_loop(wake: Wake, options: CaptureOptions, shared: Arc<Mutex<Shared>>,
         }
         // `classify` answers no error only for pictures.
         let Ok(craft::platform::screen::Capture::Images(images)) = result else { return };
-        let image = match pick_image(&images, options.target) {
+        let image = match pick_image(&images, &chosen) {
             Ok(at) => &images[at],
             // The display the picker chose is gone: recording another one would capture something
             // the user did not ask for.
@@ -305,7 +378,18 @@ fn bgra(image: &craft::platform::screen::ScreenImage, region: Option<deckcraft_s
 
 #[cfg(test)]
 mod tests {
-    use super::{CAPTURE_WAIT, classify, pick_image, wait_while};
+    use super::{CAPTURE_WAIT, Chosen, DisplayKey, classify, pick_image, targets_for, wait_while};
+
+    fn display(name: &str, origin: [i32; 2], size: [u32; 2]) -> craft::platform::screen::ScreenImage {
+        craft::platform::screen::ScreenImage {
+            origin,
+            size,
+            scale: 1.0,
+            rgba: std::sync::Arc::new(Vec::new()),
+            icc_profile: None,
+            name: name.into(),
+        }
+    }
 
     /// A platform that waits on a permission prompt must not hold the UI thread: the wait ends at
     /// the limit, and a capture that answers at once is taken as it is.
@@ -335,15 +419,25 @@ mod tests {
     }
 
     /// The take records the display the picker chose; one that is gone fails the take instead of
-    /// quietly recording another.
+    /// quietly recording another, and a reordered capture list still finds the same display.
     #[test]
-    fn a_missing_chosen_target_fails_the_take_instead_of_recording_another_display() {
-        let images = ['a', 'b', 'c'];
-        assert_eq!(pick_image(&images, Some(1)), Ok(1));
-        assert_eq!(pick_image(&images, None), Ok(0), "a host that picks its own source records the first");
-        let gone = pick_image(&images, Some(7)).expect_err("the chosen display is gone");
+    fn a_chosen_display_keeps_its_identity_across_capture_order_changes() {
+        let a = display("DP-1", [0, 0], [1920, 1080]);
+        let b = display("HDMI-1", [1920, 0], [2560, 1440]);
+        let chosen = Chosen::Display { id: 1, key: DisplayKey::of(&b) };
+        assert_eq!(pick_image(&[a.clone(), b.clone()], &chosen), Ok(1));
+        // Primary changed: the platform now lists the other display first, but the chosen id and
+        // identity still name the same monitor.
+        let mut keys = Vec::new();
+        let mut next = 0;
+        let first: Vec<u64> = targets_for(&[a.clone(), b.clone()], &mut keys, &mut next).iter().map(|t| t.id).collect();
+        let swapped: Vec<u64> = targets_for(&[b.clone(), a.clone()], &mut keys, &mut next).iter().map(|t| t.id).collect();
+        assert_eq!(first, vec![0, 1]);
+        assert_eq!(swapped, vec![1, 0], "each display keeps the id it was listed with");
+        assert_eq!(pick_image(&[b.clone(), a.clone()], &chosen), Ok(0));
+        let gone = pick_image(std::slice::from_ref(&a), &chosen).expect_err("the chosen display is gone");
         assert!(gone.to_string().contains("is gone"), "{gone}");
-        assert!(pick_image(&images, Some(u64::MAX)).is_err());
-        assert!(pick_image::<char>(&[], None).is_err(), "no display at all");
+        assert_eq!(pick_image(&[a.clone()], &Chosen::First), Ok(0), "a host that picks its own source records the first");
+        assert!(pick_image(&[], &Chosen::First).is_err(), "no display at all");
     }
 }

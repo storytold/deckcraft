@@ -369,13 +369,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         if show.mic_tried
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
         {
-            show.mic_error = Some(e);
+            show.note_mic_failure(e);
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        take_narration(app.services.mic.as_deref_mut(), show);
         app.stop_mic();
         show.mic_ok = false;
-        show.stash_ink(doc, show.state.slide, true, now);
-        show.stash_laser(show.state.slide, true);
+        show.narration_mark = None;
+        show.stash_ink(doc, true, now);
+        show.stash_laser(doc, true);
         show.end_take_timing(now);
     }
     // The microphone follows the take's lifecycle: open it after a start or resume, report a
@@ -384,22 +385,27 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
         if !show.mic_tried {
             show.open_mic(app.services.mic.as_deref_mut());
-            if !show.mic_ok {
+            if show.mic_ok {
+                show.start_narration(now);
+            } else {
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;
                 rec.devices.mic.failed = true;
             }
         } else if show.mic_ok {
             if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
-                show.mic_error = Some(e);
+                // Keep the speech that arrived before the device stopped: the backend drops its
+                // buffer when it stops.
+                take_narration(app.services.mic.as_deref_mut(), show);
+                show.note_mic_failure(e);
                 show.mic_ok = false;
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;
                 rec.devices.mic.failed = true;
-            }
-            if app.services.mic.as_ref().is_some_and(|mic| mic.dropped()) {
+            } else if app.services.mic.as_ref().is_some_and(|mic| mic.dropped()) {
                 show.narration_cut = true;
             }
         }
     } else if show.mic_ok {
+        take_narration(app.services.mic.as_deref_mut(), show);
         show.close_mic(app.services.mic.as_deref_mut());
     }
     if !keep {

@@ -1833,3 +1833,28 @@ fn interface_text_in_every_shipped_script_has_ink() {
     }
     h.run_steps(1);
 }
+
+/// A background insertion before the saved slide keeps the user's selection on the same slide
+/// by identity, not on whichever slide now sits at its old index.
+#[test]
+fn a_background_insert_restores_the_saved_slide_by_identity() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    let st = s.active().unwrap();
+    let doc_uid = st.uid;
+    let ids: Vec<deckcraft_model::SlideId> = st.doc.slides.iter().map(|sl| sl.id).collect();
+    let saved = ids[2];
+    let place = ids[0];
+    s.execute("file.new", &json!({})).unwrap();
+    let other_uid = s.active().unwrap().uid;
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    let target = crate::FileTarget::Document { doc: doc_uid, place: crate::state::FilePlace::Slide(place) };
+    app.execute_on_target(&target, "Duplicate", "slide.duplicate", &json!({})).expect("duplicate slide");
+    let restored = app.session.documents().iter().find(|d| d.uid == doc_uid).expect("target document");
+    let now = restored.doc.slide_index(saved).expect("saved slide still exists");
+    assert_eq!(now, 3, "duplicating after the place shifted the saved slide to index 3");
+    assert_eq!(restored.selection.slide, now, "the selection follows the saved slide identity");
+    assert_eq!(restored.doc.slides[now].id, saved);
+    assert_eq!(app.session.active().unwrap().uid, other_uid, "the user stays in their document");
+}

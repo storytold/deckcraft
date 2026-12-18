@@ -155,6 +155,9 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             }))
         }
         "pause" => {
+            // Pausing, resuming or stopping the user's take is the window's decision: a local
+            // automation client cannot hold or commit a recording the user started.
+            ui_only(s, "can only be paused")?;
             if s.screen.is_finishing() {
                 return Err(bad(CMD, "the recording is being written"));
             }
@@ -162,6 +165,7 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             Ok(with_action("pause", state_json(&s.screen)))
         }
         "resume" => {
+            ui_only(s, "can only be resumed")?;
             if s.screen.is_finishing() {
                 return Err(bad(CMD, "the recording is being written"));
             }
@@ -176,6 +180,7 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             Ok(json!({"action": "cancel", "state": if was { "cancelled" } else { "idle" }}))
         }
         "stop" => {
+            ui_only(s, "can only be stopped")?;
             // The encoder writes the file on its thread; the take is inserted on the tick that
             // receives it, so Stop answers at once instead of freezing the UI on encoding.
             s.screen.stop().map_err(err)?;
@@ -250,44 +255,47 @@ pub(crate) fn insert_take(
     // Hide the temporary file name from the deck: the shape is named "Screen Recording". The file
     // is the recorder's own (not a caller's path), so it is read outside the automation roots a
     // command may be confined to; a failed insert keeps the take instead of deleting it.
-    let previous_active = s.active_index();
-    let mut restore = None;
-    if let Some((doc_uid, slide_id)) = destination {
-        let idx = s
-            .documents()
-            .iter()
-            .position(|d| d.uid == doc_uid)
-            .ok_or_else(|| crate::EngineError::Other("the presentation the recording started in is closed".into()))?;
-        let slide = s.documents()[idx]
-            .doc
-            .slide_index(slide_id)
-            .ok_or_else(|| crate::EngineError::Other("the slide the recording started on is deleted".into()))?;
-        if previous_active != Some(idx) {
-            restore = previous_active.filter(|p| *p != idx);
-            s.set_active(idx);
+    let destination_slide = match destination {
+        Some((doc_uid, slide_id)) => {
+            let idx = s
+                .documents()
+                .iter()
+                .position(|d| d.uid == doc_uid)
+                .ok_or_else(|| crate::EngineError::Other("the presentation the recording started in is closed".into()))?;
+            let slide = s.documents()[idx]
+                .doc
+                .slide_index(slide_id)
+                .ok_or_else(|| crate::EngineError::Other("the slide the recording started on is deleted".into()))?;
+            Some((idx, slide))
         }
-        if let Some(st) = s.active_mut() {
-            st.selection.target = crate::Target::Slides;
-            st.selection.slide = slide;
-            st.selection.slides.clear();
-            st.selection.shapes.clear();
-            st.selection.text = None;
-            st.selection.cells = None;
-        }
-    }
+        None => None,
+    };
     let path = stopped.path.to_string_lossy().to_string();
+    match destination_slide {
+        // `with_active` restores the user's document and its open text edit session whether the
+        // insert succeeds or fails, so a recording finishing in the background does not lose the
+        // Cancel baseline of the text they are typing in.
+        Some((idx, slide)) => s.with_active(idx, |s| insert_video(s, Some(slide), &path, &stopped.path)),
+        None => insert_video(s, None, &path, &stopped.path),
+    }
+}
+
+/// Insert the finished MP4 on `slide` (the active document's tree) and tag it as a recording.
+fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::path::Path) -> crate::Result<Value> {
+    if let Some(slide) = slide
+        && let Some(st) = s.active_mut()
+    {
+        st.selection.target = crate::Target::Slides;
+        st.selection.slide = slide;
+        st.selection.slides.clear();
+        st.selection.shapes.clear();
+        st.selection.text = None;
+        st.selection.cells = None;
+    }
     // A failed insert keeps the take; the caller's message names the kept file (see
     // `Session::screen_tick`), not a second message here that would replace that path.
-    let inserted = match crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"}))) {
-        Ok(inserted) => inserted,
-        Err(e) => {
-            if let Some(prev) = restore {
-                s.set_active(prev);
-            }
-            return Err(e);
-        }
-    };
-    let _ = std::fs::remove_file(&stopped.path);
+    let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})))?;
+    let _ = std::fs::remove_file(file);
     // Tag the shape so Clear Recording can remove takes without touching ordinary videos.
     if let Some(id) = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) {
         let id = deckcraft_model::ShapeId(id);
@@ -300,9 +308,6 @@ pub(crate) fn insert_take(
             }
             Ok(())
         });
-    }
-    if let Some(prev) = restore {
-        s.set_active(prev);
     }
     Ok(inserted)
 }
@@ -385,7 +390,7 @@ mod tests {
         assert_eq!(v["targets"][0]["id"], 1);
         assert_eq!(v["targets"][0]["title"], Value::Null, "a window title is the user's, not an automation caller's: {v}");
         assert_eq!((v["targets"][0]["width"].as_u64(), v["targets"][0]["height"].as_u64()), (Some(160), Some(120)));
-        for action in ["start", "permission"] {
+        for action in ["start", "pause", "resume", "stop", "cancel", "permission"] {
             let e = remote.execute(CMD, &json!({"action": action})).expect_err(action);
             assert!(matches!(e, crate::EngineError::Disabled(..)), "{action}: {e}");
             assert!(e.to_string().contains("DeckCraft window"), "{action}: {e}");
@@ -577,8 +582,57 @@ mod tests {
 
     #[test]
     fn stop_without_a_recording_is_a_plain_error_not_a_panic() {
-        let mut s = Session::with_new();
+        let mut s = ui_session();
         let e = s.execute(CMD, &json!({"action": "stop"})).unwrap_err().to_string();
         assert!(e.contains("no screen recording"), "{e}");
+    }
+
+    /// A take finishing on another presentation must not clear the open editor session of the
+    /// text the user is typing: Cancel Text still restores their original text.
+    #[test]
+    fn insert_take_preserves_an_unrelated_text_edit_session() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_a = s.active().unwrap().uid;
+        let slide_a = s.active().unwrap().current_slide().unwrap().id;
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_b = s.active().unwrap().uid;
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"})).unwrap();
+        let shape = shape["id"].as_u64().unwrap();
+        let text = |s: &Session, shape: u64| {
+            s.doc()
+                .unwrap()
+                .shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap()))
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        for missing in [true, false] {
+            // The second pass inserts a real take so both the failed and the successful path are
+            // wrapped in the same document switch and session restore.
+            s.execute("text.edit", &json!({"id": shape})).unwrap();
+            s.execute("text.selectAll", &json!({})).unwrap();
+            s.execute("text.insert", &json!({"text": "changed"})).unwrap();
+            let path = std::env::temp_dir().join(format!("deckcraft-take-{}-{missing}.mp4", std::process::id()));
+            if !missing {
+                let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
+                std::fs::copy(fixture, &path).unwrap();
+            }
+            let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
+            let result = insert_take(&mut s, &stopped, Some((doc_a, slide_a)));
+            if missing {
+                assert!(result.is_err(), "a missing take file fails the insert");
+            } else {
+                assert!(result.is_ok(), "a real take inserts: {result:?}");
+                assert!(!path.exists(), "the inserted take's temporary file is removed");
+            }
+            assert_eq!(s.active().unwrap().uid, doc_b, "the user stays in their document");
+            let inserted = s.documents().iter().any(|d| d.uid == doc_a && d.doc.slides.iter().any(|sl| sl.shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)))));
+            assert_eq!(inserted, !missing, "the take lands on the destination only when it inserts (missing={missing})");
+            s.finish_text_edit_session(true).unwrap();
+            assert_eq!(text(&s, shape), "orig", "Cancel Text still restores the text the user was editing (missing={missing})");
+            s.execute("text.exit", &json!({})).unwrap();
+        }
     }
 }

@@ -53,3 +53,37 @@ fn a_save_writes_the_description_the_pane_holds() {
     h.state_mut().save();
     assert_eq!(descr(&h, id), "Kept on save", "the save writes what the pane holds");
 }
+
+/// A draft typed for a master or layout object commits to that tree, not only to slides, and
+/// puts the previous selection back afterwards.
+#[test]
+fn a_master_or_layout_alt_text_draft_is_committed_to_its_own_tree() {
+    for layout in [false, true] {
+        let mut s = Session::with_new();
+        let view = if layout { json!({"master": 0, "layout": 0}) } else { json!({"master": 0}) };
+        s.execute("view.slideMaster", &view).unwrap();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 120, 60], "text": "M"})).unwrap()["id"].as_u64().unwrap();
+        let shape_id = u32::try_from(id).unwrap();
+        let shape = ShapeId(shape_id);
+        let uid = s.active().unwrap().uid;
+        let base = if layout {
+            let shapes = &s.active().unwrap().doc.masters[0].layouts[0].shapes;
+            deckcraft_model::find_shape(shapes, shape).map(|sh| sh.descr.clone()).unwrap_or_default()
+        } else {
+            let shapes = &s.active().unwrap().doc.masters[0].shapes;
+            deckcraft_model::find_shape(shapes, shape).map(|sh| sh.descr.clone()).unwrap_or_default()
+        };
+        let selection = s.active().unwrap().selection.clone();
+        let mut app = crate::test_harness::test_app(s, Services::default());
+        app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: shape_id, base, text: "Master note".into() });
+        super::alt_text::flush(&mut app);
+        let st = app.session.active().unwrap();
+        let found = if layout {
+            deckcraft_model::find_shape(&st.doc.masters[0].layouts[0].shapes, shape).unwrap().descr.clone()
+        } else {
+            deckcraft_model::find_shape(&st.doc.masters[0].shapes, shape).unwrap().descr.clone()
+        };
+        assert_eq!(found, "Master note", "layout={layout}");
+        assert_eq!(st.selection, selection, "selection restored after the commit (layout={layout})");
+    }
+}

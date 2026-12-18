@@ -34,7 +34,10 @@ struct PagePass<'a> {
     doc: &'a Arc<Presentation>,
     doc_uid: u64,
     now: f64,
+    /// The whole window: chrome hit-testing and bars.
     room: Rect,
+    /// The slide's fitted rectangle: the Record view's canvas while Record is open.
+    canvas: Rect,
     zoom: ShowZoomInputs<'a>,
 }
 
@@ -69,7 +72,10 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.frames.initialize(&ctx, &app.host, ShowFrameOptions::default());
 
     let room = ui.max_rect();
-    let canvas_room = bars::slide_room(room, show.reading);
+    // The Record shell sizes the slide canvas before the show draws: the show fits into that
+    // rectangle, so its picture, pointer transforms and the backdrop cutout all share it.
+    let record_layout = (show.record && !show.recording_preview).then(|| super::record::layout(room, &doc, &show.record_view));
+    let canvas_room = record_layout.as_ref().map_or_else(|| bars::slide_room(room, show.reading), |layout| layout.slide);
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
     let target = ViewTarget::new(size).fit(ViewFit::EdgeToEdge);
     let pixels_per_point = bcx.env.scale().0;
@@ -84,7 +90,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.view = fitted;
     }
     let mut out = Out { keep: true, actions: vec![] };
-    let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let pass = PagePass { doc: &doc, doc_uid, now, room, canvas: canvas_room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
@@ -108,8 +114,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
     show.last_now = now;
-    if show.record && !show.recording_preview {
-        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
+    if let Some(layout) = record_layout {
         out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
     }
     finish(app, show, now, out.keep);
@@ -131,7 +136,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     }
     commands(bcx, show, p.doc, p.now, &p.zoom, out);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = p.canvas;
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }
 
@@ -139,7 +144,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = p.canvas;
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;
     navigation.pinch_zooms = false;
@@ -496,6 +501,7 @@ fn media_bar(
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
     if !show.started {
         show.started = true;
+        show.slide_id = doc.slides.get(show.state.slide).map(|slide| slide.id);
         show.slide_start = now;
         show.step_start = now;
         // Each origin uses a visible frame time so hiding shifts every clock by the same interval.
@@ -536,15 +542,19 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
-    } else {
-        if let Some(host) = app.services.presenter.as_mut() {
-            host.close();
-        }
-        app.media.stop_owned(crate::media::Owner::Show);
-        // Ordinary UI exit (Edit/Escape/finish from the show's own end) saves a live take and a
-        // rehearsal through the same finalization as the control-channel `show.end`.
-        super::save_take(app, &mut show, now);
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        return;
     }
+    // Ordinary UI exit (Edit/Escape/finish from the show's own end) saves a live take and a
+    // rehearsal through the same finalization as the control-channel `show.end`. A take the
+    // document rejected stays in the show, which stays open so ending it again retries.
+    if super::save_take(app, &mut show, now).is_some() {
+        app.show = Some(show);
+        return;
+    }
+    if let Some(host) = app.services.presenter.as_mut() {
+        host.close();
+    }
+    app.media.stop_owned(crate::media::Owner::Show);
+    let last = show.state.slide;
+    let _ = app.run("slide.go", json!({"index": last}));
 }

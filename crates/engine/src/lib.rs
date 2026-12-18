@@ -732,6 +732,27 @@ impl Session {
         }
         self.forget_vertex_kind_unless(was);
     }
+    /// Run `f` with document `idx` active, then put the previous document and its open text edit
+    /// session back. Background work on another document must not drop the user's Cancel baseline.
+    pub(crate) fn with_active<R>(&mut self, idx: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let previous = self.active_index();
+        if previous == Some(idx) || idx >= self.docs.len() {
+            return f(self);
+        }
+        let session = self.text_edit_session.clone();
+        self.set_active(idx);
+        let result = f(self);
+        if let Some(prev) = previous.filter(|p| *p < self.docs.len()) {
+            self.set_active(prev);
+            if let Some(boundary) = session
+                && self.text_target() == Some(boundary.target)
+                && self.active().is_some_and(|st| Arc::ptr_eq(&st.doc, &boundary.latest))
+            {
+                self.text_edit_session = Some(boundary);
+            }
+        }
+        result
+    }
     pub fn add_document(&mut self, d: DocState) -> usize {
         let was = self.active().map(|d| d.uid);
         self.docs.push(d);

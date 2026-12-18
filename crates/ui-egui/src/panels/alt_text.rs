@@ -27,24 +27,53 @@ fn selected(app: &SlideApp) -> Option<(u64, u32)> {
     Some((st.uid, id))
 }
 
+/// The tree and place an object lives in, found by its document-unique shape id.
+fn locate<'a>(
+    doc: &'a deckcraft_model::Presentation,
+    id: deckcraft_model::ShapeId,
+) -> Option<(&'a deckcraft_model::Shape, crate::Target, Option<usize>)> {
+    for (i, slide) in doc.slides.iter().enumerate() {
+        if let Some(sh) = deckcraft_model::find_shape(&slide.shapes, id) {
+            return Some((sh, crate::Target::Slides, Some(i)));
+        }
+    }
+    for (mi, master) in doc.masters.iter().enumerate() {
+        if let Some(sh) = deckcraft_model::find_shape(&master.shapes, id) {
+            return Some((sh, crate::Target::Master { master: mi }, None));
+        }
+        for (li, layout) in master.layouts.iter().enumerate() {
+            if let Some(sh) = deckcraft_model::find_shape(&layout.shapes, id) {
+                return Some((sh, crate::Target::Layout { master: mi, layout: li }, None));
+            }
+        }
+    }
+    for (target, master) in [(crate::Target::Handout, doc.handout_master.as_ref()), (crate::Target::NotesMaster, doc.notes_master.as_ref())] {
+        if let Some(master) = master
+            && let Some(sh) = deckcraft_model::find_shape(&master.shapes, id)
+        {
+            return Some((sh, target, None));
+        }
+    }
+    None
+}
+
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
 /// command is about to move its object, or another object takes over. The field cannot report
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
 pub(crate) fn flush(app: &mut SlideApp) {
     let Some(draft) = app.ui.alt_text_draft.take() else { return };
     let id = deckcraft_model::ShapeId(draft.shape);
-    // The draft belongs to the document and slide it was typed for. Another document becoming
-    // active, or the user navigating to another slide, must not discard it or write it into the
-    // wrong presentation: resolve the owning document among the open ones.
+    // The draft belongs to the document it was typed for. Another document becoming active, or
+    // the user moving to another object, must not discard it or write it into the wrong
+    // presentation: resolve the owning document among the open ones and find the object in the
+    // tree that owns it (slides, masters, layouts or the handout/notes master).
     let Some(owner_idx) = app.session.documents().iter().position(|d| d.uid == draft.uid) else { return };
-    let Some(slide_idx) = app.session.documents()[owner_idx].doc.slides.iter().position(|sl| deckcraft_model::find_shape(&sl.shapes, id).is_some())
-    else {
+    let Some((current, target, slide_idx)) = locate(&app.session.documents()[owner_idx].doc, id) else {
         return;
     };
     // Only a draft typed over the description the document still holds is written: an undo or
     // another edit wins, and a draft equal to the document's text is nothing to write.
-    let current = app.session.documents()[owner_idx].doc.slides.get(slide_idx).and_then(|sl| deckcraft_model::find_shape(&sl.shapes, id));
-    if !current.is_some_and(|sh| sh.descr == draft.base) || draft.text == draft.base {
+    if current.descr != draft.base || draft.text == draft.base {
         return;
     }
     let previous_active = app.session.active_index();
@@ -53,8 +82,13 @@ pub(crate) fn flush(app: &mut SlideApp) {
         app.session.set_active(owner_idx);
     }
     if let Some(st) = app.session.active_mut() {
-        st.selection.target = crate::Target::Slides;
-        st.selection.slide = slide_idx;
+        st.selection.target = target;
+        if let Some(slide) = slide_idx {
+            st.selection.slide = slide;
+        }
+        st.selection.shapes = vec![id];
+        st.selection.text = None;
+        st.selection.cells = None;
     }
     run(app, "shape.altText", json!({ "text": draft.text, "ids": [draft.shape] }));
     if let Some(st) = app.session.active_mut() {

@@ -237,8 +237,12 @@ impl SlideApp {
             }
             "show.end" => {
                 if let Some(mut show) = self.show.take() {
-                    let now = show.last_now;
-                    crate::show::save_take(self, &mut show, now);
+                    let now = show.end_time();
+                    if let Some(problem) = crate::show::save_take(self, &mut show, now) {
+                        // The take is retained in the show: leave it open so ending it again retries.
+                        self.show = Some(show);
+                        return Err(problem);
+                    }
                     if let Some(host) = self.services.presenter.as_mut() {
                         host.close();
                     }

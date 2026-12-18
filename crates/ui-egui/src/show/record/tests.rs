@@ -241,3 +241,78 @@ fn a_shell_snapshot() {
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
+
+/// A microphone whose capture the test holds, so turning it off mid-slide can check the buffered
+/// speech was drained before the backend stopped.
+struct BufferedMic {
+    samples: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+    stopped: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    started: bool,
+}
+
+impl deckcraft_media::MicIn for BufferedMic {
+    fn start(&mut self) -> Result<(), String> {
+        self.started = true;
+        Ok(())
+    }
+    fn take(&mut self) -> (u32, Vec<f32>) {
+        if !self.started {
+            return (0, Vec::new());
+        }
+        (8_000, std::mem::take(&mut *self.samples.lock().unwrap()))
+    }
+    fn stop(&mut self) {
+        self.started = false;
+        self.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn harness_with_mic(session: deckcraft_engine::Session, mic: BufferedMic) -> Harness<'static, SlideApp> {
+    crate::test_harness::state_harness(
+        session,
+        crate::Services { mic: Some(Box::new(mic)), ..Default::default() },
+        Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |app| app.ui.presenter_view = false,
+    )
+}
+
+#[test]
+fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
+    let samples = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mic = BufferedMic { samples: samples.clone(), stopped: stopped.clone(), started: false };
+    let mut h = harness_with_mic(app_with(1), mic);
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(3);
+    assert!(h.state().show.as_ref().unwrap().mic_ok, "the microphone opened for the take");
+    samples.lock().unwrap().extend_from_slice(&vec![0.25f32; 400]);
+    // The user switches the microphone Off: the samples it buffered must reach the slide's
+    // narration before the backend stop discards them.
+    h.get_by_label("Microphone").click();
+    h.run_steps(3);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(!show.mic_ok, "the microphone is off");
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(show.narration.iter().any(|(_, _, s)| !s.is_empty()), "the buffered speech is kept: {:?}", show.narration.iter().map(|n| n.2.len()).collect::<Vec<_>>());
+}
+
+/// A device lost mid-take keeps its warning across a later retry: the saved status still reports
+/// that speech during the interruption was missing.
+#[test]
+fn a_microphone_failure_is_reported_even_after_a_retry() {
+    let samples = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mic = BufferedMic { samples: samples.clone(), stopped: stopped.clone(), started: false };
+    let mut h = harness_with_mic(app_with(1), mic);
+    open_record(&mut h, 0);
+    let show = h.state_mut().show.as_mut().unwrap();
+    show.begin_recording(0.0);
+    show.note_mic_failure("the device was unplugged".into());
+    // A successful retry (open_mic) clears the current device error but not the take's history.
+    let mut retry = BufferedMic { samples: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())), stopped: stopped.clone(), started: false };
+    show.mic_tried = false;
+    show.open_mic(Some(&mut retry));
+    assert!(show.mic_ok && show.mic_error.is_none());
+    assert_eq!(show.mic_take_error.as_deref(), Some("the device was unplugged"));
+}

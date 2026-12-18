@@ -185,4 +185,29 @@ mod tests {
         let fields = &dialogs.as_array().expect("dialogs").iter().find(|d| d["key"] == "sizePosition").expect("sizePosition")["fields"];
         assert_eq!(fields["lock"].as_bool(), Some(true), "the Cameo aspect is locked");
     }
+
+    /// A middle-click paste into an unfocused Width field inserts and focuses in one pass; losing
+    /// focus must still commit that edit rather than reset the field to the shape's old width.
+    #[test]
+    fn a_middle_click_paste_into_an_unfocused_width_field_resizes_on_focus_loss() {
+        let (mut h, id) = cameo_app(1600.0);
+        let before = xfrm(h.state(), id);
+        let width = h.get_by_label("Width value");
+        let rect = width.rect();
+        let current_text = width.value().unwrap_or_default();
+        let digits: String = current_text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+        let current: f64 = digits.parse().unwrap_or(4.0);
+        let pasted = format!("{}", current + 1.0);
+        h.event(egui::Event::PointerMoved(rect.center()));
+        h.event(egui::Event::MiddleClickPaste { pos: rect.center(), text: pasted });
+        h.run_steps(1);
+        // Clicking away drops focus, which commits the edited value.
+        let away = egui::pos2(800.0, 600.0);
+        h.event(egui::Event::PointerMoved(away));
+        h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(3);
+        let after = xfrm(h.state(), id);
+        assert!(after.w > before.w + 1.0, "the pasted width resized the Cameo: {before:?} -> {after:?}");
+    }
 }

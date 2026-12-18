@@ -146,6 +146,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             show.mic_ok = false;
             show.mic_error = None;
         } else {
+            // Turning the device off drains the buffered speech before stopping the backend.
+            super::take_narration(app.services.mic.as_deref_mut(), show);
             show.close_mic(app.services.mic.as_deref_mut());
             show.mic_tried = true;
         }

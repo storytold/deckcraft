@@ -689,6 +689,11 @@ impl SlideApp {
         };
         let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
+        // The slide the saved selection names by identity: an insertion before it shifts its
+        // index, so resolving the index again after the command keeps the user on the same slide.
+        let saved_slide = saved.as_ref().filter(|sel| sel.target == Target::Slides).and_then(|sel| {
+            self.session.documents().get(idx).and_then(|d| d.doc.slides.get(sel.slide).map(|slide| slide.id))
+        });
         // Whether the user has moved away from the place the file was chosen for.
         let moved = self.capture_file_target() != *target;
         self.session.set_active(idx);
@@ -715,8 +720,15 @@ impl SlideApp {
         // document's saved selection before switching back, and a moved view restores it too;
         // only a same-place success keeps the command's own selection for the next step.
         if result.is_err() || view != Some(idx) || moved {
-            if let (Some(sel), Some(st)) = (saved, self.session.active_mut()) {
-                st.selection = sel;
+            if let Some(mut sel) = saved {
+                if let Some(id) = saved_slide
+                    && let Some(slide) = self.session.documents().get(idx).and_then(|d| d.doc.slide_index(id))
+                {
+                    sel.slide = slide;
+                }
+                if let Some(st) = self.session.active_mut() {
+                    st.selection = sel;
+                }
             }
             if view != Some(idx) {
                 self.restore_file_view(view);

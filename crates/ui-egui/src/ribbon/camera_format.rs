@@ -457,16 +457,25 @@ pub(super) mod widgets {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let value_name = crate::i18n::fmt(tl!("{label} value"), &[("label", label)]);
+            // The baseline is the field's text before this pass edits it: a middle-click paste into
+            // an unfocused field inserts and requests focus in the same pass, and the paste is a
+            // change from the old value that focus loss must commit.
+            let before_edit = text.clone();
             let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(value_name);
             if r.has_focus() {
                 ui.data_mut(|d| {
                     if d.get_temp::<String>(start_key).is_none() {
-                        d.insert_temp(start_key, text.clone());
+                        d.insert_temp(start_key, before_edit);
                     }
                     d.insert_temp(key, text.clone());
                 });
-            } else {
+            } else if r.lost_focus() {
                 ui.data_mut(|d| d.remove::<String>(key));
+            } else {
+                ui.data_mut(|d| {
+                    d.remove::<String>(key);
+                    d.remove::<String>(start_key);
+                });
             }
             if r.lost_focus() {
                 // Commit only an edited value: merely focusing a field (or tabbing through it)
