@@ -128,25 +128,23 @@ fn paint(img: &RgbaImage, r: u32, bands: usize) -> RgbaImage {
 }
 
 /// `img` blurred by `sigma` with clear pixels counting for nothing (the blur runs on
-/// premultiplied colour), so the colour hidden under them doesn't bleed in.
+/// premultiplied colour), so the colour hidden under them doesn't bleed in. The blur works in
+/// floating point and turns colour back into bytes only after unpremultiplying: in bytes, a wide
+/// blur rounds the faint premultiplied colour around a lone opaque pixel to black, which the
+/// effects that restore the source alpha then show as grey.
 fn soft(img: &RgbaImage, sigma: f32) -> RgbaImage {
-    let mut pm = img.clone();
-    for p in pm.pixels_mut() {
-        let a = p[3] as u32;
-        for c in 0..3 {
-            p[c] = ((p[c] as u32 * a + 127) / 255) as u8;
-        }
-    }
-    let mut out = image::imageops::blur(&pm, sigma);
-    for p in out.pixels_mut() {
-        let a = p[3] as u32;
-        for c in 0..3 {
-            if let Some(v) = (p[c] as u32 * 255 + a / 2).checked_div(a) {
-                p[c] = v.min(255) as u8;
-            }
-        }
-    }
-    out
+    let pm = image::Rgba32FImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        let a = p[3] as f32 / 255.0;
+        Rgba([p[0] as f32 / 255.0 * a, p[1] as f32 / 255.0 * a, p[2] as f32 / 255.0 * a, a])
+    });
+    let blurred = image::imageops::blur(&pm, sigma);
+    RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = blurred.get_pixel(x, y);
+        let a = p[3];
+        let unpremultiplied = |c: f32| if a > 0.0 { byte(c / a * 255.0) } else { 0 };
+        Rgba([unpremultiplied(p[0]), unpremultiplied(p[1]), unpremultiplied(p[2]), byte(a * 255.0)])
+    })
 }
 
 /// Brightness with clear pixels as dark, so the edge of a cut-out is the same whatever colour
@@ -572,6 +570,20 @@ mod tests {
             let (a, b) = (apply(e, &on_black).unwrap(), apply(e, &on_white).unwrap());
             let seen = |img: &RgbaImage| img.pixels().zip(on_black.pixels()).filter(|(_, i)| i[3] > 0).map(|(o, _)| *o).collect::<Vec<_>>();
             assert_eq!(seen(&a), seen(&b), "{e}");
+        }
+    }
+
+    /// A lone opaque pixel among clear ones keeps its colour through a wide soft blur: the only
+    /// colour around is its own, so unpremultiplied it is that colour again, not black (#3079).
+    #[test]
+    fn a_wide_soft_blur_keeps_a_lone_pixel_s_colour() {
+        let colour = Rgba([250, 240, 230, 255]);
+        let lone = RgbaImage::from_fn(81, 81, |x, y| if (x, y) == (40, 40) { colour } else { Rgba([0, 0, 0, 0]) });
+        // Smooth Pastels' sigma on a 3000 × 3000 picture
+        let out = soft(&lone, 10.6);
+        let p = out.get_pixel(40, 40);
+        for c in 0..3 {
+            assert!(p[c].abs_diff(colour[c]) <= 1, "channel {c}: {p:?} from {colour:?}");
         }
     }
 
