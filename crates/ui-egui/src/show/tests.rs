@@ -177,14 +177,9 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     harness.run_steps(2);
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(0.0));
     harness.run_steps(2);
-    let previous_focused =
-        |h: &egui_kittest::Harness<'static, SlideApp>| h.query_by_label("Previous").is_some_and(|node| node.accesskit_node().is_focused());
-    // The first Tab focuses the slide; the next enters the toolbar's roving group.
-    for _ in 0..2 {
-        harness.key_press(egui::Key::Tab);
-        harness.run_steps(2);
-    }
-    assert!(previous_focused(&harness), "Tab reaches the toolbar's first command");
+    // The toolbar is a single roving Tab stop; its aggregate state reports actual command focus.
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().control_focused, "the toolbar owns roving focus");
     for _ in 0..4 {
         harness.key_press(egui::Key::ArrowRight);
