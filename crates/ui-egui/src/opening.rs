@@ -74,6 +74,13 @@ impl SlideApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn opening_scope_is_active(&self, roots: &std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>) -> bool {
+        let agent_scope = self.agent_scope().is_some_and(|active| std::sync::Arc::ptr_eq(&active, roots));
+        let control_scope = self.control.is_some() && self.control_roots.as_ref().is_some_and(|active| std::sync::Arc::ptr_eq(active, roots));
+        agent_scope || control_scope
+    }
+
     /// When the presentation at `path` is already open, bring it forward instead of reading the
     /// file again, as PowerPoint does: a second copy from disk would show none of the unsaved
     /// edits, which look lost (#2191). Returns whether it was open.
@@ -124,6 +131,10 @@ impl SlideApp {
             }
             let Some(o) = self.opening.take() else { continue };
             let FinishedOpen { snapshot, roots, result } = finished.result;
+            if roots.as_ref().is_some_and(|roots| !self.opening_scope_is_active(roots)) {
+                self.set_status(format!("Stopped opening {} because its authorized scope ended", o.name()));
+                continue;
+            }
             if document_snapshot(&self.session) != snapshot {
                 // Re-read against the current document set while retaining the original scope.
                 // The path may have changed since the first read, so do not reuse stale bytes.
