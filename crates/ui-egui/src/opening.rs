@@ -127,6 +127,10 @@ impl SlideApp {
             if document_snapshot(&self.session) != snapshot {
                 // Requeue against the current document set while retaining the original scope.
                 self.queue_open(&o.path, roots);
+                // The user has been waiting since the first attempt, so the counter keeps running.
+                if let Some(retry) = self.opening.as_mut() {
+                    retry.started_ms = o.started_ms;
+                }
                 continue;
             }
             match result {
@@ -570,12 +574,14 @@ mod tests {
         inline_jobs(&mut h);
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
         deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
+        let started_ms = h.state().opening.as_ref().unwrap().started_ms;
         h.state_mut().run("file.new", serde_json::json!({})).unwrap();
         let before_finish = h.state().session.documents().len();
         finish(&mut h);
         assert_eq!(h.state().session.documents().len(), before_finish);
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
         assert!(h.state().opening.is_some(), "the same request was queued against the current snapshot");
+        assert_eq!(h.state().opening.as_ref().unwrap().started_ms, started_ms, "the elapsed-time counter is not restarted");
         finish(&mut h);
         assert_eq!(h.state().session.documents().len(), before_finish + 1);
     }
