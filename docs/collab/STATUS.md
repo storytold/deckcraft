@@ -2631,3 +2631,20 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-18 — drift: origin/main 63b700fe merged into collab/integration
+
+- **Drift.** `origin/main` `63b700fe` (+26 commits after `70c8bdd9`: PR #3123/#3124 — failed-save
+  actionable prompt with retry target/picker state, restricted/background open identity and
+  authorization guards with retries, deferred close stays closed during activation) merged
+  cleanly into truth `fc64cb90` as `13e65920` (`--no-ff`). Six files changed (+454/−25), all in
+  `crates/ui-egui/src`: `app/files.rs`, `dialogs.rs`, `dialogs/closing.rs`,
+  `dialogs/save_failure.rs` (new), `host_save_tests.rs` (new), `opening.rs`. No `.github`, no
+  crate pins (`craft-live`/`craft-crdt`/`craft-live-relay` `83724dbd`, `craft-structure`
+  `c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `13e65920` — fmt, pdf-deps,
+  clippy, test **2810 tests run: 2810 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261218/deckcraft-gate-drift-63b700fe.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
+  of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
