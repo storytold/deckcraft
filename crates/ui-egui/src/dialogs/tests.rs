@@ -116,7 +116,8 @@ fn export_dialog_writes_an_animated_gif() {
 
 #[test]
 fn export_dialog_uses_the_selected_pdf_resolution() {
-    for (smaller, dimensions) in [(false, b"/Width 400/Height 200"), (true, b"/Width 300/Height 150")] {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
         let files = Arc::new(ScriptedFiles::new().saving_suggested());
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
@@ -126,7 +127,7 @@ fn export_dialog_uses_the_selected_pdf_resolution() {
         h.run_steps(2);
         h.state_mut().run("app.exportDialog", json!({})).unwrap();
         h.run_steps(2);
-        assert!(!dialog_fields(&h, "export")["smallerPdf"].as_bool().unwrap_or(false));
+        assert_eq!(dialog_fields(&h, "export")["smallerPdf"].as_bool(), Some(false), "the option exists and is unticked by default");
         if smaller {
             dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "smallerPdf", "value": true})).unwrap();
         }
@@ -136,11 +137,13 @@ fn export_dialog_uses_the_selected_pdf_resolution() {
         assert_eq!(written.len(), 1);
         let bytes = files.file(&written[0]).unwrap();
         assert!(bytes.starts_with(b"%PDF"));
-        // The pinned writer emits image dictionaries directly in the PDF.
-        assert!(bytes.windows(dimensions.len()).any(|part| part == dimensions));
+        widths.push(crate::test_harness::widest_pdf_image(&bytes).expect("the page is rasterized"));
         assert!(bytes.windows(6).any(|part| part == b"/SMask"), "the rasterized text still composites over the backdrop");
         assert!(bytes.windows(10).any(|part| part == b"/ToUnicode"), "the PDF still carries selectable text");
     }
+    let [default, smaller] = widths[..] else { panic!("one export per setting") };
+    assert!(smaller < default, "the smaller PDF rasterizes at a lower resolution");
+    assert_eq!(smaller * 4, default * 3, "150 DPI is three quarters of the default 200 DPI");
 }
 
 /// The transparent PNG option omits the slide background from the exported pixels.

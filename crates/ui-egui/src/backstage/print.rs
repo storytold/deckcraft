@@ -362,8 +362,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create Handouts").icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
+                    app.export_as("pdf", pdf_resolution(json!({"layout": "handouts", "perPage": bs.handouts_per_page}), bs.smaller_pdf));
                 }
             }
             ExportTask::FileType => {
