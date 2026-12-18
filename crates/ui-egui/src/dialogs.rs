@@ -90,8 +90,8 @@ pub(crate) struct DialogState {
     pub spelling: Option<spelling::SpellingRun>,
     /// Photo Album's outstanding file picker ticket.
     pub album_pick: Option<craft::host::PickId>,
-    /// The first selected clip when Trim Media was opened.
-    pub trim_target: Option<crate::media::TrimTarget>,
+    /// The selected media clips when Trim Media was opened.
+    pub trim_targets: Vec<crate::media::TrimTarget>,
     /// The current match and continuation position for Find.
     pub find: find::FindProgress,
     /// The document closing transaction.
@@ -228,7 +228,7 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
         }
         let dialog = (spec.open)(app, ctx, &params);
         if id == "trim" {
-            app.dialogs.trim_target = trim::target(app.session.active());
+            app.dialogs.trim_targets = trim::targets(app.session.active());
         }
         return Ok(Some(host.open(if spec.held { dialog.held_ok() } else { dialog })));
     }
@@ -273,7 +273,6 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
     preferences::pump(app, ctx, host);
     while let Some((closed, key)) = host.take_keyed::<HostedParamDialog>() {
         if key.as_deref() == Some("trim") {
-            app.dialogs.trim_target = None;
             app.media.stop_trim_preview();
         }
         if let DialogResult::Ok(result) = closed
@@ -284,6 +283,9 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
                 Ok(()) => result.remember(ctx),
                 Err(error) => app.set_status(error),
             }
+        }
+        if key.as_deref() == Some("trim") {
+            app.dialogs.trim_targets.clear();
         }
         if key.as_deref() == Some("photoAlbum")
             && let Some(pick) = app.dialogs.album_pick.take()

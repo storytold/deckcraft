@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deckcraft_media::{ClipParams, Frame, PlayState, VideoFeed, VoiceSpec};
-use deckcraft_model::{MediaClip, Presentation, ShapeId};
+use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId};
 use egui::load::SizedTexture;
 
 use super::{MAX_VIDEO_FEEDS, MediaHost};
@@ -10,10 +10,40 @@ use super::{MAX_VIDEO_FEEDS, MediaHost};
 // Ordinary voices use keys derived from u32 shape IDs.
 const PREVIEW_KEY: u64 = u64::MAX;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone)]
 pub(crate) struct TrimTarget {
     pub document: u64,
     pub shape: ShapeId,
+    pub media: MediaId,
+    pub(crate) source: Option<Arc<Vec<u8>>>,
+}
+
+impl PartialEq for TrimTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.document == other.document
+            && self.shape == other.shape
+            && self.media == other.media
+            && match (&self.source, &other.source) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+impl Eq for TrimTarget {}
+
+impl TrimTarget {
+    pub(crate) fn matches(&self, document: u64, shape: ShapeId, clip: &MediaClip, doc: &Presentation) -> bool {
+        self.document == document
+            && self.shape == shape
+            && self.media == clip.media
+            && match (&self.source, doc.media(clip.media)) {
+                (Some(source), Some(item)) => Arc::ptr_eq(source, &item.data),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 pub(super) struct TrimPreview {
@@ -76,8 +106,8 @@ impl MediaHost {
         self.trim_preview.is_some()
     }
 
-    pub(crate) fn trim_preview_frame(&mut self, ctx: &egui::Context, target: Option<TrimTarget>) -> Result<TrimPreviewFrame, String> {
-        let valid = self.trim_preview.as_ref().is_some_and(|preview| Some(preview.target) == target);
+    pub(crate) fn trim_preview_frame(&mut self, ctx: &egui::Context, target: Option<&TrimTarget>) -> Result<TrimPreviewFrame, String> {
+        let valid = self.trim_preview.as_ref().is_some_and(|preview| target == Some(&preview.target));
         let status = valid.then(|| self.player.status(PREVIEW_KEY)).flatten();
         let Some(status) = status else {
             self.stop_trim_preview();
@@ -124,7 +154,8 @@ mod tests {
         let ordinary = u64::from(u32::MAX);
         host.player.play(ordinary, 0, &bytes, spec, None);
         host.player.play(PREVIEW_KEY, 0, &bytes, spec, None);
-        host.trim_preview = Some(TrimPreview { target: TrimTarget { document: 1, shape: ShapeId(u32::MAX) }, video: None });
+        host.trim_preview =
+            Some(TrimPreview { target: TrimTarget { document: 1, shape: ShapeId(u32::MAX), media: MediaId(0), source: None }, video: None });
 
         let frame = host.trim_preview_frame(&egui::Context::default(), None);
 
@@ -139,7 +170,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("clip.wav", "audio/wav", vec![0]).expect("fixture media");
         let clip = MediaClip { media, duration_ms: 1000, ..Default::default() };
-        let target = TrimTarget { document: 1, shape: ShapeId(10) };
+        let target = TrimTarget { document: 1, shape: ShapeId(10), media: MediaId(0), source: None };
         let result = host.start_trim_preview(target, &doc, &clip, ClipParams::from_ms(800, 400, 0, 0, 1.0));
 
         assert!(result.is_err_and(|error| error.contains("trim must leave")));

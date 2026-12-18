@@ -10,9 +10,23 @@ use serde_json::json;
 use crate::media::{TrimPreviewFrame, TrimTarget};
 
 pub(super) fn target(st: Option<&DocState>) -> Option<TrimTarget> {
-    let st = st?;
-    let shape = st.selected_shapes().into_iter().find(|shape| matches!(shape.kind, ShapeKind::Media(_)))?;
-    Some(TrimTarget { document: st.uid, shape: shape.id })
+    targets(st).into_iter().next()
+}
+
+pub(super) fn targets(st: Option<&DocState>) -> Vec<TrimTarget> {
+    let Some(st) = st else { return Vec::new() };
+    st.selected_shapes()
+        .into_iter()
+        .filter_map(|shape| {
+            let ShapeKind::Media(clip) = &shape.kind else { return None };
+            let source = st.doc.media(clip.media).map(|item| item.data.clone());
+            Some(TrimTarget { document: st.uid, shape: shape.id, media: clip.media, source })
+        })
+        .collect()
+}
+
+fn same_targets(opened: &[TrimTarget], current: &[TrimTarget]) -> bool {
+    opened == current
 }
 
 /// Seconds for start trim, end trim, fade in and fade out of the first selected media clip.
@@ -62,18 +76,23 @@ fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFi
     let st = app.session.active().ok_or("No presentation is open.")?;
     let shape = st.shape(target.shape).ok_or("The clip is no longer selected.")?;
     let ShapeKind::Media(clip) = &shape.kind else { return Err("The selected object is no longer a media clip.".into()) };
+    if !target.matches(st.uid, shape.id, clip, &st.doc) {
+        return Err("The selected media changed while Trim Media was open.".into());
+    }
     let trim = ClipParams::from_ms(trim_ms(fields, "start"), trim_ms(fields, "end"), trim_ms(fields, "fin"), trim_ms(fields, "fout"), clip.volume);
     app.media.start_trim_preview(target, &st.doc, clip, trim)
 }
 
 pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: &mut HostedParamDialog) {
-    let selected = target(app.session.active()).filter(|target| Some(*target) == app.dialogs.trim_target);
+    let current = targets(app.session.active());
+    let selected = same_targets(&current, &app.dialogs.trim_targets).then(|| current.first().cloned()).flatten();
     for action in dialog.take_actions() {
         match action.as_str() {
             "playTrim" => {
                 let result = selected
+                    .as_ref()
                     .ok_or_else(|| "Select the original clip before previewing.".to_owned())
-                    .and_then(|target| play_preview(app, target, dialog.fields()));
+                    .and_then(|target| play_preview(app, target.clone(), dialog.fields()));
                 dialog.set_notes(result.err().map(Label::from).into_iter().collect());
                 ctx.request_repaint();
             }
@@ -84,7 +103,7 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
             _ => {}
         }
     }
-    match app.media.trim_preview_frame(ctx, selected) {
+    match app.media.trim_preview_frame(ctx, selected.as_ref()) {
         Ok(TrimPreviewFrame::Video(frame)) => {
             dialog.set_preview(Some(frame.map_or(PreviewState::Pending(None), PreviewState::Ready)));
         }
@@ -98,6 +117,9 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
 
 /// Stores accepted seconds as rounded milliseconds for the selected media.
 pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
+    if !same_targets(&targets(app.session.active()), &app.dialogs.trim_targets) {
+        return Err("The selected media changed while Trim Media was open. Reopen Trim Media before applying.".into());
+    }
     let ms = |key| trim_ms(&result.fields, key);
     app.run("media.options", json!({"trimStart": ms("start"), "trimEnd": ms("end"), "fadeIn": ms("fin"), "fadeOut": ms("fout")})).map(|_| ())
 }
@@ -106,9 +128,14 @@ pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mu
 mod trim_media_tests {
     use std::sync::Arc;
 
-    use deckcraft_model::{MediaClip, Presentation, ShapeId, ShapeKind};
+    use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId, ShapeKind};
 
-    use super::trim_seed;
+    use super::{same_targets, trim_seed};
+    use crate::media::TrimTarget;
+
+    fn target(shape: u32, media: u32, source: Arc<Vec<u8>>) -> TrimTarget {
+        TrimTarget { document: 1, shape: ShapeId(shape), media: MediaId(media), source: Some(source) }
+    }
 
     #[test]
     fn trim_dialog_reads_the_selected_clip() {
@@ -130,5 +157,23 @@ mod trim_media_tests {
         assert_eq!(trim_seed(Some(&st)), [0.0; 4], "a title shape is not a clip");
         st.selection.shapes = vec![media_id.0, media_id.1];
         assert_eq!(trim_seed(Some(&st)), expected);
+    }
+
+    #[test]
+    fn trim_acceptance_rejects_a_changed_selected_shape() {
+        let source = Arc::new(vec![1, 2, 3]);
+        let opened = vec![target(10, 1, source.clone())];
+        let current = vec![target(11, 1, source.clone())];
+
+        assert!(!same_targets(&opened, &current));
+        assert!(same_targets(&opened, &[target(10, 1, source)]));
+    }
+
+    #[test]
+    fn trim_acceptance_rejects_replaced_media_on_the_same_shape() {
+        let opened = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
+        let current = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
+
+        assert!(!same_targets(&opened, &current));
     }
 }
