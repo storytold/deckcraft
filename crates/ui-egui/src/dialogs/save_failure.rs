@@ -28,7 +28,7 @@ impl StackDialog for SaveFailureDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<Action>> {
-        let picked = Prompt::new(tl!("The file was not saved"), self.reason.as_str())
+        let picked = Prompt::new(tl!("The file was not saved"), self.reason.clone())
             .answers([FooterButton::new(tl!("Save As…"), DialogRole::Accept), FooterButton::new(tl!("Close"), DialogRole::Cancel)])
             .show(ui)
             .picked?;
