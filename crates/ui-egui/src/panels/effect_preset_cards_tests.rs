@@ -19,6 +19,7 @@ fn effect_preset_tiles_have_room_for_their_previews() {
     h.run_steps(3);
     for label in ["Bottom shadow", "18 pt glow", "10 pt soft edges"] {
         let rect = h.get_by_label(label).rect();
-        assert!(rect.width() >= 46.0 && rect.height() >= 38.0, "{label}: {rect:?}");
+        // The accessible tile may include the frame gap, but must remain wider than a square preview.
+        assert!(rect.width() >= 46.0 && rect.height() >= 38.0 && rect.height() < 44.0, "{label}: {rect:?}");
     }
 }

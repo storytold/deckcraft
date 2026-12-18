@@ -13,7 +13,7 @@ pub(crate) fn preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     aspect: craft::ui::list::ThumbAspect,
     paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
 ) -> Option<K> {
-    preset_grid_with_style(ui, label, presets, current, aspect, (ThumbSize::Small, PictureEdge::Open), paint)
+    preset_grid_with_style(ui, label, presets, current, aspect, (ThumbSize::Small, PictureEdge::Open, None), paint)
 }
 
 /// Shows framed preset previews at the requested picture width in points.
@@ -23,10 +23,18 @@ pub(crate) fn framed_preset_grid<K: Clone + Eq + std::hash::Hash + Send + Sync +
     presets: &[(K, craft::ui::runtime::env::Label)],
     current: Option<K>,
     aspect: craft::ui::list::ThumbAspect,
-    width: u16,
+    (width, height): (u16, u16),
     paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
 ) -> Option<K> {
-    preset_grid_with_style(ui, label, presets, current, aspect, (ThumbSize::Custom(ThumbPoints::new(width)), PictureEdge::Framed), paint)
+    preset_grid_with_style(
+        ui,
+        label,
+        presets,
+        current,
+        aspect,
+        (ThumbSize::Custom(ThumbPoints::new(width)), PictureEdge::Framed, Some(f32::from(width) / f32::from(height.max(1)))),
+        paint,
+    )
 }
 
 fn preset_grid_with_style<K: Clone + Eq + std::hash::Hash + Send + Sync + 'static>(
@@ -35,7 +43,7 @@ fn preset_grid_with_style<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     presets: &[(K, craft::ui::runtime::env::Label)],
     current: Option<K>,
     aspect: craft::ui::list::ThumbAspect,
-    (size, edge): (ThumbSize, PictureEdge),
+    (size, edge, ratio): (ThumbSize, PictureEdge, Option<f32>),
     paint: impl Fn(&craft::ui::primitives::ContentPainterCx<'_>, egui::Rect, &K),
 ) -> Option<K> {
     let env = Env::of(ui);
@@ -43,7 +51,9 @@ fn preset_grid_with_style<K: Clone + Eq + std::hash::Hash + Send + Sync + 'stati
     let selection = current.map(Selection::single).unwrap_or_default();
     let source = keyed(&presets, |(key, _)| key.clone()).with_text(|(_, label)| label.as_str().into());
 
-    let out = TileGrid::new(label.to_owned())
+    let grid = TileGrid::new(label.to_owned());
+    let grid = if let Some(ratio) = ratio { grid.aspect(ratio) } else { grid };
+    let out = grid
         .natural_height(true)
         .caption(CaptionPlace::None)
         .select(SelectMode::Single)

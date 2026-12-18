@@ -72,7 +72,7 @@ pub(super) fn shadow_row(ui: &mut Ui, current: &str) -> Option<&'static str> {
         &presets,
         SHADOWS.iter().find(|(id, _)| *id == current).map(|(id, _)| *id),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
-        TILE.x as u16,
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, id| paint_shadow(&cx.painter, rect, id),
     )
 }
@@ -95,7 +95,7 @@ pub(super) fn glow_row(ui: &mut Ui, current: f64) -> Option<f64> {
         &presets,
         radii.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
-        TILE.x as u16,
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_glow(&cx.painter, rect, radii[at]),
     )
     .map(|at| radii[at])
@@ -118,7 +118,7 @@ pub(super) fn soft_edge_row(ui: &mut Ui, current: f64) -> Option<f64> {
         &presets,
         SOFT_EDGES.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
-        TILE.x as u16,
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_soft(&cx.painter, rect, SOFT_EDGES[at]),
     )
     .map(|at| SOFT_EDGES[at])
