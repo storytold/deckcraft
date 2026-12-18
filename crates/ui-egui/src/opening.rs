@@ -60,15 +60,15 @@ impl SlideApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.queue_open(path, roots, None);
+            self.queue_open(path, roots);
             false
         }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn queue_open(&mut self, path: &str, roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>, loaded: Option<LoadedFile>) {
+    fn queue_open(&mut self, path: &str, roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>) {
         let snapshot = document_snapshot(&self.session);
-        match self.opening_jobs.submit(path, &self.host, snapshot, roots, loaded) {
+        match self.opening_jobs.submit(path, &self.host, snapshot, roots) {
             Ok(key) => self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key }),
             Err(error) => self.notify(error),
         }
@@ -125,13 +125,9 @@ impl SlideApp {
             let Some(o) = self.opening.take() else { continue };
             let FinishedOpen { snapshot, roots, result } = finished.result;
             if document_snapshot(&self.session) != snapshot {
-                // Requeue against the current document set while retaining the original scope.
-                // A file already read is handed to the job, which only compares identities again.
-                let loaded = match result {
-                    Ok(OpenResult::Loaded(f)) => Some(f),
-                    _ => None,
-                };
-                self.queue_open(&o.path, roots, loaded);
+                // Re-read against the current document set while retaining the original scope.
+                // The path may have changed since the first read, so do not reuse stale bytes.
+                self.queue_open(&o.path, roots);
                 // The user has been waiting since the first attempt, so the counter keeps running.
                 if let Some(retry) = self.opening.as_mut() {
                     retry.started_ms = o.started_ms;
@@ -218,7 +214,6 @@ impl OpeningJobs {
         host: &craft::host::Host,
         snapshot: Vec<(u64, Option<String>)>,
         roots: Option<std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>>,
-        loaded: Option<LoadedFile>,
     ) -> Result<u64, String> {
         let key = self.next_key.checked_add(1).ok_or_else(|| "The opening attempt limit was reached".to_owned())?;
         self.next_key = key;
@@ -234,9 +229,6 @@ impl OpeningJobs {
                     })
                 }) {
                     return Ok(OpenResult::AlreadyOpen(*uid, existing.clone()));
-                }
-                if let Some(loaded) = loaded {
-                    return Ok(OpenResult::Loaded(loaded));
                 }
                 deckcraft_engine::cmd::file::read_presentation_file_with(
                     &path,
@@ -572,8 +564,7 @@ mod tests {
         }
     }
 
-    /// A read result is retried if the open-document identity set changed while it was queued; the retry
-    /// compares identities again without reading the file a second time.
+    /// A read result is retried against the current document set and reads the current path again.
     #[test]
     fn queued_open_does_not_adopt_after_document_snapshot_drift() {
         let (path, bytes) = saved_as("snapshot-drift.deckcraft", 2);
@@ -589,8 +580,9 @@ mod tests {
         h.state_mut().run("file.new", serde_json::json!({})).unwrap();
         let before_finish = h.state().session.documents().len();
         h.state().opening_jobs.queue.run_inline(usize::MAX);
-        // A second read would now fail to parse, so the retry must reuse the file already read.
-        files.write(std::path::Path::new(&path), b"not a presentation", craft::host::WriteIntent::Save).unwrap();
+        // The retry must read the current valid bytes rather than reusing the earlier parse.
+        let (_, refreshed_bytes) = saved_as("refreshed-snapshot-drift.deckcraft", 4);
+        files.write(std::path::Path::new(&path), &refreshed_bytes, craft::host::WriteIntent::Save).unwrap();
         h.run_steps(1);
         assert_eq!(h.state().session.documents().len(), before_finish);
         assert_eq!(h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count(), before_adopts);
@@ -598,6 +590,7 @@ mod tests {
         assert_eq!(h.state().opening.as_ref().unwrap().started_ms, started_ms, "the elapsed-time counter is not restarted");
         finish(&mut h);
         assert_eq!(h.state().session.documents().len(), before_finish + 1);
+        assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 4, "the retry uses the refreshed bytes");
     }
 
     /// A stale retry retains a deny-all read scope instead of reacquiring ambient access.
