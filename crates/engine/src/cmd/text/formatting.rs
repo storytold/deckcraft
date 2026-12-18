@@ -22,7 +22,16 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
     if let Some(t) = selection.text.clone() {
         let Some(shape) = st.shape(t.shape).cloned() else { return ok() };
         let (a, b) = format_range(st, &t);
-        edit_text(s, |body, _| format_resolved_body(body, &shape, ctx.as_ref(), Some((a, b)), f))?;
+        let level_end = if b.0 > a.0 && b.1 == 0 { (b.0 - 1, usize::MAX) } else { b };
+        let levels = if a == b { Vec::new() } else { master_levels(st, &t, (a, level_end)) };
+        edit_text(s, |body, _| {
+            format_resolved_body(body, &shape, ctx.as_ref(), Some((a, b)), f);
+            for (level, effective) in &levels {
+                let mut style = body.list_style.level(*level).cloned().unwrap_or_default();
+                f(&mut style.run, effective);
+                body.list_style.set(*level, style);
+            }
+        })?;
         return ok();
     }
 
@@ -31,6 +40,17 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
         return Err(bad("format", SELECT_TEXT_OR_SHAPE));
     }
     let cells = selection.cells;
+    let master_effective: Vec<(ShapeId, Vec<RunProps>)> = if editing_master(st) {
+        ids.iter()
+            .filter_map(|id| {
+                let shape = st.shape(*id).filter(|shape| shape.ph.is_some())?;
+                let ctx = ctx.as_ref()?;
+                Some((*id, (0..LIST_LEVELS).map(|level| deckcraft_model::resolve::level_style(ctx, shape, level).run).collect()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let shape = sh.clone();
         match &mut sh.kind {
@@ -53,6 +73,13 @@ pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &R
                         body.paragraphs.push(Default::default());
                     }
                     format_resolved_body(body, &shape, ctx.as_ref(), None, f);
+                    if let Some((_, effective)) = master_effective.iter().find(|(id, _)| *id == sh.id) {
+                        for (level, effective) in (0..LIST_LEVELS).zip(effective) {
+                            let mut style = body.list_style.level(level).cloned().unwrap_or_default();
+                            f(&mut style.run, effective);
+                            body.list_style.set(level, style);
+                        }
+                    }
                 }
             }
         }
@@ -73,14 +100,25 @@ fn format_resolved_body(
 ) {
     let Some(last) = body.paragraphs.len().checked_sub(1) else { return };
     let (start, end) = range.unwrap_or(((0, 0), (last, usize::MAX)));
-    let (start_para, end_para) = (start.0.min(last), end.0.min(last));
+    let start_para = start.0.min(last);
+    // A cross-paragraph selection ending at character zero does not include a run in that
+    // paragraph. Leave its end mark and formatting alone.
+    let end_para = end.0.min(last).saturating_sub(usize::from(end.0 > start.0 && end.1 == 0));
     for (pi, paragraph) in body.paragraphs.iter_mut().enumerate().take(end_para + 1).skip(start_para) {
         let original = paragraph.clone();
         let from = if pi == start_para { start.1.min(original.char_len()) } else { 0 };
         let to = if pi == end_para { end.1.min(original.char_len()) } else { original.char_len() };
+        let cell_level = matches!(shape.kind, ShapeKind::Table(_)).then(|| body.list_style.level(original.level).cloned()).flatten();
         let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };
         ed::format(&mut one, (0, from), (0, to), &|raw| {
-            let effective = ctx.map_or_else(|| raw.clone(), |ctx| deckcraft_model::resolve::run(ctx, shape, &original, raw));
+            let mut effective = raw.clone();
+            effective.inherit(&original.def_props);
+            if let Some(level) = &cell_level {
+                effective.inherit(&level.run);
+            }
+            if let Some(ctx) = ctx {
+                effective.inherit(&deckcraft_model::resolve::run(ctx, shape, &original, raw));
+            }
             f(raw, &effective);
         });
         if let Some(updated) = one.paragraphs.into_iter().next() {
