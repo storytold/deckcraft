@@ -69,9 +69,10 @@ pub(crate) struct Frame<'a> {
     pub(crate) fields: SlideFields,
 }
 
-fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: bool) -> bool {
+fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: bool, edit: bool) -> bool {
     let Some(ph) = s.ph.as_ref() else { return false };
     if !show_layout
+        || edit
         || !matches!(s.kind, ShapeKind::Shape)
         || s.text.as_ref().is_some_and(|text| !text.is_empty())
         || s.fill.is_some()
@@ -83,7 +84,7 @@ fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: b
     }
     resolve::parents(rctx, s).0.is_some_and(|parent| {
         matches!(parent.kind, ShapeKind::Picture { .. })
-            && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind && parent_ph.idx == ph.idx)
+            && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind)
             && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
     })
 }
@@ -207,7 +208,7 @@ impl Renderer {
             let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
             for s in &slide.shapes {
                 // Do not paint an empty autoshape placeholder over inherited picture artwork.
-                if inherits_layout_picture_placeholder(s, &rctx, show_layout) {
+                if inherits_layout_picture_placeholder(s, &rctx, show_layout, opts.edit) {
                     continue;
                 }
                 self.shape(&mut ctx, &f, &rctx, s, view, 0);
@@ -232,7 +233,7 @@ impl Renderer {
                     self.bg = Some((fill, ph, view));
                     let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
                     for s in &slide.shapes {
-                        if !inherits_layout_picture_placeholder(s, &rctx, show_layout) {
+                        if !inherits_layout_picture_placeholder(s, &rctx, show_layout, opts.edit) {
                             self.shape(&mut ctx, &f, &rctx, s, view, 0);
                         }
                     }

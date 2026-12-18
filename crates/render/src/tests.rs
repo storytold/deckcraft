@@ -2830,6 +2830,24 @@ fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_cha
     assert!(back.pixel(200, 200)[0] > 180, "the backdrop contains the layout picture");
     assert_eq!(content.pixel(200, 200)[3], 0, "an empty matching placeholder contributes no content layer");
 
+    // When no index-matched layout placeholder exists, parent resolution falls back to the
+    // same placeholder kind. The split and full-slide paths must use that resolved parent too.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    let mut child = Shape { id: ShapeId(3), ph: ph(), ..Default::default() };
+    child.ph.as_mut().expect("placeholder").idx = 12;
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(child);
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(full.pixel(200, 200)[0] > 180, "the resolved parent picture remains visible on the full slide");
+    assert!(split_back.pixel(200, 200)[0] > 180, "the resolved parent picture remains in the split backdrop");
+    assert_eq!(split_content.pixel(200, 200)[3], 0, "the fallback-resolved empty placeholder contributes no content");
+    let normal = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
+    assert_ne!(editing.pixels, normal.pixels, "edit mode still draws the fallback-resolved placeholder affordance");
+
     // Content-bearing shapes with placeholder metadata remain in the split content layer.
     let chart_shape = Shape {
         id: ShapeId(4),
