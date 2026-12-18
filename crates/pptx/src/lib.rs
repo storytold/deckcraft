@@ -731,7 +731,10 @@ fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
             continue;
         };
         let utf8 = craft_xml::to_utf8(&raw);
-        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|root| {
+        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|mut root| {
+            // Match the provider's branch selection so controls in a supported Choice or
+            // selected Fallback are visible to the same structural check as direct controls.
+            craft_drawingml::xmlx::resolve_mc(&mut root);
             root.child(craft_xml::Local("cSld"))
                 .and_then(|slide| slide.child(craft_xml::Local("controls")))
                 .is_some_and(|controls| controls.children(craft_xml::Local("control")).next().is_some())

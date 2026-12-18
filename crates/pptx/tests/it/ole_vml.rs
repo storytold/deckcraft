@@ -280,8 +280,20 @@ fn activex_controls_show_their_pictures() {
 
 #[test]
 fn import_report_warns_for_active_x_fallback_pictures_only() {
-    let (_, _, warnings) = deckcraft_pptx::import_report(&deck()).expect("import ActiveX deck");
+    let active_x = deck();
+    let (_, _, warnings) = deckcraft_pptx::import_report(&active_x).expect("import ActiveX fallback deck");
     assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls") && warning.contains("pictures")));
+
+    let direct = rewrite_package(&active_x, |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replace(CONTROLS, "<p:controls><p:control name=\"Direct\"/></p:controls>");
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&direct).expect("import direct ActiveX deck");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
 
     let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
     let (_, _, warnings) = deckcraft_pptx::import_report(&ordinary).expect("import ordinary deck");
