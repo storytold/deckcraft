@@ -73,11 +73,11 @@ fn format_resolved_body(
 ) {
     let Some(last) = body.paragraphs.len().checked_sub(1) else { return };
     let (start, end) = range.unwrap_or(((0, 0), (last, usize::MAX)));
-    let (start, end) = (start.0.min(last), end.0.min(last));
-    for pi in start..=end {
+    let (start_para, end_para) = (start.0.min(last), end.0.min(last));
+    for pi in start_para..=end_para {
         let original = body.paragraphs[pi].clone();
-        let from = if pi == start { start.1.min(original.char_len()) } else { 0 };
-        let to = if pi == end { end.1.min(original.char_len()) } else { original.char_len() };
+        let from = if pi == start_para { start.1.min(original.char_len()) } else { 0 };
+        let to = if pi == end_para { end.1.min(original.char_len()) } else { original.char_len() };
         let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };
         ed::format(&mut one, (0, from), (0, to), &|raw| {
             let effective = ctx.map_or_else(|| raw.clone(), |ctx| deckcraft_model::resolve::run(ctx, shape, &original, raw));
