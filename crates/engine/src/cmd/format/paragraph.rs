@@ -26,11 +26,11 @@ pub(super) fn rtl(s: &mut Session, p: &Value) -> Result<Value> {
     let on = on_param(p, current_para(s).rtl);
     format_para(s, &move |para| {
         if para.props.rtl.unwrap_or(false) != on {
-            para.props.align = match para.props.align {
-                None | Some(Align::Left) => Some(Align::Right),
-                Some(Align::Right) => Some(Align::Left),
-                other => other,
-            };
+            match para.props.align {
+                Some(Align::Left) => para.props.align = Some(Align::Right),
+                Some(Align::Right) => para.props.align = Some(Align::Left),
+                _ => {}
+            }
         }
         para.props.rtl = Some(on);
     })

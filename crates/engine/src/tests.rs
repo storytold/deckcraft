@@ -2778,12 +2778,40 @@ fn right_to_left_paragraphs() {
     s.execute("format.rtl", &json!({})).unwrap();
     assert_eq!(para(&s).rtl, Some(false));
     assert_eq!(para(&s).align, Some(deckcraft_model::text::Align::JustLow));
+    for alignment in ["center", "justify"] {
+        s.execute("format.align", &json!({"align": alignment})).unwrap();
+        s.execute("format.rtl", &json!({"on": true})).unwrap();
+        let expected = if alignment == "center" { deckcraft_model::text::Align::Center } else { deckcraft_model::text::Align::Justify };
+        assert_eq!(para(&s).align, Some(expected));
+        s.execute("format.rtl", &json!({"on": false})).unwrap();
+        assert_eq!(para(&s).align, Some(expected));
+    }
     s.execute("format.rtl", &json!({"on": true})).unwrap();
     s.execute("format.alignLeft", &json!({})).unwrap();
     s.execute("format.rtl", &json!({"on": false})).unwrap();
     assert_eq!(para(&s).align, Some(deckcraft_model::text::Align::Right));
     s.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(para(&s).rtl, Some(true));
+}
+
+#[test]
+fn rtl_toggle_uses_each_selected_shape_alignment() {
+    let mut s = session();
+    let centered = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "center"})).unwrap()["id"].as_u64().unwrap();
+    let left = s.execute("shape.insert", &json!({"preset": "rect", "rect": [120, 30, 80, 40], "text": "left"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [centered]})).unwrap();
+    s.execute("format.align", &json!({"align": "center"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [left]})).unwrap();
+    s.execute("format.align", &json!({"align": "left"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [centered, left]})).unwrap();
+
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    let st = s.doc().unwrap();
+    let alignment = |id: u64| {
+        st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == id as u32).unwrap().text.as_ref().unwrap().paragraphs[0].props.align
+    };
+    assert_eq!(alignment(centered), Some(deckcraft_model::text::Align::Center));
+    assert_eq!(alignment(left), Some(deckcraft_model::text::Align::Right));
 }
 
 #[test]
