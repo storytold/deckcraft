@@ -15,8 +15,8 @@ use crate::icons::{self, Icon};
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
 
-/// Who started a voice: the editor's control bar stops when you leave the slide, the slide show
-/// manages its own.
+/// Who started a voice: the editor's stops when you leave its slide or deselect it, the slide
+/// show manages its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Editor,

@@ -295,8 +295,9 @@ pub struct SlideApp {
     /// creating or closing a presentation leaves it.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
-    /// For each clip playing in the editor: the play that started it, and the editor's slide and
-    /// selected shapes when it started. Leaving that slide, or deselecting the clip since, stops it.
+    /// For each clip playing in the editor: the play that started it, the editor's slide when it
+    /// started, and its selected shapes (those it started with, then advanced each tick it plays
+    /// on). Leaving that slide, or a selection change that leaves the clip out, stops it.
     media_seen: HashMap<deckcraft_model::ShapeId, (u64, Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>)>,
     print_previews: app::files::PrintPreviews,
     #[cfg(not(target_arch = "wasm32"))]

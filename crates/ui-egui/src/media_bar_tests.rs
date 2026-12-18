@@ -168,7 +168,7 @@ fn bar_shown(h: &Harness<'_, SlideApp>) -> bool {
 }
 
 /// #2328: as in PowerPoint, clicking off a playing clip stops it and its bar goes; a clip kept
-/// in a larger selection plays on; selecting it again starts it over.
+/// in a larger selection plays on; selecting it again doesn't resume it.
 #[test]
 fn deselecting_a_playing_clip_stops_it_and_hides_its_bar() {
     let (mut h, id, rect) = clip_and_rect();
@@ -267,15 +267,16 @@ fn a_clip_played_in_the_same_batch_as_a_slide_change_keeps_playing() {
     assert!(h.state().media.is_playing(id), "the clip plays");
 }
 
-/// A script or MCP client that starts a clip and then changes slide before the next frame: the
-/// play is measured from the slide it was issued on, so the clip stops, and a clip with the same
-/// shape id on the new slide isn't started in its place.
+/// A script or MCP client that starts a clip and then changes slide before the UI handles the
+/// play: the play is measured from the slide it was issued on, so the clip stops, and a clip with
+/// the same shape id on the new slide isn't started in its place. Through the session, as the
+/// control channel's keys run, so the play is still queued when the slide changes.
 #[test]
 fn a_clip_played_then_left_in_the_same_batch_stops() {
     let (mut h, id, _) = clip_and_rect();
     select(&mut h, &[]);
-    h.state_mut().run("media.play", json!({"id": id.0})).unwrap();
-    h.state_mut().run("slide.new", json!({"layout": "blank"})).unwrap();
+    h.state_mut().session.execute("media.play", &json!({"id": id.0})).unwrap();
+    h.state_mut().session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     h.state_mut()
         .session
         .edit(|doc, sel| {
@@ -286,6 +287,18 @@ fn a_clip_played_then_left_in_the_same_batch_stops() {
         .unwrap();
     h.run_steps(3);
     assert!(h.state().media.status(id).is_none(), "nothing plays after leaving the clip's slide");
+}
+
+/// A script that plays the selected clip and then selects another shape before the UI handles
+/// the play: the play is measured from the selection it was issued with, so the clip stops.
+#[test]
+fn a_clip_played_then_deselected_in_the_same_batch_stops() {
+    let (mut h, id, rect) = clip_and_rect();
+    select(&mut h, &[id]);
+    h.state_mut().session.execute("media.play", &json!({"id": id.0})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [rect.0]})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().media.status(id).is_none(), "deselected before the play was handled: stopped");
 }
 
 /// A clip played with nothing selected, then selected and deselected, stops at the deselection,

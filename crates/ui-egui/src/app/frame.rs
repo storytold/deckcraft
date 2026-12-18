@@ -77,21 +77,21 @@ impl SlideApp {
     }
 
     /// Record where the editor was for the voice of `id` just started from the editor (its media
-    /// bar, or a `media.*` command run on slide index `slide`), so a slide or selection change
-    /// before the next tick is measured from there.
-    pub(crate) fn note_editor_media(&mut self, id: deckcraft_model::ShapeId, slide: usize) {
+    /// bar, or a `media.*` command run with the editor at `selection`), so a slide or selection
+    /// change before the next tick is measured from there.
+    pub(crate) fn note_editor_media(&mut self, id: deckcraft_model::ShapeId, selection: &deckcraft_engine::Selection) {
         let (Some(d), Some(play)) = (self.session.active(), self.media.play_count(id)) else { return };
         if self.media.owner(id) != Some(media::Owner::Editor) || self.media_seen.get(&id).is_some_and(|(p, ..)| *p == play) {
             return;
         }
-        let (now, selected) = editor_place(d);
-        let slide = now.and(d.doc.slides.get(slide).map(|s| s.id));
+        let (slide, selected) = editor_place(&d.doc, selection);
         self.media_seen.insert(id, (play, slide, selected));
     }
 
     /// Media clocks. Voices belong to the open presentation: closing the last one, or switching
     /// decks, stops them. The editor's media also stops, as in PowerPoint, when its slide is left
-    /// (#2329) or the clip is deselected (#2328); selecting it again plays it from the start. This
+    /// (#2329) or the clip is deselected (#2328); it keeps no position, so Play then starts it
+    /// over. This
     /// runs from `logic` on every call so a minimized window keeps playing; texture upload stays
     /// in `ui`.
     pub(super) fn tick_media_clock(&mut self, ctx: &egui::Context) {
@@ -105,15 +105,16 @@ impl SlideApp {
         if self.show.is_none()
             && let Some(d) = self.session.active()
         {
-            let (slide, selected) = editor_place(d);
+            let (slide, selected) = editor_place(&d.doc, &d.selection);
             let here: Vec<deckcraft_model::ShapeId> =
                 if slide.is_some() { media::slide_media(&d.doc, d.selection.slide).into_iter().map(|m| m.0).collect() } else { vec![] };
             let mut stop = vec![];
             let editor: Vec<_> = self.media.ids().into_iter().filter(|id| self.media.owner(*id) == Some(media::Owner::Editor)).collect();
             for id in &editor {
                 let play = self.media.play_count(*id).unwrap_or(0);
-                // A clip is judged against where the editor was when it started, so a script that
-                // changes slide or selection and plays in one batch keeps its playback.
+                // A clip is judged against the slide it started on and the selection since its
+                // last tick (at first the one it started with), so a script that changes slide or
+                // selection and plays in one batch keeps its playback.
                 match self.media_seen.get_mut(id) {
                     Some((p, was_slide, was_selected)) if *p == play => {
                         // Another slide's clip can have the same shape id: a slide change stops it.
@@ -149,7 +150,15 @@ impl SlideApp {
 }
 
 /// Where the editor is: its slide (none outside the slides) and the selected shapes.
-fn editor_place(d: &deckcraft_engine::DocState) -> (Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>) {
-    let slide = (d.selection.target == deckcraft_engine::Target::Slides).then(|| d.doc.slides.get(d.selection.slide).map(|s| s.id)).flatten();
-    (slide, d.selection.shapes.clone())
+/// The editor's slide (none away from the slides) and its selected shapes, sorted so selections
+/// compare as sets.
+fn editor_place(
+    doc: &deckcraft_model::Presentation,
+    sel: &deckcraft_engine::Selection,
+) -> (Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>) {
+    let slide = (sel.target == deckcraft_engine::Target::Slides).then(|| doc.slides.get(sel.slide).map(|s| s.id)).flatten();
+    let mut shapes = sel.shapes.clone();
+    shapes.sort_unstable();
+    shapes.dedup();
+    (slide, shapes)
 }

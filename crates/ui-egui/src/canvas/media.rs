@@ -82,8 +82,8 @@ pub(super) fn media_bar(app: &mut SlideApp, ui: &mut Ui, xf: Xf) {
     // A voice the bar just started is measured from this slide and selection, not from wherever
     // the editor is by the next tick.
     if action.is_some()
-        && let Some(slide) = app.session.active().map(|d| d.selection.slide)
+        && let Some(sel) = app.session.active().map(|d| d.selection.clone())
     {
-        app.note_editor_media(id, slide);
+        app.note_editor_media(id, &sel);
     }
 }
