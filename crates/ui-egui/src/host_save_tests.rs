@@ -334,3 +334,30 @@ fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
     let recovered = files.file(std::path::Path::new("Recovered.pptx")).unwrap();
     assert!(deckcraft_engine::cmd::file::loaded_file("Recovered.pptx", &recovered).is_ok());
 }
+
+/// Escape answers the prompt's Cancel-role Close choice, dismissing only the warning.
+#[test]
+fn escape_dismisses_save_failure_warning_without_saving_or_discarding() {
+    let original_bytes = pptx(1);
+    let files = Arc::new(ScriptedFiles::new().failing_writes("Original.pptx").with_file("Original.pptx", original_bytes.clone()));
+    let (mut h, got) = host_app_with_files(files.clone());
+    let app = h.state_mut();
+    app.open_from_host(Some("Original.pptx"), &original_bytes);
+    let uid = app.session.active().unwrap().uid;
+    edit(app);
+    app.save();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "The file was not saved").is_some());
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
+    assert!(h.state().session.documents().iter().find(|doc| doc.uid == uid).unwrap().is_dirty());
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
+    assert!(calls(&got).is_empty(), "Escape must not invoke Save As");
+
+    h.run_steps(2);
+    assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
+}
