@@ -2848,6 +2848,7 @@ fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
     let mut s = session();
     let body = s.doc().unwrap().current_slide().unwrap().shapes[1].id.0;
     s.execute("text.edit", &json!({"id": body})).unwrap();
+    s.execute("text.insert", &json!({"text": "Inherited alignment"})).unwrap();
     let doc = &s.doc().unwrap().doc;
     let slide = &doc.slides[0];
     let shape = &slide.shapes[1];
