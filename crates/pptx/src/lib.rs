@@ -331,10 +331,35 @@ fn has_media_shapes(shapes: &[Shape]) -> bool {
 
 fn has_unpreviewed_ole_shapes(shapes: &[Shape]) -> bool {
     shapes.iter().any(|s| match &s.kind {
-        ShapeKind::Opaque { preview: None, .. } => true,
+        ShapeKind::Opaque { xml, preview: None, .. } => opaque_xml_has_ole_object(xml),
         ShapeKind::Group { children, .. } => has_unpreviewed_ole_shapes(children),
         _ => false,
     })
+}
+
+fn opaque_xml_has_ole_object(xml: &str) -> bool {
+    craft_drawingml::xmlx::parse(xml.as_bytes()).is_ok_and(|element| {
+        element.name.rsplit_once(':').map_or(element.name.as_str(), |(_, local)| local) == "oleObj"
+            || element.find(craft_xml::Local("oleObj")).is_some()
+    })
+}
+
+#[cfg(test)]
+mod ole_reparse_guard_tests {
+    use super::opaque_xml_has_ole_object;
+
+    #[test]
+    fn identifies_ole_by_local_element_name_across_prefixes_and_nesting() {
+        assert!(opaque_xml_has_ole_object(r#"<p:graphicFrame xmlns:p="urn:p"><p:graphic><q:oleObj xmlns:q="urn:q"/></p:graphic></p:graphicFrame>"#));
+        assert!(opaque_xml_has_ole_object(r#"<q:oleObj xmlns:q="urn:q"/>"#));
+    }
+
+    #[test]
+    fn ignores_other_opaque_xml_and_text_that_mentions_oleobj() {
+        assert!(!opaque_xml_has_ole_object(r#"<dgm:relIds xmlns:dgm="urn:dgm"/>"#));
+        assert!(!opaque_xml_has_ole_object(r#"<shape title="oleObj"/>"#));
+        assert!(!opaque_xml_has_ole_object(r#"<shape>oleObj</shape>"#));
+    }
 }
 
 /// The VML part with Office conditional-comment markers (`<!--[if …]>`, `<![if …]>`, `<![endif]-->`) removed, so shapes wrapped in them are parsed.
