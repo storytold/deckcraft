@@ -198,16 +198,15 @@ mod tests {
         let digits: String = current_text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
         let current: f64 = digits.parse().unwrap_or(4.0);
         let pasted = format!("{}", current + 1.0);
-        h.event(egui::Event::PointerMoved(rect.center()));
+        h.hover_at(rect.center());
+        h.run_steps(1);
         h.event(egui::Event::MiddleClickPaste { pos: rect.center(), text: pasted });
         h.run_steps(1);
-        // Clicking away drops focus, which commits the edited value.
-        let away = egui::pos2(800.0, 600.0);
-        h.event(egui::Event::PointerMoved(away));
-        h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
-        h.event(egui::Event::PointerButton { pos: away, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
-        h.run_steps(3);
+        let shown = h.get_by_label("Width value").value().unwrap_or_default();
+        // Tabbing away drops focus, which commits the edited value.
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
         let after = xfrm(h.state(), id);
-        assert!(after.w > before.w + 1.0, "the pasted width resized the Cameo: {before:?} -> {after:?}");
+        assert!(after.w > before.w + 1.0, "the pasted width resized the Cameo: {before:?} -> {after:?} (field showed {shown:?})");
     }
 }

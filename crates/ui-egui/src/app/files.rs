@@ -691,9 +691,10 @@ impl SlideApp {
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
         // The slide the saved selection names by identity: an insertion before it shifts its
         // index, so resolving the index again after the command keeps the user on the same slide.
-        let saved_slide = saved.as_ref().filter(|sel| sel.target == Target::Slides).and_then(|sel| {
-            self.session.documents().get(idx).and_then(|d| d.doc.slides.get(sel.slide).map(|slide| slide.id))
-        });
+        let saved_slide = saved
+            .as_ref()
+            .filter(|sel| sel.target == Target::Slides)
+            .and_then(|sel| self.session.documents().get(idx).and_then(|d| d.doc.slides.get(sel.slide).map(|slide| slide.id)));
         // Whether the user has moved away from the place the file was chosen for.
         let moved = self.capture_file_target() != *target;
         self.session.set_active(idx);

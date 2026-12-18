@@ -124,10 +124,9 @@ fn classify(result: &Result<craft::platform::screen::Capture, craft::platform::s
 fn pick_image(images: &[ScreenImage], chosen: &Chosen) -> Result<usize, ScreenError> {
     match chosen {
         Chosen::First => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
-        Chosen::Display { id, key } => images
-            .iter()
-            .position(|image| key.matches(image))
-            .ok_or_else(|| ScreenError::Failed(format!("the chosen capture target {id} is gone"))),
+        Chosen::Display { id, key } => {
+            images.iter().position(|image| key.matches(image)).ok_or_else(|| ScreenError::Failed(format!("the chosen capture target {id} is gone")))
+        }
     }
 }
 
@@ -381,14 +380,7 @@ mod tests {
     use super::{CAPTURE_WAIT, Chosen, DisplayKey, classify, pick_image, targets_for, wait_while};
 
     fn display(name: &str, origin: [i32; 2], size: [u32; 2]) -> craft::platform::screen::ScreenImage {
-        craft::platform::screen::ScreenImage {
-            origin,
-            size,
-            scale: 1.0,
-            rgba: std::sync::Arc::new(Vec::new()),
-            icc_profile: None,
-            name: name.into(),
-        }
+        craft::platform::screen::ScreenImage { origin, size, scale: 1.0, rgba: std::sync::Arc::new(Vec::new()), icc_profile: None, name: name.into() }
     }
 
     /// A platform that waits on a permission prompt must not hold the UI thread: the wait ends at

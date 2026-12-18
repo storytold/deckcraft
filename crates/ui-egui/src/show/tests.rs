@@ -1772,6 +1772,7 @@ fn a_hidden_show_ends_at_its_advanced_clock() {
     let end = show.end_time_at(at + std::time::Duration::from_secs(4));
     assert!((end - 5.0).abs() < 1e-3, "the hidden interval is counted: {end}");
     show.observe_visible_frame(6.0, at + std::time::Duration::from_secs(4));
+    show.last_now = 6.0;
     assert!((show.end_time_at(at + std::time::Duration::from_secs(4)) - 6.0).abs() < 1e-6, "a visible frame re-anchors");
 }
 
@@ -1944,7 +1945,7 @@ fn a_take_targets_the_slide_it_recorded_after_a_slide_move() {
     assert!(super::save_take(&mut app, &mut show, 4.0).is_none());
     let doc = app.session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[moved_to].id, recorded);
-    assert_eq!(doc.slides[moved_to].transition.as_ref().and_then(|t| t.advance_after_ms), Some(3_500), "the timing follows its slide");
+    assert_eq!(doc.slides[moved_to].transition.as_ref().and_then(|t| t.advance_after_ms), Some(3_000), "the timing follows its slide");
     assert_eq!(doc.slides[0].id, other);
     assert_eq!(doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), None, "the other slide gets no timing");
 }

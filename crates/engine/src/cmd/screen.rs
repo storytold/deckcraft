@@ -628,7 +628,9 @@ mod tests {
                 assert!(!path.exists(), "the inserted take's temporary file is removed");
             }
             assert_eq!(s.active().unwrap().uid, doc_b, "the user stays in their document");
-            let inserted = s.documents().iter().any(|d| d.uid == doc_a && d.doc.slides.iter().any(|sl| sl.shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)))));
+            let inserted = s.documents().iter().any(|d| {
+                d.uid == doc_a && d.doc.slides.iter().any(|sl| sl.shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))))
+            });
             assert_eq!(inserted, !missing, "the take lands on the destination only when it inserts (missing={missing})");
             s.finish_text_edit_session(true).unwrap();
             assert_eq!(text(&s, shape), "orig", "Cancel Text still restores the text the user was editing (missing={missing})");

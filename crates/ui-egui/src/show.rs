@@ -1258,9 +1258,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     let Some(slide) = mark.as_ref().map(|(slide, _)| *slide).or(show.slide_id) else { return };
     // The buffer started at the mark; earlier speech already stored for this slide stays where it
     // was and any microphone-off gap between them is filled with silence.
-    let pad = mark
-        .filter(|(_, secs)| secs.is_finite())
-        .map(|(_, secs)| (secs.max(0.0) * f64::from(rate)).round() as usize);
+    let pad = mark.filter(|(_, secs)| secs.is_finite()).map(|(_, secs)| (secs.max(0.0) * f64::from(rate)).round() as usize);
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
             push_narration(kept, pad, samples, rate, &mut show.narration_cut);

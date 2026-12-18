@@ -294,7 +294,11 @@ fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
     let show = h.state().show.as_ref().unwrap();
     assert!(!show.mic_ok, "the microphone is off");
     assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(show.narration.iter().any(|(_, _, s)| !s.is_empty()), "the buffered speech is kept: {:?}", show.narration.iter().map(|n| n.2.len()).collect::<Vec<_>>());
+    assert!(
+        show.narration.iter().any(|(_, _, s)| !s.is_empty()),
+        "the buffered speech is kept: {:?}",
+        show.narration.iter().map(|n| n.2.len()).collect::<Vec<_>>()
+    );
 }
 
 /// A device lost mid-take keeps its warning across a later retry: the saved status still reports
