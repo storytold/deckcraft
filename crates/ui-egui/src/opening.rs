@@ -76,9 +76,7 @@ impl SlideApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn opening_scope_is_active(&self, roots: &std::sync::Arc<deckcraft_engine::file_access::AutomationRoots>) -> bool {
-        let agent_scope = self.agent_scope().is_some_and(|active| std::sync::Arc::ptr_eq(&active, roots));
-        let control_scope = self.control.is_some() && self.control_roots.as_ref().is_some_and(|active| std::sync::Arc::ptr_eq(active, roots));
-        agent_scope || control_scope
+        self.control.is_some() && self.control_roots.as_ref().is_some_and(|active| std::sync::Arc::ptr_eq(active, roots))
     }
 
     /// When the presentation at `path` is already open, bring it forward instead of reading the
@@ -285,6 +283,16 @@ mod tests {
             QueueOptions { lanes: 0, ..Default::default() },
         );
         h.state_mut().opening_jobs = OpeningJobs { queue, next_key: 0 };
+    }
+
+    fn bind_control_roots(
+        h: &mut egui_kittest::Harness<'static, SlideApp>,
+        roots: Arc<deckcraft_engine::file_access::AutomationRoots>,
+    ) -> std::sync::mpsc::Sender<craft::automation::control::ControlRequest> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        h.state_mut().control = Some(craft::automation::control::ControlChannel::new(receiver));
+        h.state_mut().control_roots = Some(roots);
+        sender
     }
 
     fn finish(h: &mut egui_kittest::Harness<'static, SlideApp>) {
@@ -585,6 +593,7 @@ mod tests {
         let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
         let mut h = scripted(Session::new(), files.clone());
         inline_jobs(&mut h);
+        let _control_sender = bind_control_roots(&mut h, roots.clone());
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
         deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
         let started_ms = h.state().opening.as_ref().unwrap().started_ms;
@@ -611,6 +620,7 @@ mod tests {
         let roots = deckcraft_engine::file_access::AutomationRoots::none();
         let mut h = scripted(Session::new(), Arc::new(ScriptedFiles::new().with_file(&path, bytes)));
         inline_jobs(&mut h);
+        let _control_sender = bind_control_roots(&mut h, roots.clone());
         let before_docs = h.state().session.documents().len();
         let before_adopts = h.state().session.journal.iter().filter(|(id, _)| id == "file.adopt").count();
         deckcraft_engine::file_access::confine(Some(&roots), || h.state_mut().open_path_in_background(&path));
