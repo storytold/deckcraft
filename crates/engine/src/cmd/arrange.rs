@@ -23,6 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("guide.move", "Move Guide", [], None, "{index, pos: pt}", has_doc, guide_move),
         cmd!("guide.delete", "Delete Guide", [], None, "{index}", has_doc, guide_delete),
+        cmd!("guide.set", "Set Guides", [], None, "{guides: [{vertical: bool, pos: pt}]} replaces all guides in one undo step", has_doc, guide_set),
         cmd!(query "guide.list", "Guides", [], None, "{} → [{vertical, pos}]", has_doc, guide_list),
         cmd!("arrange.bringToFront", "Bring to Front", ["Arrange"], Some("Cmd+Shift+]"), "{ids?}", has_selection, |s, p| order(s, p, 2)),
         cmd!("arrange.bringForward", "Bring Forward", ["Arrange"], Some("Cmd+]"), "{ids?}", has_selection, |s, p| order(s, p, 1)),
@@ -417,17 +418,28 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
     }
 }
 
+/// `to` of arrange.align and arrange.distribute: `Some(true)` for the slide, `Some(false)` for the
+/// selection, `None` when it is left out. Any other value, a non-string included, is refused.
+fn align_to(cmd: &str, p: &Value) -> Result<Option<bool>> {
+    match p.get("to").map(Value::as_str) {
+        None => Ok(None),
+        Some(Some("slide")) => Ok(Some(true)),
+        Some(Some("selection")) => Ok(Some(false)),
+        Some(_) => Err(bad(cmd, "`to` must be slide or selection")),
+    }
+}
+
 fn align(s: &mut Session, p: &Value) -> Result<Value> {
-    let edge = str_param(p, "edge").unwrap_or("left").to_string();
+    let edge = match str_param(p, "edge") {
+        Some(e @ ("left" | "center" | "right" | "top" | "middle" | "bottom")) => e.to_string(),
+        _ => return Err(bad("arrange.align", "`edge` must be left, center, right, top, middle or bottom")),
+    };
+    let to = align_to("arrange.align", p)?;
     let ids = targets(s, p)?;
     let st = s.doc()?;
     let size = st.doc.slide_size;
     let boxes: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x)))).collect();
-    let to_slide = match str_param(p, "to") {
-        Some("slide") => true,
-        Some(_) => false,
-        None => boxes.len() < 2,
-    };
+    let to_slide = to.unwrap_or(boxes.len() < 2);
     let reference = if to_slide {
         Rect::new(0.0, 0.0, size.width, size.height)
     } else {
@@ -453,13 +465,18 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
-    let horiz = !str_param(p, "dir").unwrap_or("horizontal").starts_with('v');
+    let horiz = match p.get("dir").map(Value::as_str) {
+        None | Some(Some("horizontal")) => true,
+        Some(Some("vertical")) => false,
+        Some(_) => return Err(bad("arrange.distribute", "`dir` must be horizontal or vertical")),
+    };
+    let to = align_to("arrange.distribute", p)?;
     let ids = targets(s, p)?;
     let st = s.doc()?;
     let size = st.doc.slide_size;
     let mut boxes: Vec<(ShapeId, Rect)> =
         ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x).bounds()))).collect();
-    let to_slide = str_param(p, "to") == Some("slide") || boxes.len() < 3;
+    let to_slide = to == Some(true) || boxes.len() < 3;
     if boxes.is_empty() {
         return ok();
     }
@@ -558,6 +575,25 @@ fn guide_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if i < doc.guides.len() {
             doc.guides.remove(i);
         }
+        ok()
+    })
+}
+
+fn guide_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let items = p.get("guides").and_then(Value::as_array).ok_or_else(|| bad("guide.set", "`guides` must be an array"))?;
+    if items.len() > MAX_GUIDES {
+        return Err(bad("guide.set", "too many guides"));
+    }
+    let mut guides: Vec<deckcraft_model::DrawGuide> =
+        serde_json::from_value(Value::Array(items.clone())).map_err(|_| bad("guide.set", "each guide needs `vertical` and a finite `pos`"))?;
+    for guide in &mut guides {
+        if !guide.pos.is_finite() {
+            return Err(bad("guide.set", "`pos` must be finite"));
+        }
+        guide.pos = guide.pos.clamp(0.0, guide_limit(s, guide.vertical)?);
+    }
+    s.edit(|doc, _| {
+        doc.guides = guides;
         ok()
     })
 }

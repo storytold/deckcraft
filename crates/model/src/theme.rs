@@ -1,5 +1,7 @@
 //! Themes: colour scheme, font scheme and format scheme (the fill/line/effect "style matrix").
 
+use std::sync::LazyLock;
+
 use deckcraft_color::{ColorScheme, ColorTransform, Rgba, SchemeSlot};
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +71,7 @@ impl Default for Theme {
     fn default() -> Self {
         builtin_themes().into_iter().next().unwrap_or_else(|| Theme {
             name: "DeckCraft".into(),
-            colors: ColorScheme { name: "DeckCraft".into(), colors: [Rgba::BLACK; 12] },
+            colors: ColorScheme::new("DeckCraft", [Rgba::BLACK; 12]),
             fonts: FontScheme::default(),
             format: FormatScheme::default(),
             raw_extra: None,
@@ -97,7 +99,7 @@ fn hex(s: &str) -> Rgba {
 }
 
 fn scheme(name: &str, c: [&str; 12]) -> ColorScheme {
-    ColorScheme { name: name.into(), colors: c.map(hex) }
+    ColorScheme::new(name, c.map(hex))
 }
 
 fn ph() -> ColorRef {
@@ -273,6 +275,15 @@ pub fn builtin_color_schemes() -> Vec<ColorScheme> {
     ));
     v.push(scheme("Berry", ["1F0A1D", "FFFFFF", "4A1942", "F7E8F3", "893168", "C6426E", "EB6A8F", "4A1942", "7D7ABC", "56A3A6", "893168", "56A3A6"]));
     v
+}
+
+/// Whether `colors` has the six accents and the hyperlink colour of a built-in theme, one of its
+/// variants or a built-in colour scheme. Another deck's theme does not, whatever its name, and
+/// neither does a built-in scheme whose hyperlink colour was picked by someone else.
+pub(crate) fn has_builtin_accents(colors: &ColorScheme) -> bool {
+    static BUILT_IN: LazyLock<Vec<ColorScheme>> =
+        LazyLock::new(|| builtin_themes().iter().flat_map(theme_variants).chain(builtin_color_schemes()).collect());
+    BUILT_IN.iter().any(|b| b.colors.get(4..11) == colors.colors.get(4..11))
 }
 
 /// Named font pairs for Design ▸ Variants ▸ Fonts.

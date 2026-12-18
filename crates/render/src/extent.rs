@@ -167,15 +167,20 @@ impl Region {
     }
 }
 
+/// How far from a whole pixel an edge may be and still count as on it.
+const EDGE_SLACK: f64 = 1e-3;
+
 /// `r` (slide space) in pixels at `scale` pixels per point, rounded outwards; `None` when not finite.
+/// An edge within [`EDGE_SLACK`] of a whole pixel counts as on it, so the float noise of a zoom that is
+/// no exact binary fraction does not widen a slide-sized extent by a pixel.
 fn to_px(r: Rect, scale: f64) -> Option<(i64, i64, i64, i64)> {
     let lim = i32::MAX as f64 / 2.0;
     let px = |v: f64| if v.is_finite() { Some(v.clamp(-lim, lim)) } else { None };
     Some((
-        px((r.x0 * scale).floor())? as i64,
-        px((r.y0 * scale).floor())? as i64,
-        px((r.x1 * scale).ceil())? as i64,
-        px((r.y1 * scale).ceil())? as i64,
+        px((r.x0 * scale + EDGE_SLACK).floor())? as i64,
+        px((r.y0 * scale + EDGE_SLACK).floor())? as i64,
+        px((r.x1 * scale - EDGE_SLACK).ceil())? as i64,
+        px((r.y1 * scale - EDGE_SLACK).ceil())? as i64,
     ))
 }
 

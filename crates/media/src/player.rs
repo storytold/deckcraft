@@ -226,7 +226,7 @@ pub struct Player {
     pulls: Arc<AtomicU64>,
     /// The pull count last seen by `tick` and when it last changed.
     pulls_seen: Option<(u64, f64)>,
-    /// Times the output failed or stalled after starting.
+    /// Consecutive output failures before the device delivers samples.
     failures: u32,
     /// `pulls` when the current stream started: callbacks beyond it mean the device is running.
     pulls_at_start: u64,
@@ -342,10 +342,7 @@ impl Player {
                 self.pulls_seen = None;
                 self.pulls_at_start = self.pulls.load(Ordering::Relaxed);
             }
-            Err(e) => {
-                log::warn!("audio output unavailable ({e}); media plays silently");
-                self.out = None;
-            }
+            Err(e) => self.output_failed(&e),
         }
     }
 
@@ -463,6 +460,10 @@ impl Player {
         self.streaming = false;
         self.pulls_seen = None;
         self.idle_since = None;
+        self.output_failed(&reason);
+    }
+
+    fn output_failed(&mut self, reason: &str) {
         self.failures = self.failures.saturating_add(1);
         if self.failures >= MAX_OUTPUT_FAILURES {
             log::warn!("audio output failed ({reason}); giving up on the device, media plays silently");

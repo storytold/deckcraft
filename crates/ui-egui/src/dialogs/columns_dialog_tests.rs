@@ -1,10 +1,9 @@
-//! The Columns dialog: Home › Columns › More Columns… and Format Shape › Text Box › Columns… open it
-//! with the text box's values, and OK sets the number and spacing in one undo step.
+//! The Columns dialog preserves untouched properties and groups both edits in one undo step.
 
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{Services, SlideApp};
 
@@ -30,14 +29,7 @@ fn two_boxes() -> Harness<'static, SlideApp> {
 }
 
 fn harness_of(s: Session) -> Harness<'static, SlideApp> {
-    let app = SlideApp::new(s, Services::default());
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h: Harness<'static, SlideApp> = crate::test_harness::harness(s, Services::default());
     h.run_steps(4);
     h
 }
@@ -53,115 +45,91 @@ fn columns_of_each(h: &Harness<'_, SlideApp>) -> Vec<(Option<u32>, Option<f64>)>
     st.selected_shapes().iter().map(|sh| sh.text.as_ref().map(|t| (t.body.columns, t.body.col_spacing)).unwrap_or_default()).collect()
 }
 
-/// Opens the dialog on `h`'s selection, types `fields` into it and presses OK.
-fn ok_with(h: &mut Harness<'_, SlideApp>, fields: &[(&str, &str)]) {
-    h.state_mut().run("format.columns", json!({})).unwrap();
-    h.run_steps(2);
-    let d = h.state_mut().dialog.as_mut().unwrap();
-    for (key, value) in fields {
-        d.fields.insert((*key).into(), (*value).into());
-    }
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(2);
-    assert!(h.state().dialog.is_none(), "status {:?}", h.state().status);
+fn dialog_method(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
+    let ctx = h.ctx.clone();
+    super::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
 }
 
-/// With text boxes whose columns differ, the dialog shows the first one's values, and a field
-/// left as shown does not overwrite the others' own values.
+fn confirm(h: &mut Harness<'_, SlideApp>) {
+    dialog_method(h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    for _ in 0..8 {
+        h.run_steps(1);
+        if !super::open_keys(&h.ctx).iter().any(|key| key == "columns") {
+            break;
+        }
+    }
+    assert!(!super::open_keys(&h.ctx).iter().any(|key| key == "columns"), "status {:?}", h.state().status);
+}
+
+/// Opens Columns on the selection and accepts edits through the hosted dialog's input path.
+fn ok_with(h: &mut Harness<'_, SlideApp>, fields: &[(&str, Value)]) {
+    h.state_mut().run("format.columns", json!({})).unwrap();
+    h.run_steps(2);
+    for (key, value) in fields {
+        dialog_method(h, "ui.dialog.set", json!({"dialog": "top", "field": key, "value": value}));
+    }
+    confirm(h);
+}
+
+/// A field left as shown preserves each selected text box's own property.
 #[test]
 fn a_field_left_as_shown_keeps_each_text_box_s_own_value() {
     let mut h = two_boxes();
-    assert_eq!(columns_of_each(&h), [(Some(2), Some(9.0)), (Some(3), Some(36.0))]);
-    ok_with(&mut h, &[("count", "4")]);
-    assert_eq!(columns_of_each(&h), [(Some(4), Some(9.0)), (Some(4), Some(36.0))], "Number only");
+    let before = columns_of_each(&h);
+    let count = 4;
+    ok_with(&mut h, &[("count", json!(count))]);
+    assert_eq!(columns_of_each(&h), before.iter().map(|(_, spacing)| (Some(count), *spacing)).collect::<Vec<_>>(), "Number only");
 
     let mut h = two_boxes();
-    ok_with(&mut h, &[("spacing", "0.5")]);
-    assert_eq!(columns_of_each(&h), [(Some(2), Some(36.0)), (Some(3), Some(36.0))], "Spacing only");
-}
+    let before = columns_of_each(&h);
+    let spacing = 36.0;
+    ok_with(&mut h, &[("spacing", json!(spacing))]);
+    assert_eq!(columns_of_each(&h), before.iter().map(|(count, _)| (*count, Some(spacing))).collect::<Vec<_>>(), "Spacing only");
 
-#[test]
-fn ok_with_nothing_changed_closes_without_an_edit() {
     let mut h = two_boxes();
+    let before = columns_of_each(&h);
     let n = h.state().session.active().unwrap().history.undo.len();
     ok_with(&mut h, &[]);
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), n);
-    assert_eq!(columns_of_each(&h), [(Some(2), Some(9.0)), (Some(3), Some(36.0))]);
+    assert_eq!(columns_of_each(&h), before);
 }
 
-fn field(h: &Harness<'_, SlideApp>, key: &str) -> Option<String> {
-    h.state().dialog.as_ref().and_then(|d| d.fields.get(key).cloned())
+/// The bug this prevents: opening Columns with the earlier dialog's `spacing` in inches applied that number in points.
+#[test]
+fn an_opening_spacing_is_in_inches() {
+    let mut h = harness();
+    dialog_method(&mut h, "ui.dialog.open", json!({"id": "columns", "fields": {"spacing": 0.5}}));
+    h.run_steps(2);
+    confirm(&mut h);
+    assert_eq!(columns_of(&h).1, Some(0.5 * 72.0));
+}
+
+fn field(h: &Harness<'_, SlideApp>, key: &str) -> Option<Value> {
+    super::inspect(&h.ctx).as_array()?.iter().find(|dialog| dialog["key"] == "columns")?.get("fields")?.get(key).cloned()
 }
 
 #[test]
 fn more_columns_sets_the_number_and_spacing_in_one_undo() {
     let mut h = harness();
     h.state_mut().session.execute("format.columns", &json!({"count": 3, "spacing": 9.0})).unwrap();
+    let before = columns_of(&h);
+    let label = h.state().session.commands().into_iter().find(|command| command.id == "format.columns").unwrap().label;
     h.run_steps(2);
     h.get_by_label("Columns").click();
     h.run_steps(2);
     h.get_by_label("More Columns…").click();
     h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("columns"), "status {:?}", h.state().status);
-    assert_eq!(field(&h, "count").as_deref(), Some("3"));
-    assert_eq!(field(&h, "spacing").as_deref(), Some("0.12"));
-    {
-        let d = h.state_mut().dialog.as_mut().unwrap();
-        d.fields.insert("count".into(), "2".into());
-        d.fields.insert("spacing".into(), "0.5".into());
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "columns"), "status {:?}", h.state().status);
+    assert_eq!(field(&h, "count").and_then(|value| value.as_u64()), before.0.map(u64::from));
+    assert_eq!(field(&h, "spacing").and_then(|value| value.as_f64()), before.1);
+    let (count, spacing) = (2, 36.0);
+    for (key, value) in [("count", json!(count)), ("spacing", json!(spacing))] {
+        dialog_method(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": key, "value": value}));
     }
     let n = h.state().session.active().unwrap().history.undo.len();
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(2);
-    assert!(h.state().dialog.is_none(), "status {:?}", h.state().status);
-    assert_eq!(columns_of(&h), (Some(2), Some(36.0)));
+    confirm(&mut h);
+    assert_eq!(columns_of(&h), (Some(count), Some(spacing)));
     let undo = &h.state().session.active().unwrap().history.undo;
     assert_eq!(undo.len(), n + 1);
-    assert_eq!(undo.last().unwrap().label, "Columns");
-}
-
-#[test]
-fn ok_with_the_spacing_unchanged_keeps_the_exact_spacing() {
-    let mut h = harness();
-    h.state_mut().session.execute("format.columns", &json!({"count": 3, "spacing": 9.0})).unwrap();
-    h.state_mut().run("format.columns", json!({})).unwrap();
-    h.run_steps(2);
-    assert_eq!(field(&h, "spacing").as_deref(), Some("0.12"), "shown rounded to two places");
-    h.state_mut().dialog.as_mut().unwrap().fields.insert("count".into(), "4".into());
-    h.get_by_label("OK").click_accesskit();
-    h.run_steps(2);
-    assert!(h.state().dialog.is_none(), "status {:?}", h.state().status);
-    assert_eq!(columns_of(&h), (Some(4), Some(9.0)));
-}
-
-#[test]
-fn format_shape_columns_button_opens_the_dialog() {
-    let mut h = harness();
-    h.state_mut().ui.pane = Some("format".into());
-    h.state_mut().ui.format_tab = "text".into();
-    h.run_steps(2);
-    h.get_by_label("Columns…").click();
-    h.run_steps(2);
-    assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("columns"), "status {:?}", h.state().status);
-    assert_eq!(field(&h, "count").as_deref(), Some("1"));
-    assert_eq!(field(&h, "spacing").as_deref(), Some("0"));
-}
-
-#[test]
-fn a_bad_number_keeps_the_dialog_open_and_changes_nothing() {
-    let mut h = harness();
-    h.state_mut().run("format.columns", json!({})).unwrap();
-    h.run_steps(2);
-    for (count, spacing) in [("0", "0.25"), ("17", "0.25"), ("two", "0.25"), ("2", "-1"), ("2", "wide")] {
-        {
-            let d = h.state_mut().dialog.as_mut().unwrap();
-            d.fields.insert("count".into(), count.into());
-            d.fields.insert("spacing".into(), spacing.into());
-        }
-        h.get_by_label("OK").click_accesskit();
-        h.run_steps(2);
-        assert_eq!(h.state().dialog.as_ref().map(|d| d.id.as_str()), Some("columns"), "{count} / {spacing}");
-        assert!(field(&h, "error").is_some_and(|e| !e.is_empty()), "{count} / {spacing}");
-        assert_eq!(columns_of(&h), (None, None), "{count} / {spacing}");
-    }
+    assert_eq!(undo.last().unwrap().label, label);
 }

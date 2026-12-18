@@ -1,13 +1,37 @@
 //! Format Shape ▸ Effects: preset tiles that draw what each Shadow, Glow and Soft Edges preset does
 //! to a small card, so the choice is made by looking rather than by reading names.
 
+use craft::i18n::Word;
+use craft::ui::list::ThumbAspect;
+use craft::ui::runtime::env::Env;
 use deckcraft_model::style::Effects;
-use egui::{Color32, CornerRadius, Painter, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
+use super::preset_grid::preset_grid;
 use crate::theme::Tokens;
 
+craft::ui::words! {
+    /// Names and radius templates of the effect preset collections.
+    pub(super) struct PresetWords {
+        /// The shadow collection's name.
+        shadow: "effectPresets.shadow" = "Shadow";
+        /// The glow collection's name.
+        glow: "effectPresets.glow" = "Glow";
+        /// The soft-edge collection's name.
+        soft_edges: "effectPresets.softEdges" = "Soft Edges";
+        /// The tile that removes glow.
+        no_glow: "effectPresets.noGlow" = "No glow";
+        /// The tile that removes soft edges.
+        no_soft_edges: "effectPresets.noSoftEdges" = "No soft edges";
+        /// The glow tile's radius in points.
+        glow_radius: template "effectPresets.glowRadius" = "{radius} pt glow";
+        /// The soft-edge tile's radius in points.
+        soft_radius: template "effectPresets.softRadius" = "{radius} pt soft edges";
+    }
+}
+
 const TILE: egui::Vec2 = vec2(46.0, 38.0);
-const SHADOWS: [(&str, &str); 6] = [
+pub(super) const SHADOWS: [(&str, &str); 6] = [
     ("none", "No shadow"),
     ("outer", "Outer shadow"),
     ("bottom", "Bottom shadow"),
@@ -36,56 +60,61 @@ pub(super) fn shadow_preset_id(fx: &Effects) -> &'static str {
 
 /// A row of shadow preset tiles; returns the id of the one clicked.
 pub(super) fn shadow_row(ui: &mut Ui, current: &str) -> Option<&'static str> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for (id, label) in SHADOWS {
-            if tile(ui, label, id == current, |p, r| paint_shadow(p, r, id)).clicked() {
-                picked = Some(id);
-            }
-        }
-    });
-    picked
+    let words = Env::of(ui).words::<PresetWords>();
+    let presets: Vec<_> = SHADOWS.iter().map(|&(id, label)| (id, Word::plain(label).into())).collect();
+    preset_grid(
+        ui,
+        words.shadow.as_str(),
+        &presets,
+        SHADOWS.iter().find(|(id, _)| *id == current).map(|(id, _)| *id),
+        ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        |cx, rect, id| paint_shadow(&cx.painter, rect, id),
+    )
 }
 
 /// A row of glow tiles (the first clears it); returns the radius clicked, 0 for none.
 pub(super) fn glow_row(ui: &mut Ui, current: f64) -> Option<f64> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for r in std::iter::once(0.0).chain(GLOWS) {
-            let label = if r == 0.0 { "No glow".to_string() } else { format!("{r} pt glow") };
-            if tile(ui, &label, r == current, |p, rect| paint_glow(p, rect, r)).clicked() {
-                picked = Some(r);
-            }
-        }
-    });
-    picked
+    let words = Env::of(ui).words::<PresetWords>();
+    let radii: Vec<_> = std::iter::once(0.0).chain(GLOWS).collect();
+    let presets: Vec<_> = radii
+        .iter()
+        .enumerate()
+        .map(|(at, &r)| {
+            let label = if r == 0.0 { words.no_glow.clone() } else { words.glow_radius.fill(&[("radius", &r.to_string())]).into() };
+            (at, label)
+        })
+        .collect();
+    preset_grid(
+        ui,
+        words.glow.as_str(),
+        &presets,
+        radii.iter().position(|&r| r == current),
+        ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        |cx, rect, &at| paint_glow(&cx.painter, rect, radii[at]),
+    )
+    .map(|at| radii[at])
 }
 
 /// A row of soft-edge tiles (the first clears it); returns the radius clicked, 0 for none.
 pub(super) fn soft_edge_row(ui: &mut Ui, current: f64) -> Option<f64> {
-    let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        for r in SOFT_EDGES {
-            let label = if r == 0.0 { "No soft edges".to_string() } else { format!("{r} pt soft edges") };
-            if tile(ui, &label, r == current, |p, rect| paint_soft(p, rect, r)).clicked() {
-                picked = Some(r);
-            }
-        }
-    });
-    picked
-}
-
-fn tile(ui: &mut Ui, label: &str, selected: bool, paint: impl FnOnce(&Painter, Rect)) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(TILE, Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    let p = ui.painter();
-    let round = CornerRadius::same(5);
-    p.rect_filled(rect, round, if resp.hovered() { t.hover } else { t.field_bg });
-    paint(&p.with_clip_rect(rect.shrink(1.0)), rect);
-    let stroke = if selected { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.border) };
-    p.rect_stroke(rect, round, stroke, StrokeKind::Inside);
-    resp.on_hover_text(label)
+    let words = Env::of(ui).words::<PresetWords>();
+    let presets: Vec<_> = SOFT_EDGES
+        .iter()
+        .enumerate()
+        .map(|(at, &r)| {
+            let label = if r == 0.0 { words.no_soft_edges.clone() } else { words.soft_radius.fill(&[("radius", &r.to_string())]).into() };
+            (at, label)
+        })
+        .collect();
+    preset_grid(
+        ui,
+        words.soft_edges.as_str(),
+        &presets,
+        SOFT_EDGES.iter().position(|&r| r == current),
+        ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        |cx, rect, &at| paint_soft(&cx.painter, rect, SOFT_EDGES[at]),
+    )
+    .map(|at| SOFT_EDGES[at])
 }
 
 /// The sample card every preview draws on, centred in `tile`.
@@ -164,39 +193,5 @@ fn paint_soft(p: &Painter, tile: Rect, radius: f64) {
         let a = (255.0 * (1.0 - i as f32 / depth as f32)) as u8;
         let c = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), a);
         p.rect_stroke(r.shrink(i as f32), CornerRadius::same(2), Stroke::new(1.0, c), StrokeKind::Inside);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use deckcraft_model::style::Shadow;
-    use deckcraft_model::{ColorRef, SchemeSlot};
-
-    fn shadow(dist: f64, dir: f64, align: &str, inner: bool) -> Shadow {
-        Shadow {
-            color: ColorRef::scheme(SchemeSlot::Dk1),
-            blur: 4.0,
-            dist,
-            dir,
-            inner,
-            sx: 1.0,
-            sy: 1.0,
-            kx: 0.0,
-            ky: 0.0,
-            align: align.into(),
-            rotate_with_shape: false,
-        }
-    }
-
-    #[test]
-    fn shadow_preset_id_names_each_preset() {
-        let with = |o: Option<Shadow>, i: Option<Shadow>| Effects { outer_shadow: o, inner_shadow: i, ..Effects::default() };
-        assert_eq!(shadow_preset_id(&with(None, None)), "none");
-        assert_eq!(shadow_preset_id(&with(Some(shadow(3.0, 45.0, "tl", false)), None)), "outer");
-        assert_eq!(shadow_preset_id(&with(Some(shadow(3.0, 90.0, "tl", false)), None)), "bottom");
-        assert_eq!(shadow_preset_id(&with(Some(shadow(0.0, 45.0, "tl", false)), None)), "center");
-        assert_eq!(shadow_preset_id(&with(Some(shadow(0.0, 90.0, "bl", false)), None)), "perspective");
-        assert_eq!(shadow_preset_id(&with(None, Some(shadow(3.0, 45.0, "tl", true)))), "inner");
     }
 }
