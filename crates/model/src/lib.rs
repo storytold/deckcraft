@@ -421,6 +421,60 @@ pub struct DiagramNode {
     pub title: String,
 }
 
+/// Most outline nodes one SmartArt diagram may carry in a shared step.
+pub const MAX_DIAGRAM_NODES: usize = 1000;
+
+/// One exact structural SmartArt change (`smartArt.exact`): the outline, layout/style/colours,
+/// picture node or one of the conversions (`fromText`, `toText`, `toShapes`). Values are final
+/// parameters or model values; the engine validates them and writes the whole change in one edit.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SmartArtChange {
+    SetNodes {
+        nodes: Vec<DiagramNode>,
+    },
+    AddNode {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+        #[serde(default = "default_position")]
+        position: String,
+        #[serde(default)]
+        text: String,
+    },
+    RemoveNode {
+        index: u32,
+    },
+    Promote {
+        index: u32,
+    },
+    Demote {
+        index: u32,
+    },
+    Layout {
+        kind: String,
+    },
+    Style {
+        style: String,
+    },
+    Colors {
+        colors: String,
+    },
+    Picture {
+        index: u32,
+        #[serde(default)]
+        media: Option<MediaId>,
+    },
+    FromText {
+        kind: String,
+    },
+    ToText,
+    ToShapes,
+}
+
+fn default_position() -> String {
+    "after".into()
+}
+
 impl Default for Shape {
     fn default() -> Self {
         Shape {
@@ -1113,6 +1167,111 @@ impl Presentation {
         let id = MediaId(self.alloc_id()?);
         self.media.push(MediaItem { id, name: name.into(), content_type: content_type.into(), data: Arc::new(data), link: None });
         Some(id)
+    }
+    /// Give every kept chart package part a media id if it has none. The id is the address the
+    /// room's store uses, next to the document's media, so a snapshot names the payload instead of
+    /// carrying its bytes. Ids come from the document's own counter, in walk order, so two rooms
+    /// opening the same file assign the same ids.
+    pub fn ensure_chart_part_media_ids(&mut self) {
+        let mut missing = 0usize;
+        chart::visit_parts(self, &mut |part| {
+            if part.media.is_none() {
+                missing += 1;
+            }
+        });
+        if missing == 0 {
+            return;
+        }
+        let mut ids = Vec::with_capacity(missing);
+        for _ in 0..missing {
+            match self.alloc_id() {
+                Some(id) => ids.push(MediaId(id)),
+                None => break,
+            }
+        }
+        let mut next = ids.into_iter();
+        chart::visit_parts_mut(self, &mut |part| {
+            if part.media.is_none()
+                && let Some(id) = next.next()
+            {
+                part.media = Some(id);
+            }
+        });
+    }
+    /// Every embedded payload the document holds as `(id, content type, bytes)`: media items with
+    /// bytes plus kept chart package parts addressed by id. A host seeding a room's store writes
+    /// this inventory; linked media and empty placeholders stay out (the id list of the snapshot
+    /// is [`embedded_payload_ids`](Self::embedded_payload_ids), which names placeholders too).
+    pub fn embedded_payloads(&self) -> Vec<(u32, String, Vec<u8>)> {
+        let mut out: Vec<(u32, String, Vec<u8>)> = self
+            .media
+            .iter()
+            .filter(|item| !item.data.is_empty())
+            .map(|item| (item.id.0, item.content_type.clone(), item.data.as_ref().clone()))
+            .collect();
+        chart::visit_parts(self, &mut |part| {
+            if let Some(id) = part.media
+                && !part.bytes.is_empty()
+            {
+                out.push((id.0, part.content_type.clone(), part.bytes.clone()));
+            }
+        });
+        out
+    }
+    /// Ids of the payloads the document names for its media store, sorted and deduplicated: every
+    /// embedded media item (a placeholder whose bytes have not arrived yet included, because that
+    /// upload lands in the store under the same id) and every kept chart part addressed by a media
+    /// id. External links stay out: the store never holds their bytes.
+    pub fn embedded_payload_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.media.iter().filter(|item| item.link.is_none()).map(|item| item.id.0).collect();
+        chart::visit_parts(self, &mut |part| {
+            if let Some(id) = part.media {
+                ids.push(id.0);
+            }
+        });
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+    /// Every id the document's stored payload inventory can name (media items, with or without
+    /// bytes, plus id-addressed chart parts): the reference set a media sweep retains.
+    pub fn referenced_payload_ids(&self) -> Vec<u32> {
+        let mut ids: Vec<u32> = self.media.iter().map(|item| item.id.0).collect();
+        chart::visit_parts(self, &mut |part| {
+            if let Some(id) = part.media {
+                ids.push(id.0);
+            }
+        });
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+    /// Write one payload by id into whichever owner names it: a media item or a kept chart part.
+    /// Returns whether the document named the id.
+    pub fn install_payload(&mut self, id: u32, bytes: Vec<u8>) -> bool {
+        let in_media = self.media.iter().any(|item| item.id.0 == id);
+        let mut in_parts = false;
+        if !in_media {
+            chart::visit_parts(self, &mut |part| {
+                if part.media == Some(MediaId(id)) {
+                    in_parts = true;
+                }
+            });
+        }
+        if in_media {
+            let Some(item) = self.media.iter_mut().find(|item| item.id.0 == id) else { return false };
+            item.data = Arc::new(bytes);
+            return true;
+        }
+        if !in_parts {
+            return false;
+        }
+        chart::visit_parts_mut(self, &mut |part| {
+            if part.media == Some(MediaId(id)) {
+                part.bytes = bytes.clone();
+            }
+        });
+        true
     }
     /// Section index containing a slide (by position), when sections exist.
     pub fn section_of(&self, slide: SlideId) -> Option<usize> {

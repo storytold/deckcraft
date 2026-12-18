@@ -13,6 +13,13 @@ workspace = true
 name = "deckcraft-web"
 path = "src/main.rs"
 
+[features]
+# The hosted browser build drives the cabinet's live room. On by default because this binary's
+# purpose is the embedding page; a page that sends no session gets the pump's no-op path and the
+# single-user editor, so the enabled feature changes nothing without `deckcraft:session`.
+default = ["collab"]
+collab = ["deckcraft-ui-egui/collab"]
+
 [dependencies]
 craft = { workspace = true, features = ["ui", "automation", "window", "settings", "font-catalog"] }
 deckcraft-engine = { workspace = true }
@@ -28,7 +35,7 @@ eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "UrlSearchParams", "MessageEvent", "EventTarget"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3"

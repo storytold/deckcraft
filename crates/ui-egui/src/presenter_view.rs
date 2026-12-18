@@ -104,7 +104,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                         .role(TypeRole::Heading)
                         .shade(if model.paused { Shade::Muted } else { Shade::Normal })
                         .show(ui);
-                    let clock = cx.env.dates().format(DateTime::from_system(std::time::SystemTime::now(), TimeZone::Local), DateStyle::TIME);
+                    let clock = cx.env.dates().format(wall_clock(), DateStyle::TIME);
                     Text::new(clock).shade(Shade::Muted).show(ui);
                     let template = cx.env.resolve(&Word::plain("Slide {n} of {N}").into());
                     let position = WordTemplate::new(template.as_str())
@@ -237,4 +237,30 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
             });
         });
     });
+}
+
+/// The presenter header's wall clock. `std::time::SystemTime::now()` panics on wasm32-unknown-unknown
+/// ("time not implemented on this platform"), which is the browser popup's build, so the browser's
+/// clock is the source on both platforms (`web_time` is `std` natively).
+fn wall_clock() -> DateTime {
+    let unix = match web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_secs()).unwrap_or(i64::MAX),
+        Err(before) => -i64::try_from(before.duration().as_secs()).unwrap_or(i64::MAX),
+    };
+    DateTime::from_unix(unix, TimeZone::Local)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The header's clock is the system clock (a second of drift is the test's own reading).
+    #[test]
+    fn the_presenter_clock_is_the_system_clock() {
+        let now = std::time::SystemTime::now();
+        let unix = now.duration_since(std::time::UNIX_EPOCH).map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX)).unwrap_or(0);
+        let shown = wall_clock();
+        let close = [-1i64, 0, 1].iter().any(|offset| DateTime::from_unix(unix.saturating_add(*offset), TimeZone::Local) == shown);
+        assert!(close, "the header clock follows the system clock: {shown:?}");
+    }
 }

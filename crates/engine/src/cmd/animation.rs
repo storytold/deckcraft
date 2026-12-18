@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
+use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, MAX_ANIMATIONS, TextBuild, animation_info};
 use serde_json::{Value, json};
 
 use super::{
@@ -51,6 +51,15 @@ pub fn specs() -> Vec<CommandSpec> {
             options
         ),
         cmd!("animation.clear", "Remove All Animations", [], None, "{index?: slide}", has_slide, clear),
+        cmd!(
+            "animation.exact",
+            "Animation Edit",
+            [],
+            None,
+            "{index? (slide), edit: {change: set|add|remove|move|timing|options|clear, ...}} — writes the exact per-index animation list change (final values; shape/trigger ids on the slide, sound in the document, list under the cap)",
+            has_slide,
+            exact
+        ),
         cmd!(
             noundo "animation.painter",
             "Animation Painter",
@@ -482,6 +491,135 @@ fn clear(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
+/// One per-index animation list change, as `animation.exact` reads it. The payloads are final
+/// model values (never a partial rebuild), and every index is checked against the current list.
+#[derive(serde::Deserialize)]
+#[serde(tag = "change", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum ExactEdit {
+    Set { index: u32, animation: Animation },
+    Add { animation: Animation },
+    Remove { index: u32 },
+    Move { index: u32, to: u32 },
+    Timing { index: u32, timing: ExactTiming },
+    Options { index: u32, options: ExactOptions },
+    Clear,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExactTiming {
+    start: AnimStart,
+    duration_ms: u32,
+    delay_ms: u32,
+    repeat: u32,
+    rewind: bool,
+    #[serde(default)]
+    trigger: Option<deckcraft_model::ShapeId>,
+    smooth_start: f64,
+    smooth_end: f64,
+    bounce_end: f64,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExactOptions {
+    option: String,
+    text_build: TextBuild,
+    #[serde(default)]
+    path: Option<String>,
+}
+
+fn exact(s: &mut Session, p: &Value) -> Result<Value> {
+    let edit = p.get("edit").ok_or_else(|| bad("animation.exact", "missing `edit`"))?;
+    let edit: ExactEdit = serde_json::from_value(edit.clone()).map_err(|e| bad("animation.exact", format!("invalid `edit`: {e}")))?;
+    let i = match opt_usize_param(p, "index", "animation.exact")? {
+        Some(i) => i,
+        None => s.doc()?.selection.slide,
+    };
+    {
+        let st = s.doc()?;
+        let slide = st.doc.slides.get(i).ok_or_else(|| bad("animation.exact", "no such slide"))?;
+        let check = |a: &Animation| -> Result<()> {
+            if deckcraft_model::find_shape(&slide.shapes, a.shape).is_none() {
+                return Err(bad("animation.exact", format!("animation shape {} is not on this slide", a.shape.0)));
+            }
+            if let Some(trigger) = a.trigger
+                && deckcraft_model::find_shape(&slide.shapes, trigger).is_none()
+            {
+                return Err(bad("animation.exact", format!("animation trigger {} is not on this slide", trigger.0)));
+            }
+            if let Some(sound) = a.sound
+                && !st.doc.media.iter().any(|item| item.id == sound)
+            {
+                return Err(bad("animation.exact", format!("animation sound {} is not in the document", sound.0)));
+            }
+            Ok(())
+        };
+        let len = slide.animations.len();
+        match &edit {
+            ExactEdit::Set { index, animation } => {
+                if *index as usize >= len {
+                    return Err(bad("animation.exact", "no such animation"));
+                }
+                check(animation)?;
+            }
+            ExactEdit::Add { animation } => {
+                if len >= MAX_ANIMATIONS {
+                    return Err(bad("animation.exact", format!("{} animations exceed the cap of {MAX_ANIMATIONS}", len.saturating_add(1))));
+                }
+                check(animation)?;
+            }
+            ExactEdit::Remove { index } | ExactEdit::Move { index, .. } | ExactEdit::Timing { index, .. } | ExactEdit::Options { index, .. } => {
+                if *index as usize >= len {
+                    return Err(bad("animation.exact", "no such animation"));
+                }
+            }
+            ExactEdit::Clear => {}
+        }
+        if let ExactEdit::Timing { timing, .. } = &edit
+            && let Some(trigger) = timing.trigger
+            && deckcraft_model::find_shape(&slide.shapes, trigger).is_none()
+        {
+            return Err(bad("animation.exact", format!("animation trigger {} is not on this slide", trigger.0)));
+        }
+    }
+    s.edit(|doc, _| {
+        let sl = Arc::make_mut(doc.slides.get_mut(i).ok_or_else(|| bad("animation.exact", "no such slide"))?);
+        match &edit {
+            ExactEdit::Set { index, animation } => sl.animations[*index as usize] = animation.clone(),
+            ExactEdit::Add { animation } => sl.animations.push(animation.clone()),
+            ExactEdit::Remove { index } => {
+                sl.animations.remove(*index as usize);
+            }
+            ExactEdit::Move { index, to } => {
+                let animation = sl.animations.remove(*index as usize);
+                let to = (*to as usize).min(sl.animations.len());
+                sl.animations.insert(to, animation);
+            }
+            ExactEdit::Timing { index, timing } => {
+                let animation = &mut sl.animations[*index as usize];
+                animation.start = timing.start;
+                animation.duration_ms = timing.duration_ms;
+                animation.delay_ms = timing.delay_ms;
+                animation.repeat = timing.repeat;
+                animation.rewind = timing.rewind;
+                animation.trigger = timing.trigger;
+                animation.smooth_start = timing.smooth_start;
+                animation.smooth_end = timing.smooth_end;
+                animation.bounce_end = timing.bounce_end;
+            }
+            ExactEdit::Options { index, options } => {
+                let animation = &mut sl.animations[*index as usize];
+                animation.option = options.option.clone();
+                animation.text_build = options.text_build;
+                animation.path = options.path.clone();
+            }
+            ExactEdit::Clear => sl.animations.clear(),
+        }
+        Ok(json!({"count": sl.animations.len()}))
+    })
+}
+
 fn list(_s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(Value::Array(ANIMATIONS.iter().map(|a| json!({"id": a.0, "label": a.1, "class": a.2.xml(), "options": a.5})).collect()))
 }
@@ -862,5 +1000,110 @@ mod tests {
             "path only fits a motion path"
         );
         assert!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().is_empty(), "a refused add left an animation behind");
+    }
+    fn exact_animation() -> Value {
+        json!({
+            "shape": 0,
+            "class": "emphasis",
+            "effect": "spin",
+            "option": "cw",
+            "start": "afterPrevious",
+            "durationMs": 750,
+            "delayMs": 25,
+            "repeat": 2,
+            "rewind": true,
+            "textBuild": "byWord",
+            "presetId": 8,
+            "presetSubtype": 3,
+            "after": "dim",
+            "smoothStart": 0.1,
+            "smoothEnd": 0.2,
+            "bounceEnd": 0.3,
+            "autoReverse": true
+        })
+    }
+
+    #[test]
+    fn exact_index_edits_write_rich_animation_values() {
+        let (mut s, [a, b, ..]) = setup_triggers();
+        let media = s.edit(|doc, _| Ok(doc.add_media("click.wav", "audio/wav", vec![1, 2, 3]))).expect("edit").expect("media");
+        let mut rich = exact_animation();
+        rich["shape"] = json!(a);
+        rich["trigger"] = json!(b);
+        rich["sound"] = json!(media.0);
+        let second = json!({"shape": b, "effect": "fade", "durationMs": 400});
+
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "add", "animation": rich}})).expect("add rich");
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "add", "animation": second}})).expect("add second");
+        let listed = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert_eq!((listed[0]["presetId"].clone(), listed[0]["presetSubtype"].clone()), (json!(8), json!(3)));
+        assert_eq!((listed[0]["trigger"].clone(), listed[0]["sound"].clone()), (json!(b), json!(media.0)));
+        assert_eq!((listed[0]["textBuild"].clone(), listed[0]["after"].clone()), (json!("byWord"), json!("dim")));
+        assert!(listed[0]["autoReverse"].as_bool().unwrap());
+
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "move", "index": 1, "to": 0}})).expect("move");
+        let listed = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!((listed[0]["shape"].clone(), listed[1]["presetId"].clone()), (json!(b), json!(8)));
+
+        let timing = json!({"change": "timing", "index": 1, "timing": {
+            "start": "withPrevious", "durationMs": 900, "delayMs": 10, "repeat": 3, "rewind": false,
+            "trigger": a, "smoothStart": 0.4, "smoothEnd": 0.5, "bounceEnd": 0.6
+        }});
+        s.execute("animation.exact", &json!({"index": 0, "edit": timing})).expect("timing");
+        let options = json!({"change": "options", "index": 1, "options": {"option": "l", "textBuild": "byLetter", "path": "M 0 0 L 0.1 0.1 E"}});
+        s.execute("animation.exact", &json!({"index": 0, "edit": options})).expect("options");
+        let listed = s.execute("animation.get", &json!({})).unwrap();
+        let changed = &listed[1];
+        assert_eq!(
+            (changed["start"].clone(), changed["durationMs"].clone(), changed["trigger"].clone()),
+            (json!("withPrevious"), json!(900), json!(a))
+        );
+        assert_eq!(
+            (changed["option"].clone(), changed["textBuild"].clone(), changed["path"].clone()),
+            (json!("l"), json!("byLetter"), json!("M 0 0 L 0.1 0.1 E"))
+        );
+        assert_eq!((changed["presetId"].clone(), changed["sound"].clone()), (json!(8), json!(media.0)), "untouched fields stay exact");
+
+        let set = json!({"shape": a, "effect": "zoom", "durationMs": 300});
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "set", "index": 0, "animation": set}})).expect("set");
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap()[0]["effect"], "zoom");
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "remove", "index": 0}})).expect("remove");
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "clear"}})).expect("clear");
+        assert!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn exact_index_edits_refuse_bad_steps_and_the_cap() {
+        let (mut s, [a, ..]) = setup_triggers();
+        let full = json!({"shape": a, "effect": "fade"});
+        let bad_edits = [
+            json!({"change": "add", "animation": {"shape": 987, "effect": "fade"}}),
+            json!({"change": "add", "animation": {"shape": a, "effect": "fade", "trigger": 987}}),
+            json!({"change": "add", "animation": {"shape": a, "effect": "fade", "sound": 987}}),
+        ];
+        for change in &bad_edits {
+            assert!(s.execute("animation.exact", &json!({"index": 0, "edit": change})).is_err());
+        }
+        assert!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().is_empty(), "refusals add nothing");
+        s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "add", "animation": full.clone()}})).expect("seed one");
+        let timing = json!({"start": "onClick", "durationMs": 500, "delayMs": 0, "repeat": 1, "rewind": false, "trigger": 987, "smoothStart": 0.0, "smoothEnd": 0.0, "bounceEnd": 0.0});
+        let bad_steps = [
+            json!({"change": "set", "index": 5, "animation": full.clone()}),
+            json!({"change": "remove", "index": 5}),
+            json!({"change": "move", "index": 5, "to": 0}),
+            json!({"change": "timing", "index": 5, "timing": timing.clone()}),
+            json!({"change": "options", "index": 5, "options": {"option": "", "textBuild": "asOne", "path": null}}),
+            json!({"change": "timing", "index": 0, "timing": timing.clone()}),
+        ];
+        for change in &bad_steps {
+            assert!(s.execute("animation.exact", &json!({"index": 0, "edit": change})).is_err());
+        }
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len(), 1);
+        let seed: Vec<Value> = (0..MAX_ANIMATIONS).map(|_| full.clone()).collect();
+        s.execute("slide.playback", &json!({"index": 0, "animations": seed})).expect("full list");
+        assert!(s.execute("animation.exact", &json!({"index": 0, "edit": {"change": "add", "animation": full}})).is_err());
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len(), MAX_ANIMATIONS);
     }
 }

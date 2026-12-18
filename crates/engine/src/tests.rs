@@ -8068,6 +8068,153 @@ fn chart_options_text_color_sets_clears_and_refuses() {
     assert_eq!(chart_of(&s, id).text_color, None);
 }
 
+#[test]
+fn chart_exact_writes_whole_data_and_option_values_and_refuses_invalid() {
+    use deckcraft_model::chart::{ChartDataValue, ChartOptionsValue, ChartSeriesData};
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column", "title": "Old"})).unwrap()["id"].as_u64().unwrap();
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(1, 2, 3)));
+    let line = deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(4, 5, 6)), 2.0);
+    s.edit(|doc, _| {
+        let shape = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, deckcraft_model::ShapeId(id as u32))
+            .expect("chart shape");
+        let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+        chart.series[0].fill = Some(fill.clone());
+        chart.series[0].line = Some(line.clone());
+        chart.series[0].data_labels = Some(false);
+        chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+        chart.legend_entries = vec![deckcraft_model::chart::LegendEntry {
+            idx: 0,
+            size: Some(12.0),
+            bold: Some(true),
+            color: Some(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(9, 9, 9))),
+        }];
+        Ok(())
+    })
+    .unwrap();
+
+    let data = ChartDataValue {
+        categories: vec!["A".into(), "B".into()],
+        levels: vec![vec!["Q1".into(), "Q2".into()]],
+        series: vec![ChartSeriesData { name: "One".into(), values: vec![Some(1.0), Some(2.0)] }],
+    };
+    s.execute("chart.exact", &json!({"id": id, "data": serde_json::to_value(&data).unwrap()})).unwrap();
+    {
+        let chart = chart_of(&s, id);
+        assert_eq!(chart.categories, ["A", "B"]);
+        assert_eq!(chart.category_levels, vec![vec!["Q1".to_string(), "Q2".to_string()]]);
+        assert_eq!(chart.series.len(), 1);
+        assert_eq!(chart.series[0].values, vec![Some(1.0), Some(2.0)]);
+        assert_eq!(chart.series[0].fill, Some(fill.clone()), "series formatting stays by position");
+        assert_eq!(chart.series[0].line, Some(line.clone()));
+        assert!(chart.raw.is_none(), "a data write rebuilds the chart");
+    }
+
+    let color = deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0));
+    let options = ChartOptionsValue {
+        title: Some("Sales".into()),
+        legend: None,
+        data_labels: true,
+        gridlines: false,
+        palette: "monochrome3".into(),
+        bin_count: Some(5),
+        bin_size: None,
+        subtotals: vec![1],
+        inclusive_quartiles: true,
+        up_down_bars: true,
+        text_color: Some(color.clone()),
+        series_data_labels: Some(vec![None]),
+        legend_entries: Some(vec![deckcraft_model::chart::LegendEntry { idx: 0, size: None, bold: Some(true), color: None }]),
+    };
+    s.execute("chart.exact", &json!({"id": id, "options": serde_json::to_value(&options).unwrap()})).unwrap();
+    {
+        let chart = chart_of(&s, id);
+        assert_eq!((chart.title.as_deref(), chart.legend.as_deref()), (Some("Sales"), None));
+        assert!(chart.data_labels && !chart.gridlines && chart.inclusive_quartiles && chart.up_down_bars);
+        assert_eq!((chart.palette.as_str(), chart.bin_count, chart.bin_size), ("monochrome3", Some(5), None));
+        assert_eq!(chart.subtotals, vec![1]);
+        assert_eq!(chart.text_color, Some(color));
+        assert_eq!(chart.series[0].data_labels, None, "the per-series label override is written exactly");
+        assert_eq!(chart.legend_entries, options.legend_entries.clone().unwrap());
+    }
+
+    let before = std::sync::Arc::new(s.doc().unwrap().doc.clone());
+    let cases = vec![
+        json!({"id": id}),
+        json!({"id": id, "data": {"categories": [], "levels": (0..=deckcraft_model::chart::MAX_LEVELS).map(|_| Vec::<String>::new()).collect::<Vec<_>>(), "series": []}}),
+        json!({"id": id, "data": {"categories": [], "levels": [], "series": [], "extra": 1}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": 0, "binSize": null, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": -1.0, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": null, "subtotals": [5], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null}}),
+        json!({"id": id, "options": {"title": null, "legend": null, "dataLabels": false, "gridlines": true, "palette": "x", "binCount": null, "binSize": null, "subtotals": [], "inclusiveQuartiles": false, "upDownBars": false, "textColor": null, "seriesDataLabels": [true, false]}}),
+    ];
+    for (index, args) in cases.into_iter().enumerate() {
+        assert!(s.execute("chart.exact", &args).is_err(), "case {index} is refused");
+    }
+    assert_eq!(s.doc().unwrap().doc.slides, before.slides, "a refusal changes nothing");
+}
+
+/// Changing a chart's type explicitly drops the options the old type carried, both through the
+/// ordinary `chart.type` command and the exact shared setter (`chart.exact` with `type`).
+#[test]
+fn chart_type_change_resets_incompatible_options_and_exact_refuses_unknown() {
+    use deckcraft_model::chart::ChartType;
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column", "title": "Old"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("chart.data", &json!({"id": id, "categories": ["A", "B", "C", "D"], "levels": [["Q1", "Q1", "Q2", "Q2"]]})).unwrap();
+    s.execute("chart.options", &json!({"id": id, "binCount": 4, "subtotals": [1], "quartiles": "inclusive", "upDownBars": true})).unwrap();
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(1, 2, 3)));
+    s.edit(|doc, _| {
+        let shape = deckcraft_model::find_shape_mut(&mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes, deckcraft_model::ShapeId(id as u32))
+            .expect("chart shape");
+        let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind else { panic!("chart") };
+        chart.raw = Some("<c:chartSpace>kept</c:chartSpace>".into());
+        chart.series[0].fill = Some(fill.clone());
+        chart.series[0].kind = Some(ChartType::Line);
+        chart.series[0].secondary_axis = true;
+        Ok(())
+    })
+    .unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Column);
+    assert_eq!((chart.bin_count, chart.bin_size), (Some(4), None));
+    assert_eq!(chart.subtotals, vec![1]);
+    assert_eq!(chart.category_levels.len(), 1);
+    assert!(chart.inclusive_quartiles && chart.up_down_bars && chart.raw.is_some());
+    assert_eq!(chart.series[0].kind, Some(ChartType::Line));
+    assert!(chart.series[0].secondary_axis);
+
+    s.execute("chart.type", &json!({"id": id, "type": "line"})).unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Line);
+    assert!(chart.bin_count.is_none() && chart.bin_size.is_none(), "histogram bins are dropped on a line chart");
+    assert!(chart.subtotals.is_empty(), "waterfall subtotals are dropped");
+    assert!(chart.category_levels.is_empty(), "treemap/sunburst levels are dropped");
+    assert!(!chart.inclusive_quartiles && !chart.up_down_bars, "box-whisker quartiles and stock bars are dropped");
+    assert!(chart.raw.is_none(), "a type change rebuilds the chart");
+    assert_eq!(chart.series[0].kind, None, "a combo series kind is dropped outside combo");
+    assert!(!chart.series[0].secondary_axis);
+    assert_eq!(chart.series[0].fill, Some(fill), "series formatting stays");
+    assert_eq!(chart.categories, ["A", "B", "C", "D"], "the data grid stays");
+
+    // The exact shared setter runs the same reset on the typed chart kind.
+    s.execute("chart.exact", &json!({"id": id, "type": "histogram"})).unwrap();
+    assert_eq!(chart_of(&s, id).kind, ChartType::Histogram);
+    s.execute("chart.options", &json!({"id": id, "binCount": 5})).unwrap();
+    assert_eq!(chart_of(&s, id).bin_count, Some(5));
+    s.execute("chart.exact", &json!({"id": id, "type": "line"})).unwrap();
+    let chart = chart_of(&s, id);
+    assert_eq!(chart.kind, ChartType::Line);
+    assert!(chart.bin_count.is_none(), "the exact type step resets histogram bins");
+
+    let before = s.doc().unwrap().doc.clone();
+    assert!(s.execute("chart.exact", &json!({"id": id, "type": "notAChart"})).is_err(), "an unknown type is refused");
+    assert!(s.execute("chart.exact", &json!({"id": id})).is_err(), "an empty exact step is refused");
+    assert_eq!(s.doc().unwrap().doc.slides, before.slides, "refusals change nothing");
+    let plain = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 100.0, 100.0]})).unwrap()["id"].as_u64().unwrap();
+    assert!(s.execute("chart.exact", &json!({"id": plain, "type": "pie"})).is_err(), "a plain shape is not a chart");
+}
+
 /// Font Color on a selected chart colours the chart's text (it used to answer and change nothing).
 #[test]
 fn format_color_on_a_selected_chart_sets_its_text_color() {
@@ -9466,4 +9613,113 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     let kids = smartart_child_ids(&s, &r["id"]);
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
+}
+
+#[test]
+fn table_cell_format_writes_exact_cell_values_and_refuses_bad_patches() {
+    let mut s = session();
+    let id = table_at(&mut s, &[280.0, 280.0], json!([["a", "b"], ["c", "d"]]));
+    let fill = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(10, 20, 30)));
+    let line = deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::rgb(200, 0, 0)), 2.0);
+    let fill_json = serde_json::to_value(&fill).unwrap();
+    let line_json = serde_json::to_value(&line).unwrap();
+    s.execute(
+        "table.cellFormat",
+        &json!({"id": id.0, "cells": [{
+            "cell": [0, 1],
+            "fill": fill_json,
+            "borders": [null, line_json, null, null],
+            "margins": [1.5, 2.5, 3.5, 4.5],
+            "anchor": "middle",
+            "paragraphAlign": "center"
+        }]}),
+    )
+    .unwrap();
+    let t = table_of(&s, id);
+    let cell = t.cell(0, 1).unwrap();
+    assert_eq!(cell.fill.as_ref(), Some(&fill));
+    assert_eq!(cell.borders[0], None);
+    assert_eq!(cell.borders[1], Some(line.clone()));
+    assert_eq!(cell.margins, Some([1.5, 2.5, 3.5, 4.5]));
+    assert_eq!(cell.anchor, Some(deckcraft_model::text::Anchor::Middle));
+    assert_eq!(cell.text.paragraphs[0].props.align, Some(deckcraft_model::text::Align::Center));
+
+    let before = s.doc().unwrap().doc.clone();
+    for patch in [
+        json!({"id": id.0, "cells": [{"cell": [0, 1], "fill": fill_json, "nope": true}]}),
+        json!({"id": id.0, "cells": [{"cell": [9, 0], "fill": null}]}),
+        json!({"id": id.0, "cells": []}),
+        json!({"id": id.0, "cells": [{"cell": [0, 0]}]}),
+    ] {
+        assert!(s.execute("table.cellFormat", &patch).is_err(), "{patch}");
+    }
+    assert_eq!(s.doc().unwrap().doc, before, "a refused patch changes nothing");
+
+    s.execute("table.cellFormat", &json!({"id": id.0, "cells": [{"cell": [0, 1], "fill": null, "anchor": null, "paragraphAlign": null}]})).unwrap();
+    let cell = table_of(&s, id).cell(0, 1).unwrap().clone();
+    assert!(cell.fill.is_none() && cell.anchor.is_none() && cell.text.paragraphs[0].props.align.is_none());
+}
+
+#[test]
+fn smartart_exact_writes_changes_with_deterministic_ids_and_refuses_bad_changes() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Plan", "Build"]})).unwrap()["id"].as_u64().unwrap();
+    let kids = smartart_child_ids(&s, &json!(gid));
+    assert!(!kids.is_empty());
+
+    let nodes = json!([{"text": "One", "level": 0}, {"text": "Two", "level": 1}]);
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "setNodes", "nodes": nodes}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"], nodes);
+    let regenerated = smartart_child_ids(&s, &json!(gid));
+    assert_eq!(regenerated[0], kids[0], "the same group and ordinal mint the same child id");
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "addNode", "index": 1, "position": "after", "text": "Three"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "promote", "index": 2}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "demote", "index": 2}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "removeNode", "index": 2}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"], nodes);
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "layout", "kind": "cycle"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "style", "style": "intense"}})).unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "colors", "colors": "accent3"}})).unwrap();
+    let listed = s.execute("smartArt.nodes", &json!({"id": gid})).unwrap();
+    assert_eq!((listed["kind"].clone(), listed["nodes"].clone()), (json!("cycle"), nodes.clone()));
+    let media = s.edit(|doc, _| Ok(doc.add_media("p.png", "image/png", vec![1, 2, 3]))).unwrap().unwrap();
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "picture", "index": 0, "media": media.0}})).unwrap();
+    assert_eq!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"][0]["picture"], json!(media.0));
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "picture", "index": 0, "media": null}})).unwrap();
+    assert!(s.execute("smartArt.nodes", &json!({"id": gid})).unwrap()["nodes"][0].get("picture").is_none());
+
+    let snapshot = serde_json::to_value(s.doc().unwrap().doc.as_ref()).unwrap();
+    let too_many: Vec<Value> = (0..=deckcraft_model::MAX_DIAGRAM_NODES).map(|i| json!({"text": format!("n{i}"), "level": 0})).collect();
+    for change in [
+        json!({"change": "layout", "kind": "nope"}),
+        json!({"change": "style", "style": "nope"}),
+        json!({"change": "colors", "colors": "nope"}),
+        json!({"change": "removeNode", "index": 99}),
+        json!({"change": "promote", "index": 0}),
+        json!({"change": "picture", "index": 0, "media": 999_999}),
+        json!({"change": "fromText", "kind": "blockList"}),
+        json!({"change": "setNodes", "nodes": too_many}),
+    ] {
+        assert!(s.execute("smartArt.exact", &json!({"id": gid, "change": change.clone()})).is_err(), "{change} is refused");
+        assert_eq!(serde_json::to_value(s.doc().unwrap().doc.as_ref()).unwrap(), snapshot, "{change} changes nothing");
+    }
+
+    s.execute("smartArt.exact", &json!({"id": gid, "change": {"change": "toShapes"}})).unwrap();
+    assert!(s.execute("smartArt.nodes", &json!({"id": gid})).is_err(), "the outline is dropped");
+
+    let mut t = session();
+    t.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let text_id = t.execute("insert.textBox", &json!({"text": "Goals\nRevenue\nGrowth"})).unwrap()["id"].as_u64().unwrap();
+    let converted = t.execute("smartArt.exact", &json!({"id": text_id, "change": {"change": "fromText", "kind": "blockList"}})).unwrap();
+    let new_group = converted["id"].as_u64().unwrap();
+    assert_ne!(new_group, text_id);
+    let listed = t.execute("smartArt.nodes", &json!({"id": new_group})).unwrap();
+    assert_eq!(listed["nodes"].as_array().unwrap().iter().map(|n| n["text"].as_str().unwrap()).collect::<Vec<_>>(), ["Goals", "Revenue", "Growth"]);
+    let text_box = t.execute("smartArt.exact", &json!({"id": new_group, "change": {"change": "toText"}})).unwrap();
+    let new_text = text_box["id"].as_u64().unwrap();
+    assert_ne!(new_text, new_group);
+    assert!(t.execute("smartArt.nodes", &json!({"id": new_text})).is_err());
 }

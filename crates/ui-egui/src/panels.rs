@@ -47,6 +47,7 @@ craft::ui::words! {
         smartart: plain = "Text Pane";
         thesaurus: plain = "Thesaurus";
         revisions: plain = "Revisions";
+        participants: plain = "Participants";
         pane: plain = "Pane";
         slides: plain = "Slides";
         outline: plain = "Outline";
@@ -90,6 +91,7 @@ impl Content<'_, '_> {
                 "smartart" => &words.smartart,
                 "thesaurus" => &words.thesaurus,
                 "revisions" => &words.revisions,
+                "participants" => &words.participants,
                 _ => &words.pane,
             },
         }
@@ -163,6 +165,7 @@ impl PaneContent<Pane> for Content<'_, '_> {
                 "smartart" => smartart(&mut app, ui),
                 "thesaurus" => thesaurus(&mut app, ui),
                 "revisions" => revisions(&mut app, ui),
+                "participants" => participants(&mut app, ui),
                 _ => {}
             },
         }
@@ -196,6 +199,15 @@ pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
         notes.apply(out.requests);
     });
     content.apply(out.requests);
+}
+
+/// The participants pane: the host's presence projection. Drawn even when the projection is off
+/// (nothing is listed); the command gate keeps the pane from opening without a collaboration
+/// session, so this route is only reachable with one.
+fn participants(app: &mut SlideApp, ui: &mut Ui) {
+    if let Some(request) = crate::presence::show(ui, &app.presence) {
+        app.presence_focus = Some(request);
+    }
 }
 
 fn run(app: &mut SlideApp, id: &str, p: Value) {

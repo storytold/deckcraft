@@ -25,6 +25,7 @@ pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
 pub mod agents;
 pub mod backstage;
 pub mod canvas;
+pub mod collab;
 pub mod confined_files;
 pub mod control;
 pub mod dialogs;
@@ -33,6 +34,7 @@ pub mod eyedropper;
 pub mod flavor;
 pub mod i18n;
 pub mod icons;
+pub mod local_edit;
 pub mod media;
 pub mod menus;
 pub mod opening;
@@ -40,6 +42,7 @@ pub mod os_window;
 pub mod panels;
 /// Platform choices supplied by native and browser entry points.
 pub mod platform;
+pub mod presence;
 pub mod presenter;
 /// Presenter content shared with the browser popup.
 pub mod presenter_view;
@@ -72,8 +75,10 @@ use app::web_image_files;
 pub use app::{AppError, key_name};
 use canvas::preview;
 pub use canvas::squiggles;
+pub use collab::HostSession;
 #[cfg(not(target_arch = "wasm32"))]
 use dialogs::updates_ui;
+pub use local_edit::LocalEdit;
 pub use panels as panes;
 pub use panels::{animtimeline, fillui, notes, selpane, thumbs};
 pub use platform::Platform;
@@ -221,6 +226,35 @@ pub struct SlideApp {
     pub services: Services,
     /// Persisted window preferences.
     pub ui: UiState,
+    /// The participants list and remote carets, as the collaboration host projects them. The
+    /// adapter owns the session; this is only its view. While it is disabled the participants
+    /// pane cannot open and the canvas paints nothing, so single-user mode is unchanged.
+    pub presence: presence::PresenceView,
+    /// The participant row the user activated (Enter, Space or a click), for the host to drain.
+    pub presence_focus: Option<presence::FocusRequest>,
+    /// The host has a collaboration room to offer, so the participants pane may open. The host
+    /// sets it every frame; a build without one leaves it false and the pane command is refused.
+    pub collab_ready: bool,
+    /// Document-changing engine commands the host has not drained yet, oldest first. Empty while
+    /// [`Self::capture_local_edits`] is off, which is the single-user default.
+    pub local_edits: Vec<local_edit::LocalEdit>,
+    /// The host asked for engine edits to be captured into change sets. It is turned on while a
+    /// room is open and off again when the room closes.
+    pub capture_local_edits: bool,
+    /// A room owns the per-actor history: `edit.undo`/`edit.redo` ask the host instead of moving
+    /// the engine's stack, where the room's document has replaced it.
+    pub room_history: bool,
+    /// Whether the room's history has a step to take back for this actor.
+    pub room_undo: bool,
+    /// Whether the room's history has a step to replay for this actor.
+    pub room_redo: bool,
+    /// The last history direction the user asked for (`true` undoes), for the room to hand to the
+    /// authoritative session. `None` when nothing is pending.
+    pub history_request: Option<bool>,
+    /// The collaboration session the host bridge handed the app (the cabinet's `sessionId`,
+    /// `wsUrl`, ticket and role). `None` is the single-user app: nothing connects and the
+    /// participants pane stays as it was.
+    pub collab_session: Option<collab::HostSession>,
     /// Spelling marks checked through the installed host's job service.
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
@@ -302,6 +336,8 @@ mod ime_tests;
 mod inbox_tests;
 #[cfg(test)]
 mod last_color_tests;
+#[cfg(test)]
+mod presence_tests;
 #[cfg(test)]
 mod presenter_tests;
 #[cfg(test)]

@@ -62,6 +62,7 @@ pub fn inspect(app: &SlideApp, ctx: &egui::Context) -> Value {
         "palette": app.palette_open,
         "opening": app.opening.as_ref().map(|opening| &opening.path),
         "mediaFrames": media_frames(app),
+        "presence": presence_value(&app.presence),
         "home": app.backstage_open(),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "showing": app.show.as_ref().map(|s| {
@@ -77,6 +78,28 @@ pub fn inspect(app: &SlideApp, ctx: &egui::Context) -> Value {
         "documents": app.session.documents().iter().map(|d| json!({"title": d.title(), "dirty": d.is_dirty(), "path": d.path})).collect::<Vec<_>>(),
         "status": app.status.as_ref().map(|s| s.0.clone()),
         "perf": {"frameMs": app.perf.frame_ms, "renderMs": app.perf.render_ms},
+    })
+}
+
+/// The participants pane as the automation surface sees it: who is in the room, the link state and
+/// the version the replica stands at, and whether this window may write. A single-user launch has
+/// nothing to show (`enabled: false`), so the panel's absence is readable too.
+fn presence_value(view: &crate::presence::PresenceView) -> Value {
+    json!({
+        "enabled": view.enabled,
+        "status": view.status.label(),
+        "version": view.version,
+        "mayWrite": view.may_write,
+        "me": &view.me,
+        "participants": view.participants.iter().map(|p| json!({
+            "actor": &p.actor,
+            "name": &p.name,
+            "role": p.role.label(),
+            "slide": p.slide,
+            "focus": &p.focus,
+            "you": view.me.as_deref() == Some(p.actor.as_str()),
+        })).collect::<Vec<_>>(),
+        "marks": view.marks.iter().map(|m| json!({"actor": &m.actor, "name": &m.name, "caret": m.caret.is_some()})).collect::<Vec<_>>(),
     })
 }
 
