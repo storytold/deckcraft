@@ -387,7 +387,7 @@ pub struct Prefs {
     pub slide_size_presets: Vec<(String, f64, f64)>,
 }
 
-fn deserialize_slide_size_presets<'de, D>(deserializer: D) -> Result<Vec<(String, f64, f64)>, D::Error>
+fn deserialize_slide_size_presets<'de, D>(deserializer: D) -> std::result::Result<Vec<(String, f64, f64)>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
