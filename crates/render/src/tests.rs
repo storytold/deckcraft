@@ -575,6 +575,27 @@ fn placeholder_prompts_only_in_edit_view() {
     assert_eq!(ink(&show), 0);
 }
 
+/// The editor passes its interface language's lookup: the prompts are drawn as it returns them,
+/// and without one (exports, the CLI) they stay English.
+#[test]
+fn placeholder_prompts_are_drawn_through_the_prompt_translator() {
+    let p = Presentation::default();
+    let asked = std::cell::RefCell::new(Vec::new());
+    let short = |s: &str| {
+        asked.borrow_mut().push(s.to_string());
+        "·".to_string()
+    };
+    let same = |s: &str| s.to_string();
+    let english = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, ..Default::default() });
+    let translated = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, prompt: Some(&short), ..Default::default() });
+    let unchanged = render_slide(&p, 0, &RenderOpts { scale: 0.5, edit: true, prompt: Some(&same), ..Default::default() });
+    let ink = |i: &Image| i.pixels.as_chunks::<4>().0.iter().filter(|px| px[0] < 200).count();
+    assert!(ink(&translated) * 4 < ink(&english), "the translated prompts are drawn instead");
+    assert_eq!(unchanged.pixels, english.pixels, "the English prompt, looked up unchanged, draws the same");
+    let asked = asked.borrow();
+    assert!(asked.iter().any(|s| s == "Click to add title") && asked.iter().any(|s| s == "Click to add subtitle"), "{asked:?}");
+}
+
 #[test]
 fn png_encodes() {
     let p = Presentation::default();
@@ -687,6 +708,104 @@ fn text_shape(id: u32, text: &str, x: f64, y: f64) -> Shape {
 }
 
 #[test]
+fn desaturate_grays_text_box_runs_without_recoloring_the_fill() {
+    use deckcraft_model::{AnimClass, Animation};
+
+    let mut sh = text_shape(2, "MM", 80.0, 80.0);
+    let id = sh.id;
+    let yellow = Rgba::rgb(255, 212, 32);
+    sh.fill = Some(Fill::solid(ColorRef::rgb(yellow)));
+    let runs = &mut sh.text.as_mut().unwrap().paragraphs[0].runs;
+    let mut next = runs[0].clone();
+    next.text = "M".into();
+    next.props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(0, 0, 220))));
+    runs[0].text = "M".into();
+    runs[0].props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(220, 0, 0))));
+    runs.push(next);
+    let mut p = deck_with(vec![sh]);
+    std::sync::Arc::make_mut(&mut p.slides[0]).animations.push(Animation {
+        shape: id,
+        class: AnimClass::Emphasis,
+        effect: "desaturate".into(),
+        duration_ms: 500,
+        ..Default::default()
+    });
+    let timeline = deckcraft_anim::Timeline::new(&p.slides[0], p.slide_size.width, p.slide_size.height);
+    let at_end = |id| ShapeState::from(timeline.state_at(id, None, 1.0));
+    let before = render_slide(&p, 0, &RenderOpts::default());
+    let after = render_slide(&p, 0, &RenderOpts { state: Some(&at_end), ..Default::default() });
+    assert_eq!(after.pixel(400, 140), before.pixel(400, 140), "text-box fill");
+    let gray = |ink| {
+        before
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.pixels.as_chunks::<4>().0)
+            .find_map(|(source, target)| (source[..3] == ink && target[0] == target[1] && target[1] == target[2]).then_some(target[0]))
+    };
+    let red = gray([220, 0, 0]).expect("the red glyph is gray");
+    let blue = gray([0, 0, 220]).expect("the blue glyph is gray");
+    assert!(red > blue, "the two glyphs keep their relative luminance");
+}
+
+#[test]
+fn desaturate_grays_painted_text_shadow_glow_and_highlight() {
+    use deckcraft_model::style::{Glow, Shadow};
+    use deckcraft_model::{AnimClass, Animation};
+
+    let id = ShapeId(2);
+    let mut text = TextBody::from_text("IIII\nIIII\nIIII");
+    for paragraph in &mut text.paragraphs {
+        let props = &mut paragraph.runs[0].props;
+        props.size = Some(68.0);
+        props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK)));
+    }
+    // Separate the three effects by line and by their dominant color channel.
+    text.paragraphs[0].runs[0].props.shadow = Some(Shadow {
+        color: ColorRef::rgb(Rgba::rgba(255, 0, 0, 192)),
+        blur: 2.0,
+        dist: 24.0,
+        dir: 0.0,
+        inner: false,
+        sx: 1.0,
+        sy: 1.0,
+        kx: 0.0,
+        ky: 0.0,
+        align: String::new(),
+        rotate_with_shape: false,
+    });
+    text.paragraphs[1].runs[0].props.glow = Some(Glow { color: ColorRef::rgb(Rgba::rgba(0, 255, 0, 224)), radius: 10.0 });
+    text.paragraphs[2].runs[0].props.highlight = Some(ColorRef::rgb(Rgba::rgb(0, 0, 255)));
+    let mut deck =
+        deck_with(vec![Shape { id, xfrm: Some(Xfrm::new(80.0, 60.0, 600.0, 360.0)), text_box: true, text: Some(text), ..Default::default() }]);
+    std::sync::Arc::make_mut(&mut deck.slides[0]).animations.push(Animation {
+        shape: id,
+        class: AnimClass::Emphasis,
+        effect: "desaturate".into(),
+        duration_ms: 500,
+        ..Default::default()
+    });
+    let timeline = deckcraft_anim::Timeline::new(&deck.slides[0], deck.slide_size.width, deck.slide_size.height);
+    let at_end = |id| ShapeState::from(timeline.state_at(id, None, 1.0));
+    let before = render_slide(&deck, 0, &RenderOpts::default());
+    let after = render_slide(&deck, 0, &RenderOpts { state: Some(&at_end), ..Default::default() });
+
+    for (name, channel) in [("shadow", 0), ("glow", 1), ("highlight", 2)] {
+        let mut colored = 0;
+        let mut gray = 0;
+        for (source, target) in before.pixels.as_chunks::<4>().0.iter().zip(after.pixels.as_chunks::<4>().0) {
+            if source[channel] > source[(channel + 1) % 3].saturating_add(32) && source[channel] > source[(channel + 2) % 3].saturating_add(32) {
+                colored += 1;
+                gray += usize::from(target[0] < 253 && target[0] == target[1] && target[1] == target[2]);
+            }
+        }
+        assert!(colored > 20, "{name} is visibly colored without Desaturate");
+        assert_eq!(gray, colored, "Desaturate grays the {name} where it was painted");
+    }
+}
+
+#[test]
 fn morph_text_tokens_are_words_or_characters() {
     let p = Presentation::default();
     let rctx = Ctx::for_slide(&p, &p.slides[0]).unwrap();
@@ -731,6 +850,67 @@ fn morph_text_ends_match_the_slides() {
     let mid = frame(0.5);
     let ink = (95..140).flat_map(|y| (0..480).map(move |x| (x, y))).filter(|&(x, y)| mid.pixel(x, y)[0] < 128).count();
     assert!(ink > 50, "ink {ink}");
+}
+
+#[test]
+fn morph_text_picture_bullets_crossfade_with_the_moving_text() {
+    use deckcraft_model::text::{Bullet, TextDir};
+
+    let png = |rgb| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let image = image::RgbImage::from_pixel(12, 12, image::Rgb(rgb));
+        image::DynamicImage::ImageRgb8(image).write_to(&mut bytes, image::ImageFormat::Png).expect("marker PNG");
+        bytes.into_inner()
+    };
+    let from = Xfrm::new(100.0, 60.0, 600.0, 120.0);
+    let to = Xfrm::new(260.0, 300.0, 600.0, 120.0);
+    let now = Xfrm::new(180.0, 180.0, 600.0, 120.0);
+    let opts = RenderOpts::default();
+    let assert_rgb = |frame: &Image, at: Point, expected: [u8; 3]| {
+        let [r, g, b, _] = frame.pixel(at.x.round() as u32, at.y.round() as u32);
+        assert!([r, g, b].into_iter().zip(expected).all(|(got, want)| got.abs_diff(want) <= 4), "at {at:?}: {:?}", [r, g, b]);
+    };
+    for dir in [TextDir::Horizontal, TextDir::Vertical] {
+        let mut p = Presentation::default();
+        let red = p.add_media("red.png", "image/png", png([255, 0, 0])).expect("red");
+        let green = p.add_media("green.png", "image/png", png([0, 255, 0])).expect("green");
+        let blue = p.add_media("blue.png", "image/png", png([0, 0, 255])).expect("blue");
+        let make = |id, text, x: Xfrm, markers: [Option<deckcraft_model::MediaId>; 2]| {
+            let mut shape = text_shape(id, text, x.x, x.y);
+            let body = shape.text.as_mut().expect("the text box has text");
+            body.body.vert = Some(dir);
+            for (para, marker) in body.paragraphs.iter_mut().zip(markers) {
+                para.props.margin_left = Some(45.0);
+                para.props.indent = Some(if marker.is_some() { -45.0 } else { 0.0 });
+                para.props.bullet = Some(marker.map_or(Bullet::None, |media| Bullet::Picture { media }));
+            }
+            shape
+        };
+        let mut old = make(11, "One\nOld", from, [Some(red), Some(green)]);
+        let mut new = make(10, "One\nNew", to, [Some(blue), None]);
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes = vec![old.clone()];
+        let mut next = (*p.slides[0]).clone();
+        next.shapes = vec![new.clone()];
+        p.slides.push(std::sync::Arc::new(next));
+        let ordinary = render_slide(&p, 0, &opts);
+        let placed = place_slide(&p, 0);
+        let text = placed.texts.iter().find(|text| text.body.paragraphs.len() == 2).expect("the text box");
+        let [first, second] = text.layout.picture_bullets.as_slice() else { panic!("expected two old markers") };
+        let at_old = |bounds: Rect| text.transform * bounds.center();
+        let delta = kurbo::Vec2::new(now.x - from.x, now.y - from.y);
+        assert_rgb(&ordinary, at_old(first.bounds), [255, 0, 0]);
+        assert_rgb(&ordinary, at_old(second.bounds), [0, 255, 0]);
+
+        old.xfrm = Some(now);
+        new.xfrm = Some(now);
+        let tm = TextMorph { old: old.id, new: new.id, from, to, chars: false, t: 0.5 };
+        let mid = render_blend(&p, (0, 1), 0.5, &[(new, false), (old, true)], &[tm], &[], &opts);
+        // At the midpoint, half red and then half blue are painted over white. The unmatched
+        // green marker only fades out. Both are well away from either endpoint's position.
+        assert_rgb(&mid, at_old(first.bounds) + delta, [128, 64, 192]);
+        assert_rgb(&mid, at_old(second.bounds) + delta, [128, 255, 128]);
+        assert_rgb(&mid, at_old(first.bounds), [255, 255, 255]);
+    }
 }
 
 /// A text box holding one run of `kind` (a field type, or plain text for `None`) saved as `saved`.
@@ -1180,6 +1360,14 @@ fn colour_glyphs_paint_their_layers() {
     assert!((share - 0.16).abs() < 0.03, "blue share {share}");
     // The text-colour glyph is as big as the other square.
     assert!((green as f64 / (red + blue) as f64 - 1.0).abs() < 0.1, "green {green} vs {}", red + blue);
+
+    let desaturate = |_: ShapeId| ShapeState { text_desaturation: 1.0, ..Default::default() };
+    let gray = render_slide(&p, 0, &RenderOpts { state: Some(&desaturate), ..Default::default() });
+    let layers = img.pixels.as_chunks::<4>().0.iter().zip(gray.pixels.as_chunks::<4>().0);
+    for rgb in [[255, 0, 0], [0, 0, 255], [0, 160, 0]] {
+        let (before, after) = layers.clone().find(|(px, _)| px[..3] == rgb).expect("the source colour is visible");
+        assert!(after[0] == after[1] && after[1] == after[2] && after[0] < 255, "the glyph colour {before:?} becomes gray: {after:?}");
+    }
 }
 
 #[test]
@@ -1237,6 +1425,39 @@ fn effect_text(set: impl Fn(&mut deckcraft_model::text::RunProps)) -> Presentati
     set(props);
     sh.text = Some(t);
     deck_with(vec![sh])
+}
+
+/// Text whose glow comes only from its paragraph's `defRPr` needs the filters too: drawn on the
+/// worker threads it panicked (vello_cpu has no filters there) and the slide came out blank.
+#[test]
+fn a_paragraph_default_text_glow_needs_filters() {
+    let mut sh = Shape { id: ShapeId(741), xfrm: Some(Xfrm::new(100.0, 100.0, 600.0, 300.0)), text_box: true, ..Default::default() };
+    let mut t = TextBody::from_text("IIII");
+    let p = &mut t.paragraphs[0];
+    p.runs[0].props.size = Some(100.0);
+    p.runs[0].props.fill = Some(deckcraft_model::style::Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 0, 0))));
+    p.def_props.glow = Some(deckcraft_model::style::Glow { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 255, 0)), radius: 8.0 });
+    sh.text = Some(t);
+    assert_green_glow_drawn_with_threads(&deck_with(vec![sh]));
+}
+
+/// Text whose glow comes only from the presentation's default text style (`p:defaultTextStyle`)
+/// needs the filters too, or the threaded render panics and the slide comes out blank.
+#[test]
+fn a_presentation_default_text_style_glow_needs_filters() {
+    let mut deck = effect_text(|_| {});
+    let level = deck.default_text_style.levels[0].as_mut().expect("the default text style sets level 1");
+    level.run.glow = Some(deckcraft_model::style::Glow { color: ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 255, 0)), radius: 8.0 });
+    assert_green_glow_drawn_with_threads(&deck);
+}
+
+/// Asserts that `deck`'s first slide needs filters and that, rendered with worker threads
+/// requested, its text shows a green glow halo rather than a blank slide.
+fn assert_green_glow_drawn_with_threads(deck: &Presentation) {
+    assert!(needs_filters(deck, &deck.slides[0]));
+    let img = render_slide(deck, 0, &RenderOpts { scale: 1.0, threads: 4, ..Default::default() });
+    let halo = img.pixels.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 120 && p[2] < 120).count();
+    assert!(halo > 300, "green halo pixels {halo}");
 }
 
 #[test]
@@ -1640,6 +1861,71 @@ fn wordart_arch_up_lifts_the_middle_of_the_line() {
 }
 
 #[test]
+fn wordart_keeps_picture_bullets_visible_and_reports_their_paint_bounds() {
+    use crate::ParaState;
+    use deckcraft_model::text::{Anchor, Bullet, Spacing};
+    use kurbo::{Affine, Vec2};
+
+    let mut deck = wordart(Some("textArchUp"), "ARCHED WORDART");
+    let color = [230, 16, 160];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(12, 12, image::Rgb(color)))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("marker PNG");
+    let media = deck.add_media("marker.png", "image/png", png.into_inner()).expect("marker media");
+    let shape = &mut std::sync::Arc::make_mut(&mut deck.slides[0]).shapes[0];
+    shape.xfrm.as_mut().expect("text box transform").y = 0.0;
+    let body = shape.text.as_mut().expect("WordArt text");
+    body.body.anchor = Some(Anchor::Top);
+    body.body.inset_t = Some(0.0);
+    let para = &mut body.paragraphs[0];
+    para.props.bullet = Some(Bullet::Picture { media });
+    para.props.bullet_size = Some(2.0);
+    para.props.margin_left = Some(96.0);
+    para.props.indent = Some(-96.0);
+    para.props.line_spacing = Some(Spacing::Pts(20.0));
+    para.runs[0].props.size = Some(28.0);
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the WordArt has a picture marker");
+    let para = ParaState { offset: Vec2::new(10.0, -18.0), ..Default::default() };
+    let bounds = (placed.transform * Affine::translate(para.offset)).transform_rect_bbox(marker.bounds);
+    let scale = 0.5;
+    let visible = Region { x: -80, y: -80, w: 640, h: 430 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    let center = bounds.center();
+    assert!(center.y * scale < f64::from(first.y), "fixture must place the marker beyond the initial raster");
+    let render = |deck: &Presentation, region: Region, para| {
+        let state = |_| ShapeState { paras: vec![(0, para)], ..Default::default() };
+        let opts = RenderOpts { scale, edit: true, state: Some(&state), offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(deck, 0, &opts)
+    };
+    let (_, drawn) = render(&deck, first, para);
+    assert!((drawn.y0 - bounds.y0).abs() < 1e-6, "the WordArt raster extent must include the marker: {drawn:?}, {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (arched, _) = render(&deck, expanded, para);
+    let px = (center.x * scale - f64::from(expanded.x)).round() as u32;
+    let py = (center.y * scale - f64::from(expanded.y)).round() as u32;
+    assert_eq!(arched.pixel(px, py)[..3], color);
+
+    for hidden in [ParaState { visible: false, ..para }, ParaState { opacity: 0.0, ..para }] {
+        let (image, drawn) = render(&deck, expanded, hidden);
+        assert!(drawn.y0 > center.y);
+        assert_eq!(image.pixel(px, py)[3], 0);
+    }
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes[0].text.as_mut().expect("WordArt text").body.warp = None;
+    let (flat, _) = render(&deck, expanded, para);
+    assert_eq!(flat.pixel(px, py)[..3], color);
+    assert!(diff_px(&arched, &flat) > 100, "the glyphs must still use the arch");
+}
+
+#[test]
 fn wordart_plain_stretches_the_ink_over_the_text_rect() {
     let img = render_slide(&wordart(Some("textPlain"), "PLAIN"), 0, &RenderOpts { scale: 1.0, ..Default::default() });
     let ((x0, y0, x1, y1), _) = ink(&img);
@@ -1829,6 +2115,145 @@ fn the_editor_pasteboard_draws_shapes_off_the_slide() {
     assert_eq!(at(200, 300), [255, 255, 255, 255]);
     // The drawing's reach, in slide space.
     assert!(drawn.x0 <= -100.0 && drawn.y1 >= 660.0 && drawn.x1 >= 960.0, "{drawn:?}");
+}
+
+#[test]
+fn picture_bullets_extend_the_pasteboard_to_their_painted_bounds() {
+    use crate::ParaState;
+    use deckcraft_model::text::{Anchor, BodyProps, Bullet, Spacing};
+    use kurbo::{Affine, Vec2};
+
+    let mut deck = Presentation::default();
+    let color = [230, 16, 160];
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(12, 12, image::Rgb(color)))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .expect("marker PNG");
+    let media = deck.add_media("marker.png", "image/png", png.into_inner()).expect("marker media");
+    let mut shape = text_shape(2704, "Large picture bullet", 100.0, 0.0);
+    let text = shape.text.as_mut().expect("the text box has text");
+    text.body = BodyProps { inset_l: Some(0.0), inset_t: Some(0.0), anchor: Some(Anchor::Top), ..Default::default() };
+    let para = &mut text.paragraphs[0];
+    para.props.bullet = Some(Bullet::Picture { media });
+    para.props.bullet_size = Some(2.0);
+    para.props.margin_left = Some(64.0);
+    para.props.indent = Some(-64.0);
+    para.props.line_spacing = Some(Spacing::Pts(20.0));
+    para.runs[0].props.size = Some(28.0);
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![shape];
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the placed text has a picture bullet");
+    let para = ParaState { offset: Vec2::new(12.0, -20.0), ..Default::default() };
+    let bounds = (placed.transform * Affine::translate(para.offset)).transform_rect_bbox(marker.bounds);
+    let scale = 0.5;
+    let visible = Region { x: -80, y: -80, w: 640, h: 430 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    assert!(f64::from(first.y) > bounds.center().y * scale, "marker must spill past the initial raster: {bounds:?}, {first:?}");
+    let render = |region: Region, para| {
+        let state = |_| ShapeState { paras: vec![(0, para)], ..Default::default() };
+        let opts = RenderOpts { scale, edit: true, state: Some(&state), offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(&deck, 0, &opts)
+    };
+    let (_, drawn) = render(first, para);
+    assert!((drawn.y0 - bounds.y0).abs() < 1e-6, "drawn extent {drawn:?} must reach the offset marker {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (image, _) = render(expanded, para);
+    let pixel = |value: f64, origin: i32| (value * scale - f64::from(origin)).round() as u32;
+    let center = bounds.center();
+    assert_eq!(image.pixel(pixel(center.x, expanded.x), pixel(center.y, expanded.y))[..3], color);
+
+    for hidden in [ParaState { visible: false, ..para }, ParaState { opacity: 0.0, ..para }] {
+        let (_, drawn) = render(first, hidden);
+        assert!(drawn.y0 > center.y, "an invisible marker must not extend the pasteboard: {drawn:?}");
+    }
+}
+
+#[test]
+fn table_picture_bullets_expand_the_pasteboard_only_when_painted() {
+    use deckcraft_model::text::{Bullet, Spacing};
+
+    let mut deck = Presentation::default();
+    let mut marker = |name, alpha| {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(120, 12, image::Rgba([230, 16, 160, alpha])))
+            .write_to(&mut png, image::ImageFormat::Png)
+            .expect("marker PNG");
+        deck.add_media(name, "image/png", png.into_inner()).expect("marker media")
+    };
+    let opaque = marker("opaque.png", 255);
+    let transparent = marker("transparent.png", 0);
+    let missing = deckcraft_model::MediaId(deck.alloc_id().expect("unbound media id"));
+    let table_shape = |bullet| {
+        let mut table = Table::new(1, 1, 50.0, 80.0);
+        table.style = "none".into();
+        let cell = table.cell_mut(0, 0).expect("the table cell");
+        cell.margins = Some([0.0; 4]);
+        cell.text = TextBody::from_text("A");
+        cell.text.body.wrap = Some(false);
+        let para = &mut cell.text.paragraphs[0];
+        para.props.bullet = Some(bullet);
+        para.props.bullet_size = Some(2.0);
+        para.props.line_spacing = Some(Spacing::Pts(20.0));
+        para.runs[0].props.size = Some(28.0);
+        para.runs[0].props.fill = Some(Fill::solid(ColorRef::rgb(Rgba::BLACK)));
+        Shape { id: ShapeId(2705), xfrm: Some(Xfrm::new(900.0, 80.0, 50.0, 80.0)), kind: ShapeKind::Table(table), ..Default::default() }
+    };
+    std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![table_shape(Bullet::Picture { media: opaque })];
+
+    let placement = place_slide(&deck, 0);
+    let (placed, marker) = placement
+        .texts
+        .iter()
+        .find_map(|placed| placed.layout.picture_bullets.first().map(|marker| (placed, marker)))
+        .expect("the cell has a picture bullet");
+    let bounds = placed.transform.transform_rect_bbox(marker.bounds);
+    assert!(bounds.x1 > 960.0, "the marker must spill past the table and slide: {bounds:?}");
+    let scale = 0.5;
+    let visible = Region { x: 0, y: 0, w: 800, h: 270 };
+    let region_for = |extent| pasteboard_region((480, 270), scale, extent, visible);
+    let estimate = slide_extent(&deck, 0);
+    let first = region_for(estimate);
+    assert_eq!(first, Region::slide(480, 270));
+    let render = |deck: &Presentation, region: Region, state: Option<&dyn Fn(ShapeId) -> ShapeState>| {
+        let opts = RenderOpts { scale, edit: true, state, offset: region.offset(), size: Some(region.size()), ..Default::default() };
+        render_slide_drawn(deck, 0, &opts)
+    };
+    let center = bounds.center();
+    assert!(center.x > 960.0);
+    let marker_pixel = |image: &Image, region: Region| {
+        let x = (center.x * scale - f64::from(region.x)).round() as u32;
+        let y = (center.y * scale - f64::from(region.y)).round() as u32;
+        image.pixel(x, y)
+    };
+    let (wide_image, _) = render(&deck, visible, None);
+    assert_eq!(marker_pixel(&wide_image, visible), [230, 16, 160, 255], "the cell itself does not clip the marker");
+    let (_, drawn) = render(&deck, first, None);
+    assert!((drawn.x1 - bounds.x1).abs() < 1e-6, "drawn extent {drawn:?} must reach the marker {bounds:?}");
+    let expanded = region_for(estimate.union(drawn));
+    let (image, _) = render(&deck, expanded, None);
+    assert_eq!(marker_pixel(&image, expanded), [230, 16, 160, 255]);
+
+    for state in [ShapeState { visible: false, ..Default::default() }, ShapeState { opacity: 0.0, ..Default::default() }] {
+        let (_, drawn) = render(&deck, first, Some(&|_| state.clone()));
+        assert_eq!(region_for(drawn), first);
+    }
+    for bullet in [Bullet::None, Bullet::Char { char: "\u{2022}".into() }, Bullet::Picture { media: missing }, Bullet::Picture { media: transparent }]
+    {
+        let ordinary_text = matches!(bullet, Bullet::None);
+        std::sync::Arc::make_mut(&mut deck.slides[0]).shapes = vec![table_shape(bullet)];
+        let (image, drawn) = render(&deck, first, None);
+        assert_eq!(region_for(drawn), first);
+        if ordinary_text {
+            assert!((32..65).any(|y| (450..475).any(|x| image.pixel(x, y)[0] < 128)), "the cell still paints its ordinary text");
+        }
+    }
 }
 
 #[test]
@@ -3205,6 +3630,130 @@ fn pie_data_labels_take_the_chart_text_colour_when_it_has_one() {
     assert!(count(&plain, &white) > count(&coloured, &white), "the labels were white before");
 }
 
+/// #2066: a line series that asks for value labels (`c:dLbls/c:showVal`, chart-wide or its own)
+/// shows each point's value above it; with the chart's text red, the labels add red ink there.
+/// Area series still draw none (their labels belong inside the area, not on a point).
+#[test]
+fn line_chart_value_labels_are_drawn_above_their_points() {
+    let draw = |kind: ChartType, labels: bool, own: bool| {
+        let mut c = Chart::sample(kind);
+        c.title = None;
+        c.legend = None;
+        c.text_color = Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 0)));
+        if own {
+            c.series[0].data_labels = Some(labels);
+        } else {
+            c.data_labels = labels;
+        }
+        let sh = Shape { id: ShapeId(633), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+    };
+    let is_red = |p: [u8; 4]| p[0] > 200 && p[1] < 60 && p[2] < 60;
+    let red = |img: &Image| (0..400u32).flat_map(|x| (0..300u32).map(move |y| (x, y))).filter(|(x, y)| is_red(img.pixel(*x, *y))).count();
+    // The labels' own ink, counted as separate runs of columns, so the check holds in any interface face: every
+    // point gets a label of its own, whatever its glyphs weigh.
+    let label_runs = |off: &Image, on: &Image| {
+        let added: Vec<bool> = (0..400u32).map(|x| (0..300u32).any(|y| is_red(on.pixel(x, y)) && !is_red(off.pixel(x, y)))).collect();
+        let mut runs = 0;
+        let mut gap = usize::MAX;
+        for inked in added {
+            if inked {
+                if gap >= 3 {
+                    runs += 1;
+                }
+                gap = 0;
+            } else {
+                gap = gap.saturating_add(1);
+            }
+        }
+        runs
+    };
+    for kind in [ChartType::Line, ChartType::LineMarkers] {
+        let points = Chart::sample(kind).categories.len();
+        let (off, on) = (draw(kind, false, false), draw(kind, true, false));
+        assert!(red(&on) > red(&off), "{kind:?}: labels add red ink");
+        assert!(label_runs(&off, &on) >= points, "{kind:?}: every point has its label ({} runs, {points} points)", label_runs(&off, &on));
+        let own = draw(kind, true, true);
+        assert!(label_runs(&off, &own) >= points, "{kind:?}: a series' own showVal labels each of its points");
+    }
+    // Area series keep none, and scatter and bubble series (drawn by the same code) are unchanged.
+    for kind in [ChartType::Area, ChartType::Scatter, ChartType::Bubble] {
+        let (off, on) = (red(&draw(kind, false, false)), red(&draw(kind, true, false)));
+        assert_eq!(on, off, "{kind:?}: no point labels");
+    }
+}
+
+/// The magenta pixels the labels add to a line chart of two series, only the second labelled,
+/// with the chart's text magenta (no series, gridline or axis line is): its axis labels are
+/// magenta too, so they are what the unlabelled chart has.
+fn line_label_ink(kind: ChartType, first: f64, second: f64) -> (Image, Vec<(u32, u32)>) {
+    let off: std::collections::HashSet<_> = magenta_pixels(&line_label_render(kind, first, second, false)).into_iter().collect();
+    let img = line_label_render(kind, first, second, true);
+    let added = magenta_pixels(&img).into_iter().filter(|p| !off.contains(p)).collect();
+    (img, added)
+}
+
+fn line_label_render(kind: ChartType, first: f64, second: f64, labels: bool) -> Image {
+    let mut c = Chart::sample(ChartType::Line);
+    c.kind = kind;
+    c.title = None;
+    c.legend = None;
+    c.series.truncate(2);
+    c.series[0].values = vec![Some(first); 4];
+    c.series[1].values = vec![Some(second); 4];
+    c.series[1].data_labels = Some(labels);
+    c.text_color = Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(255, 0, 255)));
+    let sh = Shape { id: ShapeId(634), xfrm: Some(Xfrm::new(0.0, 0.0, 400.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() })
+}
+
+/// Magenta ink on white, its anti-aliased edges included.
+fn is_magenta(p: [u8; 4]) -> bool {
+    p[0] > 200 && p[2] > 200 && p[1] < 200
+}
+
+fn magenta_pixels(img: &Image) -> Vec<(u32, u32)> {
+    (0..img.width).flat_map(|x| (0..img.height).map(move |y| (x, y))).filter(|(x, y)| is_magenta(img.pixel(*x, *y))).collect()
+}
+
+/// #2066: in a stacked line chart a point's label is its own value, not the running total it is
+/// drawn at. The second series' 5s, stacked on 100s, are labels as wide as an unstacked series of
+/// 5s, and far narrower than one of 105s (the width: the pixel columns the label ink covers).
+#[test]
+fn a_stacked_line_labels_each_point_with_its_own_value() {
+    let width = |kind, second| line_label_ink(kind, 100.0, second).1.iter().map(|(x, _)| *x).collect::<std::collections::HashSet<_>>().len();
+    let (stacked, fives, totals) = (width(ChartType::StackedLine, 5.0), width(ChartType::Line, 5.0), width(ChartType::Line, 105.0));
+    assert!(stacked > 0 && fives > 0, "labels are drawn ({stacked}, {fives})");
+    assert!(stacked.abs_diff(fives) <= 4, "stacked 5s are labelled \"5\" ({stacked} columns vs {fives} for 5s)");
+    assert!(stacked * 2 < totals, "not with the total \"105\" ({stacked} columns vs {totals} for 105s)");
+}
+
+/// #2066: a line label sits just above its point: all its ink is above the series' line, and
+/// its lowest row is close to it.
+#[test]
+fn a_line_label_sits_just_above_its_point() {
+    let (img, ink) = line_label_ink(ChartType::Line, 20.0, 50.0);
+    assert!(!ink.is_empty(), "labels are drawn");
+    let cols: std::collections::HashSet<u32> = ink.iter().map(|(x, _)| *x).collect();
+    let (first, last) = (cols.iter().min().copied().unwrap(), cols.iter().max().copied().unwrap());
+    // The labelled series' flat line at 50: the topmost coloured pixel in the plot's columns
+    // between the labels (the other line is lower, at 20; the axis labels lie outside them).
+    let line_top = (first..last)
+        .filter(|x| !cols.iter().any(|c| c.abs_diff(*x) < 4))
+        .filter_map(|x| {
+            (0..img.height).find(|y| {
+                let p = img.pixel(x, *y);
+                let (hi, lo) = (p[0].max(p[1]).max(p[2]), p[0].min(p[1]).min(p[2]));
+                hi - lo > 80 && !is_magenta(p)
+            })
+        })
+        .min()
+        .unwrap();
+    let lowest = ink.iter().map(|(_, y)| *y).max().unwrap();
+    assert!(lowest < line_top, "the labels are above the line (lowest ink row {lowest}, line at {line_top})");
+    assert!(line_top - lowest < 20, "and just above it (lowest ink row {lowest}, line at {line_top})");
+}
+
 /// #1165: an ellipse sized at the EMU limit, crossing the slide, made vello's flattener allocate a
 /// buffer from its on-screen length and abort. It is skipped; the rest of the slide still draws.
 #[test]
@@ -3259,4 +3808,66 @@ fn a_shape_whose_outline_is_not_finite_is_not_drawable() {
     let mut quad = geo(&[(0.0, 0.0), (1.0, 1.0)]);
     quad.paths[0].path = path;
     assert!(!crate::geometry::drawable(&quad, m, 100.0, 50.0));
+}
+
+/// A WMF without a placeable header (the frame comes from its window records) holding `records`
+/// (function, parameter bytes).
+fn wmf_bare(records: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    let mut max_words = 3u32;
+    for (func, params) in records {
+        let words = (6 + params.len() as u32).div_ceil(2);
+        max_words = max_words.max(words);
+        body.extend(words.to_le_bytes());
+        body.extend(func.to_le_bytes());
+        body.extend(params);
+        if params.len() % 2 == 1 {
+            body.push(0);
+        }
+    }
+    body.extend([3, 0, 0, 0, 0, 0]);
+    let mut f = Vec::new();
+    for v in [1u16, 9, 0x300] {
+        f.extend(v.to_le_bytes());
+    }
+    f.extend((((18 + body.len()) / 2) as u32).to_le_bytes());
+    f.extend(1u16.to_le_bytes());
+    f.extend(max_words.to_le_bytes());
+    f.extend(0u16.to_le_bytes());
+    f.extend(body);
+    f
+}
+
+#[test]
+fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
+    // #2069: an 800 × 400 frame drawn as two sub-pictures. Each saves the DC, halves the viewport
+    // width with SCALEVIEWPORTEXT, sets its own 400 × 400 window (the second shifted right by its
+    // window origin), draws a circle and restores the DC: red on the left, blue on the right.
+    let sub = |origin_x: i32, colorref: u32| {
+        let mut brush = 0u16.to_le_bytes().to_vec();
+        brush.extend(colorref.to_le_bytes());
+        brush.extend(0u16.to_le_bytes());
+        vec![
+            (0x001E, vec![]),                    // SAVEDC
+            (0x0103, i16s(&[8])),                // SETMAPMODE MM_ANISOTROPIC
+            (0x0412, i16s(&[1, 1, 2, 1])),       // SCALEVIEWPORTEXT y 1/1, x 1/2
+            (0x020B, i16s(&[0, origin_x])),      // SETWINDOWORG
+            (0x020C, i16s(&[400, 400])),         // SETWINDOWEXT
+            (0x02FC, brush),                     // CREATEBRUSHINDIRECT
+            (0x012D, i16s(&[0])),                // SELECTOBJECT
+            (0x0418, i16s(&[380, 380, 20, 20])), // ELLIPSE
+            (0x0127, i16s(&[-1])),               // RESTOREDC
+            (0x01F0, i16s(&[0])),                // DELETEOBJECT
+        ]
+    };
+    let mut recs = vec![(0x020B, i16s(&[0, 0])), (0x020C, i16s(&[400, 800]))];
+    recs.extend(sub(0, 0x0000_00FF));
+    recs.extend(sub(-400, 0x00FF_0000));
+    let img = crate::metafile::rasterize(&wmf_bare(&recs), 200).expect("raster");
+    assert_eq!(img.dimensions(), (200, 100));
+    let red = |p: &image::Rgba<u8>| p[0] > 200 && p[1] < 60 && p[2] < 60 && p[3] > 200;
+    let blue = |p: &image::Rgba<u8>| p[2] > 200 && p[0] < 60 && p[1] < 60 && p[3] > 200;
+    assert!(red(img.get_pixel(50, 50)), "red circle in the left half: {:?}", img.get_pixel(50, 50));
+    assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
+    assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }

@@ -73,6 +73,12 @@ impl AutomationRoots {
         Ok(Some(Arc::new(Self { read, write })))
     }
 
+    /// Roots that grant nothing: every read and write is refused. What an agent in the open window
+    /// may use when it has no agent folder.
+    pub fn none() -> Arc<Self> {
+        Arc::new(Self { read: Vec::new(), write: Vec::new() })
+    }
+
     /// The read roots, absolute with their links followed.
     pub fn read_roots(&self) -> impl Iterator<Item = &Path> {
         self.read.iter().map(|r| r.shown.as_path())
@@ -284,6 +290,66 @@ mod tests {
 
     fn s(p: PathBuf) -> String {
         p.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn host_backed_reads_preserve_roots_regular_files_and_size_validation() {
+        use std::cell::Cell;
+
+        let (base, roots) = folders("host-read");
+        let inside = s(base.join("in/host.deckcraft"));
+        let outside = s(base.join("outside/host.deckcraft"));
+        let bytes = b"bytes supplied by the host".to_vec();
+        confine(Some(&roots), || {
+            let accepted = crate::io::read_file_with(&inside, |_| Ok((true, bytes.len() as u64)), |_| Ok(bytes.clone())).unwrap();
+            assert_eq!(accepted, bytes);
+
+            let metadata_called = Cell::new(false);
+            let read_called = Cell::new(false);
+            let denied = crate::io::read_file_with(
+                &outside,
+                |_| {
+                    metadata_called.set(true);
+                    Ok((true, bytes.len() as u64))
+                },
+                |_| {
+                    read_called.set(true);
+                    Ok(bytes.clone())
+                },
+            );
+            assert!(denied.unwrap_err().contains(&outside));
+            assert!(!metadata_called.get(), "authority is checked before asking the host for metadata");
+            assert!(!read_called.get(), "authority is checked before asking the host for bytes");
+
+            for metadata in [(false, bytes.len() as u64), (true, (2_u64 << 30) + 1)] {
+                let read_called = Cell::new(false);
+                let rejected = crate::io::read_file_with(
+                    &inside,
+                    |_| Ok(metadata),
+                    |_| {
+                        read_called.set(true);
+                        Ok(bytes.clone())
+                    },
+                );
+                assert!(rejected.unwrap_err().contains(&inside));
+                assert!(!read_called.get(), "file kind and size are checked before reading");
+            }
+
+            let metadata_error = crate::io::read_file_with(&inside, |_| Err("metadata unavailable".into()), |_| Ok(bytes.clone()));
+            assert!(metadata_error.unwrap_err().contains(&inside));
+            let read_error = crate::io::read_file_with(&inside, |_| Ok((true, bytes.len() as u64)), |_| Err("read unavailable".into()));
+            assert!(read_error.unwrap_err().contains(&inside));
+
+            let captured = current();
+            let worker_path = outside.clone();
+            let rejected = std::thread::spawn(move || {
+                confine(captured.as_ref(), || crate::io::read_file_with(&worker_path, |_| Ok((true, 0)), |_| Ok(Vec::new())))
+            })
+            .join()
+            .unwrap();
+            assert!(rejected.unwrap_err().contains(&outside), "a queued read retains the submitting thread's authority");
+        });
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[test]

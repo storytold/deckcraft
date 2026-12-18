@@ -51,7 +51,7 @@ fn looping_wraps_within_the_trimmed_range() {
 
 #[test]
 fn mixer_applies_volume_fade_and_channel_mapping() {
-    let pcm = Arc::new(Pcm { rate: 10, channels: 1, samples: vec![1.0; 10] });
+    let pcm = Arc::new(Pcm { rate: 10, channels: 1, samples: vec![1.0; 10], truncated: false });
     let slot: Slot = Arc::new(OnceLock::new());
     let _ = slot.set(Ok(pcm));
     let clip = ClipParams { fade_in: 0.5, volume: 0.5, ..Default::default() };
@@ -180,11 +180,15 @@ struct Flaky {
     fill: Arc<Mutex<Option<Fill>>>,
     fail: Arc<Mutex<Option<String>>>,
     starts: Arc<Mutex<u32>>,
+    reject_start: bool,
 }
 impl AudioOut for Flaky {
     fn start(&mut self, fill: Fill) -> Result<(), String> {
-        *self.fill.lock().map_err(|e| e.to_string())? = Some(fill);
         *self.starts.lock().map_err(|e| e.to_string())? += 1;
+        if std::mem::take(&mut self.reject_start) {
+            return Err("device unavailable".into());
+        }
+        *self.fill.lock().map_err(|e| e.to_string())? = Some(fill);
         Ok(())
     }
     fn stop(&mut self) {
@@ -210,6 +214,18 @@ impl Flaky {
 
 fn pos(p: &Player, key: u64) -> f64 {
     p.status(key).map(|s| s.position).unwrap_or(-1.0)
+}
+
+#[test]
+fn play_retries_after_an_output_start_failure() {
+    let out = Flaky { reject_start: true, ..Flaky::default() };
+    let mut p = Player::new(Some(Box::new(out.clone())));
+    let b: Bytes = Arc::new(vec![]);
+    p.play(1, 1, &b, spec(10.0, false), None);
+    p.play(1, 1, &b, spec(10.0, false), None);
+    let before = pos(&p, 1);
+    out.pull(4800);
+    assert!(pos(&p, 1) > before);
 }
 
 #[test]
