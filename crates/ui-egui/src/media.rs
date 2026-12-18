@@ -34,6 +34,8 @@ struct Owned {
     clip: MediaClip,
     /// Last nonzero live gain, used by the show's Unmute control.
     restore_volume: f64,
+    /// Whether the live show controls have overridden the authored clip volume.
+    live_volume_override: bool,
     /// Address of the source bytes this voice was started with.
     source: usize,
 }
@@ -244,12 +246,18 @@ impl MediaHost {
         let Some(item) = doc.media(clip.media) else { return };
         let bytes = item.data.clone();
         let media_key = Arc::as_ptr(&bytes) as usize;
-        let (volume, restore_volume) = self
+        let (volume, restore_volume, live_volume_override) = self
             .owners
             .get(&id)
             .filter(|owned| owned.source == media_key)
-            .map(|owned| (self.player.volume(key(id)).unwrap_or(owned.clip.volume as f32) as f64, owned.restore_volume))
-            .unwrap_or((clip.volume, if clip.volume > 0.0 { clip.volume } else { 1.0 }));
+            .map(|owned| {
+                if owned.live_volume_override {
+                    (self.player.volume(key(id)).unwrap_or(owned.clip.volume as f32) as f64, owned.restore_volume, true)
+                } else {
+                    (clip.volume, if clip.volume > 0.0 { clip.volume } else { 1.0 }, false)
+                }
+            })
+            .unwrap_or((clip.volume, if clip.volume > 0.0 { clip.volume } else { 1.0 }, false));
         let mut live_clip = clip.clone();
         live_clip.volume = volume;
         let duration = if clip.duration_ms > 0 { clip.duration_ms as f64 / 1000.0 } else { self.duration_of(&bytes) };
@@ -269,7 +277,7 @@ impl MediaHost {
             self.videos.remove(&id);
         }
         self.player.play(key(id), media_key as u64, &bytes, spec, from);
-        self.owners.insert(id, Owned { owner, clip: live_clip, restore_volume, source: media_key });
+        self.owners.insert(id, Owned { owner, clip: live_clip, restore_volume, live_volume_override, source: media_key });
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
@@ -322,6 +330,7 @@ impl MediaHost {
             if volume > 0.0 {
                 owned.restore_volume = volume;
             }
+            owned.live_volume_override = true;
         }
     }
 
@@ -674,6 +683,25 @@ mod tests {
         assert_eq!(host.restore_volume(id), 1.0, "a different clip starts with its own restore gain");
         host.set_volume(1, &second_doc, id, 0.0);
         assert_eq!(host.restore_volume(id), 1.0, "initially muted clips unmute to full gain");
+    }
+
+    #[test]
+    fn resume_uses_new_authored_volume_until_the_live_control_overrides_it() {
+        let (doc, id, clip) = deck(4200, wav_level(0.5, 0.5));
+        let mut host = MediaHost::new(None);
+        host.play(1, &doc, id, &clip, None, Owner::Show);
+        host.pause(id);
+        let mut authored = clip.clone();
+        authored.volume = 0.25;
+        host.toggle(1, &doc, id, &authored, Owner::Show);
+        assert_eq!(host.volume(id), Some(0.25 as f32), "authored setting applies on same-source resume");
+        assert_eq!(host.restore_volume(id), 0.25);
+
+        host.set_volume(1, &doc, id, 0.5);
+        host.pause(id);
+        host.toggle(1, &doc, id, &authored, Owner::Show);
+        assert_eq!(host.volume(id), Some(0.5 as f32), "explicit live volume remains across resume");
+        assert_eq!(host.restore_volume(id), 0.5);
     }
 
     #[test]

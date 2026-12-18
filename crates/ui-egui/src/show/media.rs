@@ -83,14 +83,22 @@ const BAR_WIDEST: f32 = 420.0;
 
 /// The height of a clip's playback bar as the show draws it: the over-picture media controls.
 pub(super) fn media_bar_height(ctx: &egui::Context, env: &Env) -> f32 {
-    let controls = Stack::new().measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
-        MediaControls::new(Word::plain("Media controls"), 0.0, 1.0).over_picture().show(ui)
-    });
-    let volume = Stack::new().measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
-        Button::new(Word::plain("Mute")).show(ui);
-        Slider::new(Bind::given(0.5), 0.0..=1.0).label(Word::plain("Volume")).show(ui);
-    });
-    controls.y + volume.y
+    media_controls_height(ctx, env)
+        + Stack::new()
+            .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
+                Button::new(Word::plain("Mute")).show(ui);
+                Slider::new(Bind::given(0.5), 0.0..=1.0).label(Word::plain("Volume")).show(ui);
+                Button::new(Word::plain("Next media")).show(ui);
+            })
+            .y
+}
+
+pub(super) fn media_controls_height(ctx: &egui::Context, env: &Env) -> f32 {
+    Stack::new()
+        .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
+            MediaControls::new(Word::plain("Media controls"), 0.0, 1.0).over_picture().show(ui)
+        })
+        .y
 }
 
 /// Playback bar `h` high for one clip: along the bottom inside a large shape, just under a small icon.
@@ -102,7 +110,7 @@ fn media_bar_rect(shape: Rect, h: f32) -> Rect {
         Rect::from_min_size(pos2(shape.center().x - w / 2.0, shape.max.y + 4.0), vec2(w, h))
     }
 }
-fn current_hidden<'a>(show: &'a Show, doc: &Presentation, slide: usize) -> std::borrow::Cow<'a, [ShapeId]> {
+pub(super) fn current_hidden<'a>(show: &'a Show, doc: &Presentation, slide: usize) -> std::borrow::Cow<'a, [ShapeId]> {
     show.frames.hidden(slide).map(std::borrow::Cow::Borrowed).unwrap_or_else(|| super::render::hidden_on_entry(doc, slide).into())
 }
 

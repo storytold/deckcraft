@@ -90,6 +90,8 @@ struct Voice {
     spec: VoiceSpec,
     t: f64,
     state: PlayState,
+    /// A live unmute attaches decoding without stopping the already-running media clock.
+    clock_while_loading: bool,
 }
 
 impl Voice {
@@ -132,7 +134,7 @@ impl Mixer {
         let step = 1.0 / rate.max(1) as f64;
         let channels = channels.max(1);
         for v in &mut self.voices {
-            if v.state != PlayState::Playing || v.loading() {
+            if v.state != PlayState::Playing || (v.loading() && !v.clock_while_loading) {
                 continue;
             }
             let dur = v.duration();
@@ -317,11 +319,12 @@ impl Player {
                 } else {
                     v.audio = audio;
                     v.t = from.unwrap_or_else(|| spec.clip.range(spec.duration).0);
+                    v.clock_while_loading = false;
                 }
                 v.state = PlayState::Playing;
             } else {
                 let t = from.unwrap_or_else(|| spec.clip.range(spec.duration).0);
-                m.voices.push(Voice { key, media_key, audio, spec, t, state: PlayState::Playing });
+                m.voices.push(Voice { key, media_key, audio, spec, t, state: PlayState::Playing, clock_while_loading: false });
             }
         });
         self.ensure_stream();
@@ -393,6 +396,7 @@ impl Player {
             {
                 v.audio = audio;
                 v.spec.audio = true;
+                v.clock_while_loading = true;
             }
         });
     }
@@ -400,7 +404,7 @@ impl Player {
     pub fn status(&self, key: u64) -> Option<VoiceStatus> {
         self.with(|m| {
             m.voices.iter().find(|v| v.key == key).map(|v| VoiceStatus {
-                state: if v.state == PlayState::Playing && v.loading() { PlayState::Loading } else { v.state },
+                state: if v.state == PlayState::Playing && v.loading() && !v.clock_while_loading { PlayState::Loading } else { v.state },
                 position: v.t,
                 duration: v.duration(),
                 error: v.audio.as_ref().and_then(|s| s.get()).and_then(|r| r.as_ref().err().cloned()),

@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
+use super::media::{media_bar_height, media_bar_target, shapes_under_pointer, slide_media_bars};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -412,16 +412,43 @@ fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid
     frames::prepare(show, doc, &app.media, ctx, now, &gifs, room_px)
 }
 
-fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
-    if !doc.show.show_media_controls || !show.pointer_awake(now) || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
+fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
+    let pointer = pointer::frame(ui.ctx()).pos;
+    let pointer_awake = show.pointer_awake(now);
+    if !doc.show.show_media_controls || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
         return;
     }
-    let pointer = pointer::frame(ui.ctx()).pos;
-    if let Some(at) = pointer.map(|p| view.to_doc(p)) {
-        let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
-        if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
-            media_bar(app, ui, doc, doc_uid, id, &clip, rect);
+    let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
+    let hidden = super::media::current_hidden(show, doc, show.state.slide);
+    let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
+    let target = if show.media_controls_focused {
+        show.media_controls_clip
+            .and_then(|id| bars.iter().find(|(candidate, _, _, _)| *candidate == id).map(|(id, clip, _, rect)| (*id, clip.clone(), *rect)))
+    } else if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) {
+        media_bar_target(doc, show, view, at, height)
+    } else {
+        bars.iter()
+            .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
+            .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
+    };
+    let active_ids: Vec<_> = bars
+        .iter()
+        .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
+        .map(|(id, _, _, _)| *id)
+        .collect();
+    if let Some((id, clip, rect)) = target {
+        let (focused, next_media) = media_bar(app, ui, doc, doc_uid, id, &clip, rect, active_ids.len() > 1);
+        if next_media && let Some(index) = active_ids.iter().position(|candidate| *candidate == id) {
+            let next = active_ids[(index + 1) % active_ids.len()];
+            show.media_controls_focused = true;
+            show.media_controls_clip = Some(next);
+            return;
         }
+        show.media_controls_focused = focused;
+        show.media_controls_clip = focused.then_some(id);
+    } else {
+        show.media_controls_focused = false;
+        show.media_controls_clip = None;
     }
     if show.pen || show.laser {
         return;
@@ -455,7 +482,8 @@ fn media_bar(
     id: deckcraft_model::ShapeId,
     clip: &deckcraft_model::MediaClip,
     rect: Rect,
-) {
+    has_other_media: bool,
+) -> (bool, bool) {
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
@@ -468,7 +496,7 @@ fn media_bar(
     if let Some(error) = status.as_ref().and_then(|s| s.error.as_ref()) {
         controls = controls.error(error.clone());
     }
-    let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
+    let mut child = ui.new_child(UiBuilder::new().id_salt("show.media").max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
@@ -477,7 +505,10 @@ fn media_bar(
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
     }
     let volume = f64::from(app.media.volume(id).unwrap_or(clip.volume as f32));
-    let mute = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(if volume <= 0.0 { "Unmute" } else { "Mute" })).show(&mut child);
+    let active = status.as_ref().is_some_and(|s| s.state != deckcraft_media::PlayState::Ended);
+    let mute = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(if volume <= 0.0 { "Unmute" } else { "Mute" }))
+        .enabled(active)
+        .show(&mut child);
     let mute_clicked = craft::ui::contract::clicked(&mute);
     if mute_clicked {
         let next = if volume <= 0.0 { app.media.restore_volume(id) } else { 0.0 };
@@ -485,10 +516,14 @@ fn media_bar(
     }
     let volume = craft::ui::value_drag::Slider::new(craft::ui::contract::Bind::given(volume), 0.0..=1.0)
         .label(craft::ui::runtime::env::Word::plain("Volume"))
+        .enabled(active)
         .show(&mut child);
     if !mute_clicked && let Some(volume) = volume.events.value().copied() {
         app.media.set_volume(doc_uid, doc, id, volume);
     }
+    let next = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain("Next media")).enabled(has_other_media).show(&mut child);
+    let next_media = craft::ui::contract::clicked(&next);
+    (result.response.has_focus() || mute.has_focus() || volume.response.has_focus() || next.has_focus(), next_media)
 }
 
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {

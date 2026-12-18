@@ -441,9 +441,12 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     harness.run_steps(2);
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
-    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let transport_height = super::media::media_controls_height(&harness.ctx, &env);
     let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
-    let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
+    // Keep the seek target in the transport row now that volume controls add a second row.
+    let track = pos2(bar.min.x + bar.width() * 0.8, bar.min.y + transport_height / 2.0);
     (harness, id, track)
 }
 
@@ -486,6 +489,62 @@ fn media_controls_hide_when_pointer_is_idle() {
     assert!(harness.state().media.is_playing(id), "the click reached the clip");
     let at = harness.state().media.status(id).map_or(0.0, |s| s.position);
     assert!(at < 5.0, "the click did not seek along the timeline, position {at}");
+}
+
+#[test]
+fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, _) = show_with_clip();
+    let second_id = ShapeId(id.0 + 1);
+    harness
+        .state_mut()
+        .session
+        .edit(|doc, _| {
+            let media = doc.add_media("second.wav", "audio/wav", silent_wav(10)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.push(deckcraft_model::Shape {
+                id: second_id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(w * 0.1, h * 0.1, w * 0.2, h * 0.2)),
+                kind: deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip {
+                    media,
+                    video: true,
+                    volume: 0.75,
+                    duration_ms: 10_000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let (_, _, clip) = crate::media::slide_media(&doc, 0).into_iter().find(|(shape, _, _)| *shape == id).expect("clip");
+    let (_, _, second) = crate::media::slide_media(&doc, 0).into_iter().find(|(shape, _, _)| *shape == second_id).expect("second clip");
+    let uid = harness.state().session.active().unwrap().uid;
+    harness.state_mut().media.play(uid, &doc, id, &clip, None, crate::media::Owner::Show);
+    harness.state_mut().media.play(uid, &doc, second_id, &second, None, crate::media::Owner::Show);
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(2);
+    let volume = harness.query_by_label("Volume").expect("active clip exposes its volume slider without a pointer");
+    assert!(harness.query_by_label("Mute").is_some());
+
+    volume.focus();
+    harness.run_steps(1);
+    let before = harness.state().media.volume(id).expect("active voice");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    let after = harness.state().media.volume(id).expect("active voice");
+    assert!(after > before, "keyboard adjusts the live clip gain");
+    assert!(harness.query_by_label("Volume").is_some(), "keyboard focus keeps the route mounted");
+
+    harness.key_press(egui::Key::Tab);
+    harness.run_steps(1);
+    assert!(harness.query_by_label("Next media").is_some_and(|node| node.is_focused()), "Tab reaches the next-clip control");
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "keyboard reaches the other active clip");
+    assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "clip change retains keyboard focus");
 }
 
 /// Two 1×1 frames (black, then white), 100 ms each.

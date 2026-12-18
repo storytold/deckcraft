@@ -63,6 +63,7 @@ fn mixer_applies_volume_fade_and_channel_mapping() {
             spec: VoiceSpec { clip, looping: false, duration: 1.0, audio: true },
             t: 0.0,
             state: PlayState::Playing,
+            clock_while_loading: false,
         }],
     };
     let mut buf = vec![0.0f32; 2 * 12];
@@ -89,6 +90,7 @@ fn live_volume_change_preserves_voice_position_and_state() {
             spec: VoiceSpec { clip: ClipParams::default(), looping: false, duration: 1.0, audio: true },
             t: 0.4,
             state: PlayState::Playing,
+            clock_while_loading: false,
         }],
     };
     m.set_volume(7, 0.25);
@@ -98,6 +100,72 @@ fn live_volume_change_preserves_voice_position_and_state() {
     m.mix(Some(&mut buf), 1, 2, 10);
     assert_eq!(buf, [0.25, 0.25]);
     assert_eq!(m.voices[0].t, 0.5);
+}
+
+#[test]
+fn live_unmute_keeps_the_clock_running_while_audio_decodes() {
+    let slot: Slot = Arc::new(OnceLock::new());
+    let mut m = Mixer {
+        voices: vec![Voice {
+            key: 8,
+            media_key: 9,
+            audio: Some(slot),
+            spec: VoiceSpec { clip: ClipParams::default(), looping: false, duration: 2.0, audio: true },
+            t: 0.4,
+            state: PlayState::Playing,
+            clock_while_loading: true,
+        }],
+    };
+    m.mix(None, 3, 1, 10);
+    assert!((m.voices[0].t - 0.7).abs() < 1e-9, "media time continues during live-unmute decode");
+    assert_eq!(m.voices[0].state, PlayState::Playing);
+}
+
+#[test]
+fn ordinary_initial_audio_load_keeps_its_existing_start_hold() {
+    let slot: Slot = Arc::new(OnceLock::new());
+    let mut m = Mixer {
+        voices: vec![Voice {
+            key: 9,
+            media_key: 10,
+            audio: Some(slot),
+            spec: VoiceSpec { clip: ClipParams::default(), looping: false, duration: 2.0, audio: true },
+            t: 0.4,
+            state: PlayState::Playing,
+            clock_while_loading: false,
+        }],
+    };
+    m.mix(None, 3, 1, 10);
+    assert_eq!(m.voices[0].t, 0.4, "ordinary start continues to hold while decoding");
+}
+
+#[test]
+fn live_unmute_loading_reports_running_but_initial_loading_and_errors_do_not() {
+    let mut p = Player::new(None);
+    let ordinary: Slot = Arc::new(OnceLock::new());
+    let live: Slot = Arc::new(OnceLock::new());
+    p.with(|m| {
+        for (key, audio, clock_while_loading) in [(1, ordinary, false), (2, live.clone(), true)] {
+            m.voices.push(Voice {
+                key,
+                media_key: key,
+                audio: Some(audio),
+                spec: spec(4.0, false),
+                t: 1.25,
+                state: PlayState::Playing,
+                clock_while_loading,
+            });
+        }
+    });
+    assert_eq!(p.status(1).map(|s| s.state), Some(PlayState::Loading), "ordinary decode retains its start hold");
+    let status = p.status(2).expect("live unmute voice");
+    assert_eq!(status.state, PlayState::Playing, "the unmuted clock is advancing during decode");
+    assert_eq!(status.position, 1.25);
+
+    let _ = live.set(Err("decoder failed".into()));
+    let failed = p.status(2).expect("failed live-unmute voice");
+    assert_eq!(failed.state, PlayState::Playing, "decode errors do not get hidden as Loading");
+    assert_eq!(failed.error.as_deref(), Some("decoder failed"));
 }
 
 #[test]
