@@ -42,7 +42,9 @@ fn apply_preset(fields: &mut DialogFields) {
         let width = fields.number(format!("savedPreset{index}Width").as_str());
         let height = fields.number(format!("savedPreset{index}Height").as_str());
         if let (Some(width), Some(height)) = (width, height)
-            && SLIDE_SIZE_RANGE.contains(&width) && SLIDE_SIZE_RANGE.contains(&height) {
+            && SLIDE_SIZE_RANGE.contains(&width)
+            && SLIDE_SIZE_RANGE.contains(&height)
+        {
             fields.set("w", width);
             fields.set("h", height);
             follow_size(fields);
@@ -145,14 +147,22 @@ pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mu
     if !SLIDE_SIZE_RANGE.contains(&width) || !SLIDE_SIZE_RANGE.contains(&height) {
         return Err(tl!("Slide dimensions are outside the supported range.").into());
     }
-    let save_name = fields.text("savePreset").map(str::trim).filter(|name| !name.is_empty())
-        .map(validated_save_name).transpose()?;
+    let save_name = fields
+        .text("savePreset")
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(validated_save_name)
+        .transpose()?;
     if let Some(name) = &save_name {
         validate_preset_capacity(&app.session.prefs.slide_size_presets, name)?;
     }
     app.run(
         "design.slideSize",
-        json!({"w": width, "h": height, "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }}),
+        json!({
+            "w": width,
+            "h": height,
+            "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }
+        }),
     )?;
     if let Some(name) = save_name {
         app.save_slide_size_preset(name, width, height);
