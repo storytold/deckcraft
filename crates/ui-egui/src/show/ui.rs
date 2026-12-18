@@ -450,11 +450,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let hidden = super::media::current_hidden(show, doc, show.state.slide);
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
         let pointer_target =
-            if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) {
-                media_bar_target(doc, show, view, at, height)
-            } else {
-                None
-            };
+            if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) { media_bar_target(doc, show, view, at, height) } else { None };
         if show.media_controls_focused
             && pointer_awake
             && pointer_moved
