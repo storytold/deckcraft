@@ -2616,3 +2616,18 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   at `720a13a1`).
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`.
+
+## 2026-12-18 — drift: origin/main 70c8bdd9 merged into collab/integration
+
+- **Drift.** `origin/main` `70c8bdd9` (+5 commits after `7db1be5f`: PR #3118/#3122 —
+  accessible title bar appearance switching, shared contrast icon, deep group nesting
+  stack) merged cleanly into truth `e3f9928c` as `5aff966b` (`--no-ff`). Three files
+  changed (+31/−3): `crates/engine/src/tests.rs`, `crates/ui-egui/src/ribbon/title_bar.rs`,
+  `crates/ui-egui/src/tests.rs`. No `.github`, no crate pins (`craft-live`/`craft-crdt`
+  `83724dbd`, `craft-structure` `c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `5aff966b` — fmt, pdf-deps,
+  clippy, test **2804 run, 2804 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261218/deckcraft-gate-drift-70c8bdd9.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
+  of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
