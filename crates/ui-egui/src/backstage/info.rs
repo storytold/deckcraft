@@ -176,8 +176,12 @@ pub fn format_bytes(b: u64) -> String {
 /// The chosen file type enters the file coordinator with this File view's completion intent.
 pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &mut Backstage, out: &mut Outcome) {
     let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
+    let file_name = bs.save_as_filename.get_or_insert_with(|| title.clone());
     Text::new(title).role(TypeRole::Heading).show(ui);
     Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
+    Field::new(tl!("File name")).show(ui, |ui, _| {
+        TextField::new(tl!("File name"), Bind::bound(file_name)).show(ui);
+    });
     let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
     Field::new(tl!("Save as type")).show(ui, |ui, _| {
         Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
@@ -194,9 +198,9 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     if Button::new(if download { "Download" } else { "Save" }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
         let format = bs.file_type;
         let result = if matches!(format, "pptx" | "deckcraft") {
-            app.backstage_save_as(format, bs.instance.clone())
+            app.backstage_save_as(format, bs.save_as_filename.as_deref(), bs.instance.clone())
         } else {
-            app.backstage_export_as(format, json!({}), bs.instance.clone())
+            app.backstage_export_as(format, json!({}), bs.save_as_filename.as_deref(), bs.instance.clone())
         };
         match result {
             SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
