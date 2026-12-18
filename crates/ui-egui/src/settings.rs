@@ -109,8 +109,34 @@ mod tests {
         store.flush()?;
         drop(store);
         let (reopened, report) = SettingsStore::open_with(options(&path));
+        assert!(matches!(report.source, Source::File));
         assert!(report.section_errors.is_empty());
         assert_eq!(reopened.get().prefs.slide_size_presets, settings.prefs.slide_size_presets);
+        drop(reopened);
+        std::fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn app_saved_slide_size_preset_flushes_and_case_update_reopens_once() -> TestResult {
+        let path = dir("app-slide-size-preset")?;
+        let mut harness = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)),
+            |platform| platform.settings = Location::Dir(path.clone()),
+        );
+        harness.run_steps(2);
+        harness.state_mut().save_slide_size_preset("Layout".into(), 960.0, 540.0);
+        harness.state_mut().save_slide_size_preset("layout".into(), 720.0, 540.0);
+        assert_eq!(harness.state().session.prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
+        harness.state_mut().leave();
+        drop(harness);
+
+        let (reopened, report) = SettingsStore::open_with(options(&path));
+        assert!(matches!(report.source, Source::File));
+        assert!(report.section_errors.is_empty());
+        assert_eq!(reopened.get().prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
         drop(reopened);
         std::fs::remove_dir_all(path)?;
         Ok(())
