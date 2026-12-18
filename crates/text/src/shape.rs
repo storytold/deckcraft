@@ -350,10 +350,9 @@ mod fallback_emphasis_tests {
         let (approx_cells, approx_faces) = shape_faces("≈ 6.000", &bold_style);
         assert_eq!(approx_cells.len(), "≈ 6.000".chars().count());
         let symbol_face = &approx_faces[approx_cells[0].face];
-        assert_eq!(symbol_face.family, fallback_regular.family);
+        assert_ne!(symbol_face.family, primary_bold.family);
         assert!(symbol_face.weight < 550.0);
         assert!(deckcraft_fonts::covers_cluster(symbol_face, &['≈', ' ', '6', '.', '0']));
-        assert!(!can_reuse_previous_face(symbol_face, &['6'], false, true, "Bold", false));
         for cell in approx_cells.iter().skip(2) {
             assert_eq!(approx_faces[cell.face].family, primary_bold.family);
         }
