@@ -2847,11 +2847,13 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
 fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
     let mut s = session();
     s.execute("slide.new", &json!({"layout": "titleAndContent", "body": "Inherited alignment"})).unwrap();
-    let doc = &s.doc().unwrap().doc;
-    let slide = s.doc().unwrap().current_slide().unwrap();
-    let shape = &slide.shapes[1];
+    let st = s.doc().unwrap();
+    let doc = &st.doc;
+    let slide = st.current_slide().unwrap();
+    let shape = slide.shapes.iter().find(|shape| shape.ph_type() == Some(deckcraft_model::PhType::Obj)).unwrap();
     let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
     let body = shape.id.0;
+    assert_eq!(shape.text.as_ref().unwrap().paragraphs[0].props.align, None);
     assert_eq!(
         deckcraft_model::resolve::para(&ctx, shape, &shape.text.as_ref().unwrap().paragraphs[0]).align,
         Some(deckcraft_model::text::Align::Left)
@@ -2859,16 +2861,19 @@ fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
 
     s.execute("edit.select", &json!({"ids": [body]})).unwrap();
     s.execute("format.rtl", &json!({"on": true})).unwrap();
-    assert_eq!(
-        s.doc().unwrap().current_slide().unwrap().shapes[1].text.as_ref().unwrap().paragraphs[0].props.align,
-        Some(deckcraft_model::text::Align::Right)
-    );
+    let st = s.doc().unwrap();
+    let shape = st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == body).unwrap();
+    let paragraph = shape.text.as_ref().unwrap().paragraphs[0].props.align;
+    assert_eq!(paragraph, Some(deckcraft_model::text::Align::Right));
     s.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(s.doc().unwrap().current_slide().unwrap().shapes[1].text.as_ref().unwrap().paragraphs[0].props.align, None);
+    let st = s.doc().unwrap();
+    let shape = st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == body).unwrap();
+    let paragraph = shape.text.as_ref().unwrap().paragraphs[0].props.align;
+    assert_eq!(paragraph, None);
     let st = s.doc().unwrap();
     let doc = &st.doc;
     let slide = st.current_slide().unwrap();
-    let shape = &slide.shapes[1];
+    let shape = slide.shapes.iter().find(|shape| shape.id.0 == body).unwrap();
     let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
     assert_eq!(
         deckcraft_model::resolve::para(&ctx, shape, &shape.text.as_ref().unwrap().paragraphs[0]).align,
