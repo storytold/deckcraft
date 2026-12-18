@@ -2592,3 +2592,27 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin of all four `craft-*`
   crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-18 — docs hygiene: §2 surfaces closed, single re-pin open
+
+- **Scope.** Docs-only refresh of the live summaries on truth code head `f1dc3e5f`; no code, no
+  `.github`, no crate pins (`craft-live`/`craft-crdt`/`craft-live-relay` `83724dbd`,
+  `craft-structure` `c87184c6`), no `Cargo.lock`.
+- **`docs/collab/acceptance.md`.** Added a 2026-12-18 status line (last green code gate `720a13a1`
+  for drift `7db1be5f`, 8/8, 2803 passed, 2 skipped); replaced the stale "Other §2 items not
+  modelled" boundary and `Next` with the facts: TASK §7/§8/§9 closed, every §2 surface carried
+  by adapter increments 1–8 (slide playback, table structure/properties, chart data/options/type
+  with parts by media id, per-index animation + `transition.applyAll`, SmartArt, new picture
+  bytes via media PUT), the only open item is the one four-crate re-pin after craft-libs
+  #8139/#8201/#345/#8547 merge.
+- **`docs/collab/adapters.md`.** Refreshed the summary of "The format surfaces left for the
+  shared contract", marked "Minimal next slice: slide playback settings" delivered (historical
+  plan kept), and updated "Structured commands and scope locks the contract still owes" with
+  the 2026-12-18 status that every row is implemented adapter-side on the existing
+  structural/command classes while asks (1)–(5) remain owed in craft-libs.
+- **Agent config.** `.opencode/agents/deckcraft-envoy.md` already states Phase 1 / no Phase 0
+  (ADR-0021 §7); its "what's done / next" now names the docs pass and the same single re-pin.
+- **Gate.** Not run: docs-only change above green code head `f1dc3e5f` (its code was gated 8/8
+  at `720a13a1`).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`.

@@ -12,6 +12,13 @@ older citations are superseded (8/8: fmt, pdf-deps, clippy, test **2668 passed, 
 `../.craft/artifacts/20261214/deckcraft-gate-browser-9257fc71.log`). This file is a docs
 commit above that head and changes no code.
 
+**Status on 2026-12-18 (truth `f1dc3e5f`).** All ten criteria stay met. The last green gate on a
+code head was `720a13a1` (merge of `origin/main 7db1be5f`; `cargo xtask ci` 8/8, test **2803
+passed, 2 skipped**, log `../.craft/artifacts/20261218/deckcraft-gate-drift-7db1be5f.log`); this
+file and `adapters.md` are docs above it. TASK §7/§8/§9 are closed, and every TASK §2 surface
+listed in the boundary below now has an adapter operation (increments 1–8 of the §2 slice,
+2026-12-15..2026-12-18); the one open item is the four-crate re-pin described in "Next" below.
+
 | # | Criterion | Evidence (test → file) | Verdict |
 |---|---|---|---|
 | 1 | Two or more clients edit one presentation at once | `two_clients_converge_on_slide_and_text` (conformance.rs:116); `two_clients_converge_over_the_wire` (transport.rs:220); `a_room_and_two_clients_converge_through_the_shared_relay` (relay_service.rs:244); `two_clients_over_loopback_converge` (collab-server/tests/room.rs:157); `two_clients_edit_structure_and_text_and_converge` (big_deck.rs:333); desktop over `wss`: `two_desktop_windows_join_over_wss_and_share_the_deck` (apps/deckcraft/tests/live_wss.rs) | met |
@@ -36,9 +43,18 @@ commit above that head and changes no code.
   by the capture (`changes content the adapter cannot send yet`, live.rs:781) and the room
   document is restored, so nothing is silently lost. A reparent through a move is refused
   until the engine names that command; group/ungroup are the reparent path.
-- **Other §2 items not modelled as operations.** Table structure beyond cell text
-  (rows, columns, merges, fills), charts, SmartArt, object animation and slide
-  transitions remain document content. They are recorded, not claimed.
+- **Other §2 items.** Closed 2026-12-15..2026-12-18 through increments 1–8 of the §2 slice
+  (`adapters.md`, "The format surfaces left for the shared contract" and the dated sections
+  under it): slide playback settings (`Op::Transition`/`Op::Animations`), table structure and
+  properties (`Op::TableStructure`/`Op::TableProperty`), chart data/options
+  (`Op::ChartData`/`Op::ChartOptions`), per-index animation and `applyAll`
+  (`Op::AnimationEdit`/`Op::TransitionApply`), chart type (`Op::ChartType`), SmartArt edits
+  (`Op::SmartArt`) and new picture bytes through the room media store (`Op::PictureInsert`).
+  Remaining stated boundaries are inside those sections: replacing an empty placeholder by a
+  picture or picture fills stay refused by the proof, per-series chart styling is outside the
+  shared data/options payload, a SmartArt picture node names media the document's store already
+  holds, and a structured-command envelope/cell-range address in shared craft-libs is still
+  owed (the adapter uses its existing structural/command classes and opaque bodies).
 - **Commit and the cabinet.** `Session::commit` returns the built `.pptx` and enforces
   the etag; a `409` keeps the original. The cabinet callback that stores a new version
   and the desktop "save to cabinet" command are host-side and outside this repository
@@ -90,10 +106,11 @@ row only, because presence frames carry actor ids.
 
 ## Next
 
-The one re-pin of all four crates (`craft-live`, `craft-crdt`, `craft-live-relay`,
-`craft-structure`) to the craft-libs merge commit waits on #8139/#8201/#345/#8547; no TASK
-§9 item is open, no TASK §7/§8 item is open, and the app-side Arrangement landed on
-2026-12-13. The wire vocabulary and the move resolver are already the contract's (the
-local mirror is gone), so the re-pin is a lockfile move with no wire change. The rest of
-the §2 content above (table structure, charts, SmartArt, animation, transitions) still
-has no shared contract.
+No TASK §2 surface and no TASK §7/§8/§9 item is open on truth `f1dc3e5f`. The four
+`craft-*` crates (`craft-live` #8139, `craft-crdt`/`craft-live-relay` #8201,
+`craft-crdt` Texts #345, `craft-structure` #8547) are pinned at their
+fork heads (`83724dbd`/`c87184c6`); the only open item is one re-pin of all four
+to the craft-libs merge commit once #8139/#8201/#345/#8547 land in
+`storytold/craft-libs`. The adapter already implements every §2 surface on
+the existing structural/command classes and opaque scopes (increments 1–8,
+`adapters.md`), so the re-pin is a lockfile move with no wire change.

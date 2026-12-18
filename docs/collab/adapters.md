@@ -1565,14 +1565,17 @@ windows install the bytes the route serves (increment 23, above). On the web the
 TASK §2 names slides, shapes, text, z-order and groups, tables, charts, media, animations and
 transitions as sync units. The adapter now carries slides (insert/delete/move), top-level shapes
 (insert/delete, box, rotation/flips, fill, outline, effects), text (shape and table-cell bodies with
-run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, slide playback
-settings (transition and whole animation list, since 2026-12-15), media by id, per-user undo,
-presence, roles and the transport. The surfaces still outside it are **SmartArt and
-per-index animation/`applyAll` playback edits**; table structure and properties joined the shared
-vocabulary on 2026-12-15 and chart data/options on 2026-12-17 (see the sections at the end). This section maps what the engine already
-owns for each (model, `.pptx` serialization, commands), what the adapter shares today, and what the
-shared `craft-libs` contract has to define before app code is written. The first slice named at the
-end (slide playback settings) is implemented; no new contract pin or `.github` change came with it.
+run formatting), `Op::Arrange` (group/ungroup/z-order), slide size, speaker notes, media by id,
+per-user undo, presence, roles and the transport. Through increments 1–8 of the §2 slice
+(2026-12-15..2026-12-18) it also carries slide playback settings, table structure and properties,
+chart data/options and type changes with parts by id, per-index animation and `transition.applyAll`,
+SmartArt structural edits and new picture bytes uploaded to the room's media store (dated sections
+below). No TASK §2 surface is outside the adapter any more; the single open item is the one re-pin
+of the four `craft-*` crates after craft-libs #8139/#8201/#345/#8547 land, with no wire change.
+This section keeps the per-format maps written before each slice (what the engine owns: model,
+`.pptx` serialization, commands), the adapter's current surface under "Adapter today", and the
+shared-contract asks still owed under "Structured commands and scope locks the contract still
+owes". No new contract pin or `.github` change came with any of these increments.
 
 ### Tables
 
@@ -1693,11 +1696,21 @@ end (slide playback settings) is implemented; no new contract pin or `.github` c
 
 The adapter's contract has `Class::Structural` (requires a live lock on the operation's `Scope`),
 `Class::Command` (lock-free), and opaque string scopes `presentation`, `slide:<key>`,
-`shape:<slide>.<shape>` (`contract.rs`, `locks.rs`, `Session::submit_locked`). `craft-live` today
-carries `Body::Command` (a named scope + opaque application JSON), `Body::Crdt`, and the
-acquire/refresh/release lock calls; it does not yet define a structured-command vocabulary, the
-scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/`ShapeRestore`/
+`shape:<slide>.<shape>` (`contract.rs`, `locks.rs`, `Session::submit_locked`). `craft-live` at the
+current pin carries `Body::Command` (a named scope + opaque application JSON), `Body::Crdt`, and
+the acquire/refresh/release lock calls; it does not yet define a structured-command vocabulary,
+the scope kinds, or the shared restore commands (still adapter-local `SlideRestore`/`ShapeRestore`/
 `BodyRestore`).
+
+**Status on 2026-12-18 (truth `f1dc3e5f`).** Every surface row below is implemented in the
+adapter on these existing classes and opaque scopes (increments 1–8 of the §2 slice; dated
+sections below): table structure and properties, chart data/options and type with parts by media
+id, per-index animation and `transition.applyAll`, transition/animations, SmartArt structural
+edits, and new picture bytes through the room's media store. The contract asks (1)–(5) below
+remain open in `storytold/craft-libs`; the pins stay `83724dbd`/`c87184c6` and `.github` is
+untouched. The single open item is one re-pin of all four crates (`craft-live` #8139,
+`craft-crdt`/`craft-live-relay` #8201, `craft-crdt` Texts #345, `craft-structure` #8547) to the
+craft-libs merge commit once those PRs land; it is a lockfile move, no wire change.
 
 | Surface | Scope key | Class and structured commands | Conflict rule / image |
 |---|---|---|---|
@@ -1718,6 +1731,11 @@ media-by-id store; (5) caps/validation on list payloads (animation count, chart 
 nodes) so a structured command cannot carry an unbounded document.
 
 ### Minimal next slice (≤1500 lines): slide playback settings
+
+**Status (2026-12-18): delivered.** The slice shipped 2026-12-15 ("Slide playback settings are
+shared" below); the follow-on slices named in "Then" shipped 2026-12-15..2026-12-18 (tables,
+chart data/options, per-index animation and `applyAll`, chart type, SmartArt, new picture bytes
+through the room's media store). This remains the historical plan for that first slice.
 
 The smallest coherent surface is the two slide-level fields: **transition and animations**. It is
 one slide field pair, one existing scope (`slide:<key>`), no new model type, no new media path
