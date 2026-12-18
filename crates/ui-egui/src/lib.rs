@@ -261,6 +261,8 @@ pub struct SlideApp {
     print_preview_ctx: egui::Context,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     print_preview_sequence: u64,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pending_print_preview_status: Option<u64>,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.
