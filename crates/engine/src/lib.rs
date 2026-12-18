@@ -387,6 +387,12 @@ pub struct Prefs {
     pub slide_size_presets: Vec<(String, f64, f64)>,
 }
 
+/// Returns the comparison key used for saved slide-size preset names.
+/// This applies Unicode lowercase mapping after trimming, without normalization or full case folding.
+pub fn slide_size_preset_key(name: &str) -> String {
+    name.trim().chars().flat_map(char::to_lowercase).collect()
+}
+
 fn deserialize_slide_size_presets<'de, D>(deserializer: D) -> std::result::Result<Vec<(String, f64, f64)>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -459,7 +465,7 @@ impl Prefs {
                 {
                     return None;
                 }
-                if !preset_names.insert(name.to_ascii_lowercase()) {
+                if !preset_names.insert(slide_size_preset_key(&name)) {
                     return None;
                 }
                 Some((name, w, h))

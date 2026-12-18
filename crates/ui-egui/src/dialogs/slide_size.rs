@@ -83,7 +83,8 @@ fn validated_save_name(name: &str) -> Result<String, String> {
 }
 
 fn validate_preset_capacity(presets: &[(String, f64, f64)], name: &str) -> Result<(), String> {
-    if presets.iter().any(|(saved, _, _)| saved.eq_ignore_ascii_case(name)) || presets.len() < 100 {
+    let key = deckcraft_engine::slide_size_preset_key(name);
+    if presets.iter().any(|(saved, _, _)| deckcraft_engine::slide_size_preset_key(saved) == key) || presets.len() < 100 {
         Ok(())
     } else {
         Err(tl!("The saved slide-size preset limit has been reached.").into())
@@ -231,5 +232,10 @@ mod tests {
         let presets = (0..100).map(|index| (format!("Preset {index}"), 960.0, 540.0)).collect::<Vec<_>>();
         assert!(validate_preset_capacity(&presets, "preset 12").is_ok());
         assert!(validate_preset_capacity(&presets, "A new preset").is_err());
+
+        let mut presets = presets;
+        presets[12] = ("Écran".into(), 960.0, 540.0);
+        assert!(validate_preset_capacity(&presets, " écran ").is_ok());
+        assert!(validate_preset_capacity(&presets, "Another size").is_err());
     }
 }

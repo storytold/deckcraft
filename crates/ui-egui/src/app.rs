@@ -91,7 +91,8 @@ pub(crate) fn ui_fonts() -> craft::ui::fonts::UiFonts<'static> {
 impl SlideApp {
     pub(crate) fn save_slide_size_preset(&mut self, name: String, width: f64, height: f64) {
         let presets = &mut self.session.prefs.slide_size_presets;
-        if let Some(existing) = presets.iter_mut().find(|(saved, _, _)| saved.eq_ignore_ascii_case(&name)) {
+        let key = deckcraft_engine::slide_size_preset_key(&name);
+        if let Some(existing) = presets.iter_mut().find(|(saved, _, _)| deckcraft_engine::slide_size_preset_key(saved) == key) {
             *existing = (name, width, height);
         } else if presets.len() < 100 {
             presets.push((name, width, height));

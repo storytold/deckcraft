@@ -127,10 +127,10 @@ mod tests {
             |platform| platform.settings = Location::Dir(path.clone()),
         );
         harness.run_steps(2);
-        harness.state_mut().save_slide_size_preset("Layout".into(), 960.0, 540.0);
-        harness.state_mut().save_slide_size_preset("layout".into(), 720.0, 540.0);
-        assert_eq!(harness.state().session.prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
-        assert_eq!(harness.state().store.get().prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
+        harness.state_mut().save_slide_size_preset("Écran".into(), 960.0, 540.0);
+        harness.state_mut().save_slide_size_preset("écran".into(), 720.0, 540.0);
+        assert_eq!(harness.state().session.prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
+        assert_eq!(harness.state().store.get().prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
         assert!(harness.state().store.is_dirty());
 
         let tick = harness.state_mut().store.tick(web_time::Instant::now());
@@ -146,7 +146,7 @@ mod tests {
         let (reopened, report) = SettingsStore::open_with(options(&path));
         assert!(matches!(report.source, Source::File));
         assert!(report.section_errors.is_empty());
-        assert_eq!(reopened.get().prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
+        assert_eq!(reopened.get().prefs.slide_size_presets, vec![("écran".into(), 720.0, 540.0)]);
         drop(reopened);
         harness.state_mut().leave();
         drop(harness);
@@ -175,7 +175,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_saved_slide_sizes_keep_first_valid_trimmed_ascii_name() -> TestResult {
+    fn duplicate_saved_slide_sizes_keep_first_valid_trimmed_unicode_lowercase_name() -> TestResult {
         let prefs = serde_json::json!({
             "gridSpacing": 17.0,
             "slideSizePresets": [
@@ -183,7 +183,11 @@ mod tests {
                 ["sheet", 720.0, 540.0],
                 ["Bad", 20.0, 540.0],
                 [" bAD ", 420.0, 595.0],
-                ["Other", 720.0, 540.0]
+                ["Other", 720.0, 540.0],
+                ["Écran", 960.0, 540.0],
+                [" écran ", 720.0, 540.0],
+                ["Straße", 960.0, 540.0],
+                ["STRASSE", 720.0, 540.0]
             ]
         })
         .to_string();
@@ -193,7 +197,14 @@ mod tests {
         assert_eq!(settings.prefs.grid_spacing, 17.0);
         assert_eq!(
             settings.prefs.slide_size_presets,
-            vec![("Sheet".into(), 960.0, 540.0), ("bAD".into(), 420.0, 595.0), ("Other".into(), 720.0, 540.0)]
+            vec![
+                ("Sheet".into(), 960.0, 540.0),
+                ("bAD".into(), 420.0, 595.0),
+                ("Other".into(), 720.0, 540.0),
+                ("Écran".into(), 960.0, 540.0),
+                ("Straße".into(), 960.0, 540.0),
+                ("STRASSE".into(), 720.0, 540.0),
+            ]
         );
         Ok(())
     }
