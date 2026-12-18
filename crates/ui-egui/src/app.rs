@@ -281,9 +281,7 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        {
-            self.pending_print_preview_status = None;
-        }
+        self.invalidate_pending_print_preview_status();
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
     }
 

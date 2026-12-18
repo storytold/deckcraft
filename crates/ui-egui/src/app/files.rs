@@ -444,12 +444,19 @@ impl SlideApp {
 
     /// A presentation was opened from `path`: first in the recent list, shown in Normal view.
     pub(crate) fn note_recent(&mut self, path: &str) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.invalidate_pending_print_preview_status();
         self.status = None; // an older error (a missing file just before this one) must not linger
         self.recent_checked.remove(path);
         self.ui.recent.retain(|p| p != path);
         self.ui.recent.insert(0, path.to_string());
         self.ui.recent.truncate(RECENT_MAX);
         self.ui.view = ViewMode::Normal;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn invalidate_pending_print_preview_status(&mut self) {
+        self.pending_print_preview_status = None;
     }
 
     /// Transitions › Sound › Other Sound…: pick an audio file for the selected slides.
