@@ -538,6 +538,9 @@ fn rtl_left_and_center_alignment() {
 fn inherited_alignment_uses_the_paragraph_start_edge() {
     for rtl in [false, true] {
         let (p, mut sh) = bidi_setup(vec![Run::new(MIXED)], 400.0, rtl, Align::Left);
+        // The standard body placeholder inherits an explicit Left alignment from its layout.
+        // Remove that placeholder style so this fixture exercises the true unset default.
+        sh.ph = None;
         sh.text.as_mut().unwrap().paragraphs[0].props.align = None;
         let l = lay(&p, &sh, 400.0, 300.0);
         let line = &l.lines[0];
