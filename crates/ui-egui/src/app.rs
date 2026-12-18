@@ -178,12 +178,15 @@ impl SlideApp {
             selection_ime: Default::default(),
             last_fill: json!("accent1"),
             last_outline: json!("tx1"),
+            last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
             services: Services::default(),
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
+            presenter_disabled: false,
+            hide_about_community_link: false,
             show: None,
             anim_preview: None,
             reuse_target: None,
@@ -219,6 +222,11 @@ impl SlideApp {
             app.notify(format!("{}: {}", error.section, error.message));
         }
         Ok(app)
+    }
+
+    /// Hide the community link in About for an embedding Web page.
+    pub fn hide_about_community_link(&mut self) {
+        self.hide_about_community_link = true;
     }
 
     /// Removes temporary PDFs created for printing.
@@ -404,7 +412,6 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
-        self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
@@ -414,7 +421,12 @@ impl SlideApp {
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
-        self.tick_media_clock(ctx);
+        self.tick_media_clock();
+        self.tick_hidden_show(ctx, web_time::Instant::now());
+        // Hidden authored cues can start a voice after the media clock was ticked.
+        if self.media.publish_status(&mut self.session) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(15));
+        }
         // Exit work must finish before the platform quits inside this callback.
         embed::logic(ctx, || {
             let decision = self.close_decision();
