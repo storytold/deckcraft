@@ -552,9 +552,13 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
 #[test]
 fn next_media_from_an_inactive_clip_selects_the_first_active_clip() {
     let active = [ShapeId(4001), ShapeId(4002)];
+    assert!(super::ui::has_other_active_media(&[ShapeId(4001)], ShapeId(4000)), "an inactive target can advance to the sole active clip");
+    assert!(!super::ui::has_other_active_media(&[ShapeId(4001)], ShapeId(4001)), "the only active clip is not its own next target");
     assert_eq!(super::ui::next_active_media(&active, ShapeId(4000)), Some(ShapeId(4001)));
     assert_eq!(super::ui::next_active_media(&active, ShapeId(4001)), Some(ShapeId(4002)));
-    assert_eq!(super::ui::next_active_media(&[ShapeId(4001)], ShapeId(4000)), None);
+    assert_eq!(super::ui::next_active_media(&[ShapeId(4001)], ShapeId(4000)), Some(ShapeId(4001)));
+    assert_eq!(super::ui::next_active_media(&[ShapeId(4001)], ShapeId(4001)), None);
+    assert_eq!(super::ui::next_active_media(&[], ShapeId(4000)), None);
 }
 
 /// Two 1×1 frames (black, then white), 100 ms each.

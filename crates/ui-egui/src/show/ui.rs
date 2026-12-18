@@ -46,10 +46,14 @@ struct MediaBarTarget<'a> {
 }
 
 pub(super) fn next_active_media(active_ids: &[deckcraft_model::ShapeId], current: deckcraft_model::ShapeId) -> Option<deckcraft_model::ShapeId> {
-    if active_ids.len() < 2 {
-        return None;
-    }
-    Some(active_ids.iter().position(|id| *id == current).map_or(active_ids[0], |index| active_ids[(index + 1) % active_ids.len()]))
+    let Some(index) = active_ids.iter().position(|id| *id == current) else {
+        return active_ids.first().copied();
+    };
+    (active_ids.len() > 1).then(|| active_ids[(index + 1) % active_ids.len()])
+}
+
+pub(super) fn has_other_active_media(active_ids: &[deckcraft_model::ShapeId], target: deckcraft_model::ShapeId) -> bool {
+    active_ids.iter().any(|active| *active != target)
 }
 
 /// Runs the audience page's controls, pointer tool and picture in the same pass.
@@ -463,7 +467,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .map(|(id, _, _, _)| *id)
             .collect();
         if let Some((id, clip, rect)) = target {
-            let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: active_ids.len() > 1 };
+            let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
             let (focused, next_media) = media_bar(app, ui, doc, doc_uid, target);
             if next_media && let Some(next) = next_active_media(&active_ids, id) {
                 show.media_controls_focused = true;
