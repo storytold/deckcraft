@@ -113,6 +113,32 @@ mod tests {
     use crate::{Services, test_harness::harness};
 
     #[test]
+    fn home_text_direction_menu_sets_rtl_and_ltr_paragraphs() -> deckcraft_engine::Result<()> {
+        let mut h = harness(Session::with_new(), Services::default());
+        let title = h.state().session.doc()?.current_slide().unwrap().shapes[0].id.0;
+        h.state_mut().session.execute("text.edit", &json!({"id": title}))?;
+        h.state_mut().session.execute("format.rtl", &json!({"on": false}))?;
+        h.state_mut().session.execute("text.insert", &json!({"text": "سنة 2024 (Retrait) فقط"}))?;
+        h.run_steps(3);
+
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
+        h.state_mut().session.execute("edit.undo", &json!({}))?;
+        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
+
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
+        Ok(())
+    }
+
+    #[test]
     fn a_toggle_shows_checked_while_the_state_it_changes_holds() -> deckcraft_engine::Result<()> {
         let mut h = harness(Session::with_new(), Services::default());
         h.ctx.on_end_pass(
