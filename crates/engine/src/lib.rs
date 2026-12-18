@@ -445,17 +445,24 @@ impl Prefs {
         self.duplicate_offset = within(self.duplicate_offset, -1000.0, 1000.0, d.duplicate_offset);
         self.undo_limit = self.undo_limit.min(MAX_UNDO_LIMIT);
         self.recovery_minutes = within(self.recovery_minutes, 0.1, 24.0 * 60.0, d.recovery_minutes);
+        let mut preset_names = std::collections::HashSet::new();
         self.slide_size_presets = self
             .slide_size_presets
             .drain(..)
             .filter_map(|(name, w, h)| {
                 let name = name.trim().to_owned();
-                (!name.is_empty()
-                    && name.chars().count() <= 40
-                    && name.chars().all(|c| !c.is_control())
-                    && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&w)
-                    && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&h))
-                .then_some((name, w, h))
+                if name.is_empty()
+                    || name.chars().count() > 40
+                    || name.chars().any(|c| c.is_control())
+                    || !crate::cmd::design::SLIDE_SIZE_RANGE.contains(&w)
+                    || !crate::cmd::design::SLIDE_SIZE_RANGE.contains(&h)
+                {
+                    return None;
+                }
+                if !preset_names.insert(name.to_ascii_lowercase()) {
+                    return None;
+                }
+                Some((name, w, h))
             })
             .take(100)
             .collect();

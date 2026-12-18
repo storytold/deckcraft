@@ -137,6 +137,30 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_saved_slide_sizes_keep_first_valid_trimmed_ascii_name() -> TestResult {
+        let prefs = serde_json::json!({
+            "gridSpacing": 17.0,
+            "slideSizePresets": [
+                [" Sheet ", 960.0, 540.0],
+                ["sheet", 720.0, 540.0],
+                ["Bad", 20.0, 540.0],
+                [" bAD ", 420.0, 595.0],
+                ["Other", 720.0, 540.0]
+            ]
+        })
+        .to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(prefs.as_bytes()))])?;
+        assert!(errors.is_empty());
+        let settings = settings.sanitized();
+        assert_eq!(settings.prefs.grid_spacing, 17.0);
+        assert_eq!(
+            settings.prefs.slide_size_presets,
+            vec![("Sheet".into(), 960.0, 540.0), ("bAD".into(), 420.0, 595.0), ("Other".into(), 720.0, 540.0)]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn out_of_range_values_are_brought_into_range() -> TestResult {
         let recent: Vec<String> = (0..5000).map(|i| format!("/tmp/deck{i}.pptx")).collect();
         let ui = serde_json::json!({
