@@ -202,6 +202,7 @@ impl SlideApp {
             inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
+            media_seen: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
