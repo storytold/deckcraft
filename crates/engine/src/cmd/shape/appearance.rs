@@ -2,6 +2,7 @@ use super::{
     ColorRef, ColorTransform, Dash, Effects, Fill, Geom, Glow, Gradient, GradientShape, GradientStop, Line, LineEnd, PictureFill, PictureMode,
     Reflection, Result, Rgba, SchemeSlot, Session, Shadow, ShapeStyle, Value, apply_fill, bad, bool_or, color_param, color_value, current_shapes,
     edit_geometry, edit_shapes, f64_param, inherited_fills, json, opt_usize_param, requested_fill, require_any, str_param, target_selection, targets,
+    with_param,
 };
 
 pub(super) fn adjust(s: &mut Session, p: &Value) -> Result<Value> {
