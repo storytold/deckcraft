@@ -316,7 +316,7 @@ mod tests {
     fn opens_in_the_background_and_adds_the_document() {
         let slides = 3;
         let (path, bytes) = saved_as("ok.deckcraft", slides);
-        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes.clone()).with_file(&alias, bytes));
         let mut h = scripted(Session::new(), files);
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
@@ -704,8 +704,10 @@ mod tests {
 
         h.state_mut().open_path_in_background(&alias);
         h.state().opening_jobs.queue.run_inline(1);
-        h.state_mut().session.close_document(0);
+        let opened_index = h.state().session.documents().iter().position(|document| document.uid == opened_uid).unwrap();
+        h.state_mut().session.close_document(opened_index);
         h.run_steps(1);
+        assert!(h.state().opening.is_none(), "a closed already-open result does not schedule a fresh read");
         h.run_steps(1);
 
         assert_eq!(h.state().session.documents().len(), 1);
