@@ -134,6 +134,25 @@ fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("Couldn't save deck.pptx")));
 }
 
+/// A retry stays bound to the document whose save failed even after focus moves to another tab.
+#[test]
+fn save_as_retry_targets_the_named_document_after_focus_changes() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("Original.pptx"), &pptx(1));
+    let original = app.session.active().unwrap().uid;
+    app.session.execute("file.new", &json!({})).unwrap();
+    let other = app.session.active().unwrap().uid;
+    assert_ne!(original, other);
+
+    let outcome = app.save_as_outcome_for(original, "deckcraft", None);
+
+    assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
+    assert_eq!(calls(&got), [("Original.deckcraft".to_string(), true)]);
+    assert_eq!(app.session.documents().iter().find(|doc| doc.uid == original).and_then(|doc| doc.path.as_deref()), Some("Original.deckcraft"));
+    assert_eq!(app.session.active().unwrap().uid, other);
+}
+
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
 #[test]
 fn an_edited_start_presentation_stays_open() {
