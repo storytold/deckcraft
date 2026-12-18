@@ -158,10 +158,12 @@ fn commit_album(s: &mut Session, items: Vec<AlbumItem>, opts: AlbumOpts, replace
             None
         };
         let mut opts = opts;
-        if opts.theme.as_deref().unwrap_or("").is_empty() {
-            opts.theme = s.doc().ok().and_then(|st| st.doc.masters.first().map(|m| m.theme.name.clone())).filter(|n| !n.is_empty());
-        }
         apply_theme_if_needed(s, opts.theme.as_deref())?;
+        // Asked for none, the album keeps the theme the master is in, and its mark says which.
+        if opts.theme.as_deref().unwrap_or("").is_empty() {
+            opts.theme =
+                s.doc().ok().and_then(|st| st.doc.masters.first().map(|m| deckcraft_model::theme::theme_in(&m.theme))).filter(|n| !n.is_empty());
+        }
         insert_album(s, items, &opts, at, album_id)
     })();
     if result.is_err()
@@ -525,7 +527,8 @@ fn stamp_album_slide(s: &mut Session, album_id: u32, opts: &AlbumOpts) -> Result
 
 fn apply_theme_if_needed(s: &mut Session, theme: Option<&str>) -> Result<()> {
     let Some(name) = theme.filter(|n| !n.is_empty()) else { return Ok(()) };
-    let current = s.doc()?.doc.masters.first().map(|m| m.theme.name.clone()).unwrap_or_default();
+    // Its name alone isn't the theme: renaming the master renames it.
+    let current = s.doc()?.doc.masters.first().and_then(|m| deckcraft_model::theme::applied_builtin(&m.theme)).unwrap_or_default();
     if current.eq_ignore_ascii_case(name) {
         return Ok(());
     }
@@ -717,7 +720,8 @@ fn album_seed(s: &Session) -> Result<Value> {
     let st = s.doc()?;
     let slides = album_slides(st, &ids);
     let (items, _) = items_from_slides(&st.doc, &slides);
-    let theme_now = st.doc.masters.first().map(|m| m.theme.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| "DeckCraft".into());
+    let theme_now =
+        st.doc.masters.first().map(|m| deckcraft_model::theme::theme_in(&m.theme)).filter(|n| !n.is_empty()).unwrap_or_else(|| "DeckCraft".into());
     let inferred = infer_album(&slides, &theme_now);
     let mark = slides.first().and_then(|sl| sl.raw_ext.as_deref().and_then(parse_album_mark));
     let (layout, frame, captions, grayscale, theme) = if let Some(mark) = mark {

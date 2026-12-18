@@ -98,15 +98,46 @@ pub(crate) mod outline {
     }
 }
 
-fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, target: Option<&'static str>) -> HostedParamDialog {
+fn rename(ctx: &Context, params: &Value, id: &'static str, title: &'static str, targets: &[&'static str]) -> HostedParamDialog {
     let mut fields = DialogFields::from_pairs([("name", params.get("name").and_then(Value::as_str).unwrap_or_default())]);
     let mut rows = vec![Param::new("name", tl!("Name:"), ParamKind::text(""))];
-    if let Some(key) = target {
+    for &key in targets {
         // The target travels with its answer, including section index zero.
         fields.set(key, FieldValue::Json(params.get(key).cloned().unwrap_or_default()));
         rows.push(Param::new(key, key, ParamKind::int(Some(0), None, 0)).shown(false));
     }
     form(ctx, id, title, fields, rows, "Rename")
+}
+
+/// The presentation shown and how many times it was put back (`restores`), the id of the master chosen in
+/// its Slide Master view, and its layout's when one is chosen.
+fn chosen_in_master_view(app: &SlideApp) -> Option<((u64, u64), u32, Option<u32>)> {
+    let st = app.session.active()?;
+    let shown = (st.uid, st.restores);
+    match st.selection.target {
+        deckcraft_engine::Target::Master { master } => Some((shown, st.doc.masters.get(master)?.id.0, None)),
+        deckcraft_engine::Target::Layout { master, layout } => {
+            let m = st.doc.masters.get(master)?;
+            Some((shown, m.id.0, Some(m.layouts.get(layout)?.id.0)))
+        }
+        _ => None,
+    }
+}
+
+/// Where the master and layout a rename form opened on are now, or none when either is gone, another
+/// presentation is shown, or Undo, Redo or Revert has put the presentation back since, which can give their
+/// ids to others.
+fn opened_on(app: &SlideApp, fields: &DialogFields) -> Option<(usize, Option<usize>)> {
+    let st = app.session.active()?;
+    let read = |key| fields.int(key).and_then(|n| u64::try_from(n).ok());
+    if (read("presentation"), read("restores")) != (Some(st.uid), Some(st.restores)) {
+        return None;
+    }
+    let doc = &st.doc;
+    let id = |key| fields.int(key).and_then(|n| u32::try_from(n).ok());
+    let master = doc.masters.iter().position(|m| Some(m.id.0) == id("master"))?;
+    let layout = if fields.contains("layout") { Some(doc.masters[master].layouts.iter().position(|l| Some(l.id.0) == id("layout"))?) } else { None };
+    Some((master, layout))
 }
 
 fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String> {
@@ -116,6 +147,12 @@ fn finish_rename(app: &mut SlideApp, result: &ParamResult) -> Result<(), String>
         ("section.rename", json!({"index": fields.get("index"), "name": name}))
     } else if fields.contains("id") {
         ("shape.rename", json!({"id": fields.get("id"), "name": name}))
+    } else if fields.contains("master") {
+        // What was chosen when the form opened, whatever is chosen now.
+        match opened_on(app, fields).ok_or_else(|| tl!("The master or layout being renamed isn't in the presentation shown.").to_owned())? {
+            (master, Some(layout)) => ("master.renameLayout", json!({"master": master, "layout": layout, "name": name})),
+            (master, None) => ("master.rename", json!({"master": master, "name": name})),
+        }
     } else {
         ("master.renameLayout", json!({"name": name}))
     };
@@ -128,7 +165,7 @@ pub(crate) mod rename_section {
 
     /// Opens a name editor carrying the section index.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
-        rename(ctx, params, "renameSection", "Rename Section", Some("index"))
+        rename(ctx, params, "renameSection", "Rename Section", &["index"])
     }
 
     /// Renames the section carried by the answer.
@@ -143,7 +180,7 @@ pub(crate) mod rename_shape {
 
     /// Opens a name editor carrying the shape id.
     pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
-        rename(ctx, params, "renameShape", "Rename", Some("id"))
+        rename(ctx, params, "renameShape", "Rename", &["id"])
     }
 
     /// Renames the shape carried by the answer.
@@ -152,16 +189,31 @@ pub(crate) mod rename_shape {
     }
 }
 
-/// The layout rename form.
+/// The layout rename form, or the master's with the master chosen.
 pub(crate) mod rename_layout {
-    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, finish_rename, rename};
+    use super::{Context, DialogHost, HostedParamDialog, ParamResult, SlideApp, Value, chosen_in_master_view, finish_rename, rename};
 
-    /// Opens the layout name editor.
-    pub(crate) fn open(_: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
-        rename(ctx, params, "renameLayout", "Rename Layout", None)
+    /// Opens the layout name editor, or the master's, carrying what is chosen and its presentation.
+    pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParamDialog {
+        let mut carried = params.as_object().cloned().unwrap_or_default();
+        let chosen = chosen_in_master_view(app);
+        if let Some(((presentation, restores), master, layout)) = chosen {
+            carried.insert("presentation".into(), presentation.into());
+            carried.insert("restores".into(), restores.into());
+            carried.insert("master".into(), master.into());
+            if let Some(layout) = layout {
+                carried.insert("layout".into(), layout.into());
+            }
+        }
+        let (title, targets): (_, &[_]) = match chosen {
+            Some((_, _, None)) => ("Rename Master", &["presentation", "restores", "master"]),
+            Some(_) => ("Rename Layout", &["presentation", "restores", "master", "layout"]),
+            None => ("Rename Layout", &[]),
+        };
+        rename(ctx, &Value::Object(carried), "renameLayout", title, targets)
     }
 
-    /// Renames the active layout.
+    /// Renames the layout or master chosen when the form opened.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         finish_rename(app, result)
     }

@@ -222,6 +222,10 @@ pub struct DocState {
     /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
+    /// How many times Undo, Redo or Revert has put another presentation back in place of this one; forward
+    /// edits leave it as it is, so an id read while it holds still names the same object (an undone one's
+    /// id can be given again).
+    pub restores: u64,
     pub saved_doc: Arc<Presentation>,
     pub interaction: Option<Interaction>,
     pub uid: u64,
@@ -269,6 +273,7 @@ impl DocState {
             path,
             powerpoint_source_directory: None,
             revision: 1,
+            restores: 0,
             interaction: None,
             uid: next_uid(),
             title,

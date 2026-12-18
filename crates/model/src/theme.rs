@@ -156,7 +156,9 @@ pub fn default_format() -> FormatScheme {
 /// a built-in theme (so picking one variant after another doesn't drift), else from its own.
 /// 1: as designed; 2 and 3: the accents rotated; 4: dark (light and dark colours swapped).
 pub fn theme_variants(t: &Theme) -> Vec<ColorScheme> {
-    let base = builtin_themes().into_iter().find(|b| b.name == t.name).map_or_else(|| t.colors.clone(), |b| b.colors);
+    // The theme it is in, not its name: renaming the master renames it.
+    let name = theme_in(t);
+    let base = builtin_themes().into_iter().find(|b| b.name == name).map_or_else(|| t.colors.clone(), |b| b.colors);
     let rotate = |by: usize| {
         let mut c = base.clone();
         let accents: Vec<_> = base.colors.get(4..10).map(<[_]>::to_vec).unwrap_or_default();
@@ -175,6 +177,25 @@ pub fn theme_variants(t: &Theme) -> Vec<ColorScheme> {
         c.name = format!("{} {}", base.name, i + 1);
     }
     out
+}
+
+/// The built-in theme `theme` was applied from, known by the colour or font scheme it keeps (applying a
+/// built-in theme names both after it, and one of its variants names the colours after it with the variant's
+/// number; renaming the master renames only the theme), the one the theme is named after first; none for a
+/// theme of its own.
+pub fn applied_builtin(theme: &Theme) -> Option<String> {
+    let variant = |scheme: &str, name: &str| {
+        scheme.get(..name.len()).is_some_and(|head| head.eq_ignore_ascii_case(name))
+            && scheme.get(name.len()..).and_then(|rest| rest.strip_prefix(' ')).is_some_and(|n| n.parse::<u8>().is_ok())
+    };
+    let kept =
+        |name: &str| theme.colors.name.eq_ignore_ascii_case(name) || variant(&theme.colors.name, name) || theme.fonts.name.eq_ignore_ascii_case(name);
+    builtin_themes().into_iter().map(|t| t.name).filter(|name| kept(name)).min_by_key(|name| !theme.name.eq_ignore_ascii_case(name))
+}
+
+/// The theme `theme` is in, by name: the built-in one applying it left (`applied_builtin`), else its own.
+pub fn theme_in(theme: &Theme) -> String {
+    applied_builtin(theme).unwrap_or_else(|| theme.name.clone())
 }
 
 /// Our original built-in themes (shown in Design ▸ Themes). Colours and names are our own.

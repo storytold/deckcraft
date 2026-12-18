@@ -906,6 +906,7 @@ fn revert(s: &mut Session, _p: &Value) -> Result<Value> {
     st.doc = st.saved_doc.clone();
     st.history = crate::History { limit: st.history.limit, ..Default::default() };
     st.revision += 1;
+    st.restores += 1;
     ok()
 }
 

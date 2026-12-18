@@ -40,7 +40,7 @@ fn current_theme(app: &SlideApp) -> String {
     app.session
         .active()
         .and_then(|d| d.doc.masters.first())
-        .map(|m| m.theme.name.clone())
+        .map(|m| deckcraft_model::theme::theme_in(&m.theme))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "DeckCraft".into())
 }
