@@ -637,6 +637,7 @@ impl Session {
         self.docs.push(d);
         self.active = Some(self.docs.len() - 1);
         self.forget_vertex_kind_unless(was);
+        crate::cmd::draw::complete_placement(self);
         self.docs.len() - 1
     }
     pub fn close_document(&mut self, i: usize) {

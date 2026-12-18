@@ -37,13 +37,27 @@ fn the_ribbon_button_toggles_and_the_first_show_centres_the_page() {
     let r = s.execute("draw.ruler", &json!({"on": true})).unwrap();
     assert_eq!(r["visible"], true);
     // Without a page there is nothing to centre on, and nothing crashes. Showing before the page
-    // exists must not consume the placement: the first show with a page centres it.
+    // exists must not consume the placement: opening the first deck completes it.
     let mut empty = Session::new();
     let r = empty.execute("draw.ruler", &json!({})).unwrap();
     assert_eq!((r["visible"].clone(), r["x"].clone(), r["y"].clone()), (json!(true), json!(0.0), json!(0.0)));
     empty.execute("file.new", &json!({})).unwrap();
-    let r = empty.execute("draw.ruler", &json!({"on": true})).unwrap();
+    let r = ruler(&mut empty);
     assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(480.0), Some(270.0)), "centred once a page exists: {r}");
+}
+
+#[test]
+fn a_ruler_shown_before_a_page_centres_only_the_axis_not_set() {
+    let mut s = Session::new();
+    s.execute("draw.ruler", &json!({"on": true, "x": 123.0})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = ruler(&mut s);
+    assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(123.0), Some(270.0)), "the explicit axis is kept and the other centred: {r}");
+    // Once placed, opening another deck does not move it back to the centre.
+    s.execute("draw.ruler", &json!({"x": 400.0, "y": 300.0})).unwrap();
+    s.execute("file.new", &json!({})).unwrap();
+    let r = ruler(&mut s);
+    assert_eq!((r["x"].as_f64(), r["y"].as_f64()), (Some(400.0), Some(300.0)), "the completed placement is kept: {r}");
 }
 
 #[test]
@@ -70,6 +84,9 @@ fn angle_wraps_and_the_position_is_bounded() {
     assert!(s.execute("draw.ruler", &json!({"angle": "north"})).is_err());
     assert!(s.execute("draw.ruler", &json!({"x": null, "y": "3"})).is_err());
     assert!(s.execute("draw.ruler", &json!({"on": "yes"})).is_err());
+    // A non-object parameter is told rather than treated as an empty toggle.
+    assert!(s.execute("draw.ruler", &json!([1])).is_err());
+    assert_eq!(ruler(&mut s)["visible"], true, "the bad call did not toggle the ruler");
     // The query is always available, even with no presentation.
     assert!(Session::new().execute("draw.rulerState", &json!({})).is_ok());
 }
@@ -325,6 +342,42 @@ fn text_editing_keeps_the_caret_keys() {
     assert_eq!(caret(&s), Some((before.0, before.1 - 1)), "the caret moved: {before:?}");
     let st = ruler(&mut s);
     assert_eq!((st["x"].as_f64(), st["y"].as_f64()), (Some(300.0), Some(300.0)), "the ruler did not move: {st}");
+    // Ruler manipulation keys do not move or turn the ruler while the text is edited.
+    let before = ruler(&mut s);
+    for (key, mods) in [
+        ("Left", Mods { alt: true, ..Mods::default() }),
+        ("Right", Mods { alt: true, cmd: true, ..Mods::default() }),
+        ("Up", Mods { alt: true, ..Mods::default() }),
+        ("Down", Mods { alt: true, ..Mods::default() }),
+    ] {
+        s.key(key, mods).unwrap();
+        let st = ruler(&mut s);
+        assert_eq!(
+            (st["x"].as_f64(), st["y"].as_f64(), st["angle"].as_f64()),
+            (before["x"].as_f64(), before["y"].as_f64(), before["angle"].as_f64()),
+            "Alt+{key} did not move the ruler while editing: {st}"
+        );
+    }
+}
+
+#[test]
+fn a_ruler_change_during_a_text_edit_does_not_drop_the_cancel_snapshot() {
+    let mut s = blank();
+    let id = s.execute("insert.textBox", &json!({"rect": [100.0, 100.0, 200.0, 60.0], "text": "hello"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    let text = |s: &Session| {
+        let st = s.doc().unwrap();
+        st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().text()
+    };
+    // AutoCorrect capitalises the text box's fixture when it is inserted.
+    assert_eq!(text(&s), "Hello!");
+    // Valid and invalid ruler commands both leave the text edit's cancel snapshot alone.
+    s.execute("draw.ruler", &json!({"x": 200, "y": 150})).unwrap();
+    assert!(s.execute("draw.ruler", &json!([1])).is_err());
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(text(&s), "Hello", "cancelling the text edit restored the original text");
+    assert_eq!(ruler(&mut s)["x"].as_f64(), Some(200.0), "the valid ruler change still updated the view");
 }
 
 #[test]
@@ -446,11 +499,11 @@ fn only_left_and_right_turn_the_ruler() {
     let mut s = blank();
     s.execute("draw.ruler", &json!({"on": true, "x": 300, "y": 200, "angle": 0})).unwrap();
     s.key("F6", Mods { shift: true, ..Mods::default() }).unwrap();
-    // A selected shape would be the one an unused Alt+arrow moved if they fell through.
+    // A selected shape would be the one an unused Alt+arrow moved if they fell through. Select
+    // it without a click: a click inside a shape starts editing its text, where the text editor
+    // owns the keys (see `text_editing_keeps_the_caret_keys`).
     let id = rect(&mut s, [100.0, 100.0, 100.0, 50.0]);
-    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
-    s.pointer(ev(PointerKind::Down, 150.0, 125.0)).unwrap();
-    s.pointer(ev(PointerKind::Up, 150.0, 125.0)).unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
     let before = box_of(&s, id);
     let page = s.doc().unwrap().selection.slide;
     for k in ["Up", "Down"] {

@@ -749,6 +749,58 @@ fn alt_ctrl_right_turns_the_ruler_by_a_degree() {
     assert!((after.angle - 1.0).abs() < 1e-6, "the fine turn reached the engine: {after:?}");
 }
 
+/// #1964: with the ruler in manipulation mode Alt+Left and Right turn it by 15 degrees.
+#[test]
+fn alt_right_turns_the_ruler_fifteen_degrees() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "manipulation mode is on");
+    h.event(Event::Key { key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT });
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 15.0).abs() < 1e-6, "the Alt arrow turned the ruler: {after:?}");
+}
+
+/// #1964: Escape leaves ruler manipulation even with no shapes selected.
+#[test]
+fn escape_leaves_ruler_manipulation_without_a_selection() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    h.event(Event::Key { key: egui::Key::F6, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    h.run_steps(2);
+    assert!(h.state().session.view.ruler.manipulate, "manipulation mode is on");
+    assert!(h.state().session.active().unwrap().selection.shapes.is_empty(), "nothing is selected");
+    h.event(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!(!h.state().session.view.ruler.manipulate, "Escape left manipulation: {:?}", h.state().session.view.ruler);
+}
+
+/// #1964: a dial click whose press and release arrive in one frame still opens the angle editor.
+#[test]
+fn a_dial_click_completed_in_one_frame_opens_the_angle_editor() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let dial = screen(h.state(), 300.0, 200.0);
+    h.hover_at(dial);
+    h.run_steps(1);
+    // Both button events in the same frame: egui reports the click, not a held pointer.
+    h.input_mut().events.push(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.input_mut().events.push(Event::PointerButton { pos: dial, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.step();
+    h.run_steps(2);
+    // The field is open: the typed angle replaces it.
+    h.event(Event::Text("30".into()));
+    h.run_steps(1);
+    h.event(Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the typed angle: {:?}", h.state().session.view.ruler);
+}
+
 /// #1964: a pointer that wobbles on the dial is a click, so the angle is typed rather than turned.
 #[test]
 fn a_wobbling_click_on_the_dial_types_the_angle() {

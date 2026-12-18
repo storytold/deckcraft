@@ -70,10 +70,13 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
     let canvas_id = ui.scope_id().with("slide_canvas");
     let strips_clip = ui.clip_rect().intersect(room);
     // Craft's canvas declares only plain and Shift arrows by default. While the ruler owns the
-    // arrow keys, Alt+Cmd/Ctrl+Left/Right must reach the tool host as nudges: the engine turns the
-    // ruler one degree on them instead of nudging a shape or letting the app handle the chord.
+    // arrow keys, Alt+Left/Right must reach the tool host to turn it 15°, and Alt+Cmd/Ctrl+Left/
+    // Right for one degree, instead of nudging a shape or letting the app handle the chord.
     let fine_turns = if app.session.view.ruler.manipulate {
-        NudgeMods::NONE.with(KeyMods { alt: true, ..KeyMods::CMD }).with(KeyMods { alt: true, ..KeyMods::CTRL })
+        NudgeMods::NONE
+            .with(KeyMods { alt: true, ..KeyMods::NONE })
+            .with(KeyMods { alt: true, ..KeyMods::CMD })
+            .with(KeyMods { alt: true, ..KeyMods::CTRL })
     } else {
         NudgeMods::NONE
     };

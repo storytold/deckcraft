@@ -88,7 +88,7 @@ impl Session {
                 return Ok(json!({"handled": true}));
             }
         }
-        if let Some(v) = self.ruler_key(k, mods)? {
+        if let Some(v) = self.ruler_key(k, mods, editing)? {
             return Ok(v);
         }
         if !editing && has_shapes && !mods.cmd && mods.shift && !mods.alt {
@@ -188,7 +188,7 @@ impl Session {
     /// Draw ▸ Stencils ▸ Ruler: Shift+F6 turns manipulation mode on and off; in it the arrow keys
     /// move the ruler instead of nudging shapes, Alt+Left/Right turn it 15° and Alt+Ctrl/Cmd 1°.
     /// `None` when the key is not the ruler's.
-    fn ruler_key(&mut self, k: &str, mods: Mods) -> Result<Option<Value>> {
+    fn ruler_key(&mut self, k: &str, mods: Mods, editing: bool) -> Result<Option<Value>> {
         if !self.view.ruler.visible {
             return Ok(None);
         }
@@ -196,7 +196,9 @@ impl Session {
             self.view.ruler.manipulate = !self.view.ruler.manipulate;
             return Ok(Some(json!({"handled": true, "ruler": self.view.ruler.manipulate})));
         }
-        if !self.view.ruler.manipulate {
+        // A text selection owns the ruler's movement and rotation keys: the ruler must not move
+        // or swallow them while the text editor is active. Shift+F6 stays available above.
+        if editing || !self.view.ruler.manipulate {
             return Ok(None);
         }
         let by = match (mods.alt, k) {

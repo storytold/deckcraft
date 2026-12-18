@@ -253,7 +253,11 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         }
     }
     if released {
-        if let Some(Grab::Turn { moved: false, .. }) = grab
+        // A press and release in one input frame leaves no held grab for the dial: egui reports
+        // the click on the dial's own response, so that opens the angle editor too.
+        let clicked_dial = dial.clicked();
+        let dial_click = matches!(grab, Some(Grab::Turn { moved: false, .. })) || (grab.is_none() && clicked_dial);
+        if dial_click
             && let Some(at) = at
             && ruler::on_dial(&r, view.to_doc(at))
         {
@@ -265,7 +269,7 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         }
         // The release that ends a ruler grab is the ruler's too: the slide must not see it as a
         // click or a double-click on the text under the body.
-        consumed |= grab.is_some();
+        consumed |= grab.is_some() || clicked_dial;
         grab = None;
     }
     // The dial with the keyboard focus opens the angle editor, like a click on it does.

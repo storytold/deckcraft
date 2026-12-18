@@ -13,7 +13,7 @@ use crate::{Result, Session};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
-            noundo
+            query
             "draw.ruler",
             "Ruler",
             ["Draw", "Stencils"],
@@ -45,6 +45,12 @@ fn num(p: &Value, key: &str) -> Result<Option<f64>> {
 
 /// Show, hide or place the ruler; the state is clamped and wrapped after every change.
 fn ruler(s: &mut Session, p: &Value) -> Result<Value> {
+    // Omitted or `{}` parameters are the ribbon button: toggle, like PowerPoint's Ruler button.
+    let empty = match p {
+        Value::Null => true,
+        Value::Object(o) => o.is_empty(),
+        _ => return Err(bad("draw.ruler", "the parameters must be an object")),
+    };
     let mut st = s.view.ruler;
     let (x, y, angle) = (num(p, "x")?, num(p, "y")?, num(p, "angle")?);
     let on = match p.get("on") {
@@ -54,8 +60,6 @@ fn ruler(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(v) = on {
         st.visible = v;
     }
-    // No parameter at all is the ribbon button: toggle, like PowerPoint's Ruler button.
-    let empty = p.as_object().is_none_or(|o| o.is_empty());
     if empty {
         st.visible = !st.visible;
     }
@@ -76,23 +80,30 @@ fn ruler(s: &mut Session, p: &Value) -> Result<Value> {
     if y.is_some() {
         st.placed_y = true;
     }
-    // The first show with a page centres the axes that were never placed. Without a page there is
-    // no centre to take, so it stays unplaced until a later show has one.
-    if st.visible
-        && !st.placed
-        && let Some(d) = s.active()
-    {
-        let page = crate::page_size(d);
-        if !st.placed_x {
-            st.x = page.width / 2.0;
-        }
-        if !st.placed_y {
-            st.y = page.height / 2.0;
-        }
-        st.placed = true;
-    }
     s.view.ruler = st.sanitized();
+    // The first show with a page centres the axes that were never placed. Without a page there is
+    // no centre to take, so it stays unplaced until a page exists (see `complete_placement`).
+    complete_placement(s);
     Ok(state_json(&s.view.ruler))
+}
+
+/// Centre the axes the first show has not placed yet, once a page exists. A ruler shown before
+/// any deck was open completes its placement here when the first document is added.
+pub(crate) fn complete_placement(s: &mut Session) {
+    if !s.view.ruler.visible || s.view.ruler.placed {
+        return;
+    }
+    let Some(d) = s.active() else { return };
+    let page = crate::page_size(d);
+    let st = &mut s.view.ruler;
+    if !st.placed_x {
+        st.x = page.width / 2.0;
+    }
+    if !st.placed_y {
+        st.y = page.height / 2.0;
+    }
+    st.placed = true;
+    *st = st.sanitized();
 }
 
 /// The ruler's current state, for the UI and control channel.

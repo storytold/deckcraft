@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use crate::SlideApp;
 
 const FINISH_KEYS: &[Chord] = &[Chord::new(KeyMods::NONE, Key::Enter), Chord::new(KeyMods::NONE, Key::Escape)];
+const ESCAPE_CHORD: Chord = Chord::new(KeyMods::NONE, Key::Escape);
 const SHAPE_KEYS: &[Chord] = &[
     Chord::new(KeyMods::NONE, Key::Enter),
     Chord::new(KeyMods::SHIFT, Key::Enter),
@@ -74,6 +75,20 @@ macro_rules! with_ruler {
     }};
 }
 
+/// `base` with Escape at the end: ruler manipulation claims Escape even on the slide's keys.
+macro_rules! with_escape {
+    ($base:expr, $len:expr) => {{
+        let base: &[Chord] = $base;
+        let mut out = [ESCAPE_CHORD; $len];
+        let mut at = 0;
+        while at < base.len() {
+            out[at] = base[at];
+            at += 1;
+        }
+        out
+    }};
+}
+
 /// The keys of a context: the quick-access chords on the Windows-style keys and the plain ones on
 /// the Mac, with the ruler's chord as well while the ruler is visible.
 fn context_keys(
@@ -102,6 +117,8 @@ static SHAPE_KEYS_RULER: [Chord; 7] = with_ruler!(SHAPE_KEYS, 7);
 static SHAPE_KEYS_QAT_RULER: [Chord; 16] = with_ruler!(&SHAPE_KEYS_QAT, 16);
 static SLIDE_KEYS_RULER: [Chord; 9] = with_ruler!(SLIDE_KEYS, 9);
 static SLIDE_KEYS_QAT_RULER: [Chord; 18] = with_ruler!(&SLIDE_KEYS_QAT, 18);
+static SLIDE_KEYS_RULER_ESCAPE: [Chord; 10] = with_escape!(&SLIDE_KEYS_RULER, 10);
+static SLIDE_KEYS_QAT_RULER_ESCAPE: [Chord; 19] = with_escape!(&SLIDE_KEYS_QAT_RULER, 19);
 
 /// The engine pointer tool used by the editor canvas.
 pub(crate) struct EngineTool<'a> {
@@ -208,7 +225,11 @@ impl<'a> EngineTool<'a> {
         } else if self.app.session.tool.drawing_freeform() || self.app.session.tool.editing_points(st).is_some() {
             context_keys(slots, FINISH_KEYS, &FINISH_KEYS_RULER, &FINISH_KEYS_QAT, &FINISH_KEYS_QAT_RULER, ruler)
         } else if st.selection.shapes.is_empty() {
-            context_keys(slots, SLIDE_KEYS, &SLIDE_KEYS_RULER, &SLIDE_KEYS_QAT, &SLIDE_KEYS_QAT_RULER, ruler)
+            if self.ruler_manipulating() {
+                if slots { &SLIDE_KEYS_QAT_RULER_ESCAPE } else { &SLIDE_KEYS_RULER_ESCAPE }
+            } else {
+                context_keys(slots, SLIDE_KEYS, &SLIDE_KEYS_RULER, &SLIDE_KEYS_QAT, &SLIDE_KEYS_QAT_RULER, ruler)
+            }
         } else {
             context_keys(slots, SHAPE_KEYS, &SHAPE_KEYS_RULER, &SHAPE_KEYS_QAT, &SHAPE_KEYS_QAT_RULER, ruler)
         }

@@ -579,12 +579,16 @@ impl Session {
                 self.tool.drag = Some(Drag::Freeform { mode, points, pressed: false });
                 return Ok(Value::Null);
             }
-            Some(Drag::Ink { points, ruler, .. }) => {
+            Some(Drag::Ink { points, ruler, edges, .. }) => {
                 self.tool.ink_preview.clear();
-                let line = self.ink_stroke(&points, &ruler);
-                if line.len() > 1 {
+                // The drag kept the stroke's distances to the ruler's edges: take the snapped line
+                // from that cache, and move the raw samples as they are when it does not snap.
+                if let Some(line) = crate::ruler::straighten_with(&points, &ruler, crate::ruler::SNAP, &edges) {
                     self.begin("Ink");
                     out = self.add_ink(line)?;
+                } else if points.len() > 1 {
+                    self.begin("Ink");
+                    out = self.add_ink(points)?;
                 }
             }
             Some(Drag::Resize { origs, .. }) => {
