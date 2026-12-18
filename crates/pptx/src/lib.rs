@@ -650,7 +650,7 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
-    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
+    apply_save_subset_fonts_setting(bytes, &mut pres);
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
@@ -670,7 +670,7 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
     let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
-    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
+    apply_save_subset_fonts_setting(bytes, &mut pres);
     post_import_timing(bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
@@ -681,18 +681,24 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
-    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
+    apply_save_subset_fonts_setting(bytes, &mut pres);
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
 
-fn has_explicit_save_subset_fonts(bytes: &[u8]) -> bool {
-    let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else { return false };
+fn unqualified_save_subset_fonts(bytes: &[u8]) -> Option<bool> {
+    let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else { return None };
     let root_rels = pkg.rels("").unwrap_or_default();
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
-    let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else { return false };
-    let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else { return false };
-    pres_el.attr("saveSubsetFonts").is_some()
+    let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else { return None };
+    let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else { return None };
+    pres_el.attr("saveSubsetFonts").map(|value| matches!(value.trim(), "true" | "1"))
+}
+
+fn apply_save_subset_fonts_setting(bytes: &[u8], presentation: &mut Presentation) {
+    let explicit_value = unqualified_save_subset_fonts(bytes);
+    presentation.save_subset_fonts = explicit_value.unwrap_or(false);
+    presentation.save_subset_fonts_explicit = explicit_value.is_some();
 }
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
@@ -1119,6 +1125,32 @@ mod import_theme_tests {
         root.attr("saveSubsetFonts").map(str::to_owned)
     }
 
+    fn pptx_with_presentation_root_attributes(attributes: &str) -> Vec<u8> {
+        let bytes = crate::export(&Presentation::default()).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_owned();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            if name == "ppt/presentation.xml" {
+                let mut xml = String::from_utf8(data).unwrap();
+                let root = xml.find("<p:presentation").unwrap();
+                let close = xml[root..].find('>').unwrap() + root;
+                xml.insert_str(close, attributes);
+                data = xml.into_bytes();
+            }
+            entries.push((name, data));
+        }
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn explicit_false_patch_is_root_scoped_and_preserves_namespaced_extensions() {
         let extension = "<p:extLst><p:ext uri=\"urn:test\"><x:setting saveSubsetFonts=\"1\"/></p:ext></p:extLst>";
@@ -1134,6 +1166,35 @@ mod import_theme_tests {
         let root = craft_drawingml::xmlx::parse(already_present.as_bytes()).unwrap();
         assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
         assert!(already_present.contains(extension));
+    }
+
+    #[test]
+    fn import_routes_use_only_unqualified_root_font_subset_value_and_presence() {
+        let cases = [
+            ("", false, false),
+            (" xmlns:x=\"urn:x\" x:saveSubsetFonts=\"1\"", false, false),
+            (" saveSubsetFonts=\"0\"", false, true),
+            (" saveSubsetFonts=\"1\"", true, true),
+        ];
+        for (attributes, expected_value, expected_presence) in cases {
+            let bytes = pptx_with_presentation_root_attributes(attributes);
+            let direct = crate::import(&bytes).unwrap();
+            let reported = crate::import_report(&bytes).unwrap().0;
+            let budgeted = crate::import_with_chart_budget(&bytes, usize::MAX).unwrap();
+            for presentation in [&direct, &reported, &budgeted] {
+                assert_eq!(presentation.save_subset_fonts, expected_value);
+                assert_eq!(presentation.save_subset_fonts_explicit, expected_presence);
+                let exported = crate::export(presentation).unwrap();
+                let xml_value = save_subset_fonts_xml_value(&exported);
+                if expected_value {
+                    assert!(matches!(xml_value.as_deref(), Some("1" | "true")));
+                } else if expected_presence {
+                    assert_eq!(xml_value.as_deref(), Some("0"));
+                } else {
+                    assert_eq!(xml_value, None);
+                }
+            }
+        }
     }
 
     fn custom() -> Presentation {
