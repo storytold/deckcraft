@@ -170,6 +170,7 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     use egui_kittest::kittest::Queryable;
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
+    session.execute("slide.new", &json!({})).unwrap();
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
@@ -206,6 +207,10 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
     assert!(!harness.state().show.as_ref().unwrap().control_focused, "Tab moves focus outside the toolbar");
     harness.run_steps(2);
     assert!(harness.query_by_label("Slide show controls").is_none(), "the toolbar hides after focus leaves and the timer has expired");
+    let slide = harness.state().show.as_ref().unwrap().state.slide;
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, slide + 1, "arrows navigate the show after toolbar focus leaves");
 }
 
 /// Browsed shows keep the windowed pointer-movement behavior.

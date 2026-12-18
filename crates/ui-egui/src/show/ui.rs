@@ -20,7 +20,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::texture_side;
-use craft::ui::runtime::commands::{CommandState, Commands as _};
+use craft::ui::runtime::commands::{CommandState, Commands as _, FireSource};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
@@ -401,7 +401,10 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
 
 fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
-    while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
+    while let Some((command, fired)) = bcx.take_command::<ShowCommands>() {
+        if show.control_focused && fired.source == FireSource::Key && matches!(&command, ShowCommands::Next | ShowCommands::Previous) {
+            continue;
+        }
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
 }
