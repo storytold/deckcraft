@@ -220,8 +220,7 @@ impl OpeningJobs {
                 let wanted = deckcraft_engine::io::same_file_key(&path);
                 if let Some((uid, Some(existing))) = snapshot.iter().find(|(_, existing)| {
                     existing.as_deref().is_some_and(|existing| {
-                        deckcraft_engine::file_access::check_read(existing).is_ok()
-                            && deckcraft_engine::io::same_file_key(existing) == wanted
+                        deckcraft_engine::file_access::check_read(existing).is_ok() && deckcraft_engine::io::same_file_key(existing) == wanted
                     })
                 }) {
                     return Ok(OpenResult::AlreadyOpen(*uid, existing.clone()));
