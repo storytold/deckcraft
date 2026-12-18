@@ -90,6 +90,8 @@ pub(crate) struct DialogState {
     pub spelling: Option<spelling::SpellingRun>,
     /// Photo Album's outstanding file picker ticket.
     pub album_pick: Option<craft::host::PickId>,
+    /// The first selected clip when Trim Media was opened.
+    pub trim_target: Option<crate::media::TrimTarget>,
     /// The current match and continuation position for Find.
     pub find: find::FindProgress,
     /// The document closing transaction.
@@ -156,7 +158,7 @@ pub(crate) const FORMS: &[(&str, FormSpec)] = &[
     ("setupShow", FormSpec::new(choice_forms::setup_show::open, choice_forms::setup_show::finish, false)),
     ("pasteSpecial", FormSpec::new(choice_forms::paste_special::open, choice_forms::paste_special::finish, false)),
     ("zoom", FormSpec::new(zoom::open, zoom::finish, false)),
-    ("trim", FormSpec::new(trim::open, trim::finish, false)),
+    ("trim", FormSpec { each_pass: Some(trim::each_pass), ..FormSpec::new(trim::open, trim::finish, false) }),
     ("gridOptions", FormSpec::new(grid_options::open, grid_options::finish, true)),
     ("columns", FormSpec::new(columns::open, columns::finish, true)),
     ("font", FormSpec::new(font::open, font::finish, true)),
@@ -225,6 +227,9 @@ pub(crate) fn open_now(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost,
             params["used"] = used;
         }
         let dialog = (spec.open)(app, ctx, &params);
+        if id == "trim" {
+            app.dialogs.trim_target = trim::target(app.session.active());
+        }
         return Ok(Some(host.open(if spec.held { dialog.held_ok() } else { dialog })));
     }
     match id {
@@ -267,6 +272,10 @@ fn settle(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, spelled: &mu
     // Preferences drains its action channel before restoring a cancelled opening snapshot.
     preferences::pump(app, ctx, host);
     while let Some((closed, key)) = host.take_keyed::<HostedParamDialog>() {
+        if key.as_deref() == Some("trim") {
+            app.dialogs.trim_target = None;
+            app.media.stop_trim_preview();
+        }
         if let DialogResult::Ok(result) = closed
             && let Some(spec) = form(&result.key)
             && !spec.held

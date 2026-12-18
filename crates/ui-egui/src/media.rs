@@ -11,6 +11,10 @@ use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed,
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 
+mod trim_preview;
+
+pub(crate) use trim_preview::{TrimPreviewFrame, TrimTarget};
+
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
 
@@ -59,6 +63,7 @@ pub struct MediaHost {
     gifs: HashMap<ShapeId, (f64, Option<f64>)>,
     /// Plays started so far: each voice knows which one started it.
     plays: u64,
+    trim_preview: Option<trim_preview::TrimPreview>,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -112,6 +117,7 @@ impl MediaHost {
             durations: HashMap::new(),
             gifs: HashMap::new(),
             plays: 0,
+            trim_preview: None,
         }
     }
 
@@ -137,6 +143,7 @@ impl MediaHost {
         self.player.stop_all();
         self.owners.clear();
         self.videos.clear();
+        self.trim_preview = None;
     }
 
     /// Length of `bytes` in seconds, remembered for this allocation. The map keeps the bytes, and
