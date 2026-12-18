@@ -14,14 +14,18 @@ fn preset_size(label: &str, portrait: bool) -> Option<(f64, f64)> {
     SLIDE_SIZES.iter().find(|(name, _, _)| *name == label).map(|(_, w, h)| oriented(*w, *h, portrait))
 }
 
+fn saved_size(fields: &DialogFields, index: usize) -> Option<(f64, f64)> {
+    let width = fields.number(format!("savedPreset{index}Width").as_str())?;
+    let height = fields.number(format!("savedPreset{index}Height").as_str())?;
+    (SLIDE_SIZE_RANGE.contains(&width) && SLIDE_SIZE_RANGE.contains(&height)).then_some((width, height))
+}
+
 fn follow_size(fields: &mut DialogFields) {
     let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
     let portrait = h > w;
     let selected = fields.text("preset").unwrap_or("custom");
     if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
-        let saved_width = fields.number(format!("savedPreset{index}Width").as_str());
-        let saved_height = fields.number(format!("savedPreset{index}Height").as_str());
-        if saved_width == Some(w) && saved_height == Some(h) {
+        if saved_size(fields, index) == Some((w, h)) {
             fields.set("orient", if portrait { "portrait" } else { "landscape" });
             return;
         }
@@ -39,12 +43,7 @@ fn follow_size(fields: &mut DialogFields) {
 fn apply_preset(fields: &mut DialogFields) {
     let selected = fields.text("preset").unwrap_or("custom");
     if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
-        let width = fields.number(format!("savedPreset{index}Width").as_str());
-        let height = fields.number(format!("savedPreset{index}Height").as_str());
-        if let (Some(width), Some(height)) = (width, height)
-            && SLIDE_SIZE_RANGE.contains(&width)
-            && SLIDE_SIZE_RANGE.contains(&height)
-        {
+        if let Some((width, height)) = saved_size(fields, index) {
             fields.set("w", width);
             fields.set("h", height);
             follow_size(fields);
@@ -58,9 +57,16 @@ fn apply_preset(fields: &mut DialogFields) {
 
 fn swap(fields: &mut DialogFields) {
     if let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) {
-        let (w, h) = oriented(w, h, fields.text("orient") == Some("portrait"));
+        let portrait = fields.text("orient") == Some("portrait");
+        let (w, h) = oriented(w, h, portrait);
         fields.set("w", w);
         fields.set("h", h);
+        let selected = fields.text("preset").unwrap_or("custom");
+        if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
+            if saved_size(fields, index).is_some_and(|(saved_w, saved_h)| oriented(saved_w, saved_h, portrait) == (w, h)) {
+                return;
+            }
+        }
         follow_size(fields);
     }
 }
@@ -174,6 +180,24 @@ mod tests {
         assert_eq!(fields.text("orient"), Some("portrait"));
         assert_eq!(fields.text("preset"), Some("saved:0"));
         fields.set("w", 500.0);
+        follow_size(&mut fields);
+        assert_eq!(fields.text("preset"), Some("custom"));
+    }
+
+    #[test]
+    fn explicit_orientation_toggle_retains_saved_choice_but_dimension_edit_clears_it() {
+        let mut fields = DialogFields::new();
+        fields.set("preset", "saved:0");
+        fields.set("orient", "portrait");
+        fields.set("w", 420.0);
+        fields.set("h", 595.0);
+        fields.set("savedPreset0Width", 420.0);
+        fields.set("savedPreset0Height", 595.0);
+        fields.set("orient", "landscape");
+        swap(&mut fields);
+        assert_eq!((fields.number("w"), fields.number("h")), (Some(595.0), Some(420.0)));
+        assert_eq!(fields.text("preset"), Some("saved:0"));
+        fields.set("w", 600.0);
         follow_size(&mut fields);
         assert_eq!(fields.text("preset"), Some("custom"));
     }

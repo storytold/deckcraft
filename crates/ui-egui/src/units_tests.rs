@@ -205,6 +205,19 @@ fn named_slide_sizes_save_reuse_cancel_and_recover_from_validation() {
     h.run_steps(2);
     let fields = dialog_fields(&h, "slideSize");
     assert_eq!((fields["w"].as_f64(), fields["h"].as_f64()), (Some(595.0), Some(420.0)));
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"orient", "value":"portrait"}));
+    h.run_steps(2);
+    let fields = dialog_fields(&h, "slideSize");
+    assert_eq!((fields["w"].as_f64(), fields["h"].as_f64()), (Some(420.0), Some(595.0)));
+    assert_eq!(fields["preset"], "saved:0");
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"orient", "value":"landscape"}));
+    h.run_steps(2);
+    let fields = dialog_fields(&h, "slideSize");
+    assert_eq!((fields["w"].as_f64(), fields["h"].as_f64()), (Some(595.0), Some(420.0)));
+    assert_eq!(fields["preset"], "saved:0");
+    dialog_method(&mut h, "ui.dialog.set", json!({"dialog":"top", "field":"w", "value":600.0}));
+    h.run_steps(2);
+    assert_eq!(dialog_fields(&h, "slideSize")["preset"], "custom");
     dialog_method(&mut h, "ui.dialog.cancel", json!({"dialog":"top"}));
     h.run_steps(2);
 
