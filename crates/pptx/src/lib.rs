@@ -691,11 +691,43 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptxE
 /// keeps its leading rows); the file still opens.
 pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<String>), PptxError> {
     let mut missing = preflight_slides(bytes)?;
-    let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
+    let (p, lost, mut warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
     post_import_timing(bytes, &mut pres);
+    if pptx_has_active_x_controls(bytes) {
+        warnings.push("ActiveX controls are opened as pictures and won't remain interactive when saved".into());
+    }
     Ok((pres, missing, warnings))
+}
+
+/// ActiveX controls are represented by fallback pictures in the editable model. Inspect only
+/// slide XML parts, where the control elements live, so unrelated package text and media do not
+/// trigger a warning.
+fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
+    let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else {
+        return false;
+    };
+    let slides: Vec<String> = pkg
+        .names()
+        .into_iter()
+        .filter(|name| {
+            let name = name.to_ascii_lowercase();
+            name.starts_with("ppt/slides/slide") && name.ends_with(".xml") && !name.contains("/_rels/")
+        })
+        .take(MAX_SLIDE_ENTRIES + 1)
+        .map(str::to_string)
+        .collect();
+    for slide in slides {
+        let Ok(Some(raw)) = pkg.read_limited(&slide, craft_pptx::MAX_XML_PART as u64) else {
+            continue;
+        };
+        let utf8 = craft_xml::to_utf8(&raw);
+        if craft_drawingml::xmlx::parse(&utf8).is_ok_and(|root| root.find(craft_xml::Local("control")).is_some()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// [`import`] with a lower presentation-wide chart point budget, so tests reach the over-budget

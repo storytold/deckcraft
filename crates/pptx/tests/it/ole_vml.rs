@@ -279,6 +279,16 @@ fn activex_controls_show_their_pictures() {
 }
 
 #[test]
+fn import_report_warns_for_active_x_fallback_pictures_only() {
+    let (_, _, warnings) = deckcraft_pptx::import_report(&deck()).expect("import ActiveX deck");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls") && warning.contains("pictures")));
+
+    let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
+    let (_, _, warnings) = deckcraft_pptx::import_report(&ordinary).expect("import ordinary deck");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+#[test]
 fn many_objects_sharing_one_vml_drawing_each_get_their_preview() {
     // 200 frames look up the same drawing (it is parsed once); every other one names a shape id
     // the drawing doesn't have.
