@@ -299,7 +299,10 @@ fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
     app.save();
     assert!(app.session.active().unwrap().is_dirty());
     assert!(app.dialogs.save_failures.contains_key(&original));
-    assert!(app.dialogs.save_failures[&original].contains("permission denied"));
+    assert_eq!(
+        app.dialogs.save_failures[&original],
+        format!("Couldn't save Original.pptx: {}", craft::host::FileError::PermissionDenied("Original.pptx".into()))
+    );
     assert!(files.written().is_empty());
     assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
     h.run_steps(2);

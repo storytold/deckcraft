@@ -481,7 +481,7 @@ impl SlideApp {
         };
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
         let suggested = self.suggested_name(ext);
-        self.save_as_outcome_for(uid, format, &suggested, instance)
+        self.save_as_outcome_for(uid, ext, &suggested, instance)
     }
 
     /// Ask for a new file for the named document, even if another document is now active.
