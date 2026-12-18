@@ -212,6 +212,7 @@ impl SlideApp {
             print_preview_ctx: ctx.clone(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             print_preview_sequence: 0,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             status_generation: 0,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             pending_print_preview_status: None,
