@@ -828,7 +828,9 @@ impl SlideApp {
                     if let FileOperation::Camera(pick) = &pending.operation {
                         match pick {
                             CameraPick::Model => self.camera_model_pick(Some(&path.to_string_lossy())),
-                            CameraPick::Replacement { params } => self.camera_replacement_pick(params, &name, Some(&path), None),
+                            CameraPick::Replacement { params } => {
+                                self.camera_replacement_pick(pending.target, params, &name, Some(&path), None);
+                            }
                         }
                         continue;
                     }
@@ -847,7 +849,9 @@ impl SlideApp {
                     if let FileOperation::Camera(pick) = &pending.operation {
                         match pick {
                             CameraPick::Model => self.camera_model_pick(None),
-                            CameraPick::Replacement { params } => self.camera_replacement_pick(params, &name, None, Some(&bytes)),
+                            CameraPick::Replacement { params } => {
+                                self.camera_replacement_pick(pending.target, params, &name, None, Some(&bytes));
+                            }
                         }
                         continue;
                     }

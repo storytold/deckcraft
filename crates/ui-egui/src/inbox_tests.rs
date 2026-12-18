@@ -11,6 +11,8 @@ use serde_json::json;
 
 use super::{Services, SlideApp};
 use crate::Session;
+use crate::app::FileOperation;
+use crate::app::files::CameraPick;
 
 fn png() -> Vec<u8> {
     // 1×1 RGB PNG. Enough for `insert.picture` to accept it.
@@ -199,4 +201,38 @@ fn a_closed_or_cancelled_request_does_not_insert_into_the_active_document() {
     assert_eq!(n, 0, "a file for a closed presentation is not inserted into the one now open");
     let status = app.status.as_ref().map(|(t, _)| t.as_str()).unwrap_or("");
     assert!(status.contains("closed"), "{status}");
+}
+
+/// A Camera Background replacement chosen on one presentation is applied to that presentation's
+/// Cameo even if the user switches to another deck before the picker answers; a fresh deck's first
+/// Cameo has the same numeric id, so an untargeted send would change the wrong shape.
+#[test]
+fn a_camera_replacement_stays_on_the_presentation_that_asked_for_it() {
+    let (mut h, files) = setup();
+    let app = h.state_mut();
+    let uid_a = app.session.active().unwrap().uid;
+    let id_a = app.session.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    app.queue_file_pick("picture", FileOperation::Camera(CameraPick::Replacement { params: json!({"mode": "custom", "ids": [id_a]}) }));
+    let ticket = app.pending_files.last().unwrap().ticket;
+    app.session.execute("file.new", &json!({})).unwrap();
+    let uid_b = app.session.active().unwrap().uid;
+    let id_b = app.session.execute("insert.cameo", &json!({})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(id_b, id_a, "the two fresh decks give their Cameos the same id");
+    deliver(&files, ticket, "replacement.png", png());
+    app.take_file_answers();
+    let status = app.status.as_ref().map(|(t, _)| t.clone()).unwrap_or_default();
+    let mode = |uid: u64| {
+        let st = app.session.documents().iter().find(|d| d.uid == uid).expect("document");
+        st.doc
+            .slides
+            .iter()
+            .flat_map(|s| s.shapes.iter())
+            .find(|s| s.is_cameo())
+            .and_then(|s| s.cameo.as_ref())
+            .and_then(|c| c.background.as_ref())
+            .map(|b| b.mode)
+    };
+    assert_eq!(mode(uid_a), Some(deckcraft_model::CameraBackgroundMode::Custom), "{status}");
+    assert_eq!(mode(uid_b), None, "the deck switched to is untouched: {status}");
+    assert_eq!(app.session.active().unwrap().uid, uid_b, "the view stays on the document the user switched to");
 }

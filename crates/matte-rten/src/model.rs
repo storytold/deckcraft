@@ -54,7 +54,7 @@ pub fn probe() -> (PathBuf, ModelState) {
 /// [`probe`] over an explicit root order: the first root with a file of the manifest's size wins,
 /// a wrong-size file is remembered and reported only when no root has a valid one, and an empty
 /// list falls back to the missing state for `models`.
-fn probe_roots(roots: &[PathBuf]) -> (PathBuf, ModelState) {
+pub(crate) fn probe_roots(roots: &[PathBuf]) -> (PathBuf, ModelState) {
     let root = roots.first().cloned().unwrap_or_else(|| PathBuf::from("models"));
     let mut failure: Option<(PathBuf, ModelState)> = None;
     for candidate in roots {

@@ -21,6 +21,9 @@ pub const DEFAULT_INTERVAL_MS: u64 = 2_000;
 /// What the desktop host installs into `Platform::matte`.
 pub struct Service {
     root: PathBuf,
+    /// `with_root` pinned discovery to that one root; `refresh` then probes it alone instead of
+    /// walking the machine's roots, so a test never depends on a model installed elsewhere.
+    pinned_root: bool,
     state: ModelState,
     worker: Option<MatteWorker>,
     /// The one file job at a time: a consented download or a picked-file import. Both write the
@@ -35,6 +38,9 @@ pub struct Service {
     /// The current `Failed` state came from a file job and stays on screen until the user acts
     /// on it; probe and load failures are re-probed by [`Service::refresh`].
     job_failed: bool,
+    /// Why the last file job failed, kept beside a still-usable previous model (the state then
+    /// stays `Ready`) so the panel can report the failure without making the model unusable.
+    job_error: Option<String>,
     /// The model path whose worker load failed, so `refresh` only starts a new load when the
     /// ready path actually changed: re-hashing 191 MB every probe interval would be worse than
     /// the cached failure.
@@ -53,7 +59,7 @@ impl Service {
     /// Discover the model now. No network, no load until the first frame asks for a matte.
     pub fn new(interval_ms: u64) -> Self {
         let (root, state) = model::probe();
-        Self::with_state(root, state, interval_ms)
+        Self::with_state(root, state, interval_ms, false)
     }
 
     /// A service over one explicit model root, for tests and for a host that decides where the
@@ -67,12 +73,13 @@ impl Service {
             }
             _ => model::missing_state(&root),
         };
-        Self::with_state(root, state, interval_ms)
+        Self::with_state(root, state, interval_ms, true)
     }
 
-    fn with_state(root: PathBuf, state: ModelState, interval_ms: u64) -> Self {
+    fn with_state(root: PathBuf, state: ModelState, interval_ms: u64, pinned_root: bool) -> Self {
         Service {
             root,
+            pinned_root,
             state,
             worker: None,
             job: None,
@@ -80,6 +87,7 @@ impl Service {
             job_control: None,
             job_install: false,
             job_failed: false,
+            job_error: None,
             failed_load_path: None,
             interval: Duration::from_millis(interval_ms.clamp(0, 60_000)),
             accelerator: Accelerator::default(),
@@ -93,7 +101,8 @@ impl Service {
 
     /// Re-read the model directory. The panel calls this when it opens.
     pub fn refresh(&mut self) {
-        let (root, state) = model::probe();
+        let (root, state) =
+            if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
         self.root = root;
         if self.job.is_some() {
             return;
@@ -160,7 +169,6 @@ impl Service {
         if let Some(h) = self.job.take() {
             let _ = h.join();
         }
-        let install = self.job_install;
         self.job_install = false;
         self.job_control = None;
         // The thread records why the job failed. Probing the disk cannot tell a network
@@ -168,23 +176,25 @@ impl Service {
         // file — so keep the failure sentence for the panel.
         let failure =
             self.job_state.take().and_then(|shared| shared.lock().ok().map(|s| s.clone())).filter(|s| matches!(s, ModelState::Failed { .. }));
-        // A *successful* job replaced whatever the worker had: an import always starts the worker
-        // from the new bytes, and a successful download drops the cached failure before probing,
-        // so `refresh` can report Ready. A failed job left the file alone, so its worker failure
-        // (and the retry path the panel offers for it) stays.
-        if failure.is_none() && (install || self.worker.as_ref().is_some_and(|w| matches!(w.error(), Some(MatteError::Unavailable(_))))) {
+        // A *successful* job replaced the model file: drop the worker whatever it was doing (even
+        // a load still in flight on the old bytes), so the next frame loads the new file. A failed
+        // job left the file alone, so its worker failure stays for the panel and retry path.
+        if failure.is_none() {
             self.worker = None;
             self.failed_load_path = None;
         }
         self.refresh();
-        if !self.state.is_ready()
-            && let Some(failed) = failure
-        {
+        if let Some(failed) = failure {
             if let ModelState::Failed { detail } = &failed {
                 log::warn!("camera background model file job did not install: {detail}");
+                self.job_error = Some(detail.clone());
             }
-            self.job_failed = true;
-            self.state = failed;
+            // A previously installed model stays usable; `job_error` reports the failed job
+            // beside it. Only with no usable model does the state itself become `Failed`.
+            if !self.state.is_ready() {
+                self.job_failed = true;
+                self.state = failed;
+            }
         }
     }
 }
@@ -193,6 +203,10 @@ impl MatteService for Service {
     fn state(&mut self) -> ModelState {
         self.poll_job();
         self.state.clone()
+    }
+
+    fn job_error(&self) -> Option<String> {
+        self.job_error.clone()
     }
 
     fn refresh(&mut self) {
@@ -228,6 +242,7 @@ impl MatteService for Service {
         self.job_control = None;
         self.job_install = true;
         self.job_failed = false;
+        self.job_error = None;
         self.state = ModelState::Installing;
         Ok(())
     }
@@ -266,6 +281,7 @@ impl MatteService for Service {
         self.job_control = Some(control);
         self.job_install = false;
         self.job_failed = false;
+        self.job_error = None;
         self.state = ModelState::Downloading { received: 0, total: deckcraft_matte::manifest::MODEL_BYTES };
         Ok(())
     }
@@ -435,7 +451,8 @@ mod tests {
     }
 
     /// A failed download reports the thread's sentence, not "not installed": the state comes from
-    /// the service's own temporary root, so this is unconditional.
+    /// the service's own temporary root, so this is unconditional. The handle is finished first so
+    /// `state()` runs the production completion path instead of reading the active job.
     #[test]
     fn a_failed_download_keeps_the_threads_sentence() {
         let dir = crate::test_temp::TempDir::new("download-sentence");
@@ -443,10 +460,65 @@ mod tests {
         let shared = Arc::new(Mutex::new(ModelState::Failed { detail: "download failed: connection reset".into() }));
         s.job = Some(std::thread::spawn(|| {}));
         s.job_state = Some(Arc::clone(&shared));
+        for _ in 0..400 {
+            if s.job.as_ref().is_some_and(|h| h.is_finished()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.job.as_ref().is_some_and(|h| h.is_finished()), "the download thread finished");
         match s.state() {
             ModelState::Failed { detail } => assert!(detail.contains("connection reset"), "{detail}"),
             other => panic!("{other:?}"),
         }
+    }
+
+    /// A failed import while an older model file still matches the manifest size must not hide the
+    /// import error: the previous model stays usable and the job failure is reported beside it.
+    #[test]
+    fn a_failed_import_keeps_the_previous_model_usable_and_reports_the_error() {
+        let dir = crate::test_temp::TempDir::new("import-over-model");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let mut s = Service::with_root(root, 0);
+        assert!(s.state().is_ready(), "the existing size-matching model is ready");
+        let picked = dir.path().join("picked.onnx");
+        std::fs::write(&picked, b"not the model").expect("picked file");
+        s.install(&picked.to_string_lossy()).expect("the import job started");
+        for _ in 0..400 {
+            if !matches!(s.state(), ModelState::Installing) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.state().is_ready(), "the existing model stays usable: {:?}", s.state());
+        let error = s.job_error().expect("the failed import is reported");
+        assert!(error.contains("bytes") || error.contains("model"), "{error}");
+        assert_eq!(s.job_error().as_deref(), Some(error.as_str()), "the failure stays visible on later polls");
+    }
+
+    /// A finished job that replaced the model file drops the old worker even when it had not
+    /// reported a load failure yet: a load still running on the old bytes must not fail later and
+    /// mark the freshly installed model unusable.
+    #[test]
+    fn a_successful_job_drops_the_old_worker_even_without_a_recorded_failure() {
+        let dir = crate::test_temp::TempDir::new("replace-worker");
+        let mut s = Service::with_root(dir.path().to_path_buf(), 0);
+        s.worker = Some(MatteWorker::new(Box::new(deckcraft_matte::EllipseSegmenter::default()), Duration::from_millis(0)).expect("worker"));
+        let shared = Arc::new(Mutex::new(ModelState::Ready { path: "model.onnx".into(), bytes: 1 }));
+        s.job = Some(std::thread::spawn(|| {}));
+        s.job_state = Some(Arc::clone(&shared));
+        for _ in 0..400 {
+            if s.job.as_ref().is_some_and(|h| h.is_finished()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.job.as_ref().is_some_and(|h| h.is_finished()), "the model job finished");
+        let _ = s.state();
+        assert!(s.worker.is_none(), "a successful job replaces the worker that was loading the old file");
     }
 
     /// A model the hash check accepts but RTen cannot load is remembered as the state, so the

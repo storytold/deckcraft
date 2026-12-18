@@ -63,6 +63,12 @@ pub struct Timings {
 /// The host's camera-background service.
 pub trait MatteService: Send {
     fn state(&mut self) -> ModelState;
+    /// The last model file job's failure, when it was recorded beside a model that is still
+    /// usable: a failed import or download must not hide the previous model's availability or
+    /// its own error. Hosts without background model jobs return `None`.
+    fn job_error(&self) -> Option<String> {
+        None
+    }
     /// Re-read the model directory: a host calls this when the panel opens, so a model the user
     /// copied in while the app ran is noticed. A no-op for a host with no model of its own, and
     /// never while a download runs.

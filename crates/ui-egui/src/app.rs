@@ -389,12 +389,13 @@ impl SlideApp {
     }
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
-    /// Apply a `cameo.preview` request from the engine to the live camera host.
-    fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
-        if device.is_some() {
+    /// Apply a `cameo.preview` request from the engine to the live camera host. `device` is
+    /// ignored when the resolved request turns the preview off (the engine contract).
+    pub(crate) fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
+        let on = on.unwrap_or_else(|| !self.camera.preview_on());
+        if on && device.is_some() {
             self.camera.set_device(device);
         }
-        let on = on.unwrap_or_else(|| !self.camera.preview_on());
         self.camera.set_preview(on);
     }
 

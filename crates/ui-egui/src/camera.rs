@@ -1625,4 +1625,21 @@ mod tests {
         let at_origin = mesh.vertices.iter().any(|v| v.pos.x < 1.0 && v.pos.y < 1.0);
         assert!(!at_origin, "no vertex leaks to the origin: the transform applied once");
     }
+
+    /// A `cameo.preview` request that turns capture off ignores its `device` even when the toggle
+    /// was implied: `{"on": false, "device": "cam-3"}` must not switch the remembered camera.
+    #[test]
+    fn a_preview_request_that_turns_capture_off_ignores_the_device() {
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default())), ..crate::Services::default() };
+        let mut app = crate::test_harness::test_app(crate::Session::new(), services);
+        app.apply_camera_request(Some(true), Some("cam-2".into()));
+        assert!(app.camera.preview_on());
+        assert_eq!(app.camera.device().map(String::as_str), Some("cam-2"));
+        app.apply_camera_request(Some(false), Some("cam-3".into()));
+        assert!(!app.camera.preview_on());
+        assert_eq!(app.camera.device().map(String::as_str), Some("cam-2"), "turning the preview off keeps its device");
+        app.apply_camera_request(None, Some("cam-4".into()));
+        assert!(app.camera.preview_on(), "toggle from off starts the preview");
+        assert_eq!(app.camera.device().map(String::as_str), Some("cam-4"), "turning it on applies the requested device");
+    }
 }

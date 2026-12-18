@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use super::super::{Icon, SlideApp};
 use super::cameo_ids;
+use crate::FileTarget;
 use crate::app::FileOperation;
 use crate::app::files::CameraPick;
 
@@ -92,7 +93,8 @@ pub(super) fn background_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("cameo.background.model", "Model", Icon::Folder.id().into()), |ui| {
         let state = app.matte.as_mut().map(|m| m.state());
-        model_panel(app, ui, state);
+        let job_error = app.matte.as_ref().and_then(|m| m.job_error());
+        model_panel(app, ui, state, job_error);
     });
 }
 
@@ -151,9 +153,11 @@ impl SlideApp {
     }
 
     /// The replacement pick answered: bound it, check its header, and send it inline with the
-    /// captured mode. A file over the engine's limit is refused with the same sentence the
-    /// command would give, before it is read or base64-encoded.
-    pub(crate) fn camera_replacement_pick(&mut self, params: &Value, name: &str, path: Option<&Path>, supplied: Option<&[u8]>) {
+    /// captured mode to the presentation and slide captured when the picker opened (`target`), so
+    /// a later document switch cannot apply it to another deck's shape with the same id. A file
+    /// over the engine's limit is refused with the same sentence the command would give, before
+    /// it is read or base64-encoded.
+    pub(crate) fn camera_replacement_pick(&mut self, target: FileTarget, params: &Value, name: &str, path: Option<&Path>, supplied: Option<&[u8]>) {
         let limit = deckcraft_engine::cmd::cameo_background::MAX_INLINE_IMAGE_BYTES as u64;
         if let Some(path) = path {
             // The metadata check is the cheap bound: a 500 MB file is refused before it is read
@@ -165,17 +169,17 @@ impl SlideApp {
                 return;
             }
             match self.host.files().read(path) {
-                Ok(bytes) => self.camera_replacement_send(params, name, limit, &bytes),
+                Ok(bytes) => self.camera_replacement_send(target, params, name, limit, &bytes),
                 Err(e) => self.set_status(format!("Cannot read {name}: {e}")),
             }
             return;
         }
         if let Some(bytes) = supplied {
-            self.camera_replacement_send(params, name, limit, bytes);
+            self.camera_replacement_send(target, params, name, limit, bytes);
         }
     }
 
-    fn camera_replacement_send(&mut self, params: &Value, name: &str, limit: u64, bytes: &[u8]) {
+    fn camera_replacement_send(&mut self, target: FileTarget, params: &Value, name: &str, limit: u64, bytes: &[u8]) {
         if bytes.len() as u64 > limit {
             self.set_status(format!("Cannot use {name}: the picture is larger than {} MB", limit / (1024 * 1024)));
             return;
@@ -188,7 +192,9 @@ impl SlideApp {
         }
         let mut p = params.clone();
         p["imageData"] = json!(deckcraft_engine::cmd::base64_encode(bytes));
-        let _ = self.run("cameo.background", p);
+        if let Err(e) = self.execute_on_target(&target, name, "cameo.background", &p) {
+            self.set_status(e);
+        }
         self.camera_background_checked = None;
     }
 }
@@ -211,7 +217,7 @@ fn current_mode(app: &SlideApp) -> Option<CameraBackgroundMode> {
     (cameos > 0).then_some(shared).flatten()
 }
 
-fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>) {
+fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>, job_error: Option<String>) {
     let Some(state) = state else {
         ui.label("Camera backgrounds need the desktop app: this build has no segmentation model.");
         return;
@@ -220,6 +226,9 @@ fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>) {
         ModelState::Ready { bytes, .. } => {
             let timings = app.matte.as_ref().map(|m| m.timings()).unwrap_or_default();
             ui.label(format!("Background model ready ({:.1} MB)", *bytes as f64 / 1_000_000.0));
+            if let Some(error) = job_error.as_deref() {
+                ui.label(format!("The last model update failed: {error}"));
+            }
             if timings.runs > 0 {
                 ui.label(format!("Last matte {} ms; {} reused frames", timings.last_ms, timings.reused));
             }
@@ -268,7 +277,10 @@ fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>) {
             import_button(app, ui);
         }
     }
-    ui.label("Live capture arrives with issue #1837; backgrounds are saved and previewable now.");
+    ui.label(
+        "Live camera preview shows the raw camera and does not apply background modes yet (#1837); \
+         the offscreen preview composites them, and backgrounds are saved and round-trip now.",
+    );
 }
 
 /// A wrapping, selectable value: the hash, URL and directory can be read and copied, and a long

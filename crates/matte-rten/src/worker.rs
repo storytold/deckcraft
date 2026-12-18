@@ -105,6 +105,22 @@ impl MatteWorker {
         }
     }
 
+    /// Offer `frame` only when nothing is waiting and the interval has elapsed, checking and
+    /// stamping under one lock so two callers sharing the worker cannot both pass the gate and
+    /// replace or re-queue a frame before the interval. Returns whether this call enqueued it.
+    fn submit_if_due(&self, frame: &RgbaFrame) -> bool {
+        if let Ok(mut s) = self.shared.0.lock()
+            && s.pending.is_none()
+            && s.last_submit.is_none_or(|t| t.elapsed() >= self.interval)
+        {
+            s.pending = Some(frame.clone());
+            s.last_submit = Some(std::time::Instant::now());
+            self.shared.1.notify_one();
+            return true;
+        }
+        false
+    }
+
     /// The last completed matte, if any. Shared, not cloned: a caller that keeps the reference for
     /// one frame must not copy the whole 512x512 (or frame-sized) mask.
     pub fn latest(&self) -> Option<Arc<Matte>> {
@@ -134,22 +150,19 @@ impl MatteWorker {
         submit: bool,
     ) -> Result<Option<RgbaFrame>, MatteError> {
         let latest = self.latest();
-        let mut submitted = false;
         // One gate for every submission, first or later: a frame already waiting is not replaced,
         // and a segmenter that fails persistently is retried on the interval instead of on every
         // call. `last_submit` is `None` before the first submit, so the first frame goes now.
-        if submit
-            && let Ok(s) = self.shared.0.lock()
-            && s.pending.is_none()
-            && s.last_submit.is_none_or(|t| t.elapsed() >= self.interval)
-        {
-            drop(s);
-            self.submit(frame.clone());
-            submitted = true;
+        if submit {
+            self.submit_if_due(frame);
         }
         if let Some(m) = latest {
             let out = self.composite_cached(frame, &m, options, replacement)?;
-            if !submitted && let Ok(mut s) = self.shared.0.lock() {
+            // A returned composite that used the cached matte is a reuse even when this call also
+            // queued the next inference; Normal returns the frame untouched and is not a reuse.
+            if options.mode != CameraBackgroundMode::Normal
+                && let Ok(mut s) = self.shared.0.lock()
+            {
                 s.timings.reused = s.timings.reused.saturating_add(1);
             }
             return Ok(Some(out));
@@ -348,15 +361,27 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let attempts = Arc::new(AtomicUsize::new(0));
         let counter = Arc::clone(&attempts);
+        let loader_thread = Arc::new(std::sync::Mutex::new(None));
+        let recorded = Arc::clone(&loader_thread);
         let w = MatteWorker::with_loader(
             Box::new(move || {
+                *recorded.lock().expect("record the loader thread") = Some(std::thread::current().id());
                 counter.fetch_add(1, Ordering::Relaxed);
                 Err(MatteError::Unavailable("the model is missing".into()))
             }),
             Duration::from_millis(0),
         )
         .expect("worker");
-        assert_eq!(attempts.load(Ordering::Relaxed), 0, "the loader did not run on the caller's thread");
+        let caller = std::thread::current().id();
+        for _ in 0..200 {
+            if attempts.load(Ordering::Relaxed) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let ran_on = loader_thread.lock().expect("loader thread").expect("the loader ran");
+        assert_ne!(ran_on, caller, "the loader runs on the worker's thread, not the caller's");
+        assert_eq!(attempts.load(Ordering::Relaxed), 1, "the load is attempted once");
         let f = frame();
         let opts = CompositeOptions::new(CameraBackgroundMode::Blur);
         let mut error = None;
@@ -372,6 +397,53 @@ mod tests {
         assert!(matches!(error, Some(MatteError::Unavailable(_))), "{error:?}");
         let _ = w.process(&f, &opts, None, false);
         assert_eq!(attempts.load(Ordering::Relaxed), 1, "a failed load is not retried per call");
+    }
+
+    /// A returned composite that used the cached matte counts as a reuse even on the call that
+    /// also queues the next inference; a Normal frame is returned untouched and does not count.
+    #[test]
+    fn a_submission_that_also_reuses_the_cached_matte_counts_the_reuse() {
+        let w = MatteWorker::new(Box::new(EllipseSegmenter::default()), Duration::from_millis(0)).expect("worker");
+        let f = frame();
+        let opts = CompositeOptions::new(CameraBackgroundMode::Removed);
+        let _ = w.process(&f, &opts, None, true);
+        for _ in 0..200 {
+            if w.latest().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(w.latest().is_some(), "the first matte exists");
+        let before = w.timings().reused;
+        let normal = CompositeOptions::new(CameraBackgroundMode::Normal);
+        let _ = w.process(&f, &normal, None, false).expect("normal").expect("frame");
+        assert_eq!(w.timings().reused, before, "a Normal frame is not a composite reuse");
+        // The interval has elapsed and nothing is waiting, so this call queues a new inference
+        // while compositing with the cached matte it read first.
+        let _ = w.process(&f, &opts, None, true).expect("cached").expect("composited");
+        assert_eq!(w.timings().reused, before + 1, "the reused matte is counted even when the call also submits");
+    }
+
+    /// Concurrent callers sharing the worker must not both pass the submission gate: one reserves
+    /// the waiting slot and the timestamp together.
+    #[test]
+    fn concurrent_submissions_take_the_slot_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let w = MatteWorker::new(Box::new(EllipseSegmenter::default()), Duration::from_secs(3_600)).expect("worker");
+        let f = frame();
+        let wins = AtomicUsize::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    if w.submit_if_due(&f) {
+                        wins.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(wins.load(Ordering::Relaxed), 1, "exactly one caller enqueues the frame");
     }
 
     #[test]
