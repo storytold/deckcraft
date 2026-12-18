@@ -2574,3 +2574,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-18 — drift: origin/main 7db1be5f merged into collab/integration
+
+- **Drift.** `origin/main` `7db1be5f9` (+10 commits after `eb4464a9`: PR #2964 opened presentation theme
+  restoration — independent colors/fonts, media reuse, gallery fixtures and the no-change guarded apply —
+  and PR #2904 Smaller PDF (150 DPI) checkbox in Backstage Create Handout) merged cleanly into truth
+  `6132db95` as `720a13a1` (`--no-ff`). Fourteen files changed (+761/−42), all in `crates/engine` and
+  `crates/ui-egui` (design commands, backstage/export dialogs, theme gallery tests, ribbon design, test
+  harness). No `.github`, no crate pins (`craft-live` `copoka/craft-libs@83724dbd`, `craft-crdt`
+  `c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `720a13a1` — fmt, pdf-deps, clippy,
+  test **2803 run, 2803 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261218/deckcraft-gate-drift-7db1be5f.log`. The first test run tripped the known
+  loopback flake `the_adapter_uploads_a_new_picture_and_the_room_keeps_it_by_id` (`Connection reset by
+  peer` from a foreign ticket); the test passed 5/5 isolated and the full rerun was green.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin of all four `craft-*`
+  crates when craft-libs #8139/#8201/#345/#8547 land.
