@@ -3,7 +3,7 @@ use super::{
     DocState, Hyperlink, Pos, Result, RunProps, SELECT_TEXT_OR_SHAPE, Session, ShapeId, ShapeKind, TextBody, TextSel, Value, bad, body_of, ed,
     edit_shapes, edit_text, json, ok, str_param,
 };
-use deckcraft_model::resolve::{self, Ctx};
+use deckcraft_model::resolve;
 use std::collections::VecDeque;
 
 /// Apply run formatting to the text selection (or, when not editing, to all text of the
@@ -231,7 +231,7 @@ fn format_para_inner(
         let (a, b) = t.ordered();
         let doc = resolve_alignment.then(|| st.doc.clone());
         let shape = resolve_alignment.then(|| st.shape(t.shape).cloned()).flatten();
-        let ctx = doc.as_ref().and_then(|doc| doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(doc, slide)));
+        let ctx = doc.as_ref().and_then(|doc| crate::cmd::text::ctx_for(doc, &st.selection));
         // Only the list-style levels of the paragraphs touched, on a layout or master placeholder.
         let levels: Vec<u8> = master_levels(st, &t, (a, b)).into_iter().map(|(l, _)| l).collect();
         edit_text(s, |body, _| {
@@ -259,7 +259,7 @@ fn format_para_inner(
     let cells = st.selection.cells;
     let on_master = editing_master(st);
     let doc = resolve_alignment.then(|| st.doc.clone());
-    let ctx = doc.as_ref().and_then(|doc| doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(doc, slide)));
+    let ctx = doc.as_ref().and_then(|doc| crate::cmd::text::ctx_for(doc, &st.selection));
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let id = sh.id;
         let inherited = on_master && sh.ph.is_some();
