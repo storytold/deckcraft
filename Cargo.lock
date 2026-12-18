@@ -2684,12 +2684,14 @@ dependencies = [
  "egui_kittest",
  "log",
  "memory-stats",
+ "rfd",
  "serde",
  "serde_json",
  "skrifa 0.47.0",
  "sys-locale",
  "toml",
  "ttf-parser",
+ "ureq",
  "web-time",
 ]
 

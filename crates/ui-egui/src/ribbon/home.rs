@@ -497,4 +497,11 @@ pub(crate) fn home(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+    row.group(RibbonGroup::new("home.assistant", Word::plain(tl!("AI Assistant")), Icon::Sparkle.id().into()), |ui| {
+        ToggleButton::command(CommandRef::with_params("view.pane", json!({"pane": "assistant", "toggle": true})))
+            .label(Word::plain(tl!("AI Assistant")))
+            .icon(Icon::Sparkle.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
 }

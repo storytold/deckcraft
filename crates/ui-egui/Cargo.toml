@@ -34,6 +34,8 @@ web-time = { workspace = true }
 # server and the Agents page of Preferences (`automation-agents`), and the default agent folder (`control-agents`).
 craft = { workspace = true, features = ["update", "automation-agents", "control-agents"] }
 craft-update = { workspace = true }
+rfd = { workspace = true }
+ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["screen-testing"] }
