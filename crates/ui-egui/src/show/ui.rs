@@ -435,9 +435,13 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     let pointer_awake = show.pointer_awake(now);
     let pointer_moved = ui.ctx().input(|input| input.pointer.delta() != egui::Vec2::ZERO);
     if !doc.show.show_media_controls || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
+        show.media_controls_focus_handoff = false;
+        show.media_controls_focused = false;
+        show.media_controls_clip = None;
         return;
     }
-    if show.media_controls_focused && pointer_awake && pointer_moved && !show.media_controls_focus_handoff {
+    if show.pen || show.laser {
+        show.media_controls_focus_handoff = false;
         show.media_controls_focused = false;
         show.media_controls_clip = None;
     }
@@ -445,6 +449,20 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         let hidden = super::media::current_hidden(show, doc, show.state.slide);
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
+        let pointer_target = if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) {
+            media_bar_target(doc, show, view, at, height)
+        } else {
+            None
+        };
+        if show.media_controls_focused
+            && pointer_awake
+            && pointer_moved
+            && !show.media_controls_focus_handoff
+            && pointer_target.as_ref().is_none_or(|(id, _, _)| Some(*id) != show.media_controls_clip)
+        {
+            show.media_controls_focused = false;
+            show.media_controls_clip = None;
+        }
         let target = if show.media_controls_focused {
             show.media_controls_clip
                 .and_then(|id| {
@@ -459,8 +477,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                         .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
                         .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
                 })
-        } else if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) {
-            media_bar_target(doc, show, view, at, height)
+        } else if pointer_awake {
+            pointer_target
         } else {
             bars.iter()
                 .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
@@ -473,9 +491,9 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .collect();
         if let Some((id, clip, rect)) = target {
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
-            let focus_handoff = show.media_controls_focus_handoff;
-            let (focused, next_media) = media_bar(app, ui, doc, doc_uid, target, focus_handoff);
+            let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
+            let (focused, next_media) = media_bar(app, ui, doc, doc_uid, target, focus_handoff);
             if next_media && let Some(next) = next_active_media(&active_ids, id) {
                 show.media_controls_focused = true;
                 show.media_controls_clip = Some(next);
