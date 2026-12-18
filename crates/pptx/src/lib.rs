@@ -1124,6 +1124,19 @@ mod import_theme_tests {
     }
 
     #[test]
+    fn save_subset_fonts_serialization_omits_false_but_preserves_true() {
+        let default = serde_json::to_value(Presentation::default()).unwrap();
+        assert!(default.get("saveSubsetFonts").is_none());
+
+        let enabled = Presentation { save_subset_fonts: true, ..Presentation::default() };
+        let serialized = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(serialized["saveSubsetFonts"], true);
+
+        let older = serde_json::from_value::<Presentation>(serde_json::json!({})).unwrap();
+        assert!(!older.save_subset_fonts);
+    }
+
+    #[test]
     fn non_theme_packages_are_errors() {
         assert!(crate::import_theme(b"not a zip").is_err());
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
