@@ -1,4 +1,5 @@
-use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, Prompt, StackDialog, dialog_id};
+use craft::ui::sections::{DialogRole, FooterButton};
 use egui::{Context, Ui};
 
 use crate::SlideApp;
@@ -27,18 +28,20 @@ impl StackDialog for SaveFailureDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<Action>> {
-        ui.heading(tl!("The file was not saved"));
-        ui.label(self.reason.as_str());
-        ui.horizontal(|ui| {
-            if ui.button(tl!("Save As…")).clicked() {
-                return Some(DialogResult::Ok(Action::SaveAs(self.uid)));
-            }
-            if ui.button(tl!("Close")).clicked() {
-                return Some(DialogResult::Ok(Action::Close(self.uid)));
-            }
-            None
-        })
-        .inner
+        let picked = Prompt::new(tl!("The file was not saved"), self.reason.as_str())
+            .alert()
+            .answers([
+                FooterButton::new(tl!("Save As…"), DialogRole::Accept),
+                FooterButton::new(tl!("Close"), DialogRole::Cancel),
+            ])
+            .show(ui)
+            .picked?;
+        let action = match picked {
+            0 => Action::SaveAs(self.uid),
+            1 => Action::Close(self.uid),
+            _ => return None,
+        };
+        Some(DialogResult::Ok(action))
     }
 }
 
@@ -58,7 +61,6 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     if let Some(result) = host.take::<SaveFailureDialog>() {
         match result.ok() {
             Some(Action::SaveAs(uid)) => {
-                app.dialogs.save_retries_pending.insert(uid);
                 let target = app.session.documents().iter().find(|doc| doc.uid == uid).map(crate::app::files::save_target);
                 let Some((name, format, _)) = target else {
                     clear(app, uid);

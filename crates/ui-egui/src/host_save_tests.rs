@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft::host::{Picked, ScriptedFiles};
+use egui_kittest::kittest::Queryable as _;
 
 use serde_json::json;
 
@@ -302,8 +303,7 @@ fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
     assert!(files.written().is_empty());
     assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
     h.run_steps(2);
-    h.get_by_role(egui::accesskit::Role::Dialog)
-        .get_by_label("The file was not saved")
+    h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "The file was not saved")
         .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
         .click();
     h.run_steps(2);
@@ -318,8 +318,7 @@ fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
     let (name, format, _) = crate::app::files::save_target(target);
     assert_eq!(format, "pptx");
     assert_eq!(name, "Original.pptx");
-    h.get_by_role(egui::accesskit::Role::Dialog)
-        .get_by_label("The file was not saved")
+    h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "The file was not saved")
         .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
         .click();
     h.run_steps(2);
