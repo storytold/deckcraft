@@ -33,6 +33,9 @@ dash style\tDash\tStrich
 \tFrom\tVon
 \tAutofit\tAnpassen
 \tResize shape to fit text\tFormgröße an Text anpassen
+\tOn Click\tBei Klick
+\tWith Previous\tMit Vorherigem
+\tAfter Previous\tNach Vorherigem
 @plural\t{n} Column|{n} Columns\t{n} Spalte|{n} Spalten
 @plural\t{name} ({n} slide)|{name} ({n} slides)\t{name} ({n} Folie)|{name} ({n} Folien)
 ";
@@ -190,4 +193,27 @@ fn text_tab_choice_buttons_are_translated() {
     h.run_steps(3);
     let fit = h.state().session.active().unwrap().selected_shapes()[0].text.as_ref().and_then(|t| t.body.autofit);
     assert!(matches!(fit, Some(deckcraft_model::text::AutoFit::Shape)), "the command got the English value: {fit:?}");
+}
+
+/// The Animations tab's Start control shows the chosen start in the interface language, closed and
+/// open, and picking one stores the English value (#2113 review).
+#[test]
+fn the_animation_start_control_is_translated() {
+    use_fixture("de", DE);
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "fade", "start": "onClick", "duration": 500})).unwrap();
+    let mut h = harness(s, Services::default());
+    h.state_mut().ui.tab = "Animations".into();
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_value("On Click").is_none(), "no English start value");
+    h.get_by_value("Bei Klick").click();
+    h.run_steps(3);
+    h.get_by_label("Mit Vorherigem").click();
+    h.run_steps(3);
+    let start = h.state().session.active().unwrap().current_slide().unwrap().animations[0].start;
+    assert_eq!(format!("{start:?}"), "WithPrevious", "the command got the English value");
 }
