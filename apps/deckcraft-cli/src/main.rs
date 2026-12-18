@@ -305,6 +305,17 @@ fn info(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Parse a radius argument as a finite number: JSON turns `NaN`/`inf` into `null`, which would let
+/// `radius_param` silently substitute its default instead of rejecting the argument.
+fn radius_arg(value: Option<&String>, flag: &str) -> Result<f64, String> {
+    let raw = value.ok_or_else(|| format!("{flag} needs a number"))?;
+    let parsed = raw.parse::<f64>().map_err(|_| format!("{flag} needs a number"))?;
+    if !parsed.is_finite() {
+        return Err(format!("{flag} needs a finite number"));
+    }
+    Ok(parsed)
+}
+
 /// `camera-background`: the offscreen proof of the segmentation pipeline. It reads a PNG, runs the
 /// installed model (or the model at `--model`), writes the composite as a PNG and prints the time.
 fn camera_background(args: &[String]) -> Result<(), String> {
@@ -325,8 +336,8 @@ fn camera_background(args: &[String]) -> Result<(), String> {
             "--color" => color = Some(it.next().ok_or("--color needs r,g,b")?.clone()),
             "--out" | "-o" => out = Some(it.next().ok_or("--out needs a path")?.clone()),
             "--model" => model = Some(it.next().ok_or("--model needs a directory")?.clone()),
-            "--feather" => feather = Some(it.next().and_then(|v| v.parse::<f64>().ok()).ok_or("--feather needs a number")?),
-            "--blur" => blur = Some(it.next().and_then(|v| v.parse::<f64>().ok()).ok_or("--blur needs a number")?),
+            "--feather" => feather = Some(radius_arg(it.next(), "--feather")?),
+            "--blur" => blur = Some(radius_arg(it.next(), "--blur")?),
             "--help" | "-h" => {
                 outln!("{}", help_page("camera-background"));
                 return Ok(());
@@ -1203,6 +1214,20 @@ mod tests {
         let err = camera_background(&a).unwrap_err();
         assert!(err.contains("--color"), "{err}");
         assert!(!dir.join("out-normal.png").exists(), "nothing was written");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `NaN` and `inf` parse as `f64` but disappear through `json!`, so the engine would substitute
+    /// the default and report success: the CLI must refuse them as argument errors.
+    #[test]
+    fn camera_background_rejects_non_finite_radii() {
+        let dir = temp_dir("non-finite");
+        for (flag, value) in [("--feather", "NaN"), ("--feather", "inf"), ("--feather", "-inf"), ("--blur", "NaN"), ("--blur", "inf")] {
+            let a = camera_background_args(&dir, "normal", &[flag, value]);
+            let err = camera_background(&a).unwrap_err();
+            assert!(err.contains("finite"), "{flag} {value}: {err}");
+            assert!(!dir.join("out-normal.png").exists(), "{flag} {value} wrote nothing");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
