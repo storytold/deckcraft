@@ -2,6 +2,8 @@
 //! save writes the description the pane holds.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
 use deckcraft_engine::Session;
 use deckcraft_model::ShapeId;
 use egui_kittest::Harness;
@@ -32,7 +34,14 @@ fn a_pane_that_is_not_drawn_commits_its_draft() {
     let original = descr(&h, id);
     let uid = h.state().session.active().unwrap().uid;
     // The user typed a description; the pane still holds it and the document does not.
-    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "A webcam view of the speaker".into() });
+    h.state_mut().ui.alt_text_draft = Some(AltTextDraft {
+        uid,
+        shape: id.0,
+        target: crate::Target::Slides,
+        slide: h.state().session.active().unwrap().doc.slides.first().map(|sl| sl.id),
+        base: original.clone(),
+        text: "A webcam view of the speaker".into(),
+    });
     assert_eq!(descr(&h, id), original);
     // The pane stops drawing: the frame commits what it held.
     h.state_mut().ui.pane = None;
@@ -48,7 +57,14 @@ fn a_save_writes_the_description_the_pane_holds() {
     let (mut h, id) = pane();
     let original = descr(&h, id);
     let uid = h.state().session.active().unwrap().uid;
-    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "Kept on save".into() });
+    h.state_mut().ui.alt_text_draft = Some(AltTextDraft {
+        uid,
+        shape: id.0,
+        target: crate::Target::Slides,
+        slide: h.state().session.active().unwrap().doc.slides.first().map(|sl| sl.id),
+        base: original.clone(),
+        text: "Kept on save".into(),
+    });
     // The save snapshots the document, so the draft must be written before it.
     h.state_mut().save();
     assert_eq!(descr(&h, id), "Kept on save", "the save writes what the pane holds");
@@ -74,8 +90,9 @@ fn a_master_or_layout_alt_text_draft_is_committed_to_its_own_tree() {
             deckcraft_model::find_shape(shapes, shape).map(|sh| sh.descr.clone()).unwrap_or_default()
         };
         let selection = s.active().unwrap().selection.clone();
+        let target = s.active().unwrap().selection.target;
         let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: shape_id, base, text: "Master note".into() });
+        app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: shape_id, target, slide: None, base, text: "Master note".into() });
         super::alt_text::flush(&mut app);
         let st = app.session.active().unwrap();
         let found = if layout {
@@ -86,4 +103,37 @@ fn a_master_or_layout_alt_text_draft_is_committed_to_its_own_tree() {
         assert_eq!(found, "Master note", "layout={layout}");
         assert_eq!(st.selection, selection, "selection restored after the commit (layout={layout})");
     }
+}
+
+/// A master and layout may share a shape id; a draft typed in the layout must update only the
+/// layout's object, never the master with the same id.
+#[test]
+fn a_shared_shape_id_commits_only_to_the_drafts_tree() {
+    let mut s = Session::with_new();
+    s.execute("view.slideMaster", &json!({"master": 0})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 120, 60], "text": "M"})).unwrap()["id"].as_u64().unwrap();
+    let shape = ShapeId(u32::try_from(id).unwrap());
+    let shared = deckcraft_model::find_shape(&s.active().unwrap().doc.masters[0].shapes, shape).unwrap().clone();
+    {
+        let st = s.active_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        Arc::make_mut(&mut doc.masters[0]).layouts[0].shapes.push(shared);
+    }
+    let uid = s.active().unwrap().uid;
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    app.session.active_mut().unwrap().selection.target = crate::Target::Layout { master: 0, layout: 0 };
+    app.ui.alt_text_draft = Some(AltTextDraft {
+        uid,
+        shape: shape.0,
+        target: crate::Target::Layout { master: 0, layout: 0 },
+        slide: None,
+        base: String::new(),
+        text: "Layout note".into(),
+    });
+    super::alt_text::flush(&mut app);
+    let st = app.session.active().unwrap();
+    let layout = deckcraft_model::find_shape(&st.doc.masters[0].layouts[0].shapes, shape).unwrap().descr.clone();
+    let master = deckcraft_model::find_shape(&st.doc.masters[0].shapes, shape).unwrap().descr.clone();
+    assert_eq!(layout, "Layout note", "the draft commits to its layout tree");
+    assert!(master.is_empty(), "the master object with the same id is untouched: {master:?}");
 }

@@ -104,6 +104,10 @@ pub struct UiState {
 pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
+    /// The shape tree the draft was typed in (slides, a master, a layout, handout or notes).
+    pub target: Target,
+    /// The slide the draft was typed on when `target` is `Slides`.
+    pub slide: Option<SlideId>,
     pub base: String,
     pub text: String,
 }

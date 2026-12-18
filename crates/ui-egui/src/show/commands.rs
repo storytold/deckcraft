@@ -121,6 +121,7 @@ pub(crate) fn run_command(
     command: ShowCommands,
     window: ShowWindow,
     zoom: &ShowZoomInputs<'_>,
+    mic: &mut super::MicSlot,
 ) -> bool {
     use ShowCommands::*;
     let presenter = window == ShowWindow::Presenter;
@@ -162,7 +163,7 @@ pub(crate) fn run_command(
             if !show.goto.is_empty() {
                 show.take_goto().filter(|i| *i < doc.slides.len()).map(|i| show.state.goto(doc, i))
             } else {
-                return run_command(show, doc, now, Next, window, zoom);
+                return run_command(show, doc, now, Next, window, zoom, mic);
             }
         }
         EraseTyped if !show.goto.is_empty() => {
@@ -200,6 +201,7 @@ pub(crate) fn run_command(
         }
         EraseInk => {
             show.strokes.clear();
+            show.ink_strokes.clear();
             None
         }
         Grid => {
@@ -237,7 +239,7 @@ pub(crate) fn run_command(
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
     };
     if let Some(action) = action {
-        keep &= show.apply(action, doc, now);
+        keep &= show.apply_with_mic(action, doc, now, mic);
     }
     keep
 }

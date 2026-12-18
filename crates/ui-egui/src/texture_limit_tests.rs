@@ -51,8 +51,9 @@ fn a_very_tall_slide_in_the_editor_views_and_presenter_view() {
     craft::behavior::canvas::zoom::fit_up_to(&mut view, size, pixels_per_point, inherited.max_device(), 0.0, &inherited);
     let scheme = inherited.with_hundred(view.zoom * f64::from(pixels_per_point));
     let zoom = crate::show::ShowZoomInputs { size, pixels_per_point, scheme: &scheme };
+    let mut mic: crate::show::MicSlot = None;
     let show = h.state_mut().show.as_mut().unwrap();
-    assert!(run_command(show, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom));
+    assert!(run_command(show, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom, &mut mic));
     h.run_steps(4);
     assert!(h.state().show.as_ref().is_some_and(|show| show.grid));
 }

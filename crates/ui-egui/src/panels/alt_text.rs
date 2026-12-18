@@ -20,41 +20,52 @@ fn text_draft(stored: Option<(String, String)>, descr: &str) -> String {
     }
 }
 
-/// The object the pane would describe now, if the selection has one.
-fn selected(app: &SlideApp) -> Option<(u64, u32)> {
+/// The object the pane would describe now, if the selection has one, and the tree it is in.
+fn selected(app: &SlideApp) -> Option<(u64, u32, crate::Target)> {
     let st = app.session.active()?;
     let id = st.selected_shapes().first()?.id.0;
-    Some((st.uid, id))
+    Some((st.uid, id, st.selection.target))
 }
 
-/// The tree and place an object lives in, found by its document-unique shape id.
+/// The tree and place an object lives in, resolved inside the tree the draft was typed in so a
+/// master and a layout that share a shape id cannot stand in for each other.
 fn locate<'a>(
     doc: &'a deckcraft_model::Presentation,
     id: deckcraft_model::ShapeId,
+    target: crate::Target,
+    slide: Option<deckcraft_model::SlideId>,
 ) -> Option<(&'a deckcraft_model::Shape, crate::Target, Option<usize>)> {
-    for (i, slide) in doc.slides.iter().enumerate() {
-        if let Some(sh) = deckcraft_model::find_shape(&slide.shapes, id) {
-            return Some((sh, crate::Target::Slides, Some(i)));
-        }
-    }
-    for (mi, master) in doc.masters.iter().enumerate() {
-        if let Some(sh) = deckcraft_model::find_shape(&master.shapes, id) {
-            return Some((sh, crate::Target::Master { master: mi }, None));
-        }
-        for (li, layout) in master.layouts.iter().enumerate() {
-            if let Some(sh) = deckcraft_model::find_shape(&layout.shapes, id) {
-                return Some((sh, crate::Target::Layout { master: mi, layout: li }, None));
+    match target {
+        crate::Target::Slides => {
+            if let Some(slide_id) = slide {
+                let i = doc.slides.iter().position(|s| s.id == slide_id)?;
+                let sh = deckcraft_model::find_shape(&doc.slides[i].shapes, id)?;
+                return Some((sh, target, Some(i)));
             }
+            for (i, sl) in doc.slides.iter().enumerate() {
+                if let Some(sh) = deckcraft_model::find_shape(&sl.shapes, id) {
+                    return Some((sh, target, Some(i)));
+                }
+            }
+            None
+        }
+        crate::Target::Master { master } => {
+            let sh = deckcraft_model::find_shape(&doc.masters.get(master)?.shapes, id)?;
+            Some((sh, target, None))
+        }
+        crate::Target::Layout { master, layout } => {
+            let sh = deckcraft_model::find_shape(&doc.masters.get(master)?.layouts.get(layout)?.shapes, id)?;
+            Some((sh, target, None))
+        }
+        crate::Target::Handout => {
+            let sh = deckcraft_model::find_shape(&doc.handout_master.as_ref()?.shapes, id)?;
+            Some((sh, target, None))
+        }
+        crate::Target::NotesMaster => {
+            let sh = deckcraft_model::find_shape(&doc.notes_master.as_ref()?.shapes, id)?;
+            Some((sh, target, None))
         }
     }
-    for (target, master) in [(crate::Target::Handout, doc.handout_master.as_ref()), (crate::Target::NotesMaster, doc.notes_master.as_ref())] {
-        if let Some(master) = master
-            && let Some(sh) = deckcraft_model::find_shape(&master.shapes, id)
-        {
-            return Some((sh, target, None));
-        }
-    }
-    None
 }
 
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
@@ -68,7 +79,7 @@ pub(crate) fn flush(app: &mut SlideApp) {
     // presentation: resolve the owning document among the open ones and find the object in the
     // tree that owns it (slides, masters, layouts or the handout/notes master).
     let Some(owner_idx) = app.session.documents().iter().position(|d| d.uid == draft.uid) else { return };
-    let Some((current, target, slide_idx)) = locate(&app.session.documents()[owner_idx].doc, id) else {
+    let Some((current, target, slide_idx)) = locate(&app.session.documents()[owner_idx].doc, id, draft.target, draft.slide) else {
         return;
     };
     // Only a draft typed over the description the document still holds is written: an undo or
@@ -104,7 +115,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // The draft belongs to the object it was typed for: another selection commits it first.
     let keeps = match (&app.ui.alt_text_draft, selected(app)) {
-        (Some(d), Some((uid, id))) => d.uid == uid && d.shape == id,
+        (Some(d), Some((uid, id, target))) => d.uid == uid && d.shape == id && d.target == target,
         _ => false,
     };
     if !keeps {
@@ -122,14 +133,17 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
 
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
-    let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
+    let target = st.selection.target;
+    let slide = st.doc.slides.get(st.selection.slide).map(|sl| sl.id);
+    let stored =
+        app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0 && d.target == target).map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
-    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, base: sh.descr.clone(), text: draft.clone() });
+    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target, slide, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;

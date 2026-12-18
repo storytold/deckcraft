@@ -1,4 +1,3 @@
-use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
 use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
@@ -198,6 +197,9 @@ impl CanvasTool for ShowTool<'_> {
             // A press without movement leaves no ink geometry behind.
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
+            } else if let Some(stroke) = self.show.strokes.last().cloned() {
+                let now = self.time(cx);
+                self.show.record_ink(self.doc, &stroke, now);
             }
             return;
         }
@@ -271,25 +273,16 @@ impl CanvasTool for ShowTool<'_> {
     /// The canvas routes the arrows to its tool, not to the scope's shortcuts: they run the show commands
     /// that bind them. Enter, Escape and the deletes stay with the show scope.
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
-        let command = match key {
-            ToolKey::Nudge { direction, mods, .. } if mods.is_none() => {
-                if direction.x > 0.0 || direction.y > 0.0 {
-                    ShowCommands::Next
-                } else {
-                    ShowCommands::Previous
-                }
-            }
+        let forward = match key {
+            ToolKey::Nudge { direction, mods, .. } if mods.is_none() => direction.x > 0.0 || direction.y > 0.0,
             _ => return false,
         };
-        let Some(space) = cx.space() else { return false };
-        let scheme = space.zoom_scheme();
-        let zoom = ShowZoomInputs {
-            size: Size::new(self.doc.slide_size.width, self.doc.slide_size.height),
-            pixels_per_point: space.pixels_per_point,
-            scheme: &scheme,
-        };
         let now = self.time(cx);
-        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom);
+        if forward {
+            self.next(now);
+        } else {
+            self.previous();
+        }
         cx.request_repaint();
         true
     }

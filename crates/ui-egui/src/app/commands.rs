@@ -215,6 +215,7 @@ impl SlideApp {
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
+                self.finish_open_take()?;
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     self.start_custom_show(name, false);
                 } else {
@@ -238,13 +239,24 @@ impl SlideApp {
             "show.end" => {
                 if let Some(mut show) = self.show.take() {
                     let now = show.end_time();
-                    if let Some(problem) = crate::show::save_take(self, &mut show, now) {
-                        // The take is retained in the show: leave it open so ending it again retries.
-                        self.show = Some(show);
-                        return Err(problem);
-                    }
-                    if let Some(host) = self.services.presenter.as_mut() {
-                        host.close();
+                    match crate::show::save_take(self, &mut show, now) {
+                        crate::show::SaveOutcome::Retry(problem) => {
+                            // The take is retained in the show: leave it open so ending it again retries.
+                            self.show = Some(show);
+                            return Err(problem);
+                        }
+                        crate::show::SaveOutcome::Failed(problem) => {
+                            if let Some(host) = self.services.presenter.as_mut() {
+                                host.close();
+                            }
+                            self.media.stop_owned(media::Owner::Show);
+                            return Err(problem);
+                        }
+                        crate::show::SaveOutcome::Saved => {
+                            if let Some(host) = self.services.presenter.as_mut() {
+                                host.close();
+                            }
+                        }
                     }
                 }
                 self.media.stop_owned(media::Owner::Show);

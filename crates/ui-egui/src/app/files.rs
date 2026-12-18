@@ -542,6 +542,10 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
+                    if let Err(problem) = self.finish_open_take() {
+                        self.set_status(problem);
+                        continue;
+                    }
                     self.start_show(from, false);
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;

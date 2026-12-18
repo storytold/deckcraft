@@ -371,10 +371,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         {
             show.note_mic_failure(e);
         }
-        take_narration(app.services.mic.as_deref_mut(), show);
+        take_narration(app.services.mic.as_deref_mut(), show, now);
         app.stop_mic();
         show.mic_ok = false;
-        show.narration_mark = None;
         show.stash_ink(doc, true, now);
         show.stash_laser(doc, true);
         show.end_take_timing(now);
@@ -385,19 +384,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
         if !show.mic_tried {
             show.open_mic(app.services.mic.as_deref_mut());
-            if show.mic_ok {
-                show.start_narration(now);
-            } else {
+            if !show.mic_ok {
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;
                 rec.devices.mic.failed = true;
             }
         } else if show.mic_ok {
             if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
                 // Keep the speech that arrived before the device stopped: the backend drops its
-                // buffer when it stops.
-                take_narration(app.services.mic.as_deref_mut(), show);
+                // buffer when it stops. Release the failed stream too, rather than holding it
+                // until the next pause, stop, retry or exit.
+                take_narration(app.services.mic.as_deref_mut(), show, now);
                 show.note_mic_failure(e);
-                show.mic_ok = false;
+                show.close_mic(app.services.mic.as_deref_mut());
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;
                 rec.devices.mic.failed = true;
             } else if app.services.mic.as_ref().is_some_and(|mic| mic.dropped()) {
@@ -405,7 +403,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             }
         }
     } else if show.mic_ok {
-        take_narration(app.services.mic.as_deref_mut(), show);
+        take_narration(app.services.mic.as_deref_mut(), show, now);
         show.close_mic(app.services.mic.as_deref_mut());
     }
     if !keep {

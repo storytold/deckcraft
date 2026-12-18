@@ -12,8 +12,8 @@ use craft::host::Wake;
 use craft::platform::screen::ScreenImage;
 use deckcraft_screen::{CaptureOptions, CaptureStatus, CaptureTarget, ScreenError, ScreenFrame, ScreenIn, TargetKind};
 
-/// What identifies a display across captures: its system name and pixel size. A display the
-/// system gives no name gets its position in the virtual desktop instead.
+/// What identifies a display across captures: its system name, position in the virtual desktop
+/// and pixel size. Including the origin keeps two identical monitors with the same name apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DisplayKey {
     name: String,
@@ -27,7 +27,7 @@ impl DisplayKey {
     }
 
     fn matches(&self, image: &ScreenImage) -> bool {
-        self.size == image.size && if self.name.is_empty() { self.origin == image.origin } else { self.name == image.name }
+        self.size == image.size && self.origin == image.origin && self.name == image.name
     }
 }
 
@@ -125,7 +125,14 @@ fn pick_image(images: &[ScreenImage], chosen: &Chosen) -> Result<usize, ScreenEr
     match chosen {
         Chosen::First => images.first().map(|_| 0).ok_or(ScreenError::NoDevice),
         Chosen::Display { id, key } => {
-            images.iter().position(|image| key.matches(image)).ok_or_else(|| ScreenError::Failed(format!("the chosen capture target {id} is gone")))
+            let mut matches = images.iter().enumerate().filter(|(_, image)| key.matches(image));
+            let Some((at, _)) = matches.next() else {
+                return Err(ScreenError::Failed(format!("the chosen capture target {id} is gone")));
+            };
+            if matches.next().is_some() {
+                return Err(ScreenError::Failed(format!("the chosen capture target {id} matches more than one display")));
+            }
+            Ok(at)
         }
     }
 }
@@ -272,6 +279,7 @@ impl PlatformScreen {
         state.status = status;
         state.error = error.clone();
         if error.is_none() {
+            let state = &mut *state;
             state.targets = match &result {
                 Ok(craft::platform::screen::Capture::Images(images)) => targets_for(images, &mut state.target_keys, &mut state.next_target_id),
                 _ => Vec::new(),
@@ -431,5 +439,19 @@ mod tests {
         assert!(gone.to_string().contains("is gone"), "{gone}");
         assert_eq!(pick_image(&[a.clone()], &Chosen::First), Ok(0), "a host that picks its own source records the first");
         assert!(pick_image(&[], &Chosen::First).is_err(), "no display at all");
+        // Two identical monitors report the same nonempty name and size; their position keeps
+        // them apart and never lets the first match stand in for the other.
+        let left = display("DELL U2720Q", [0, 0], [3840, 2160]);
+        let right = display("DELL U2720Q", [3840, 0], [3840, 2160]);
+        let mut keys = Vec::new();
+        let mut next = 0;
+        let ids: Vec<u64> = targets_for(&[left.clone(), right.clone()], &mut keys, &mut next).iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec![0, 1], "duplicate names get distinct ids");
+        let chosen_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right) };
+        assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen_right), Ok(1));
+        let duplicate = display("DELL U2720Q", [0, 0], [3840, 2160]);
+        let ambiguous = pick_image(&[left.clone(), duplicate], &chosen_right).expect_err("two identical entries are ambiguous");
+        assert!(ambiguous.to_string().contains("more than one display"), "{ambiguous}");
+        assert_eq!(pick_image(std::slice::from_ref(&right), &chosen_right), Ok(0));
     }
 }

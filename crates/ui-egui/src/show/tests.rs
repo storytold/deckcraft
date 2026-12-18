@@ -1193,13 +1193,22 @@ fn show_keys_move_the_show_state_in_order() {
         .with_hundred(view.zoom * f64::from(pixels_per_point));
     let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point, scheme: &scheme };
     let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let mut mic: super::MicSlot = None;
     for presenter in [false, true] {
         for (name, before, command, after, keep) in &rows {
             let mut show = Show::new(&doc, before.slide, false, true);
             show.view = view;
             for digit in before.typed.chars() {
                 let command = digits[digit.to_digit(10).unwrap() as usize];
-                assert!(run_command(&mut show, &doc, 0.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+                assert!(run_command(
+                    &mut show,
+                    &doc,
+                    0.0,
+                    command,
+                    if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                    &zoom,
+                    &mut mic
+                ));
             }
             if before.zoomed {
                 show.zoom_at(view.center, &zoom);
@@ -1229,7 +1238,7 @@ fn show_keys_move_the_show_state_in_order() {
             assert!(out.keep && out.actions.is_empty(), "tool keys cannot enqueue navigation beside the scope's command");
             assert_eq!(read(&show), *before, "tool keys leave command state alone");
             assert_eq!(
-                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom),
+                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom, &mut mic),
                 *keep,
                 "{name}, presenter={presenter}"
             );
@@ -1237,7 +1246,15 @@ fn show_keys_move_the_show_state_in_order() {
         }
         for (number, command) in digits.into_iter().enumerate() {
             let mut show = Show::new(&doc, 0, false, true);
-            assert!(run_command(&mut show, &doc, 1.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+            assert!(run_command(
+                &mut show,
+                &doc,
+                1.0,
+                command,
+                if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                &zoom,
+                &mut mic
+            ));
             assert_eq!(show.goto.parse::<usize>().unwrap(), number, "digit command in either window");
         }
         typed_digits_go_to_a_slide(presenter);
@@ -1768,7 +1785,8 @@ fn a_hidden_show_ends_at_its_advanced_clock() {
     show.last_now = 1.0;
     show.observe_visible_frame(1.0, at);
     assert!((show.end_time_at(at) - 1.0).abs() < 1e-6, "a visible show ends at its drawn frame");
-    show.advance_hidden(&doc, 1.0);
+    let mut mic: super::MicSlot = None;
+    show.advance_hidden(&doc, 1.0, &mut mic);
     let end = show.end_time_at(at + std::time::Duration::from_secs(4));
     assert!((end - 5.0).abs() < 1e-3, "the hidden interval is counted: {end}");
     show.observe_visible_frame(6.0, at + std::time::Duration::from_secs(4));
@@ -1827,7 +1845,8 @@ fn a_microphone_failure_stays_remembered_for_the_whole_take() {
 }
 
 /// Narration enabled mid-slide keeps its slide-relative offset: leading and intervening
-/// microphone-off intervals are padded with silence.
+/// microphone-off intervals are padded with silence, and a late device start is not counted as
+/// speech at zero.
 #[test]
 fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late() {
     let session = deckcraft_engine::Session::with_new();
@@ -1838,37 +1857,74 @@ fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late()
     show.begin_recording(0.0);
     show.record = true;
     show.slide_id = Some(slide);
+    show.slide_visit = 1;
     show.mic_ok = true;
     show.slide_start = 10.0;
-    show.start_narration(12.5);
-    assert_eq!(show.narration_mark, Some((slide, 2.5)), "the buffer began 2.5 s into the slide");
-    let first = vec![0.25f32; 4_000];
+    // A device that started 2.5 s after the open request: draining 3 s of samples at 15.5 s puts
+    // the buffer's first sample at 2.5 s into the slide.
+    let first = vec![0.25f32; 3 * rate as usize];
     let (mut mic, _) = TestMic::new(rate, first.clone());
     deckcraft_media::MicIn::start(&mut mic).unwrap();
-    super::take_narration(Some(&mut mic), &mut show);
-    let kept = &show.narration[0].2;
+    super::take_narration(Some(&mut mic), &mut show, 15.5);
+    let kept = &show.narration[0].samples;
     assert_eq!(kept.len(), (2.5 * f64::from(rate)) as usize + first.len(), "leading silence is kept");
     assert!(kept[..(2.5 * f64::from(rate)) as usize].iter().all(|&s| s == 0.0));
     assert_eq!(&kept[(2.5 * f64::from(rate)) as usize..], &first[..]);
 
-    // Microphone off for a second interval, then back on 4 s into the slide.
-    show.start_narration(14.0);
-    let second = vec![-0.5f32; 2_000];
+    // Microphone off for an interval, then back on: its buffer begins 7.5 s into the slide and
+    // the silent gap from 5.5 s to 7.5 s is filled.
+    let second = vec![-0.5f32; rate as usize];
     let (mut mic, _) = TestMic::new(rate, second.clone());
     deckcraft_media::MicIn::start(&mut mic).unwrap();
-    super::take_narration(Some(&mut mic), &mut show);
-    let kept = &show.narration[0].2;
+    super::take_narration(Some(&mut mic), &mut show, 18.5);
+    let kept = &show.narration[0].samples;
     let gap_start = (2.5 * f64::from(rate)) as usize + first.len();
-    let gap_end = (4.0 * f64::from(rate)) as usize;
-    assert_eq!(kept.len(), gap_end + second.len(), "the intervening gap is padded up to the second buffer's mark");
+    let gap_end = (7.5 * f64::from(rate)) as usize;
+    assert_eq!(kept.len(), gap_end + second.len(), "the intervening gap is padded up to the second buffer's start");
     assert!(kept[gap_start..gap_end].iter().all(|&s| s == 0.0), "the microphone-off gap is silent");
     assert_eq!(&kept[gap_end..], &second[..]);
 
-    // A paused recording's clock stops: resume shifts slide_start so the mark still excludes it.
-    show.pause_recording(15.0);
-    show.resume_recording(20.0);
-    show.start_narration(20.0);
-    assert_eq!(show.narration_mark, Some((slide, 5.0)), "paused time is not counted in the mark");
+    // A paused recording's clock stops: resume shifts slide_start so the offset excludes it.
+    show.pause_recording(19.0);
+    show.resume_recording(24.0);
+    let third = vec![0.1f32; rate as usize];
+    let (mut mic, _) = TestMic::new(rate, third.clone());
+    deckcraft_media::MicIn::start(&mut mic).unwrap();
+    super::take_narration(Some(&mut mic), &mut show, 25.0);
+    let kept = &show.narration[0].samples;
+    let start = (9.0 * f64::from(rate)) as usize;
+    assert_eq!(kept.len(), start + third.len(), "paused time is not counted in the buffer offset");
+    assert_eq!(&kept[start..], &third[..]);
+
+    // A later visit to the same slide replaces the earlier visit's samples at the new offset.
+    show.slide_visit = 2;
+    let revisit = vec![0.75f32; rate as usize];
+    let (mut mic, _) = TestMic::new(rate, revisit.clone());
+    deckcraft_media::MicIn::start(&mut mic).unwrap();
+    show.slide_start = 30.0;
+    super::take_narration(Some(&mut mic), &mut show, 31.0);
+    let entry = &show.narration[0];
+    assert_eq!(entry.visit, 2);
+    assert_eq!(entry.samples, revisit, "the new visit replaces the old narration");
+}
+
+/// Microphone-off silence padding does not hide quiet captured speech from the audibility check.
+#[test]
+fn narration_padding_does_not_hide_captured_speech() {
+    let session = deckcraft_engine::Session::with_new();
+    let slide = session.active().unwrap().doc.slides[0].id;
+    let rate = 8_000u32;
+    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let pad = 50 * rate as usize;
+    let speech = vec![0.05f32; rate as usize / 2];
+    let mut cut = false;
+    super::push_narration(&mut entry, pad, speech, &mut cut);
+    assert!(!cut);
+    let wav = super::narration_wav(&entry).expect("quiet speech after long padding is audible");
+    assert!(wav.wav.len() > pad * 2, "the zeros are kept in the WAV for alignment");
+    let mut silent = super::NarrationTake::new(slide, 2, rate);
+    super::push_narration(&mut silent, pad, vec![0.0f32; rate as usize * 2], &mut cut);
+    assert!(super::narration_wav(&silent).is_none(), "pure silence is skipped");
 }
 
 /// A rejected take stays in the show so ending it again can save it; a successful retry consumes
@@ -1888,7 +1944,10 @@ fn a_rejected_take_is_kept_for_a_retry() {
     show.slide_id = Some(slide);
     show.timings.push((slide, 1.5));
     show.recorded.push((slide, vec![(f64::NAN, 1.0), (2.0, 3.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
-    let problem = super::save_take(&mut app, &mut show, 2.0).expect("the bad stroke rejects the take");
+    let problem = match super::save_take(&mut app, &mut show, 2.0) {
+        super::SaveOutcome::Retry(problem) => problem,
+        _ => panic!("the bad stroke rejects the take"),
+    };
     assert!(problem.contains("could not be saved") && problem.contains("retry"), "{problem}");
     assert!(show.record_view.captured, "the take is still marked for saving");
     assert!(show.record, "the show stays a recording");
@@ -1902,7 +1961,7 @@ fn a_rejected_take_is_kept_for_a_retry() {
     show.note_mic_failure("the device was unplugged".into());
     show.mic_error = None;
     show.recorded[0].1 = vec![(1.0, 1.0), (2.0, 2.0)];
-    assert!(super::save_take(&mut app, &mut show, 2.0).is_none(), "the retry saves the take");
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "the retry saves the take");
     assert!(!show.record_view.captured && !show.record, "the saved take is consumed");
     assert!(show.recorded.is_empty() && show.timings.is_empty());
     let doc = app.session.active().unwrap().doc.clone();
@@ -1944,7 +2003,7 @@ fn a_take_targets_the_slide_it_recorded_after_a_slide_move() {
     app.session.execute("slide.move", &json!({"from": 0, "to": 1})).unwrap();
     let moved_to = app.session.active().unwrap().doc.slide_index(recorded).unwrap();
     assert_eq!(moved_to, 1, "the recorded slide is now second");
-    assert!(super::save_take(&mut app, &mut show, 4.0).is_none());
+    assert!(matches!(super::save_take(&mut app, &mut show, 4.0), super::SaveOutcome::Saved));
     let doc = app.session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[moved_to].id, recorded);
     assert_eq!(doc.slides[moved_to].transition.as_ref().and_then(|t| t.advance_after_ms), Some(3_000), "the timing follows its slide");
@@ -1965,7 +2024,126 @@ fn a_closed_destination_stops_the_microphone() {
     show.record_view.captured = true;
     show.mic_tried = true;
     show.mic_ok = true;
-    assert!(super::save_take(&mut app, &mut show, 1.0).is_none(), "a closed destination consumes the take");
+    assert!(matches!(super::save_take(&mut app, &mut show, 1.0), super::SaveOutcome::Failed(_)), "a closed destination consumes the take");
     assert!(stopped.load(std::sync::atomic::Ordering::SeqCst), "the microphone was stopped");
     assert!(!show.mic_ok && !show.record_view.captured && !show.record);
+}
+
+/// A slide deleted during the take is reported before its material is consumed, and the take
+/// stays in the show so restoring the slide and ending again can save it.
+#[test]
+fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let gone = doc.slides[1].id;
+    let mut show = Show::new(&doc, 1, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(gone);
+    show.timings.push((gone, 2.0));
+    app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
+    let problem = match super::save_take(&mut app, &mut show, 2.0) {
+        super::SaveOutcome::Retry(problem) => problem,
+        _ => panic!("a deleted slide rejects the save"),
+    };
+    assert!(problem.contains("no longer in the presentation"), "{problem}");
+    assert!(show.record_view.captured && show.record, "the take stays for a retry");
+    assert_eq!(show.timings.len(), 1, "the timing is kept for the missing slide");
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "restoring the slide lets the retry save");
+}
+
+/// A pen stroke drawn on the Record canvas is captured with its tool and saved on Stop.
+#[test]
+fn a_pen_drag_is_recorded_and_saved() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.slide_id = Some(doc.slides[0].id);
+    show.set_ink_mode(super::InkMode::Pen);
+    let stroke = [craft::behavior::kurbo::Point::new(10.0, 10.0), craft::behavior::kurbo::Point::new(80.0, 60.0)];
+    show.record_ink(&doc, &stroke, 1.0);
+    assert_eq!(show.ink_strokes.len(), 1, "the completed stroke enters the save buffer");
+    assert!(show.ink_strokes[0].in_take && show.ink_strokes[0].mode == super::InkMode::Pen);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    show.doc_uid = Some(app.session.active().unwrap().uid);
+    show.record_view.captured = true;
+    show.record_view.status = super::record::RecordStatus::Recording;
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(|sh| deckcraft_engine::cmd::is_recorded_ink(sh));
+    assert!(saved, "the recorded pen stroke is saved");
+}
+
+/// Starting another show finalizes a pending take before replacing the show; a rejected take
+/// stays in the show and the new start is refused.
+#[test]
+fn starting_another_show_keeps_a_rejected_take() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let show = app.show.as_mut().unwrap();
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(slide);
+    show.timings.push((slide, 2.0));
+    app.start_show(0, false);
+    let saved = app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
+    assert_eq!(saved, Some(2_000), "the pending take is finalized before the new show replaces it");
+    assert!(!app.show.as_ref().unwrap().record, "a fresh show is running");
+    let show = app.show.as_mut().unwrap();
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(slide);
+    show.recorded.push((slide, vec![(f64::NAN, 1.0)], super::InkMode::Pen, deckcraft_color::Rgba::BLACK, 2.0, 0));
+    app.start_show(0, false);
+    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("could not be saved")), "{:?}", app.status);
+    assert!(
+        app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured),
+        "the rejected take stays in the show and the replacement is refused"
+    );
+}
+
+/// A saved narration reaches the deck through a staged token: the command journal keeps no copy
+/// of the WAV bytes.
+#[test]
+fn saved_narration_is_not_kept_in_the_command_journal() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(slide);
+    show.slide_visit = 1;
+    let mut entry = super::NarrationTake::new(slide, 1, 8_000);
+    let mut cut = false;
+    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
+    show.narration.push(entry);
+    assert!(matches!(super::save_take(&mut app, &mut show, 1.0), super::SaveOutcome::Saved));
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(
+        doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
+        "the narration clip is saved"
+    );
+    let blob = serde_json::to_string(&app.session.journal).unwrap();
+    assert!(!blob.contains("\"data\""), "the journal holds no base64 narration payload");
+    assert!(blob.contains("\"token\""), "the journal keeps only the staged token");
 }

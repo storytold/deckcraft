@@ -286,6 +286,7 @@ fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
     h.get_by_label("Record").click();
     h.run_steps(3);
     assert!(h.state().show.as_ref().unwrap().mic_ok, "the microphone opened for the take");
+    stopped.store(false, std::sync::atomic::Ordering::SeqCst);
     samples.lock().unwrap().extend_from_slice(&vec![0.25f32; 400]);
     // The user switches the microphone Off: the samples it buffered must reach the slide's
     // narration before the backend stop discards them.
@@ -295,9 +296,9 @@ fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
     assert!(!show.mic_ok, "the microphone is off");
     assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
     assert!(
-        show.narration.iter().any(|(_, _, s)| !s.is_empty()),
+        show.narration.iter().any(|n| n.samples.iter().any(|s| *s == 0.25)),
         "the buffered speech is kept: {:?}",
-        show.narration.iter().map(|n| n.2.len()).collect::<Vec<_>>()
+        show.narration.iter().map(|n| n.samples.len()).collect::<Vec<_>>()
     );
 }
 

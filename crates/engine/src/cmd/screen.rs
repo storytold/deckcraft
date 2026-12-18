@@ -634,6 +634,12 @@ mod tests {
             assert_eq!(inserted, !missing, "the take lands on the destination only when it inserts (missing={missing})");
             s.finish_text_edit_session(true).unwrap();
             assert_eq!(text(&s, shape), "orig", "Cancel Text still restores the text the user was editing (missing={missing})");
+            if !missing {
+                assert!(
+                    s.journal.iter().any(|(id, _)| id == "insert.video"),
+                    "cancelling the text edit keeps the background insertion's journal entry"
+                );
+            }
             s.execute("text.exit", &json!({})).unwrap();
         }
     }

@@ -197,13 +197,11 @@ pub(super) fn ui(
         let action = show.state.prev(doc);
         // The chevrons are the Record view's main navigation: the take ends here, on the slide
         // being left, exactly as the keyboard and the reading bar do it.
-        super::super::before_slide_change_with(mic, show, &action);
-        show.apply(action, doc, now);
+        show.apply_with_mic(action, doc, now, mic);
     }
     if next.clicked() && next_on {
         let action = show.state.next(doc);
-        super::super::before_slide_change_with(mic, show, &action);
-        show.apply(action, doc, now);
+        show.apply_with_mic(action, doc, now, mic);
     }
     for (tool, resp) in &tools {
         if resp.clicked() {

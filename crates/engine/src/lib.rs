@@ -526,7 +526,8 @@ struct TextEditSession {
     target: TextEditTarget,
     before: Arc<DocState>,
     latest: Arc<Presentation>,
-    journal_start: usize,
+    /// Identifies the journal entries this text edit added, so cancelling it removes only them.
+    id: u64,
 }
 
 pub struct Session {
@@ -534,6 +535,8 @@ pub struct Session {
     active: Option<usize>,
     pub prefs: Prefs,
     pub journal: Vec<(String, Value)>,
+    /// The text edit session each journal entry belongs to, or 0 for an ordinary command.
+    journal_owner: Vec<u64>,
     pub clipboard: Clipboard,
     pub ui_requests: Vec<UiRequest>,
     pub tool: tools::ToolState,
@@ -574,6 +577,10 @@ pub struct Session {
     /// Presentations a host read off the UI thread, waiting for `file.adopt` (by token).
     loaded: Vec<(u64, cmd::file::LoadedFile)>,
     next_loaded: u64,
+    /// Media bytes staged for a command that must not journal the payload itself.
+    staged_media: Vec<(u64, Vec<u8>)>,
+    next_staged_media: u64,
+    next_text_session: u64,
     /// Compositions the application settled itself (see [`Session::composition_settles`]).
     composition_settles: u64,
     /// Commands come from the DeckCraft window's own controls, not from an automation client
@@ -600,6 +607,7 @@ impl Session {
             active: None,
             prefs: Prefs::default(),
             journal: vec![],
+            journal_owner: vec![],
             clipboard: Clipboard::default(),
             ui_requests: vec![],
             tool: tools::ToolState::default(),
@@ -620,6 +628,9 @@ impl Session {
             panics_caught: 0,
             loaded: vec![],
             next_loaded: 0,
+            staged_media: vec![],
+            next_staged_media: 0,
+            next_text_session: 0,
             composition_settles: 0,
             ui_caller: false,
             active_generation: 0,
@@ -700,6 +711,23 @@ impl Session {
     pub(crate) fn take_loaded(&mut self, token: u64) -> Option<cmd::file::LoadedFile> {
         let i = self.loaded.iter().position(|(t, _)| *t == token)?;
         Some(self.loaded.remove(i).1)
+    }
+    /// Stage media bytes for a command that refers to them by token, so the command journal keeps a
+    /// small reference instead of a copy of the payload.
+    pub fn stage_media(&mut self, bytes: Vec<u8>) -> u64 {
+        self.next_staged_media = self.next_staged_media.wrapping_add(1);
+        let token = self.next_staged_media;
+        self.staged_media.push((token, bytes));
+        token
+    }
+    /// The staged media for `token`, removed from the session.
+    pub(crate) fn take_staged_media(&mut self, token: u64) -> Option<Vec<u8>> {
+        let i = self.staged_media.iter().position(|(t, _)| *t == token)?;
+        Some(self.staged_media.remove(i).1)
+    }
+    /// Drop staged media that no command consumed (a failed save's leftovers).
+    pub fn clear_staged_media(&mut self) {
+        self.staged_media.clear();
     }
     /// A session with one new presentation open.
     pub fn with_new() -> Self {
@@ -896,12 +924,12 @@ impl Session {
             }
         }
         if spec.journal && outer {
+            let owner = self.text_edit_session.as_ref().map_or(0, |b| b.id);
             self.journal.push((id.to_string(), params.clone()));
+            self.journal_owner.push(owner);
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);
-                if let Some(boundary) = &mut self.text_edit_session {
-                    boundary.journal_start = boundary.journal_start.saturating_sub(1000);
-                }
+                self.journal_owner.drain(..1000);
             }
         }
         if outer {
@@ -1165,6 +1193,7 @@ impl Session {
         let before = self.doc()?.clone();
         let boundary = self.text_edit_session.clone();
         let journal = self.journal.clone();
+        let journal_owner = self.journal_owner.clone();
         let settles = self.composition_settles;
         let depth = self.depth;
         let mut output = None;
@@ -1184,6 +1213,7 @@ impl Session {
             self.depth = depth;
             self.text_edit_session = boundary;
             self.journal = journal;
+            self.journal_owner = journal_owner;
             self.composition_settles = settles;
             return Err(error);
         }
@@ -1205,7 +1235,8 @@ impl Session {
             before.doc = composition.before;
             before.selection = composition.before_selection;
         }
-        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
+        self.next_text_session = self.next_text_session.wrapping_add(1).max(1);
+        self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, id: self.next_text_session });
         Ok(())
     }
 }
@@ -1236,7 +1267,20 @@ impl Session {
             st.notes_run = None;
             st.notes_before = None;
             st.revision = st.revision.wrapping_add(1);
-            self.journal.truncate(boundary.journal_start);
+            // Only this text edit's entries are rolled back: a background edit on another document
+            // appended entries while this boundary was set aside, and those stay in the journal.
+            let journal = std::mem::take(&mut self.journal);
+            let owners = std::mem::take(&mut self.journal_owner);
+            let mut kept_journal = Vec::with_capacity(journal.len());
+            let mut kept_owners = Vec::with_capacity(owners.len());
+            for (entry, owner) in journal.into_iter().zip(owners) {
+                if owner != boundary.id {
+                    kept_journal.push(entry);
+                    kept_owners.push(owner);
+                }
+            }
+            self.journal = kept_journal;
+            self.journal_owner = kept_owners;
         }
         Ok(())
     }

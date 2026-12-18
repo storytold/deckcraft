@@ -48,6 +48,10 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     }
     let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        // The show is being dropped: stop a live take's microphone before the show goes away.
+        if app.show.as_ref().is_some_and(|show| show.mic_tried) {
+            app.stop_mic();
+        }
         app.show = None;
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
@@ -99,10 +103,10 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
-        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+        out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -134,7 +138,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = p.canvas;
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
@@ -193,7 +197,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -417,10 +421,18 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(
+    bcx: &mut BodyCx<'_>,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    out: &mut Out,
+    mic: &mut super::MicSlot,
+) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
-        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+        out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom, mic);
     }
 }
 
@@ -516,8 +528,7 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
     // A step started by this click restarts its clock before the clock is read.
     for a in out.actions.drain(..) {
-        super::before_slide_change(app, show, &a);
-        if !show.apply(a, doc, now) {
+        if !show.apply_with_mic(a, doc, now, &mut app.services.mic) {
             out.keep = false;
         }
     }
@@ -525,8 +536,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {
-        super::before_slide_change(app, show, &a);
-        if !show.apply(a, doc, now) {
+        if !show.apply_with_mic(a, doc, now, &mut app.services.mic) {
             out.keep = false;
         }
     }
@@ -547,7 +557,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     // Ordinary UI exit (Edit/Escape/finish from the show's own end) saves a live take and a
     // rehearsal through the same finalization as the control-channel `show.end`. A take the
     // document rejected stays in the show, which stays open so ending it again retries.
-    if super::save_take(app, &mut show, now).is_some() {
+    if let super::SaveOutcome::Retry(_) = super::save_take(app, &mut show, now) {
         app.show = Some(show);
         return;
     }

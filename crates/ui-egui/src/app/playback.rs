@@ -39,6 +39,10 @@ impl SlideApp {
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
     pub fn start_show(&mut self, from: usize, reading: bool) {
+        if let Err(problem) = self.finish_open_take() {
+            self.set_status(problem);
+            return;
+        }
         self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
     }
 
@@ -46,10 +50,39 @@ impl SlideApp {
     pub fn start_custom_show(&mut self, name: &str, reading: bool) {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
         let Some(state) = state else { return };
+        if let Err(problem) = self.finish_open_take() {
+            self.set_status(problem);
+            return;
+        }
         let from = state.slide;
         self.start_show(from, reading);
         if let Some(show) = self.show.as_mut() {
             show.state = state;
+        }
+    }
+
+    /// Finalize a captured take before another show replaces it. A rejected take stays in the
+    /// show and the new start is refused; a closed destination's loss is reported and the show
+    /// closes.
+    pub(crate) fn finish_open_take(&mut self) -> Result<(), String> {
+        let Some(mut show) = self.show.take() else { return Ok(()) };
+        if !(show.rehearse || (show.record && show.record_view.captured)) {
+            self.show = Some(show);
+            return Ok(());
+        }
+        let now = show.end_time();
+        match show::save_take(self, &mut show, now) {
+            show::SaveOutcome::Saved => {
+                if let Some(host) = self.services.presenter.as_mut() {
+                    host.close();
+                }
+                Ok(())
+            }
+            show::SaveOutcome::Retry(problem) => {
+                self.show = Some(show);
+                Err(problem)
+            }
+            show::SaveOutcome::Failed(problem) => Err(problem),
         }
     }
 
@@ -166,7 +199,7 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
-        let keep = show.advance_hidden(&doc, show_time);
+        let keep = show.advance_hidden(&doc, show_time, &mut self.services.mic);
         if !keep {
             self.show = None;
             return;

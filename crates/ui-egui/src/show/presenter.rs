@@ -102,7 +102,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
 
     let keep = if let Some(link) = app.services.presenter.as_mut() {
         show.presenter_viewport = None;
-        let (keep, message) = remote_pass(ui, show, doc, now, &zoom, link.as_mut());
+        let (keep, message) = remote_pass(ui, show, doc, now, &zoom, link.as_mut(), &mut app.services.mic);
         if let Some(message) = message {
             app.set_status(message);
         }
@@ -159,7 +159,7 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
         show.presenter_viewport = viewport;
         let mut keep = true;
         for command in out {
-            if !apply_command(show, doc, now, command, &zoom) {
+            if !apply_command(show, doc, now, command, &zoom, &mut app.services.mic) {
                 keep = false;
                 break;
             }
@@ -179,11 +179,11 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
     keep
 }
 
-fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>) -> bool {
+fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Command, zoom: &ShowZoomInputs<'_>, mic: &mut super::MicSlot) -> bool {
     match command {
         Command::Run { command } => {
             if let Some(command) = ShowCommands::from_ref(&CommandRef::new(command)) {
-                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
+                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom, mic);
             }
         }
         Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {
@@ -196,7 +196,7 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             show.dismiss_zoom(zoom);
             show.zoom_arm = false;
             let action = show.state.goto(doc, slide);
-            return show.apply(action, doc, now);
+            return show.apply_with_mic(action, doc, now, mic);
         }
         Command::Resync => show.remote_images.resend(),
         _ => {}
@@ -211,6 +211,7 @@ fn remote_pass(
     now: f64,
     zoom: &ShowZoomInputs<'_>,
     link: &mut dyn WindowLink,
+    mic: &mut super::MicSlot,
 ) -> (bool, Option<String>) {
     let mut message = None;
     if !show.remote_opened {
@@ -221,7 +222,7 @@ fn remote_pass(
     }
     for payload in link.take() {
         if let Some(command) = Command::from_payload(&payload)
-            && !apply_command(show, doc, now, command, zoom)
+            && !apply_command(show, doc, now, command, zoom, mic)
         {
             return (false, message);
         }

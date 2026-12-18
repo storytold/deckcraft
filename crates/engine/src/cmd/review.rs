@@ -137,7 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Record Narration",
             ["Slide Show", "Record"],
             None,
-            "{data: base64 wav | path, name?, index?: slide} → replaces the slide's Narration audio",
+            "{data: base64 wav | path | staged token, name?, index?: slide} → replaces the slide's Narration audio",
             has_slide,
             narration
         ),
@@ -1158,7 +1158,13 @@ fn apply_laser_color(sh: &mut deckcraft_model::ShowSettings, p: &Value) -> Resul
 /// clip (a media shape with `narration: true`); a shape merely named "Narration" stays.
 fn narration(s: &mut Session, p: &Value) -> Result<Value> {
     let index = target_slide(s, p, "show.narration")?;
-    let (name, bytes) = super::insert::media_bytes(p, "show.narration")?;
+    let (name, bytes) = if let Some(token) = p.get("token").and_then(Value::as_u64) {
+        let bytes = s.take_staged_media(token).ok_or_else(|| bad("show.narration", "the staged narration is no longer available"))?;
+        let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).unwrap_or("narration.wav").to_string();
+        (name, bytes)
+    } else {
+        super::insert::media_bytes(p, "show.narration")?
+    };
     if bytes.len() > 48_000_000 {
         return Err(bad("show.narration", "audio is too long"));
     }

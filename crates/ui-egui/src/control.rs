@@ -242,12 +242,18 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.end" => {
             if let Some(mut show) = app.show.take() {
                 let now = show.end_time();
-                if let Some(problem) = crate::show::save_take(app, &mut show, now) {
-                    // The take is retained in the show: leave it open so ending it again retries.
-                    app.show = Some(show);
-                    return err(problem);
+                match crate::show::save_take(app, &mut show, now) {
+                    crate::show::SaveOutcome::Retry(problem) => {
+                        // The take is retained in the show: leave it open so ending it again retries.
+                        app.show = Some(show);
+                        return err(problem);
+                    }
+                    crate::show::SaveOutcome::Failed(problem) => {
+                        app.media.stop_owned(crate::media::Owner::Show);
+                        return err(problem);
+                    }
+                    crate::show::SaveOutcome::Saved => app.show = Some(show),
                 }
-                app.show = Some(show);
             }
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
@@ -559,6 +565,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if app.session.active().is_none() {
         return Err("no presentation open".into());
     }
+    app.finish_open_take()?;
     let custom = match params.get("custom") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
