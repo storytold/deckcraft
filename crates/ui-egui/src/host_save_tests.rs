@@ -26,6 +26,10 @@ fn host_app(fail: bool) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
 
 fn host_app_with(files: ScriptedFiles) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
     let files = Arc::new(files);
+    host_app_with_files(files)
+}
+
+fn host_app_with_files(files: Got) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
     let installed = files.clone();
     let mut h = crate::test_harness::harness_with(Session::new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
         platform.host = platform.host.with_files(installed)
@@ -277,36 +281,57 @@ fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
 /// A native save failure remains actionable across a cancelled Save As and clears only after success.
 #[test]
 fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
-    let files = ScriptedFiles::answering([
-        Picked::Failed("permission denied".into()),
-        Picked::Cancelled,
-        Picked::Saved { path: "Original.pptx".into(), file_type: None },
-    ])
-    .hosted();
-    let (mut h, got) = host_app_with(files);
+    let original_bytes = pptx(1);
+    let files = Arc::new(
+        ScriptedFiles::answering([
+            Picked::Cancelled,
+            Picked::Saved { path: "Recovered.pptx".into(), file_type: None },
+        ])
+        .failing_writes("Original.pptx")
+        .with_file("Original.pptx", original_bytes.clone()),
+    );
+    let (mut h, got) = host_app_with_files(files.clone());
     let app = h.state_mut();
-    app.open_from_host(Some("Original.pptx"), &pptx(1));
+    app.open_from_host(Some("Original.pptx"), &original_bytes);
     let original = app.session.active().unwrap().uid;
     edit(app);
     app.save();
     assert!(app.session.active().unwrap().is_dirty());
     assert!(app.dialogs.save_failures.contains_key(&original));
+    assert!(app.dialogs.save_failures[&original].contains("permission denied"));
+    assert!(files.written().is_empty());
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
     h.run_steps(2);
-    assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the failed save opens its persistent modal");
+    h.get_by_role(egui::accesskit::Role::Dialog)
+        .get_by_label("The file was not saved")
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
+        .click();
+    h.run_steps(2);
+    assert!(h.state().dialogs.save_failures.contains_key(&original), "cancelling Save As retains the failure");
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
+    assert!(h.state().session.documents().iter().find(|doc| doc.uid == original).unwrap().is_dirty());
 
     let app = h.state_mut();
     app.session.execute("file.new", &json!({})).unwrap();
     let other = app.session.active().unwrap().uid;
     let target = app.session.documents().iter().find(|doc| doc.uid == original).unwrap();
     let (name, format, _) = crate::app::files::save_target(target);
-    let cancelled = app.save_as_outcome_for(original, format, &name, None);
-    assert!(matches!(cancelled, crate::app::files::SaveOutcome::Cancelled));
-    assert!(app.dialogs.save_failures.contains_key(&original));
-    assert_eq!(app.session.active().unwrap().uid, other);
-
-    let saved = app.save_as_outcome_for(original, format, &name, None);
-    assert!(matches!(saved, crate::app::files::SaveOutcome::Saved));
+    assert_eq!(format, "pptx");
+    assert_eq!(name, "Original.pptx");
+    h.get_by_role(egui::accesskit::Role::Dialog)
+        .get_by_label("The file was not saved")
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
+        .click();
+    h.run_steps(2);
+    let app = h.state();
     assert!(!app.dialogs.save_failures.contains_key(&original));
     assert_eq!(app.session.active().unwrap().uid, other);
-    assert_eq!(calls(&got), [("Original.pptx".to_string(), false), ("Original.pptx".to_string(), true), ("Original.pptx".to_string(), true)]);
+    let doc = app.session.documents().iter().find(|doc| doc.uid == original).unwrap();
+    assert_eq!(doc.path.as_deref(), Some("Recovered.pptx"));
+    assert!(!doc.is_dirty());
+    assert_eq!(calls(&got), [("Original.pptx".to_string(), true), ("Original.pptx".to_string(), true)]);
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes));
+    assert!(files.written().contains(&std::path::PathBuf::from("Recovered.pptx")));
+    let recovered = files.file(std::path::Path::new("Recovered.pptx")).unwrap();
+    assert!(deckcraft_engine::cmd::file::loaded_file("Recovered.pptx", &recovered).is_ok());
 }

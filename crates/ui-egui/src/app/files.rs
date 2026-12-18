@@ -493,7 +493,7 @@ impl SlideApp {
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
         let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
@@ -940,7 +940,7 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files
             .iter()
             .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
@@ -1070,8 +1070,6 @@ impl SlideApp {
                 SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
                 SaveOutcome::Cancelled | SaveOutcome::Pending => {}
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            super::super::dialogs::save_failure::settled(self, uid);
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;

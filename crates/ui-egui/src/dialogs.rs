@@ -96,8 +96,6 @@ pub(crate) struct DialogState {
     pub closing: Option<closing::Closing>,
     /// A native save failure awaiting an explicit retry or dismissal.
     pub save_failures: std::collections::BTreeMap<u64, String>,
-    /// Documents whose Save As retry picker has not answered yet.
-    pub save_retries_pending: std::collections::HashSet<u64>,
     /// Settings restored when Preferences closes with Cancel.
     pub preferences_opening: Option<preferences::PrefDraft>,
     /// The agent settings restored when Preferences closes with Cancel.

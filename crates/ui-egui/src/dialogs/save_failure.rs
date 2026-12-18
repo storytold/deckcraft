@@ -54,10 +54,6 @@ pub(crate) fn clear(app: &mut SlideApp, uid: u64) {
     }
 }
 
-pub(crate) fn settled(app: &mut SlideApp, uid: u64) {
-    app.dialogs.save_retries_pending.remove(&uid);
-}
-
 pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     if let Some(result) = host.take::<SaveFailureDialog>() {
         match result.ok() {
@@ -66,14 +62,17 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 let target = app.session.documents().iter().find(|doc| doc.uid == uid).map(crate::app::files::save_target);
                 let Some((name, format, _)) = target else {
                     clear(app, uid);
-                    settled(app, uid);
                     return;
                 };
                 let outcome = app.save_as_outcome_for(uid, format, &name, None);
                 match outcome {
-                    SaveOutcome::Saved | SaveOutcome::Downloaded => clear(app, uid),
-                    SaveOutcome::Failed(reason) => record(app, uid, reason),
-                    SaveOutcome::Cancelled => settled(app, uid),
+                    SaveOutcome::Saved | SaveOutcome::Downloaded => {
+                        clear(app, uid);
+                    }
+                    SaveOutcome::Failed(reason) => {
+                        record(app, uid, reason);
+                    }
+                    SaveOutcome::Cancelled => {}
                     SaveOutcome::Pending => {}
                 }
             }
@@ -83,14 +82,14 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
     }
     let open_uid = host.get::<SaveFailureDialog>().map(|dialog| dialog.uid);
     if let Some(uid) = open_uid
-        && !app.session.documents().iter().any(|doc| doc.uid == uid)
+        && (!app.session.documents().iter().any(|doc| doc.uid == uid) || !app.dialogs.save_failures.contains_key(&uid))
     {
         clear(app, uid);
         let _ = host.cancel::<SaveFailureDialog>(ctx);
     }
     if host.get::<SaveFailureDialog>().is_none()
         && app.dialogs.closing.is_none()
-        && let Some((&uid, reason)) = app.dialogs.save_failures.iter().find(|(uid, _)| !app.dialogs.save_retries_pending.contains(uid))
+        && let Some((&uid, reason)) = app.dialogs.save_failures.iter().find(|(uid, _)| !app.document_save_pending(**uid))
     {
         if app.session.documents().iter().any(|doc| doc.uid == uid) {
             host.open(SaveFailureDialog { uid, reason: reason.clone() });
