@@ -128,13 +128,43 @@ pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mu
 mod trim_media_tests {
     use std::sync::Arc;
 
+    use deckcraft_engine::{DocState, Session};
+    use deckcraft_geom::Xfrm;
     use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId, ShapeKind};
+    use serde_json::json;
 
     use super::{same_targets, trim_seed};
     use crate::media::TrimTarget;
 
     fn target(shape: u32, media: u32, source: Arc<Vec<u8>>) -> TrimTarget {
         TrimTarget { document: 1, shape: ShapeId(shape), media: MediaId(media), source: Some(source) }
+    }
+
+    fn session_with_two_clips() -> (Session, ShapeId, ShapeId) {
+        let mut doc = Presentation::default();
+        let first_media = doc.add_media("first.wav", "audio/wav", vec![1]).expect("first media");
+        let second_media = doc.add_media("second.wav", "audio/wav", vec![2]).expect("second media");
+        let slide = Arc::make_mut(&mut doc.slides[0]);
+        for (raw_id, media) in [(101, first_media), (102, second_media)] {
+            let mut shape = slide.shapes[0].clone();
+            shape.id = ShapeId(raw_id);
+            shape.xfrm = Some(Xfrm::new(0.0, 0.0, 100.0, 60.0));
+            shape.kind = ShapeKind::Media(MediaClip { media, trim_start_ms: 100, ..Default::default() });
+            slide.shapes.push(shape);
+        }
+        let first = ShapeId(101);
+        let second = ShapeId(102);
+        let mut state = DocState::new(doc, None, "trim target test".into());
+        state.selection.shapes = vec![first];
+        let mut session = Session::new();
+        session.add_document(state);
+        (session, first, second)
+    }
+
+    fn dialog_control(harness: &mut egui_kittest::Harness<'static, crate::SlideApp>, method: &str, params: serde_json::Value) {
+        let ctx = harness.ctx.clone();
+        crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap().unwrap();
+        crate::dialogs::pump(harness.state_mut(), &ctx);
     }
 
     #[test]
@@ -175,5 +205,52 @@ mod trim_media_tests {
         let current = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
 
         assert!(!same_targets(&opened, &current));
+    }
+
+    #[test]
+    fn trim_apply_rejects_selection_change_without_edit_or_undo() {
+        let (session, first, second) = session_with_two_clips();
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        let before_history = harness.state().session.active().unwrap().history.undo.len();
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        harness.state_mut().session.active_mut().unwrap().selection.shapes = vec![second];
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+
+        let state = harness.state().session.active().unwrap();
+        let first_clip = match &state.shape(first).unwrap().kind {
+            ShapeKind::Media(clip) => clip,
+            _ => panic!("first target remains media"),
+        };
+        let second_clip = match &state.shape(second).unwrap().kind {
+            ShapeKind::Media(clip) => clip,
+            _ => panic!("second target remains media"),
+        };
+        assert_eq!(first_clip.trim_start_ms, 100);
+        assert_eq!(second_clip.trim_start_ms, 100);
+        assert_eq!(state.history.undo.len(), before_history);
+    }
+
+    #[test]
+    fn trim_apply_keeps_original_target_and_is_one_undo_step() {
+        let (session, first, _) = session_with_two_clips();
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        let before_history = harness.state().session.active().unwrap().history.undo.len();
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+
+        let state = harness.state_mut().session.active_mut().unwrap();
+        let clip = match &state.shape(first).unwrap().kind {
+            ShapeKind::Media(clip) => clip,
+            _ => panic!("original target remains media"),
+        };
+        assert_eq!(clip.trim_start_ms, 500);
+        assert_eq!(state.history.undo.len(), before_history + 1);
+        harness.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+        let restored = harness.state().session.active().unwrap();
+        let clip = match &restored.shape(first).unwrap().kind {
+            ShapeKind::Media(clip) => clip,
+            _ => panic!("original target remains media after undo"),
+        };
+        assert_eq!(clip.trim_start_ms, 100);
     }
 }
