@@ -2879,6 +2879,25 @@ fn rtl_toggle_mirrors_inherited_placeholder_alignment_and_undo_restores_it() {
         deckcraft_model::resolve::para(&ctx, shape, &shape.text.as_ref().unwrap().paragraphs[0]).align,
         Some(deckcraft_model::text::Align::Left)
     );
+
+    s.execute("text.edit", &json!({"id": body})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().map(|selection| selection.shape.0), Some(body));
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    let st = s.doc().unwrap();
+    let shape = st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == body).unwrap();
+    assert_eq!(shape.text.as_ref().unwrap().paragraphs[0].props.align, Some(deckcraft_model::text::Align::Right));
+    s.execute("edit.undo", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let shape = st.current_slide().unwrap().shapes.iter().find(|shape| shape.id.0 == body).unwrap();
+    assert_eq!(shape.text.as_ref().unwrap().paragraphs[0].props.align, None);
+    let doc = &st.doc;
+    let slide = st.current_slide().unwrap();
+    let shape = slide.shapes.iter().find(|shape| shape.id.0 == body).unwrap();
+    let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide).unwrap();
+    assert_eq!(
+        deckcraft_model::resolve::para(&ctx, shape, &shape.text.as_ref().unwrap().paragraphs[0]).align,
+        Some(deckcraft_model::text::Align::Left)
+    );
 }
 
 #[test]
