@@ -18,6 +18,7 @@ pub use craft_pptx::MAX_TAG_BYTES;
 pub use xml::{Doc as XmlDoc, El as XmlEl, parse as parse_xml};
 
 use deckcraft_model::{Presentation, Shape, ShapeKind, defaults};
+use std::io::Write;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PptxError {
@@ -1047,22 +1048,26 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
 }
 
 fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
-    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
+    let mut pkg = craft_opc::LazyPackage::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
     let root_rels = pkg.rels("");
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
-    let Some(pres_bytes) = pkg.get(&pres_path) else { return Ok(bytes) };
-    let mut xml = String::from_utf8(pres_bytes.to_vec()).map_err(|e| PptxError::Write(e.to_string()))?;
+    let Some(pres_bytes) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64).map_err(|e| PptxError::Write(e.to_string()))? else {
+        return Err(PptxError::Write("presentation part missing during explicit font-setting write".into()));
+    };
+    let mut xml = String::from_utf8(pres_bytes).map_err(|e| PptxError::Write(e.to_string()))?;
     set_explicit_false_on_presentation_root(&mut xml)?;
-    let mut patches = std::collections::HashMap::new();
-    patches.insert(pres_path.clone(), xml.into_bytes());
-    let entries: Vec<(String, Vec<u8>)> = pkg
-        .names()
-        .filter_map(|name| {
-            let data = patches.remove(name).or_else(|| pkg.get(name).map(<[u8]>::to_vec))?;
-            Some((name.to_string(), data))
-        })
-        .collect();
-    craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
+    let mut source = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| PptxError::Write(e.to_string()))?;
+    let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        let file = source.by_index(index).map_err(|e| PptxError::Write(e.to_string()))?;
+        if file.name() == pres_path {
+            output.start_file(file.name(), zip::write::SimpleFileOptions::default()).map_err(|e| PptxError::Write(e.to_string()))?;
+            output.write_all(xml.as_bytes()).map_err(|e| PptxError::Write(e.to_string()))?;
+        } else {
+            output.raw_copy_file(file).map_err(|e| PptxError::Write(e.to_string()))?;
+        }
+    }
+    output.finish().map(|cursor| cursor.into_inner()).map_err(|e| PptxError::Write(e.to_string()))
 }
 
 fn set_explicit_false_on_presentation_root(xml: &mut String) -> Result<(), PptxError> {
@@ -1151,6 +1156,30 @@ mod import_theme_tests {
         out.finish().unwrap().into_inner()
     }
 
+    fn zip_entry(bytes: &[u8], name: &str) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entry = archive.by_name(name).unwrap();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        data
+    }
+
+    fn add_binary_part(bytes: &[u8]) -> Vec<u8> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_owned();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.start_file("ppt/media/retained.bin", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(b"ordinary binary payload\0\x01").unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn explicit_false_patch_is_root_scoped_and_preserves_namespaced_extensions() {
         let extension = "<p:extLst><p:ext uri=\"urn:test\"><x:setting saveSubsetFonts=\"1\"/></p:ext></p:extLst>";
@@ -1166,6 +1195,18 @@ mod import_theme_tests {
         let root = craft_drawingml::xmlx::parse(already_present.as_bytes()).unwrap();
         assert_eq!(root.attr("saveSubsetFonts"), Some("0"));
         assert!(already_present.contains(extension));
+    }
+
+    #[test]
+    fn explicit_false_rewrite_preserves_untouched_binary_and_relationship_parts() {
+        let generated = crate::export(&Presentation::default()).unwrap();
+        let input = add_binary_part(&generated);
+        let binary = zip_entry(&input, "ppt/media/retained.bin");
+        let rels = zip_entry(&input, "ppt/slides/_rels/slide1.xml.rels");
+        let rewritten = super::preserve_explicit_false_save_subset_fonts(input).unwrap();
+        assert_eq!(zip_entry(&rewritten, "ppt/media/retained.bin"), binary);
+        assert_eq!(zip_entry(&rewritten, "ppt/slides/_rels/slide1.xml.rels"), rels);
+        assert_eq!(save_subset_fonts_xml_value(&rewritten).as_deref(), Some("0"));
     }
 
     #[test]
