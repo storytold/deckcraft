@@ -4,6 +4,7 @@ use super::{
     edit_shapes, edit_text, json, ok, str_param,
 };
 use deckcraft_model::resolve::{self, Ctx};
+use std::collections::VecDeque;
 
 /// Apply run formatting to the text selection (or, when not editing, to all text of the
 /// selected shapes). A caret without a range formats the word it's in (PowerPoint behaviour),
@@ -209,7 +210,7 @@ pub(crate) fn link_text(s: &mut Session, link: Hyperlink, display: &str) -> Resu
 /// Apply paragraph changes to the paragraphs touched by the selection (or all paragraphs of the
 /// selected shapes).
 pub(crate) fn format_para(s: &mut Session, f: &(dyn Fn(&mut deckcraft_model::text::Paragraph) + Send + Sync)) -> Result<Value> {
-    format_para_with_alignment(s, &|para, _| f(para))
+    format_para_inner(s, &|para, _| f(para), false)
 }
 
 /// Paragraph formatting that also receives each paragraph's pre-edit effective alignment.
@@ -217,12 +218,25 @@ pub(crate) fn format_para_with_alignment(
     s: &mut Session,
     f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<deckcraft_model::text::Align>) + Send + Sync),
 ) -> Result<Value> {
+    format_para_inner(s, f, true)
+}
+
+fn format_para_inner(
+    s: &mut Session,
+    f: &(dyn Fn(&mut deckcraft_model::text::Paragraph, Option<deckcraft_model::text::Align>) + Send + Sync),
+    resolve_alignment: bool,
+) -> Result<Value> {
     let st = s.doc()?;
     if let Some(t) = st.selection.text.clone() {
         let (a, b) = t.ordered();
-        let doc = st.doc.clone();
-        let shape = st.shape(t.shape).cloned();
-        let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
+        let (shape, ctx) = if resolve_alignment {
+            let doc = st.doc.clone();
+            let shape = st.shape(t.shape).cloned();
+            let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
+            (shape, ctx)
+        } else {
+            (None, None)
+        };
         // Only the list-style levels of the paragraphs touched, on a layout or master placeholder.
         let levels: Vec<u8> = master_levels(st, &t, (a, b)).into_iter().map(|(l, _)| l).collect();
         edit_text(s, |body, _| {
@@ -249,22 +263,35 @@ pub(crate) fn format_para_with_alignment(
     }
     let cells = st.selection.cells;
     let on_master = editing_master(st);
-    let doc = st.doc.clone();
-    let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
+    let (_doc, ctx) = if resolve_alignment {
+        let doc = st.doc.clone();
+        let ctx = doc.slides.get(st.selection.slide).and_then(|slide| Ctx::for_slide(&doc, slide).ok());
+        (Some(doc), ctx)
+    } else {
+        (None, None)
+    };
     edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
         let id = sh.id;
         let inherited = on_master && sh.ph.is_some();
-        let style_shape = sh.clone();
+        let mut table_alignments = VecDeque::new();
+        if let (Some(ctx), ShapeKind::Table(table)) = (ctx.as_ref(), &sh.kind) {
+            let range = crate::cmd::table::selected_range(cells, id, table);
+            for (r, row) in table.rows.iter().enumerate() {
+                for (c, cell) in row.cells.iter().enumerate() {
+                    if crate::cmd::table::in_range(range, r, c) {
+                        table_alignments.extend(cell.text.paragraphs.iter().map(|p| resolve::para(ctx, sh, p).align));
+                    }
+                }
+            }
+        }
+        let style_shape = (resolve_alignment && !matches!(&sh.kind, ShapeKind::Table(_))).then(|| sh.clone());
         match &mut sh.kind {
             ShapeKind::Table(t) => {
                 let range = crate::cmd::table::selected_range(cells, id, t);
                 for (r, row) in t.rows.iter_mut().enumerate() {
                     for (c, cell) in row.cells.iter_mut().enumerate() {
                         if crate::cmd::table::in_range(range, r, c) {
-                            cell.text.paragraphs.iter_mut().for_each(|p| {
-                                let align = ctx.as_ref().and_then(|ctx| resolve::para(ctx, &style_shape, p).align);
-                                f(p, align);
-                            });
+                            cell.text.paragraphs.iter_mut().for_each(|p| f(p, table_alignments.pop_front().flatten()));
                         }
                     }
                 }
@@ -275,13 +302,14 @@ pub(crate) fn format_para_with_alignment(
                     body.paragraphs.push(Default::default());
                 }
                 body.paragraphs.iter_mut().for_each(|p| {
-                    let align = ctx.as_ref().and_then(|ctx| resolve::para(ctx, &style_shape, p).align);
+                    let align = ctx.as_ref().zip(style_shape.as_ref()).and_then(|(ctx, shape)| resolve::para(ctx, shape, p).align);
                     f(p, align);
                 });
                 // The whole shape is selected: every level of its list style.
                 if inherited {
                     for l in 0..LIST_LEVELS {
-                        let inherited = ctx.as_ref().map(|ctx| resolve::level_style(ctx, &style_shape, l).para.align).unwrap_or(None);
+                        let inherited =
+                            ctx.as_ref().zip(style_shape.as_ref()).map(|(ctx, shape)| resolve::level_style(ctx, shape, l).para.align).unwrap_or(None);
                         format_list_level(body, l, &|p| f(p, inherited));
                     }
                 }
