@@ -26,6 +26,7 @@ pub const SLIDE_SIZES: &[(&str, f64, f64)] = &[
     ("Ledger Paper (11x17 in)", 960.0, 720.0),
     ("A3 Paper (297x420 mm)", 1008.0, 756.0),
     ("A4 Paper (210x297 mm)", 780.0, 540.0),
+    ("A5 Paper (148x210 mm)", 420.0, 595.0),
     ("B4 (ISO) Paper (250x353 mm)", 852.0, 639.0),
     ("B5 (ISO) Paper (176x250 mm)", 598.0, 448.5),
     ("35mm Slides", 810.0, 540.0),

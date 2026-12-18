@@ -12,7 +12,12 @@ fn oriented(w: f64, h: f64, portrait: bool) -> (f64, f64) {
 }
 
 fn preset_size(label: &str, portrait: bool) -> Option<(f64, f64)> {
-    SLIDE_SIZES.iter().find(|(name, _, _)| *name == label).map(|(_, w, h)| oriented(*w, *h, portrait))
+    if let Some((_, w, h)) = SLIDE_SIZES.iter().find(|(name, _, _)| *name == label) {
+        return Some(oriented(*w, *h, portrait));
+    }
+    let (_, dimensions) = label.split_once("::")?;
+    let (w, h) = dimensions.split_once('x')?;
+    Some(oriented(w.parse().ok()?, h.parse().ok()?, portrait))
 }
 
 fn follow_size(fields: &mut DialogFields) {
@@ -62,6 +67,10 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "slideSize", fields, move |fields| {
         let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
+        for (name, w, h) in &app.session.prefs.slide_size_presets {
+            let key = format!("Saved: {name}::{w}x{h}");
+            options.push((key.clone(), Word::plain(format!("Saved: {name}")).into()));
+        }
         options.push(("custom".into(), Word::plain("Custom").into()));
         let rows = vec![
             Param::new("preset", Word::plain(tl!("Slides sized for:")), ParamKind::choice(options, Some("custom".into()))).on_change(apply_preset),
@@ -84,6 +93,7 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
             .options_in_row()
             .on_change(swap),
             Param::new("max", Word::plain(tl!("Maximize content (else ensure fit)")), ParamKind::bool(false)),
+            Param::new("savePreset", Word::plain("Save current size as preset:"), ParamKind::text("")),
         ];
         ParamDialog::new("slideSize", Word::plain(tl!("Slide Size")), rows)
             .layout(ParamLayout::Document)
@@ -98,6 +108,9 @@ pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mu
     app.run(
         "design.slideSize",
         json!({"w": fields.number("w"), "h": fields.number("h"), "scale": if fields.bool("max") == Some(true) { "maximize" } else { "ensureFit" }}),
-    )
-    .map(|_| ())
+    )?;
+    if let Some(name) = fields.text("savePreset").filter(|name| !name.trim().is_empty()) {
+        app.save_slide_size_preset(name.to_owned(), fields.number("w").unwrap_or(0.0), fields.number("h").unwrap_or(0.0));
+    }
+    Ok(())
 }

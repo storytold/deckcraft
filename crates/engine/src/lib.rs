@@ -382,6 +382,9 @@ pub struct Prefs {
     /// The unit the rulers, the Format pane and the size dialogs show (Preferences); the deck
     /// itself always stores points.
     pub units: deckcraft_geom::Unit,
+    /// User-named slide dimensions in points, saved in application preferences.
+    #[serde(default)]
+    pub slide_size_presets: Vec<(String, f64, f64)>,
 }
 
 impl Default for Prefs {
@@ -406,6 +409,7 @@ impl Default for Prefs {
             undo_limit: 500,
             recovery_minutes: 1.0,
             units: deckcraft_geom::Unit::Inches,
+            slide_size_presets: Vec::new(),
         }
     }
 }
@@ -423,6 +427,12 @@ impl Prefs {
         self.duplicate_offset = within(self.duplicate_offset, -1000.0, 1000.0, d.duplicate_offset);
         self.undo_limit = self.undo_limit.min(MAX_UNDO_LIMIT);
         self.recovery_minutes = within(self.recovery_minutes, 0.1, 24.0 * 60.0, d.recovery_minutes);
+        self.slide_size_presets = self.slide_size_presets.drain(..).filter_map(|(name, w, h)| {
+            let name = name.trim().to_owned();
+            ( !name.is_empty() && name.chars().count() <= 40 && name.chars().all(|c| !c.is_control())
+                && (72.0..=4032.0).contains(&w) && (72.0..=4032.0).contains(&h))
+                .then_some((name, w, h))
+        }).take(100).collect();
         if self.author.chars().count() > 256 {
             self.author = self.author.chars().take(256).collect();
         }
