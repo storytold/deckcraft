@@ -157,29 +157,6 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"w": size.width, "h": size.height}))
 }
 
-#[cfg(test)]
-mod slide_size_preset_tests {
-    use serde_json::json;
-
-    use crate::Session;
-
-    #[test]
-    fn legacy_five_space_size_query_keeps_the_original_b5_match() {
-        let mut session = Session::with_new();
-        session.execute("design.slideSize", &json!({"preset": "5 ", "scale": "none"})).unwrap();
-        let size = session.doc().unwrap().doc.slide_size;
-        assert_eq!(size, deckcraft_geom::Size::new(598.0, 448.5));
-    }
-
-    #[test]
-    fn explicit_a5_slide_size_preset_is_available() {
-        let mut session = Session::with_new();
-        session.execute("design.slideSize", &json!({"preset": "a5", "scale": "none"})).unwrap();
-        let size = session.doc().unwrap().doc.slide_size;
-        assert_eq!(size, deckcraft_geom::Size::new(420.0, 595.0));
-    }
-}
-
 pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
         let hf = &mut doc.header_footer;
@@ -699,5 +676,21 @@ mod table_scale_tests {
         assert!(
             (t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size).unwrap_or_default() - 18.0 * factor).abs() < 1e-9
         );
+    }
+
+    #[test]
+    fn legacy_five_space_size_query_keeps_the_original_b5_match() {
+        let mut session = Session::with_new();
+        session.execute("design.slideSize", &json!({"preset": "5 ", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(598.0, 448.5));
+    }
+
+    #[test]
+    fn explicit_a5_slide_size_preset_is_available() {
+        let mut session = Session::with_new();
+        session.execute("design.slideSize", &json!({"preset": "a5", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(420.0, 595.0));
     }
 }
