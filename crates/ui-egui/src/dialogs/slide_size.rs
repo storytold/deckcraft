@@ -24,11 +24,11 @@ fn follow_size(fields: &mut DialogFields) {
     let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
     let portrait = h > w;
     let selected = fields.text("preset").unwrap_or("custom");
-    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
-        if saved_size(fields, index) == Some((w, h)) {
-            fields.set("orient", if portrait { "portrait" } else { "landscape" });
-            return;
-        }
+    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok())
+        && saved_size(fields, index) == Some((w, h))
+    {
+        fields.set("orient", if portrait { "portrait" } else { "landscape" });
+        return;
     }
     // Labels can share dimensions; keeping a matching choice preserves the user's selection.
     let preset = if preset_size(selected, portrait) == Some((w, h)) {
@@ -42,12 +42,12 @@ fn follow_size(fields: &mut DialogFields) {
 
 fn apply_preset(fields: &mut DialogFields) {
     let selected = fields.text("preset").unwrap_or("custom");
-    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
-        if let Some((width, height)) = saved_size(fields, index) {
-            fields.set("w", width);
-            fields.set("h", height);
-            follow_size(fields);
-        }
+    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok())
+        && let Some((width, height)) = saved_size(fields, index)
+    {
+        fields.set("w", width);
+        fields.set("h", height);
+        follow_size(fields);
     } else if let Some(size) = preset_size(selected, fields.text("orient") == Some("portrait")) {
         fields.set("w", size.0);
         fields.set("h", size.1);
@@ -62,10 +62,10 @@ fn swap(fields: &mut DialogFields) {
         fields.set("w", w);
         fields.set("h", h);
         let selected = fields.text("preset").unwrap_or("custom");
-        if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
-            if saved_size(fields, index).is_some_and(|(saved_w, saved_h)| oriented(saved_w, saved_h, portrait) == (w, h)) {
-                return;
-            }
+        if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok())
+            && saved_size(fields, index).is_some_and(|(saved_w, saved_h)| oriented(saved_w, saved_h, portrait) == (w, h))
+        {
+            return;
         }
         follow_size(fields);
     }
