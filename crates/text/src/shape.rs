@@ -213,11 +213,15 @@ fn shape_cells(
         let face = match (sym_face, prev.as_ref()) {
             (Some(f), _) => f,
             (None, Some(p))
-                if neutral
-                    && !p.is_color()
-                    && !is_symbol_font(&p.family)
-                    && deckcraft_fonts::covers_cluster(p, cluster)
-                    && char_style.get(a.wrapping_sub(1)) == Some(&si) =>
+                if can_reuse_previous_face(
+                    p,
+                    cluster,
+                    neutral,
+                    char_style.get(a.wrapping_sub(1)) == Some(&si),
+                    st.style_name,
+                    st.fake_bold,
+                    st.fake_italic,
+                ) =>
             {
                 p.clone()
             }
@@ -302,6 +306,66 @@ fn shape_cells(
         }
     }
     cells
+}
+
+/// Reuse of a preceding face is only safe when it preserves emphasis already carried by that
+/// face. A regular fallback may draw a missing symbol, but must not capture following neutral
+/// characters from a run whose requested font has a real bold or italic face.
+fn can_reuse_previous_face(
+    face: &FontFace,
+    cluster: &[char],
+    neutral: bool,
+    same_style: bool,
+    style_name: &str,
+    fake_bold: bool,
+    fake_italic: bool,
+) -> bool {
+    neutral
+        && same_style
+        && !face.is_color()
+        && !is_symbol_font(&face.family)
+        && deckcraft_fonts::covers_cluster(face, cluster)
+        && (!style_name.contains("Bold") || fake_bold || face.weight >= 550.0)
+        && (!style_name.contains("Italic") || fake_italic || face.italic)
+}
+
+#[cfg(test)]
+mod fallback_emphasis_tests {
+    use super::*;
+
+    #[test]
+    fn bold_digits_resume_after_symbol_falls_back_to_regular_face() {
+        let fixture_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/approximation-fonts");
+        let db = FontDb::with_font_dirs(vec![fixture_dir]);
+        db.set_system_fallback(false);
+        db.load_system_fonts();
+
+        let primary_bold = db.face("Approximation Primary", "Bold");
+        let fallback_regular = db.face("Approximation Fallback", "Regular");
+        let bold_chain = [primary_bold.clone(), fallback_regular.clone()];
+
+        assert!(deckcraft_fonts::covers_cluster(&primary_bold, &['6', '.', '0']));
+        assert!(!deckcraft_fonts::covers_cluster(&primary_bold, &['≈']));
+        assert!(deckcraft_fonts::covers_cluster(&fallback_regular, &['≈']));
+        assert!(deckcraft_fonts::covers_cluster(&fallback_regular, &['6', '.', '0']));
+
+        let symbol_face = db.cascade(&['≈'], &bold_chain, "Bold");
+        assert_eq!(symbol_face.family, fallback_regular.family);
+        assert!(!can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", false, false));
+
+        let digits_face = if can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", false, false) {
+            symbol_face
+        } else {
+            db.cascade(&['6', '.', '0'], &bold_chain, "Bold")
+        };
+        assert_eq!(digits_face.family, primary_bold.family);
+        assert!(digits_face.weight >= 550.0);
+
+        let regular_face = db.cascade(&['≈'], &[fallback_regular.clone()], "Regular");
+        assert!(can_reuse_previous_face(&regular_face, &['6', '.', '0'], true, true, "Regular", false, false));
+        assert!(can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", true, false));
+        assert!(!can_reuse_previous_face(&fallback_regular, &['6', '.', '0'], true, false, "Bold", false, false));
+    }
 }
 
 /// A character in capitals (`cap="all"`/`"small"`): its uppercase when that is one character.
