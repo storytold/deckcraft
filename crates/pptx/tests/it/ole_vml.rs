@@ -363,6 +363,47 @@ fn import_warning_follows_presentation_slide_relationships() {
     assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
 }
 
+#[test]
+fn import_warning_resolves_fallback_presentation_slide_list_and_duplicate_targets() {
+    let fallback_slides = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/presentation.xml" {
+            let xml = String::from_utf8(data).expect("presentation XML");
+            let xml = xml
+                .replacen(
+                    "<p:sldIdLst>",
+                    "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" xmlns:p14=\"urn:deckcraft:test\"><mc:Choice Requires=\"p14\"><p:sldIdLst></p:sldIdLst></mc:Choice><mc:Fallback><p:sldIdLst>",
+                    1,
+                )
+                .replacen("</p:sldIdLst>", "</p:sldIdLst></mc:Fallback></mc:AlternateContent>", 1);
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let presentation = package_part(&fallback_slides, "ppt/presentation.xml");
+    assert!(presentation.contains("<mc:Fallback><p:sldIdLst>"));
+    let (_, _, warnings) = deckcraft_pptx::import_report(&fallback_slides).expect("import fallback slide list");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
+    let duplicate_target = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/presentation.xml" {
+            let xml = String::from_utf8(data).expect("presentation XML");
+            let start = xml.find("<p:sldId ").expect("slide ID");
+            let end = xml[start..].find("/>").expect("slide ID end") + start + 2;
+            let entry = &xml[start..end];
+            let id_start = entry.find("id=\"").expect("slide ID attribute") + 4;
+            let id_end = entry[id_start..].find('"').expect("slide ID value end") + id_start;
+            let next_id = entry[id_start..id_end].parse::<u32>().expect("numeric slide ID") + 1;
+            let entry = format!("{}{}{}", &entry[..id_start], next_id, &entry[id_end..]);
+            (name.into(), format!("{}{}{}", &xml[..end], entry, &xml[end..]).into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&duplicate_target).expect("import duplicate slide target");
+    assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
 fn rewrite_package(bytes: &[u8], mut rewrite: impl FnMut(&str, Vec<u8>) -> (String, Vec<u8>)) -> Vec<u8> {
     let mut input = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip input");
     let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));

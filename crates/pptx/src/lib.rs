@@ -18,6 +18,7 @@ pub use craft_pptx::MAX_TAG_BYTES;
 pub use xml::{Doc as XmlDoc, El as XmlEl, parse as parse_xml};
 
 use deckcraft_model::{Presentation, Shape, ShapeKind, defaults};
+use std::collections::HashSet;
 
 #[derive(Debug, thiserror::Error)]
 pub enum PptxError {
@@ -713,13 +714,17 @@ fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
     let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else {
         return false;
     };
-    let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else {
+    let Ok(mut pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else {
         return false;
     };
     let pres_rels = pkg.rels(&pres_path).unwrap_or_default();
+    craft_drawingml::xmlx::resolve_mc_keeping(&mut pres_el, &|ac| {
+        ac.children(craft_xml::Local("Choice")).any(|choice| choice_has_model3d(choice, &pres_rels))
+    });
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return false;
     };
+    let mut scanned_targets = HashSet::new();
     for (index, entry) in list.children(craft_xml::Local("sldId")).enumerate() {
         if index >= MAX_SLIDE_ENTRIES {
             break;
@@ -727,6 +732,9 @@ fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
         let Some(slide) = entry.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
             continue;
         };
+        if !scanned_targets.insert(slide.to_owned()) {
+            continue;
+        }
         let Ok(Some(raw)) = pkg.read_limited(slide, craft_pptx::MAX_XML_PART as u64) else {
             continue;
         };
