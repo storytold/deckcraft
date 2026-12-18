@@ -79,7 +79,7 @@ fn parse_section<T: serde::de::DeserializeOwned + Default>(input: &LegacyInput<'
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::settings::{Location, OpenOptions, SettingsStore, Source};
+    use craft::settings::{Location, OpenOptions, SaveStatus, SettingsStore, Source};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -130,14 +130,26 @@ mod tests {
         harness.state_mut().save_slide_size_preset("Layout".into(), 960.0, 540.0);
         harness.state_mut().save_slide_size_preset("layout".into(), 720.0, 540.0);
         assert_eq!(harness.state().session.prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
-        harness.state_mut().leave();
-        drop(harness);
+        assert_eq!(harness.state().store.get().prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
+        assert!(harness.state().store.is_dirty());
+
+        let tick = harness.state_mut().store.tick(web_time::Instant::now());
+        match tick.status {
+            SaveStatus::Saved => {}
+            SaveStatus::Pending => {
+                let due = tick.next_deadline.expect("pending save should report its deadline");
+                assert!(matches!(harness.state_mut().store.tick(due).status, SaveStatus::Saved));
+            }
+            status => panic!("expected a successful settings save, got {status:?}"),
+        }
 
         let (reopened, report) = SettingsStore::open_with(options(&path));
         assert!(matches!(report.source, Source::File));
         assert!(report.section_errors.is_empty());
         assert_eq!(reopened.get().prefs.slide_size_presets, vec![("layout".into(), 720.0, 540.0)]);
         drop(reopened);
+        harness.state_mut().leave();
+        drop(harness);
         std::fs::remove_dir_all(path)?;
         Ok(())
     }
