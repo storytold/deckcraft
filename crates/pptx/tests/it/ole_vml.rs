@@ -307,6 +307,27 @@ fn import_report_warns_for_active_x_fallback_pictures_only() {
     let (_, _, warnings) = deckcraft_pptx::import_report(&direct).expect("import direct ActiveX deck");
     assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
 
+    let model3d_choice = rewrite_package(&fallback_only, |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replacen(
+                "<p:control spid=\"1137\" name=\"CheckBox1\" r:id=\"rIdX\" imgW=\"1933560\" imgH=\"514440\"/>",
+                "<p:contentPart r:id=\"rIdModel\"/>",
+                1,
+            );
+            (name.into(), xml.into_bytes())
+        } else if name == "ppt/slides/_rels/slide1.xml.rels" {
+            let xml = String::from_utf8(data).expect("slide relationships").replace(
+                "</Relationships>",
+                "<Relationship Id=\"rIdModel\" Type=\"http://schemas.microsoft.com/office/2017/06/relationships/model3d\" Target=\"../media/model.glb\"/></Relationships>",
+            );
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let (_, _, warnings) = deckcraft_pptx::import_report(&model3d_choice).expect("import model3d choice");
+    assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+
     let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
     let (_, _, warnings) = deckcraft_pptx::import_report(&ordinary).expect("import ordinary deck");
     assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
