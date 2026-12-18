@@ -2801,6 +2801,66 @@ fn layout_picture_placeholders_draw_template_artwork_without_overriding_slide_pi
 }
 
 #[test]
+fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_chart_and_table() {
+    let ph = || Some(Placeholder { kind: PhType::Picture, idx: 11, ..Default::default() });
+    let add_layout_picture = |p: &mut Presentation, media| {
+        let lid = p.slides[0].layout;
+        std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|layout| layout.id == lid).expect("layout").shapes.push(Shape {
+            id: ShapeId(2),
+            ph: ph(),
+            xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+            kind: ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+            ..Default::default()
+        });
+    };
+    let solid = {
+        let image = image::RgbaImage::from_pixel(8, 4, image::Rgba([200, 60, 20, 255]));
+        let mut out = std::io::Cursor::new(vec![]);
+        image::DynamicImage::ImageRgba8(image).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    };
+
+    // Transition/PDF split rendering keeps the empty placeholder from covering the backdrop.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: ph(), ..Default::default() });
+    let back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(back.pixel(200, 200)[0] > 180, "the backdrop contains the layout picture");
+    assert_eq!(content.pixel(200, 200)[3], 0, "an empty matching placeholder contributes no content layer");
+
+    // Content-bearing shapes with placeholder metadata remain in the split content layer.
+    let chart_shape = Shape {
+        id: ShapeId(4),
+        ph: ph(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Chart(Box::new(Chart::sample(ChartType::Column))),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(chart_shape);
+    let chart_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(chart_content.pixels.chunks_exact(4).any(|px| px[3] != 0), "the populated chart is retained in content");
+
+    let table_shape = Shape {
+        id: ShapeId(5),
+        ph: ph(),
+        xfrm: Some(Xfrm::new(100.0, 100.0, 400.0, 200.0)),
+        kind: ShapeKind::Table(Table::new(2, 2, 400.0, 100.0)),
+        ..Default::default()
+    };
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid).expect("media");
+    add_layout_picture(&mut p, media);
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(table_shape);
+    let table_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(table_content.pixels.chunks_exact(4).any(|px| px[3] != 0), "the populated table is retained in content");
+}
+
+#[test]
 fn a_picture_casts_its_shadow_from_its_pixels() {
     // PowerPoint shades only where a picture paints: a logo on a transparent background casts the
     // logo's shadow, not its frame's. Here the left half of the image is transparent.

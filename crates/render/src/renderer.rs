@@ -69,6 +69,25 @@ pub(crate) struct Frame<'a> {
     pub(crate) fields: SlideFields,
 }
 
+fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: bool) -> bool {
+    let Some(ph) = s.ph.as_ref() else { return false };
+    if !show_layout
+        || !matches!(s.kind, ShapeKind::Shape)
+        || s.text.as_ref().is_some_and(|text| !text.is_empty())
+        || s.fill.is_some()
+        || s.line.is_some()
+        || s.effects.is_some()
+        || s.style.is_some()
+    {
+        return false;
+    }
+    resolve::parents(rctx, s).0.is_some_and(|parent| {
+        matches!(parent.kind, ShapeKind::Picture { .. })
+            && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind && parent_ph.idx == ph.idx)
+            && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
+    })
+}
+
 /// A shape being drawn: its resolved geometry, fill, line and effects, in shape space `m` at size
 /// `w` x `h`, shared by the stages of `Renderer::geometry_shape`.
 struct ShapeDraw<'a, 'ctx> {
@@ -187,23 +206,8 @@ impl Renderer {
             self.backdrop(&mut ctx, &f, &rctx, slide, view);
             let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
             for s in &slide.shapes {
-                // An empty slide placeholder inherits the layout placeholder's fill. If that
-                // placeholder is a picture, painting the inherited fill here covers its artwork.
-                // Keep explicit slide content and non-picture placeholder behavior unchanged.
-                let inherited_picture_placeholder = s.ph.as_ref().is_some_and(|ph| {
-                    s.text.as_ref().is_none_or(TextBody::is_empty)
-                        && s.fill.is_none()
-                        && s.line.is_none()
-                        && s.style.is_none()
-                        && !matches!(s.kind, ShapeKind::Picture { .. } | ShapeKind::Media(_))
-                        && show_layout
-                        && resolve::parents(&rctx, s).0.is_some_and(|parent| {
-                            matches!(parent.kind, ShapeKind::Picture { .. })
-                                && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind && parent_ph.idx == ph.idx)
-                                && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
-                        })
-                });
-                if inherited_picture_placeholder {
+                // Do not paint an empty autoshape placeholder over inherited picture artwork.
+                if inherits_layout_picture_placeholder(s, &rctx, show_layout) {
                     continue;
                 }
                 self.shape(&mut ctx, &f, &rctx, s, view, 0);
@@ -226,8 +230,11 @@ impl Renderer {
                     // Shapes filled with the background (`useBgFill`) still show it.
                     let (fill, ph) = resolve::background(&rctx, Some(slide));
                     self.bg = Some((fill, ph, view));
+                    let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
                     for s in &slide.shapes {
-                        self.shape(&mut ctx, &f, &rctx, s, view, 0);
+                        if !inherits_layout_picture_placeholder(s, &rctx, show_layout) {
+                            self.shape(&mut ctx, &f, &rctx, s, view, 0);
+                        }
                     }
                 }
             }
