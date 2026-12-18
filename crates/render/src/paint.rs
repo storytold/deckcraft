@@ -78,7 +78,7 @@ pub fn fill_path(
                     peniko::Gradient::new_linear(Point::new(c.x - dx * half, c.y - dy * half), Point::new(c.x + dx * half, c.y + dy * half))
                         .with_stops(stops.as_slice())
                 }
-                GradientShape::Path { focus, .. } => circle_gradient(*focus, tile).with_stops(stops.as_slice()),
+                GradientShape::Path { focus, .. } => circle_gradient(*focus, bounds, tile).with_stops(stops.as_slice()),
             };
             ctx.set_paint(grad);
             ctx.fill_path(path);
@@ -157,7 +157,7 @@ pub fn gradient(shape: &GradientShape, mut stops: Vec<(f64, Rgba)>, bounds: Rect
             peniko::Gradient::new_linear(Point::new(c.x - dx * half, c.y - dy * half), Point::new(c.x + dx * half, c.y + dy * half))
                 .with_stops(stops.as_slice())
         }
-        GradientShape::Path { focus, .. } => circle_gradient(*focus, bounds).with_stops(stops.as_slice()),
+        GradientShape::Path { focus, .. } => circle_gradient(*focus, bounds, bounds).with_stops(stops.as_slice()),
     }
 }
 
@@ -168,17 +168,27 @@ pub fn gradient(shape: &GradientShape, mut stops: Vec<(f64, Rgba)>, bounds: Rect
 /// the centre so bunches the colours on its near side; a gradient "from a corner" reaches its
 /// last colour at that corner too, not only at the far one.
 ///
-/// The focus and end circle are both measured in the tile when one is present.
-pub fn circle_gradient(focus: [f64; 4], tile: Rect) -> peniko::Gradient {
-    let fx = tile.x0 + tile.width() * (focus[0] + (1.0 - focus[2])) / 2.0;
-    let fy = tile.y0 + tile.height() * (focus[1] + (1.0 - focus[3])) / 2.0;
+/// The focus is measured within the tile. Corner presets center the tile on the
+/// corresponding shape corner and keep that corner as their focus.
+pub fn circle_gradient(focus: [f64; 4], bounds: Rect, tile: Rect) -> peniko::Gradient {
     let c = tile.center();
+    let corner_preset = [
+        ([0.0, 0.0, 1.0, 1.0], Point::new(bounds.x0, bounds.y0)),
+        ([1.0, 0.0, 0.0, 1.0], Point::new(bounds.x1, bounds.y0)),
+        ([0.0, 1.0, 1.0, 0.0], Point::new(bounds.x0, bounds.y1)),
+        ([1.0, 1.0, 0.0, 0.0], Point::new(bounds.x1, bounds.y1)),
+    ]
+    .iter()
+    .any(|(preset, corner)| focus == *preset && (c - *corner).hypot() < 1e-9);
+    let f = if corner_preset {
+        c
+    } else {
+        Point::new(tile.x0 + tile.width() * (focus[0] + (1.0 - focus[2])) / 2.0, tile.y0 + tile.height() * (focus[1] + (1.0 - focus[3])) / 2.0)
+    };
     let r = (tile.width().hypot(tile.height()) / 2.0).max(1e-6);
-    let f = Point::new(fx, fy);
     if !(f.is_finite() && c.is_finite() && r.is_finite()) {
         return peniko::Gradient::new_radial(c, r as f32);
     }
-    // A focus outside the end circle has no circle through it.
     let d = f - c;
     let f = if d.hypot() > r * 0.999 { c + d * (r * 0.999 / d.hypot()) } else { f };
     peniko::Gradient::new_two_point_radial(f, 0.0, c, r as f32)
