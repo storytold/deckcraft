@@ -141,6 +141,11 @@ fn edit_group_appearance(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut 
 pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit_slide = opt_usize_param(p, "slide", "shape.fill")?.is_some();
     let selection = target_selection(s, p, "shape.fill")?;
+    let home_shape_fill = bool_or(p, "homeShapeFill", false);
+    let (home_target_found, home_target_eligible) = if home_shape_fill { home_fill_target_status(s, p, &selection)? } else { (false, false) };
+    if home_shape_fill && home_target_found && !home_target_eligible {
+        return Err(bad("shape.fill", "Home Shape Fill is unavailable for this chart selection"));
+    }
     if explicit_slide {
         let st = s.doc()?;
         let shapes = current_shapes(&st.doc, &selection);
@@ -180,9 +185,7 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             }
             return Ok(());
         }
-        if bool_or(p, "homeShapeFill", false)
-            && let deckcraft_model::ShapeKind::Chart(chart) = &mut sh.kind
-        {
+        if home_shape_fill && let deckcraft_model::ShapeKind::Chart(chart) = &mut sh.kind {
             if chart.verbatim || chart.kind.is_chartex() {
                 return Ok(());
             }
@@ -198,6 +201,40 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         apply_fill(sh, new_fill.as_ref(), pic_props, transparency, &inherited)
     })
+}
+
+fn home_fill_target_status(s: &Session, p: &Value, selection: &crate::Selection) -> Result<(bool, bool)> {
+    // Validate before requested_fill can add picture media and before edit_shapes_inner can
+    // materialize chart transforms. Home only exposes solid colour and No Fill for this route.
+    let supports_chart_fill = supports_chart_fill(p);
+    let st = s.doc()?;
+    let shapes = current_shapes(&st.doc, selection);
+    let mut found = false;
+    let mut eligible = false;
+    for id in targets(s, p)? {
+        if let Some(sh) = shapes.and_then(|shapes| deckcraft_model::find_shape(shapes, id)) {
+            found = true;
+            eligible |= home_fill_has_eligible_descendant(sh, supports_chart_fill, 0);
+        }
+    }
+    Ok((found, eligible))
+}
+
+fn supports_chart_fill(p: &Value) -> bool {
+    bool_or(p, "reset", false) || bool_or(p, "none", false) || (!bool_or(p, "background", false) && color_param(p, "color").is_some())
+}
+
+fn home_fill_has_eligible_descendant(sh: &deckcraft_model::Shape, supports_chart_fill: bool, depth: usize) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    match &sh.kind {
+        deckcraft_model::ShapeKind::Chart(chart) => supports_chart_fill && !chart.verbatim && !chart.kind.is_chartex(),
+        deckcraft_model::ShapeKind::Group { .. } => {
+            sh.children().iter().any(|child| home_fill_has_eligible_descendant(child, supports_chart_fill, depth + 1))
+        }
+        _ => true,
+    }
 }
 
 /// Only a shape or text box (`p:sp`) saves a slide background fill (`useBgFill`). Pictures,

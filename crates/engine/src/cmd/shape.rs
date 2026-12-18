@@ -751,4 +751,45 @@ mod home_chart_fill_tests {
         }
         assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Background));
     }
+
+    #[test]
+    fn home_shape_fill_rejects_unsupported_only_chart_before_any_edit() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let chart = ShapeId(s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.edit(|doc, _| {
+            let chart = doc.slides.iter_mut().flat_map(|slide| std::sync::Arc::make_mut(slide).shapes.iter_mut()).find(|sh| sh.id == chart).unwrap();
+            chart.xfrm = None;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("selection.select", &json!({"ids": [chart.0]})).unwrap();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        let selection_before = s.doc().unwrap().selection.clone();
+        let undo_before = s.active().unwrap().history.undo.len();
+
+        let error = s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap_err();
+        assert!(error.to_string().contains("Home Shape Fill is unavailable"), "{error}");
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
+        assert_eq!(s.doc().unwrap().selection, selection_before);
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn home_shape_fill_rejects_group_with_only_unsupported_charts_before_edit() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.chart", &json!({"type": "sunburst"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.select", &json!({"ids": [a, b]})).unwrap();
+        let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.select", &json!({"ids": [group]})).unwrap();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        let undo_before = s.active().unwrap().history.undo.len();
+
+        let error = s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap_err();
+        assert!(error.to_string().contains("Home Shape Fill is unavailable"), "{error}");
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_before);
+    }
 }
