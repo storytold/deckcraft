@@ -42,12 +42,12 @@ fn follow_size(fields: &mut DialogFields) {
 
 fn apply_preset(fields: &mut DialogFields) {
     let selected = fields.text("preset").unwrap_or("custom");
-    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok())
-        && let Some((width, height)) = saved_size(fields, index)
-    {
-        fields.set("w", width);
-        fields.set("h", height);
-        follow_size(fields);
+    if let Some(index) = selected.strip_prefix("saved:").and_then(|index| index.parse::<usize>().ok()) {
+        if let Some((width, height)) = saved_size(fields, index) {
+            fields.set("w", width);
+            fields.set("h", height);
+            follow_size(fields);
+        }
     } else if let Some(size) = preset_size(selected, fields.text("orient") == Some("portrait")) {
         fields.set("w", size.0);
         fields.set("h", size.1);
