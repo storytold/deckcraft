@@ -1091,8 +1091,7 @@ mod import_theme_tests {
     #[test]
     fn save_subset_fonts_survives_import_export_and_absent_defaults_false() {
         for value in [false, true] {
-            let mut p = Presentation::default();
-            p.save_subset_fonts = value;
+            let p = Presentation { save_subset_fonts: value, ..Presentation::default() };
             let bytes = crate::export(&p).expect("export");
             let imported = crate::import(&bytes).expect("import");
             assert_eq!(imported.save_subset_fonts, value);
