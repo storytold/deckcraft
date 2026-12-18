@@ -727,7 +727,7 @@ fn pptx_has_active_x_controls(bytes: &[u8]) -> bool {
         let Some(slide) = entry.attr_local("r:id").and_then(|rid| pres_rels.target(rid)) else {
             continue;
         };
-        let Ok(Some(raw)) = pkg.read_limited(&slide, craft_pptx::MAX_XML_PART as u64) else {
+        let Ok(Some(raw)) = pkg.read_limited(slide, craft_pptx::MAX_XML_PART as u64) else {
             continue;
         };
         let utf8 = craft_xml::to_utf8(&raw);
