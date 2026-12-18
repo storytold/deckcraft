@@ -574,12 +574,21 @@ fn media_bar(app: &mut SlideApp, ui: &mut Ui, doc: &Presentation, doc_uid: u64, 
     let next = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain("Next media")).enabled(has_other_media);
     let next = if focus_handoff { next.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { next };
     let next = next.show(&mut child);
-    let next_media = craft::ui::contract::clicked(&next)
-        || (next.has_focus()
-            && ui.ctx().input_mut(|input| {
-                input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
-            }));
-    (result.response.has_focus() || mute.has_focus() || volume.response.has_focus() || next.has_focus(), next_media)
+    let next_clicked = craft::ui::contract::clicked(&next);
+    // Craft tracks component focus while egui retains the slideshow canvas.
+    let next_focused = has_other_media && (next.has_focus() || craft::ui::runtime::focus::is_focused(ui.ctx(), next.id));
+    let keyboard_activation = !next_clicked
+        && next_focused
+        && ui.ctx().input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
+        });
+    let controls_focused = result.response.has_focus()
+        || mute.has_focus()
+        || craft::ui::runtime::focus::is_focused(ui.ctx(), mute.id)
+        || volume.response.has_focus()
+        || craft::ui::runtime::focus::is_focused(ui.ctx(), volume.response.id)
+        || next_focused;
+    (controls_focused, next_clicked || keyboard_activation)
 }
 
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
