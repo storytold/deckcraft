@@ -731,19 +731,30 @@ mod home_chart_fill_tests {
         let chartex = ShapeId(s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap() as u32);
         let shape = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
         s.edit(|doc, _| {
-            let chart =
-                doc.slides.iter_mut().flat_map(|slide| std::sync::Arc::make_mut(slide).shapes.iter_mut()).find(|sh| sh.id == verbatim).unwrap();
-            if let deckcraft_model::ShapeKind::Chart(chart) = &mut chart.kind {
-                chart.verbatim = true;
+            for slide in &mut doc.slides {
+                for shape in std::sync::Arc::make_mut(slide).shapes.iter_mut() {
+                    if shape.id == verbatim || shape.id == chartex {
+                        shape.xfrm = None;
+                        if shape.id == verbatim {
+                            if let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind {
+                                chart.verbatim = true;
+                            }
+                        }
+                    }
+                }
             }
             Ok(())
         })
         .unwrap();
         s.execute("selection.select", &json!({"ids": [verbatim.0, chartex.0, shape.0]})).unwrap();
-        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        let verbatim_before = serde_json::to_value(s.doc().unwrap().shape(verbatim).unwrap()).unwrap();
+        let chartex_before = serde_json::to_value(s.doc().unwrap().shape(chartex).unwrap()).unwrap();
+        s.execute("shape.fill", &json!({"ids": [verbatim.0, chartex.0, shape.0, u32::MAX], "color": "#336699", "homeShapeFill": true})).unwrap();
         for id in [verbatim, chartex] {
             assert!(matches!(&s.doc().unwrap().shape(id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
         }
+        assert_eq!(serde_json::to_value(s.doc().unwrap().shape(verbatim).unwrap()).unwrap(), verbatim_before);
+        assert_eq!(serde_json::to_value(s.doc().unwrap().shape(chartex).unwrap()).unwrap(), chartex_before);
         assert!(matches!(&s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Solid { .. })));
         s.execute("shape.fill", &json!({"background": true, "homeShapeFill": true})).unwrap();
         for id in [verbatim, chartex] {

@@ -142,10 +142,13 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     let explicit_slide = opt_usize_param(p, "slide", "shape.fill")?.is_some();
     let selection = target_selection(s, p, "shape.fill")?;
     let home_shape_fill = bool_or(p, "homeShapeFill", false);
-    let (home_target_found, home_target_eligible) = if home_shape_fill { home_fill_target_status(s, p, &selection)? } else { (false, false) };
-    if home_shape_fill && home_target_found && !home_target_eligible {
+    let (home_target_found, target_count, eligible_targets) =
+        if home_shape_fill { home_fill_targets(s, p, &selection)? } else { (false, 0, Vec::new()) };
+    if home_target_found && eligible_targets.is_empty() {
         return Err(bad("shape.fill", "Home Shape Fill is unavailable for this chart selection"));
     }
+    let edit_params = (home_target_found && eligible_targets.len() < target_count)
+        .then(|| with_param(p, "ids", Value::Array(eligible_targets.iter().map(|id| Value::from(id.0)).collect())));
     if explicit_slide {
         let st = s.doc()?;
         let shapes = current_shapes(&st.doc, &selection);
@@ -178,7 +181,7 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad("shape.fill", "slide background fill applies to shapes and text boxes"));
         }
     }
-    edit_group_appearance(s, p, "shape.fill", |sh| {
+    edit_group_appearance(s, edit_params.as_ref().unwrap_or(p), "shape.fill", |sh| {
         if background && !matches!(sh.kind, deckcraft_model::ShapeKind::Shape) {
             if matches!(sh.kind, deckcraft_model::ShapeKind::Group { .. }) && !group_fill_used(sh, 0) {
                 sh.fill = None;
@@ -203,21 +206,24 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-fn home_fill_target_status(s: &Session, p: &Value, selection: &crate::Selection) -> Result<(bool, bool)> {
+fn home_fill_targets(s: &Session, p: &Value, selection: &crate::Selection) -> Result<(bool, usize, Vec<deckcraft_model::ShapeId>)> {
     // Validate before requested_fill can add picture media and before edit_shapes_inner can
     // materialize chart transforms. Home only exposes solid colour and No Fill for this route.
     let supports_chart_fill = supports_chart_fill(p);
     let st = s.doc()?;
     let shapes = current_shapes(&st.doc, selection);
+    let ids = targets(s, p)?;
     let mut found = false;
-    let mut eligible = false;
-    for id in targets(s, p)? {
-        if let Some(sh) = shapes.and_then(|shapes| deckcraft_model::find_shape(shapes, id)) {
+    let mut eligible = Vec::new();
+    for id in &ids {
+        if let Some(sh) = shapes.and_then(|shapes| deckcraft_model::find_shape(shapes, *id)) {
             found = true;
-            eligible |= home_fill_has_eligible_descendant(sh, supports_chart_fill, 0);
+            if home_fill_has_eligible_descendant(sh, supports_chart_fill, 0) {
+                eligible.push(*id);
+            }
         }
     }
-    Ok((found, eligible))
+    Ok((found, ids.len(), eligible))
 }
 
 fn supports_chart_fill(p: &Value) -> bool {
