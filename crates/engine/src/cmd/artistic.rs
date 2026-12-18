@@ -574,16 +574,19 @@ mod tests {
     }
 
     /// A lone opaque pixel among clear ones keeps its colour through a wide soft blur: the only
-    /// colour around is its own, so unpremultiplied it is that colour again, not black (#3079).
+    /// colour around is its own, so unpremultiplied it is that colour again, not black (#3077).
     #[test]
     fn a_wide_soft_blur_keeps_a_lone_pixel_s_colour() {
         let colour = Rgba([250, 240, 230, 255]);
         let lone = RgbaImage::from_fn(81, 81, |x, y| if (x, y) == (40, 40) { colour } else { Rgba([0, 0, 0, 0]) });
         // Smooth Pastels' sigma on a 3000 × 3000 picture
         let out = soft(&lone, 10.6);
-        let p = out.get_pixel(40, 40);
-        for c in 0..3 {
-            assert!(p[c].abs_diff(colour[c]) <= 1, "channel {c}: {p:?} from {colour:?}");
+        // The pixel and the faint ring the blur spreads around it.
+        for (x, y) in [(40, 40), (41, 40)] {
+            let p = out.get_pixel(x, y);
+            for c in 0..3 {
+                assert!(p[c].abs_diff(colour[c]) <= 1, "({x}, {y}) channel {c}: {p:?} from {colour:?}");
+            }
         }
     }
 
