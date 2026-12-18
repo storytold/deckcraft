@@ -38,6 +38,13 @@ struct PagePass<'a> {
     zoom: ShowZoomInputs<'a>,
 }
 
+struct MediaBarTarget<'a> {
+    id: deckcraft_model::ShapeId,
+    clip: &'a deckcraft_model::MediaClip,
+    rect: Rect,
+    has_other_media: bool,
+}
+
 /// Runs the audience page's controls, pointer tool and picture in the same pass.
 pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let ctx = ui.ctx().clone();
@@ -418,6 +425,9 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     if !doc.show.show_media_controls || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
         return;
     }
+    if show.pen || show.laser {
+        return;
+    }
     let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
     let hidden = super::media::current_hidden(show, doc, show.state.slide);
     let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
@@ -437,7 +447,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         .map(|(id, _, _, _)| *id)
         .collect();
     if let Some((id, clip, rect)) = target {
-        let (focused, next_media) = media_bar(app, ui, doc, doc_uid, id, &clip, rect, active_ids.len() > 1);
+        let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: active_ids.len() > 1 };
+        let (focused, next_media) = media_bar(app, ui, doc, doc_uid, target);
         if next_media && let Some(index) = active_ids.iter().position(|candidate| *candidate == id) {
             let next = active_ids[(index + 1) % active_ids.len()];
             show.media_controls_focused = true;
@@ -449,9 +460,6 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     } else {
         show.media_controls_focused = false;
         show.media_controls_clip = None;
-    }
-    if show.pen || show.laser {
-        return;
     }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
     for gif in gifs {
@@ -474,16 +482,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     }
 }
 
-fn media_bar(
-    app: &mut SlideApp,
-    ui: &mut Ui,
-    doc: &Presentation,
-    doc_uid: u64,
-    id: deckcraft_model::ShapeId,
-    clip: &deckcraft_model::MediaClip,
-    rect: Rect,
-    has_other_media: bool,
-) -> (bool, bool) {
+fn media_bar(app: &mut SlideApp, ui: &mut Ui, doc: &Presentation, doc_uid: u64, target: MediaBarTarget<'_>) -> (bool, bool) {
+    let MediaBarTarget { id, clip, rect, has_other_media } = target;
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);

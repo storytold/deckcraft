@@ -694,13 +694,13 @@ mod tests {
         let mut authored = clip.clone();
         authored.volume = 0.25;
         host.toggle(1, &doc, id, &authored, Owner::Show);
-        assert_eq!(host.volume(id), Some(0.25 as f32), "authored setting applies on same-source resume");
+        assert_eq!(host.volume(id), Some(0.25_f32), "authored setting applies on same-source resume");
         assert_eq!(host.restore_volume(id), 0.25);
 
         host.set_volume(1, &doc, id, 0.5);
         host.pause(id);
         host.toggle(1, &doc, id, &authored, Owner::Show);
-        assert_eq!(host.volume(id), Some(0.5 as f32), "explicit live volume remains across resume");
+        assert_eq!(host.volume(id), Some(0.5_f32), "explicit live volume remains across resume");
         assert_eq!(host.restore_volume(id), 0.5);
     }
 

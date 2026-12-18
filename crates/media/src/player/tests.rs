@@ -141,7 +141,7 @@ fn ordinary_initial_audio_load_keeps_its_existing_start_hold() {
 
 #[test]
 fn live_unmute_loading_reports_running_but_initial_loading_and_errors_do_not() {
-    let mut p = Player::new(None);
+    let p = Player::new(None);
     let ordinary: Slot = Arc::new(OnceLock::new());
     let live: Slot = Arc::new(OnceLock::new());
     p.with(|m| {
@@ -166,6 +166,30 @@ fn live_unmute_loading_reports_running_but_initial_loading_and_errors_do_not() {
     let failed = p.status(2).expect("failed live-unmute voice");
     assert_eq!(failed.state, PlayState::Playing, "decode errors do not get hidden as Loading");
     assert_eq!(failed.error.as_deref(), Some("decoder failed"));
+}
+
+#[test]
+fn live_unmute_clock_exception_ends_after_seek_or_resume() {
+    let mut p = Player::new(None);
+    let bytes: Bytes = Arc::new(vec![]);
+    let slot: Slot = Arc::new(OnceLock::new());
+    p.with(|m| {
+        m.voices.push(Voice {
+            key: 7,
+            media_key: 9,
+            audio: Some(slot),
+            spec: spec(4.0, false),
+            t: 1.0,
+            state: PlayState::Playing,
+            clock_while_loading: true,
+        });
+    });
+    p.seek(7, 2.0);
+    assert!(!p.with(|m| m.voices[0].clock_while_loading), "an explicit seek returns to the ordinary pending-load hold");
+
+    p.with(|m| m.voices[0].clock_while_loading = true);
+    p.play(7, 9, &bytes, spec(4.0, false), None);
+    assert!(!p.with(|m| m.voices[0].clock_while_loading), "same-source resume clears the one-shot unmute exception");
 }
 
 #[test]

@@ -308,6 +308,7 @@ impl Player {
                 v.media_key = media_key;
                 v.spec = spec;
                 if same {
+                    v.clock_while_loading = false;
                     if v.audio.is_none() {
                         v.audio = audio;
                     }
@@ -378,6 +379,7 @@ impl Player {
             if let Some(v) = m.voices.iter_mut().find(|v| v.key == key) {
                 let (s, e) = v.spec.clip.range(v.duration());
                 v.t = t.clamp(s, if e.is_finite() { e } else { f64::MAX });
+                v.clock_while_loading = false;
                 if v.state == PlayState::Ended {
                     v.state = PlayState::Paused;
                 }

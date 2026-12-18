@@ -519,7 +519,8 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
         })
         .unwrap();
     let doc = harness.state().session.active().unwrap().doc.clone();
-    let (_, _, clip) = crate::media::slide_media(&doc, 0).into_iter().find(|(shape, _, _)| *shape == id).expect("clip");
+    let (_, _, mut clip) = crate::media::slide_media(&doc, 0).into_iter().find(|(shape, _, _)| *shape == id).expect("clip");
+    clip.volume = 0.5;
     let (_, _, second) = crate::media::slide_media(&doc, 0).into_iter().find(|(shape, _, _)| *shape == second_id).expect("second clip");
     let uid = harness.state().session.active().unwrap().uid;
     harness.state_mut().media.play(uid, &doc, id, &clip, None, crate::media::Owner::Show);
