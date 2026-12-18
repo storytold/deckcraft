@@ -265,7 +265,7 @@ impl CanvasTool for ShowTool<'_> {
     fn key(&mut self, key: &ToolKey, cx: &mut ToolContext<'_>) -> bool {
         // While a roving toolbar command owns focus, let its navigation consume the arrows.
         if self.show.control_focused {
-            return false;
+            return true;
         }
         let command = match key {
             ToolKey::Nudge { direction, mods, .. } if mods.is_none() => {
