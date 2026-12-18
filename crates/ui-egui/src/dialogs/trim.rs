@@ -78,6 +78,9 @@ fn trim_ms(fields: &DialogFields, key: &str) -> u32 {
 }
 
 fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFields) -> Result<(), String> {
+    if app.show.is_some() {
+        return Err("Stop the slide show before previewing a clip.".into());
+    }
     let st = app.session.active().ok_or("No presentation is open.")?;
     let shape = st.shape(target.shape).ok_or("The clip is no longer selected.")?;
     let ShapeKind::Media(clip) = &shape.kind else { return Err("The selected object is no longer a media clip.".into()) };
@@ -139,6 +142,7 @@ mod trim_media_tests {
     use deckcraft_engine::{DocState, Session};
     use deckcraft_geom::Xfrm;
     use deckcraft_model::{Layout, LayoutId, LayoutType, MasterId, MediaClip, MediaId, Presentation, Shape, ShapeId, ShapeKind, SlideId};
+    use egui_kittest::kittest::{NodeT, Queryable};
     use serde_json::json;
 
     use super::{same_targets, trim_seed};
@@ -234,6 +238,27 @@ mod trim_media_tests {
         let ctx = harness.ctx.clone();
         crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap().unwrap();
         crate::dialogs::pump(harness.state_mut(), &ctx);
+    }
+
+    #[test]
+    fn hosted_trim_play_is_rejected_while_a_show_is_active() {
+        let (mut session, first, _) = session_with_two_clips();
+        let state = session.active_mut().unwrap();
+        let slide = Arc::make_mut(&mut state.doc.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|shape| shape.id == first).unwrap();
+        let ShapeKind::Media(clip) = &mut shape.kind else { panic!("selected shape is media") };
+        clip.volume = 0.0;
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        harness.run_steps(2);
+
+        harness.state_mut().start_show(0, false);
+        harness.get_by_label("Play Preview").click();
+        harness.run_steps(3);
+
+        assert!(harness.state().show.is_some());
+        assert!(harness.state().media.player.status(u64::MAX).is_none(), "the hosted action cannot start the preview voice during a show");
+        assert!(harness.query_by_label("Stop the slide show before previewing a clip.").is_some(), "the dialog reports why preview did not start");
     }
 
     #[test]

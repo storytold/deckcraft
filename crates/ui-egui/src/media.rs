@@ -284,6 +284,16 @@ impl MediaHost {
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
     /// when the video cannot be decoded (the shape then plays its sound only).
     fn new_feed(&mut self, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
+        let preview_would_be_evicted = self.trim_preview_has_video_feed()
+            && self.videos.iter().filter(|(video_id, video)| **video_id != id && video.feed.is_some()).count() + 1 >= MAX_VIDEO_FEEDS;
+        if preview_would_be_evicted {
+            let candidate_is_supported =
+                deckcraft_media::probe_headers(bytes).is_ok_and(|info| info.video.as_ref().is_some_and(|video| video.decodable));
+            if !candidate_is_supported {
+                log::info!("video {id}: unverified video cannot take the trim preview decoder");
+                return None;
+            }
+        }
         if !self.reserve_video_slot(Some(id), true) {
             log::info!("video {id}: more than {MAX_VIDEO_FEEDS} videos playing; showing no picture");
             None

@@ -359,6 +359,7 @@ mod tests {
 
         for preview_first in [false, true] {
             let mut host = MediaHost::new(None);
+            host.set_document(Some(1));
             let regular_count = if preview_first { MAX_VIDEO_FEEDS - 1 } else { MAX_VIDEO_FEEDS };
             if preview_first {
                 host.start_trim_preview(target.clone(), &doc, &clip, ClipParams::from_ms(0, 0, 0, 0, 0.0), 0.0).expect("preview takes one feed");
@@ -385,6 +386,38 @@ mod tests {
                 assert!(host.videos.get(&extra).is_some_and(|video| video.feed.is_none()), "all ordinary slots remain occupied");
             }
         }
+    }
+
+    #[test]
+    fn unsupported_video_does_not_evict_a_valid_trim_preview_decoder() {
+        let supported_bytes = include_bytes!("../../../media/tests/fixtures/clip-h264.mp4").to_vec();
+        let unsupported_bytes = include_bytes!("../../../media/tests/fixtures/clip-vp8.webm").to_vec();
+        let mut doc = Presentation::default();
+        let supported = doc.add_media("supported.mp4", "video/mp4", supported_bytes).expect("supported media");
+        let unsupported = doc.add_media("unsupported.webm", "video/webm", unsupported_bytes).expect("unsupported media");
+        let clip = MediaClip { media: supported, video: true, volume: 0.0, duration_ms: 1000, ..Default::default() };
+        let target = TrimTarget {
+            document: 1,
+            place: FilePlace::Slide(doc.slides[0].id),
+            shape: ShapeId(94_000),
+            media: supported,
+            source: Some(doc.media(supported).expect("supported item").data.clone()),
+        };
+        let mut host = MediaHost::new(None);
+        host.set_document(Some(1));
+        host.start_trim_preview(target, &doc, &clip, ClipParams::default(), 0.0).expect("preview gets the first decoder");
+        for index in 0..MAX_VIDEO_FEEDS - 1 {
+            host.play(1, &doc, ShapeId(4000 + index as u32), &clip, None, super::super::Owner::Editor);
+        }
+        assert!(host.trim_preview_has_video_feed());
+
+        let unsupported_clip = MediaClip { media: unsupported, video: true, volume: 0.0, duration_ms: 1000, ..Default::default() };
+        let id = ShapeId(40_000);
+        host.play(1, &doc, id, &unsupported_clip, None, super::super::Owner::Editor);
+
+        assert!(host.videos.get(&id).is_some_and(|video| video.feed.is_none()), "unsupported media retains ordinary audio-only fallback");
+        assert!(host.trim_preview_has_video_feed(), "the unsupported video does not displace the valid preview decoder");
+        assert_eq!(host.videos.values().filter(|video| video.feed.is_some()).count() + 1, MAX_VIDEO_FEEDS);
     }
 
     #[test]
