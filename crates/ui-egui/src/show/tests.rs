@@ -544,8 +544,17 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
     assert!(harness.query_by_label("Next media").is_some_and(|node| node.is_focused()), "Tab reaches the next-clip control");
     harness.key_press(egui::Key::Enter);
     harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "activating Next media does not advance the slideshow");
     assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "keyboard reaches the other active clip");
     assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "clip change retains keyboard focus");
+}
+
+#[test]
+fn next_media_from_an_inactive_clip_selects_the_first_active_clip() {
+    let active = [ShapeId(4001), ShapeId(4002)];
+    assert_eq!(super::ui::next_active_media(&active, ShapeId(4000)), Some(ShapeId(4001)));
+    assert_eq!(super::ui::next_active_media(&active, ShapeId(4001)), Some(ShapeId(4002)));
+    assert_eq!(super::ui::next_active_media(&[ShapeId(4001)], ShapeId(4000)), None);
 }
 
 /// Two 1×1 frames (black, then white), 100 ms each.
