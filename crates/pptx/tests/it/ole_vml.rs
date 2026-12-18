@@ -280,13 +280,25 @@ fn activex_controls_show_their_pictures() {
 
 #[test]
 fn import_report_warns_for_active_x_fallback_pictures_only() {
-    let active_x = deck();
-    let (_, _, warnings) = deckcraft_pptx::import_report(&active_x).expect("import ActiveX fallback deck");
+    let fallback_only = rewrite_package(&deck(), |name, data| {
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("slide XML").replace("<p:control name=\"NoPicture\" r:id=\"rIdY\"/>", "");
+            (name.into(), xml.into_bytes())
+        } else {
+            (name.into(), data)
+        }
+    });
+    let slide = package_part(&fallback_only, "ppt/slides/slide1.xml");
+    assert!(slide.contains("<mc:AlternateContent"));
+    assert!(slide.contains("<mc:Fallback>"));
+    assert!(!slide.contains("NoPicture"));
+    let (_, _, warnings) = deckcraft_pptx::import_report(&fallback_only).expect("import ActiveX fallback deck");
     assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls") && warning.contains("pictures")));
 
-    let direct = rewrite_package(&active_x, |name, data| {
+    let direct = rewrite_package(&fallback_only, |name, data| {
         if name == "ppt/slides/slide1.xml" {
-            let xml = String::from_utf8(data).expect("slide XML").replace(CONTROLS, "<p:controls><p:control name=\"Direct\"/></p:controls>");
+            let xml =
+                String::from_utf8(data).expect("slide XML").replace("</p:cSld>", "<p:controls><p:control name=\"Direct\"/></p:controls></p:cSld>");
             (name.into(), xml.into_bytes())
         } else {
             (name.into(), data)
@@ -298,6 +310,14 @@ fn import_report_warns_for_active_x_fallback_pictures_only() {
     let ordinary = deckcraft_pptx::export(&defaults::new_presentation(None)).expect("ordinary deck");
     let (_, _, warnings) = deckcraft_pptx::import_report(&ordinary).expect("import ordinary deck");
     assert!(!warnings.iter().any(|warning| warning.contains("ActiveX controls")));
+}
+
+fn package_part(bytes: &[u8], name: &str) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip package");
+    let mut file = archive.by_name(name).expect("package part");
+    let mut content = String::new();
+    file.read_to_string(&mut content).expect("read package part");
+    content
 }
 
 #[test]
