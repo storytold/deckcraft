@@ -1110,9 +1110,8 @@ mod import_theme_tests {
             file.read_to_end(&mut data).unwrap();
             if name == "ppt/presentation.xml" {
                 let xml = String::from_utf8(data).unwrap();
-                let without_flag = xml.replace(" saveSubsetFonts=\"false\"", "");
-                assert_ne!(without_flag, xml, "fixture must contain the default attribute");
-                data = without_flag.into_bytes();
+                assert!(!xml.contains("saveSubsetFonts"), "default fixture must omit the attribute");
+                data = xml.into_bytes();
             }
             entries.push((name, data));
         }
