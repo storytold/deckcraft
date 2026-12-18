@@ -316,7 +316,7 @@ mod tests {
     fn opens_in_the_background_and_adds_the_document() {
         let slides = 3;
         let (path, bytes) = saved_as("ok.deckcraft", slides);
-        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes.clone()).with_file(&alias, bytes));
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
         let mut h = scripted(Session::new(), files);
         inline_jobs(&mut h);
         let before = h.state().session.documents().len();
@@ -691,7 +691,7 @@ mod tests {
         std::fs::create_dir_all(&subdirectory).unwrap();
         std::fs::write(&original, &bytes).unwrap();
         let alias = alias.to_string_lossy().into_owned();
-        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes));
+        let files = Arc::new(ScriptedFiles::new().with_file(&path, bytes.clone()).with_file(&alias, bytes));
         let mut h = scripted(Session::new(), files);
         inline_jobs(&mut h);
         h.state_mut().open_path_in_background(&path);
