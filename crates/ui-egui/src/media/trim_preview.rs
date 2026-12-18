@@ -124,10 +124,6 @@ impl MediaHost {
         }
     }
 
-    pub(crate) fn trim_preview_active(&self) -> bool {
-        self.trim_preview.is_some()
-    }
-
     pub(super) fn trim_preview_has_video_feed(&self) -> bool {
         self.trim_preview.as_ref().is_some_and(|preview| preview.video.is_some())
     }
@@ -220,7 +216,7 @@ mod tests {
         let result = host.start_trim_preview(target, &doc, &clip, ClipParams::from_ms(800, 400, 0, 0, 1.0), 0.0);
 
         assert!(result.is_err_and(|error| error.contains("trim must leave")));
-        assert!(!host.trim_preview_active());
+        assert!(host.trim_preview.is_none());
         assert!(host.player.status(PREVIEW_KEY).is_none());
     }
 

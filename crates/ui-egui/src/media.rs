@@ -387,7 +387,7 @@ impl MediaHost {
     }
 
     pub(crate) fn needs_clock_wake(&self) -> bool {
-        self.player.any_playing() || self.player.is_streaming() || self.trim_preview.is_some()
+        self.player.is_streaming() || self.trim_preview.is_some()
     }
 
     /// Report the voices after applying hidden cues and whether a media wake is needed.
