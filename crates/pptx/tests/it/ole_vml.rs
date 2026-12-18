@@ -295,15 +295,15 @@ fn import_report_warns_for_active_x_fallback_pictures_only() {
     let (_, _, warnings) = deckcraft_pptx::import_report(&fallback_only).expect("import ActiveX fallback deck");
     assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls") && warning.contains("pictures")));
 
-    let direct = rewrite_package(&fallback_only, |name, data| {
+    let direct = rewrite_package(&deck(), |name, data| {
         if name == "ppt/slides/slide1.xml" {
-            let xml =
-                String::from_utf8(data).expect("slide XML").replace("</p:cSld>", "<p:controls><p:control name=\"Direct\"/></p:controls></p:cSld>");
+            let xml = String::from_utf8(data).expect("slide XML").replace(CONTROLS, "<p:controls><p:control name=\"Direct\"/></p:controls>");
             (name.into(), xml.into_bytes())
         } else {
             (name.into(), data)
         }
     });
+    assert!(!package_part(&direct, "ppt/slides/slide1.xml").contains("AlternateContent"));
     let (_, _, warnings) = deckcraft_pptx::import_report(&direct).expect("import direct ActiveX deck");
     assert!(warnings.iter().any(|warning| warning.contains("ActiveX controls")));
 
