@@ -239,15 +239,48 @@ fn fmt_num(v: f64) -> String {
     if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
 }
 
-/// A scatter or bubble chart's value x axis (min, max, major unit): one scale over every series'
-/// x values, from zero when they're all positive. `None` for other charts and when there are no x values.
+/// A scatter or bubble chart's value x axis (min, max, major unit): the bounds and unit the
+/// chart fixes (`x_min`, `x_max`, `x_major`), else one scale over every series' x values, from
+/// zero when they're all positive. `None` for other charts and when there are no x values.
 fn value_x_scale(c: &Chart, max_intervals: usize) -> Option<(f64, f64, f64)> {
     if c.series.is_empty() || !c.series.iter().all(|s| matches!(c.series_kind(s), ChartType::Scatter | ChartType::Bubble)) {
         return None;
     }
     let xs = c.series.iter().flat_map(|s| s.x_values.iter().flatten().copied()).filter(|v| v.is_finite());
     let (lo, hi) = xs.fold(None, |r: Option<(f64, f64)>, v| Some(r.map_or((v, v), |(a, b)| (a.min(v), b.max(v)))))?;
-    Some(axis_scale(lo.min(0.0), hi, None, None, None, max_intervals, false))
+    // An automatic minimum starts at zero; a fixed one is what the file says.
+    let lo = if c.x_min.is_some() { lo } else { lo.min(0.0) };
+    Some(axis_scale(lo, hi, c.x_min, c.x_max, c.x_major, max_intervals, false))
+}
+
+/// The parts of `path` inside `r`, as straight runs (curves are flattened first): what a scatter
+/// series shows of its line when the axes cut it off.
+fn clip_path(path: &BezPath, r: Rect) -> BezPath {
+    let mut out = BezPath::new();
+    let mut cur: Option<Point> = None;
+    let mut end: Option<Point> = None;
+    kurbo::flatten(path.elements().iter().copied(), 0.25, |el| match el {
+        kurbo::PathEl::MoveTo(p) => {
+            cur = Some(p);
+            end = None;
+        }
+        kurbo::PathEl::LineTo(p) => {
+            if let Some((a, b)) = cur.and_then(|a| clip_seg(a, p, r)) {
+                if end.is_some_and(|e| (e.x - a.x).abs() < 0.6 && (e.y - a.y).abs() < 0.6) {
+                    out.line_to(b);
+                } else {
+                    out.move_to(a);
+                    out.line_to(b);
+                }
+                end = Some(b);
+            } else {
+                end = None;
+            }
+            cur = Some(p);
+        }
+        _ => {}
+    });
+    out
 }
 
 /// Where the legend goes for `c:legendPos`, and the plot area left over.
@@ -447,6 +480,11 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         let v = to_e(v).max(min).min(max);
         if horiz { plot.x0 + (v - min) / span * plot.width() } else { plot.y1 - (v - min) / span * plot.height() }
     };
+    // The same, past the limits: a scatter line is clipped at the plot's edge, not bent along it.
+    let to_v_free = |v: f64| {
+        let v = to_e(v);
+        if horiz { plot.x0 + (v - min) / span * plot.width() } else { plot.y1 - (v - min) / span * plot.height() }
+    };
     // A series' value as a position on its own axis.
     let to_axis = |sec: bool, v: f64| match (sec, second) {
         (true, Some((min2, max2, _))) => plot.y1 - (v.max(min2).min(max2) - min2) / positive_span(max2 - min2) * plot.height(),
@@ -539,6 +577,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
             slot: &slot,
             to_x: &to_x,
             to_axis: &to_axis,
+            to_v_free: &to_v_free,
             zero,
             base,
             text_color: text_col,
@@ -847,7 +886,7 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
                 ctx,
                 rctx,
                 m,
-                &fmt_num(v),
+                &c.x_axis_label(v).unwrap_or_else(|| fmt_num(v)),
                 Rect::new(pos - 30.0, plot.y1 + 3.0, pos + 30.0, plot.y1 + base * 1.6),
                 LabelStyle { size: base, align: Align::Center, anchor: Anchor::Top, col: text_col, bold: false },
             );
@@ -948,6 +987,8 @@ struct LineDrawing<'a, 'ctx> {
     slot: &'a dyn Fn(usize) -> f64,
     to_x: &'a dyn Fn(f64) -> Option<f64>,
     to_axis: &'a dyn Fn(bool, f64) -> f64,
+    /// A primary-axis value's position without the clamp to the axis limits.
+    to_v_free: &'a dyn Fn(f64) -> f64,
     zero: f64,
     base: f64,
     text_color: Rgba,
@@ -1009,10 +1050,35 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
             if let Some((lo, hi)) = s.error_bars.as_ref().and_then(|e| series_stats.as_ref().and_then(|st| e.range_in(st, i, v))) {
                 err_marks.push((x, to_axis(sec, lo), to_axis(sec, hi), base * 0.4, s.error_bars.as_ref().is_some_and(|e| e.end_cap)));
             }
-            pts.push(Point::new(x, to_axis(sec, v)));
+            // A scatter point keeps its true place, so its line can be cut at the plot's edge.
+            let y = if kind == ChartType::Scatter && !sec { (draw.to_v_free)(v) } else { to_axis(sec, v) };
+            pts.push(Point::new(x, y));
             values.push(own);
         }
         if pts.is_empty() {
+            continue;
+        }
+        if kind == ChartType::Scatter {
+            // Lines as the chart's `c:scatterStyle` says, unless the series' own line is off;
+            // markers only when the style has them and the series' symbol isn't `none`. Both
+            // stop at the plot's edge: the x axis' bounds (#2829) and the y axis' cut them off.
+            ctx.set_transform(m);
+            if c.scatter_series_line(s) && pts.len() > 1 {
+                let p = if c.scatter_series_smooth(s) && pts.len() > 2 { smooth_path(&pts) } else { polyline(&pts) };
+                let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
+                ctx.set_paint(color(col, 1.0));
+                ctx.set_stroke(kurbo::Stroke::new(lw).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round));
+                ctx.stroke_path(&clip_path(&p, plot));
+            }
+            if c.scatter_series_markers(s) {
+                let r = s.marker_size.filter(|v| v.is_finite()).unwrap_or(5.0).clamp(2.0, 72.0) / 2.0;
+                ctx.set_paint(color(col, 1.0));
+                // On the axes' bounds counts as inside: a point at the axis maximum keeps its marker.
+                let inside = |q: &Point| q.x >= plot.x0 - 1e-6 && q.x <= plot.x1 + 1e-6 && q.y >= plot.y0 - 1e-6 && q.y <= plot.y1 + 1e-6;
+                for q in pts.iter().filter(|q| inside(q)) {
+                    ctx.fill_path(&kurbo::Circle::new(*q, r).to_path(0.1));
+                }
+            }
             continue;
         }
         let p = if s.smooth && !area_kind && pts.len() > 2 { smooth_path(&pts) } else { polyline(&pts) };
@@ -1026,13 +1092,13 @@ fn draw_lines(ctx: &mut RenderContext, draw: &mut LineDrawing<'_, '_>) {
             }
             ctx.set_paint(color(col, 0.85));
             ctx.fill_path(&a);
-        } else if kind != ChartType::Scatter {
+        } else {
             let lw = s.line.as_ref().and_then(|l| l.width).filter(|w| w.is_finite() && *w > 0.0).unwrap_or(2.25).clamp(0.25, 20.0);
             ctx.set_paint(color(col, 1.0));
             ctx.set_stroke(kurbo::Stroke::new(lw).with_join(kurbo::Join::Round).with_caps(kurbo::Cap::Round));
             ctx.stroke_path(&p);
         }
-        if matches!(kind, ChartType::LineMarkers | ChartType::Scatter | ChartType::Bubble) {
+        if matches!(kind, ChartType::LineMarkers | ChartType::Bubble) {
             ctx.set_paint(color(col, 1.0));
             for q in &pts {
                 ctx.fill_path(&kurbo::Circle::new(*q, 3.5).to_path(0.1));
@@ -1600,6 +1666,24 @@ mod tests {
         c.series[0].x_values = vec![Some(0.5), Some(7.2), None];
         assert_eq!(value_x_scale(&c, 8), Some((0.0, 8.0, 1.0)));
         assert_eq!(value_x_scale(&Chart::sample(ChartType::Column), 8), None);
+    }
+
+    /// #2829: the horizontal value axis keeps the bounds and major unit the file fixes, and a
+    /// fixed minimum alone stops the scale from starting at zero.
+    #[test]
+    fn scatter_x_scale_honours_the_axis_bounds() {
+        let mut c = Chart::sample(ChartType::Scatter);
+        for s in &mut c.series {
+            s.x_values = (2..=7).map(|x| Some(x as f64 * 100.0)).collect();
+        }
+        c.x_min = Some(250.0);
+        c.x_max = Some(550.0);
+        c.x_major = Some(50.0);
+        assert_eq!(value_x_scale(&c, 8), Some((250.0, 550.0, 50.0)));
+        c.x_max = None;
+        c.x_major = None;
+        let (lo, hi, _) = value_x_scale(&c, 8).expect("scale");
+        assert!(lo == 250.0 && hi >= 700.0, "{lo} {hi}");
     }
 
     #[test]
