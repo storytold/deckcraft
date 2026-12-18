@@ -2467,3 +2467,32 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to `94541f67` and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: SmartArt,
   or the four-crate re-pin when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-17 — increment 7: SmartArt structural edits shared under the diagram shape lock
+
+- **Wire.** `Op::SmartArt { shape, change }` carries typed `SmartArtChange` on the diagram group's
+  own `shape:<slide>.<shape>` scope (`Class::Structural`): outline `SetNodes`/`AddNode`/
+  `RemoveNode`/`Promote`/`Demote`, `Layout`/`Style`/`Colors`, `Picture { index, media }` by
+  `MediaId`, and conversions `FromText`/`ToText`/`ToShapes`. Node cap is `MAX_DIAGRAM_NODES` (1000).
+- **Deterministic minting.** Regenerated children get ids derived from the group id and layout
+  ordinal (splitmix into a reserved range below `i32::MAX`, independent of `next_id`); conversions
+  derive the replacement shape id from the converted shape. A derived id already in use refuses
+  the step instead of diverging.
+- **Exact write.** Engine `smartArt.exact` validates and writes the whole change in one
+  `Session::edit`, regenerates children deterministically and syncs typed child text. Unknown
+  layout/style/colours/index, absent picture media, non-diagram shape or bad conversion refuses as
+  `Invalid` without moving the version; a deleted slide/shape is `Dead`. Ordinary `smartArt.*`
+  commands share the minting.
+- **Capture, proof, undo.** Capture emits one structural step per `smartArt.*` command (picture
+  keeps media by id, bytes out of the op) and recognizes `fromText`/`toText` replacements,
+  covering both shapes. Outline/layout steps image the diagram group; conversions image old and
+  new shape; undo/redo exact, crossing peer edit is `UndoConflict`. Regenerated child bodies are
+  re-seeded/tombstoned and stale child offsets are `Stale`.
+- **Tests.** Engine 1, conformance 4, `ui-egui` 2.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `d5fe7e6f` — fmt, pdf-deps, clippy,
+  test **2779 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261217/deckcraft-gate-smartart-d5fe7e6f.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
+  `docs/collab/adapters.md`. Next: the four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
