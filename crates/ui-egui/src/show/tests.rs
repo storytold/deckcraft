@@ -187,11 +187,12 @@ fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
         harness.run_steps(2);
     }
     assert!(previous_focused(&harness), "Tab reaches the toolbar's first command");
+    // Toolbar commands use Tab traversal; arrow keys navigate the slide show rather than widgets.
     for _ in 0..4 {
-        harness.key_press(egui::Key::ArrowRight);
+        harness.key_press(egui::Key::Tab);
         harness.run_steps(2);
     }
-    assert!(black_focused(&harness), "arrow navigation reaches the Black command");
+    assert!(black_focused(&harness), "Tab traversal reaches the Black command");
     assert!(harness.state().show.as_ref().unwrap().control_focused, "a focused command marks the toolbar as focused");
     harness.state_mut().show.as_mut().unwrap().set_hold(Some(2.0 * super::POINTER_IDLE));
     harness.hover_at(pos2(500.0, 350.0));
