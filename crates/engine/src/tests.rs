@@ -6197,6 +6197,7 @@ fn adopted_composition_boundary_restores_autocorrect_context_after_document_swit
     s.execute("file.new", &json!({})).unwrap();
     let second = s.active_index().unwrap();
     assert_ne!(first, second);
+    let second_document = s.docs[second].doc.clone();
 
     let title_for = |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
     let text_for = |s: &Session, title: u32| {
@@ -6212,19 +6213,44 @@ fn adopted_composition_boundary_restores_autocorrect_context_after_document_swit
     for c in "foo,".chars() {
         s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
     }
-    s.execute("text.insert", &json!({"text": " "})).unwrap();
-    assert_eq!(text_for(&s, title), "bar, ");
+    assert_eq!(text_for(&s, title), "bar,");
+    assert!(s.doc().unwrap().autocorrect_punctuation.is_some(), "typed punctuation leaves a correction guard");
+    let selection_before = s.doc().unwrap().selection.clone();
+    let history_before = s.doc().unwrap().history.undo.len();
 
     s.execute("text.compose", &json!({"text": "x"})).unwrap();
     assert_eq!(text_for(&s, title), "bar,x");
+    assert!(s.doc().unwrap().autocorrect_punctuation.is_none(), "composition clears the live correction guard");
     s.set_active(second);
     s.set_active(first);
     assert!(s.doc().unwrap().composition.is_some());
     s.begin_text_edit_session().unwrap();
     s.finish_text_edit_session(true).unwrap();
-    assert_eq!(text_for(&s, title), "bar, ");
+    assert_eq!(text_for(&s, title), "bar,");
+    assert_eq!(s.doc().unwrap().selection, selection_before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), history_before);
     s.execute("text.insert", &json!({"text": " "})).unwrap();
-    assert_eq!(text_for(&s, title), "bar,  ", "the next space must not cascade bar into baz");
+    assert_eq!(text_for(&s, title), "bar, ", "the next space must not cascade bar into baz");
+
+    // An undone correction has a separate AutoCorrect context that composition cancellation
+    // must also preserve across an adopted boundary.
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(text_for(&s, title), "foo,");
+    assert!(s.doc().unwrap().autocorrect_undo.is_some(), "Undo leaves the correction context available");
+    s.execute("text.compose", &json!({"text": "x"})).unwrap();
+    s.set_active(second);
+    s.set_active(first);
+    s.begin_text_edit_session().unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(text_for(&s, title), "foo,");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text_for(&s, title), "foo, ", "the just-undone correction remains suppressed after cancellation");
+    assert!(std::sync::Arc::ptr_eq(&second_document, &s.docs[second].doc), "switching documents does not mutate the inactive document");
 }
 
 #[test]
