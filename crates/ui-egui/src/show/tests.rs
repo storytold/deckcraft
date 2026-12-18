@@ -1873,7 +1873,7 @@ impl WindowLink for MockPresenterWindow {
             delta.snapshot.current.is_some(),
             delta.snapshot.next.is_some(),
         ));
-        bridge.last = Some(merge(bridge.last.as_ref(), delta));
+        bridge.last = Some(merge(bridge.last.take(), delta));
         Ok(())
     }
     fn close(&mut self) {
