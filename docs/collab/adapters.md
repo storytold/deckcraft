@@ -2000,3 +2000,46 @@ contract its first slide-scoped structured command without needing a new lock ki
   in the document); adding brand-new picture bytes from one client needs the media PUT path and
   is refused by the proof. No new contract pin (pins stay `83724dbd`/`c87184c6`) and no `.github`
   change; the one four-crate re-pin waits for craft-libs #8139/#8201/#345/#8547 to land.
+
+### New picture bytes share by media id through the room's store (2026-12-18)
+
+- **Wire.** `Op::PictureInsert { slide, media, name, content_type, descr, rect, crop }` carries the
+  `MediaId` a new picture's bytes are stored under (`PUT /rooms/<room>/media/<id>`) and the
+  picture's metadata; the change set never carries the bytes. It is `Class::Structural` on the
+  slide's `slide:<key>` scope: the new shape id is minted from the document counter at the head.
+  `descr`/`crop` default (empty / zeros).
+- **Exact write.** New engine command `insert.pictureExact` writes the media inventory entry by
+  the step's id (an empty placeholder when absent, reusing an existing entry) and appends the
+  picture shape. A new entry consumes the media id from the document counter exactly as the
+  author's `add_media` did (`next_id = max(next_id, id)`), so the following `add_shape` mints the
+  same shape id on every replica; the name follows the engine's auto-name rule. Media 0, an empty
+  name, a non-image content type, a missing/non-finite rect and a bad crop are refused as `Invalid`
+  without moving the version; a deleted slide is `Dead`.
+- **Upload.** `MediaFetch` gained `put`/`poll_puts` (native threads over the existing connector —
+  plain or the deployment's TLS tunnel — and the page's `fetch`): the authoring replica uploads
+  `(id, content_type, bytes)` to `PUT /rooms/<room>/media/<id>` behind the same bearer ticket as a
+  fetch, and `RoomFeed::submit_media` sends the set only after the store accepted every payload; a
+  refused upload rolls the edit back. `capture::uploads_for` derives the payloads from the after
+  document for `PictureInsert` steps whose id the before document did not already hold.
+- **Replica, store, replay.** A peer applies the step, sees the new id in the document and asks
+  its own `MediaFetch` for it; `install_media` fills the placeholder, and held payloads are
+  installed into the replica after an accepted set. `Snapshot.media` now names every non-link
+  media item (a placeholder included) and every chart part addressed by id; `restore_with_media`
+  installs payloads the base names before the replay and any id a journal step creates after it.
+  The listener's `Store::load_with_media` fills journal-created placeholders from the room's store
+  after the replay, and the live listener fills them at dispatch, so the live document, the
+  journal and the store agree.
+- **Capture, proof, undo.** `crates/ui-egui/src/collab/capture.rs` emits `PictureInsert` for a new
+  picture shape and the proof compares the replicas' JSON (media bytes are out of the model's JSON),
+  so the bytes are excluded while the media id, metadata, box and crop are proved byte for byte.
+  The step images the new shape, so undo removes it and redo restores it (the media entry stays for
+  redo); a peer's later edit of the picture is `UndoConflict`.
+- **Tests.** Engine 1 (`insert.pictureExact` consumes/reuses the media id, auto-name, bad input);
+  adapter conformance 3 (wire/class/scope + decode defaults; lock requirement + stale + converge +
+  install by id + snapshot/journal/compaction replay + undo/redo + crossing conflict; invalid and
+  dead slide); `ui-egui` 3 (capture/proof/uploads; live upload before the step with a peer fetch;
+  refused upload rollback); collab-server 1 (client PUT through the adapter to a real listener,
+  viewer/foreign refusals, replay hydration, media GC, restart, GET by id).
+- **Boundary.** Replacing an empty placeholder shape by `insert.picture` and picture fills stay
+  refused by the proof; only a new top-level picture is shared. No new contract pin (pins stay
+  `83724dbd`/`c87184c6`) and no `.github` change.

@@ -2496,3 +2496,33 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
   `docs/collab/adapters.md`. Next: the four-crate re-pin when craft-libs
   #8139/#8201/#345/#8547 land.
+
+## 2026-12-18 — increment 8: new picture bytes share by media id through the room's store
+
+- **Wire.** `Op::PictureInsert { slide, media, name, content_type, descr, rect, crop }` is
+  `Class::Structural` on `slide:<key>` and carries the `MediaId` the bytes live under
+  (`PUT /rooms/<room>/media/<id>`); the change set carries no bytes. `descr`/`crop` default.
+- **Exact write.** Engine `insert.pictureExact` creates (or reuses) the media inventory entry by
+  the step's id, consuming the id from the document counter so the following shape id matches the
+  author's, and appends the picture shape. Bad media/name/type/rect/crop is `Invalid`, a deleted
+  slide `Dead`.
+- **Upload and fetch.** `MediaFetch` gained `put`/`poll_puts` (native plain/TLS connector and the
+  page's `fetch`); `RoomFeed::submit_media` uploads the captured payloads before sending the set
+  and rolls back on a refusal. Peers fetch the id through their own `MediaFetch`; held payloads
+  install into the replica after an accepted set.
+- **Snapshot and replay.** `embedded_payload_ids` names non-link media placeholders and chart
+  parts; `restore_with_media` installs base payloads before and journal-created ones after the
+  replay; `Store::load_with_media` fills journal-created placeholders from the store after the
+  replay, and the live listener fills them at dispatch.
+- **Capture, proof, undo.** `capture.rs` emits `PictureInsert` for a new picture shape
+  (`uploads_for` yields its bytes); the proof compares JSON with bytes excluded; undo/redo images
+  the shape and a peer edit is `UndoConflict`.
+- **Tests.** Engine 1, conformance 3, `ui-egui` 3, collab-server 1 (client PUT to a real listener,
+  viewer/foreign refusals, replay hydration, GC, restart).
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on code head `c6c374e9` — fmt, pdf-deps, clippy,
+  test **2787 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261218/deckcraft-gate-media-c6c374e9.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded and `MERGEABLE`; pins `83724dbd`/`c87184c6` and `.github` untouched. Docs:
+  `docs/collab/adapters.md`. Next: the four-crate re-pin when craft-libs
+  #8139/#8201/#345/#8547 land.
