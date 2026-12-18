@@ -430,6 +430,43 @@ mod tests {
     }
 
     #[test]
+    fn text_effect_controls_materialize_inherited_values_and_replace_all_alpha_transforms() -> crate::Result<()> {
+        let mut s = shape();
+        s.execute("format.textOutline", &json!({"color": "#336699"}))?;
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        {
+            let st = s.doc_mut()?;
+            let selection = st.selection.clone();
+            let doc = Arc::make_mut(&mut st.doc);
+            let shapes = crate::shapes_mut(doc, &selection).ok_or_else(|| crate::EngineError::Other("selected slide has no shapes".into()))?;
+            let sh = deckcraft_model::find_shape_mut(shapes, selection.shapes[0])
+                .ok_or_else(|| crate::EngineError::Other("selected shape disappeared".into()))?;
+            let para = sh
+                .text
+                .as_mut()
+                .and_then(|body| body.paragraphs.first_mut())
+                .ok_or_else(|| crate::EngineError::Other("shape has no text paragraph".into()))?;
+            para.def_props.outline = para.runs.first_mut().and_then(|run| run.props.outline.take());
+            para.def_props.shadow = para.runs.first_mut().and_then(|run| run.props.shadow.take());
+            if let Some(shadow) = para.def_props.shadow.as_mut() {
+                shadow.color.mods.extend([ColorTransform::AlphaMod(50_000), ColorTransform::LumMod(75_000), ColorTransform::AlphaOff(10_000)]);
+            }
+            para.runs[0].props.bold = Some(true);
+        }
+        s.execute("format.textOutlineWidth", &json!({"width": 5.25}))?;
+        s.execute("format.textShadow", &json!({"transparency": 0.0}))?;
+        let run = props(&s);
+        assert_eq!(run.outline.as_ref().and_then(|line| line.width), Some(5.25));
+        assert_eq!(run.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(1.0));
+        assert!(run.shadow.as_ref().is_some_and(|shadow| {
+            shadow.color.mods.iter().all(|m| !matches!(m, ColorTransform::Alpha(_) | ColorTransform::AlphaMod(_) | ColorTransform::AlphaOff(_)))
+        }));
+        assert!(run.shadow.as_ref().is_some_and(|shadow| shadow.color.mods.contains(&ColorTransform::LumMod(75_000))));
+        assert_eq!(run.bold, Some(true), "unrelated run properties survive materialization");
+        Ok(())
+    }
+
+    #[test]
     fn font_dialog_applies_character_formatting_in_one_undo() {
         let mut s = shape();
         let before = s.doc().unwrap().history.undo.len();

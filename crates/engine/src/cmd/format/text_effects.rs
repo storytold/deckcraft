@@ -1,6 +1,6 @@
 use super::{
-    Line, Result, Session, Value, bad, color_param, current_run, ed, edit_shapes, f64_or, f64_param, format_body, format_run, json, ok, on_param,
-    str_param,
+    Line, Result, Session, Value, bad, color_param, current_run, ed, edit_shapes, f64_or, f64_param, format_body, format_run, format_run_resolved,
+    json, ok, on_param, str_param,
 };
 
 pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
@@ -12,9 +12,10 @@ pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|value| value.is_finite())
             .ok_or_else(|| bad("format.textShadow", "`transparency` must be a number from 0 to 1"))?
             .clamp(0.0, 1.0);
-        return format_run(s, &move |r| {
-            if let Some(shadow) = r.shadow.as_mut() {
+        return format_run_resolved(s, &move |r, effective| {
+            if let Some(mut shadow) = effective.shadow.clone() {
                 super::font::with_transparency(&mut shadow.color, transparency);
+                r.shadow = Some(shadow);
             }
         });
     }
@@ -48,9 +49,10 @@ pub(super) fn text_outline_width(s: &mut Session, p: &Value) -> Result<Value> {
     let width = f64_param(p, "width")
         .filter(|value| value.is_finite() && (0.25..=100.0).contains(value))
         .ok_or_else(|| bad("format.textOutlineWidth", "`width` must be a number from 0.25 to 100 points"))?;
-    format_run(s, &move |r| {
-        if let Some(outline) = r.outline.as_mut() {
+    format_run_resolved(s, &move |r, effective| {
+        if let Some(mut outline) = effective.outline.clone() {
             outline.width = Some(width);
+            r.outline = Some(outline);
         }
     })
 }

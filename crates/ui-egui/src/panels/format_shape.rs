@@ -627,7 +627,7 @@ pub(crate) fn text_transparency_slider(app: &mut SlideApp, ui: &mut Ui, sh: &dec
 
 fn selected_run_props(app: &SlideApp) -> Option<RunProps> {
     let doc = app.session.active()?;
-    if let Some(selection) = doc.selection.text.as_ref() {
+    let (shape, paragraph, raw) = if let Some(selection) = doc.selection.text.as_ref() {
         if selection.notes {
             return None;
         }
@@ -639,15 +639,34 @@ fn selected_run_props(app: &SlideApp) -> Option<RunProps> {
         };
         let (paragraph, character) = selection.ordered().0;
         let position = if selection.is_range() { (paragraph, character + 1) } else { (paragraph, character) };
-        return Some(deckcraft_model::edit::props_at(body, position));
-    }
-    let shape = doc.selected_shapes().into_iter().next()?;
-    let body = match &shape.kind {
-        ShapeKind::Table(table) => &table.cell(0, 0)?.text,
-        _ => shape.text.as_ref()?,
+        (shape, body.paragraphs.get(position.0)?, deckcraft_model::edit::props_at(body, position))
+    } else {
+        let shape = doc.selected_shapes().into_iter().next()?;
+        let body = match &shape.kind {
+            ShapeKind::Table(table) => {
+                let cell = deckcraft_engine::cmd::table::selected_range(doc.selection.cells, shape.id, table).map_or((0, 0), |(first, _)| first);
+                &table.cell(cell.0, cell.1)?.text
+            }
+            _ => shape.text.as_ref()?,
+        };
+        let para = body.paragraphs.first()?;
+        (shape, para, para.runs.first().map(|run| run.props.clone()).unwrap_or_else(|| para.end_props.clone()))
     };
-    let para = body.paragraphs.first()?;
-    Some(para.runs.first().map(|run| run.props.clone()).unwrap_or_else(|| para.end_props.clone()))
+    let ctx = match doc.selection.target {
+        deckcraft_engine::Target::Slides => {
+            let slide = doc.doc.slides.get(doc.selection.slide)?;
+            deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide)
+        }
+        deckcraft_engine::Target::Master { master } => Some(deckcraft_model::resolve::Ctx::for_master(&doc.doc, doc.doc.masters.get(master)?)),
+        deckcraft_engine::Target::Layout { master, layout } => {
+            let master = doc.doc.masters.get(master)?;
+            Some(deckcraft_model::resolve::Ctx::for_layout(&doc.doc, master, master.layouts.get(layout)?))
+        }
+        target @ (deckcraft_engine::Target::Handout | deckcraft_engine::Target::NotesMaster) => {
+            deckcraft_engine::page_master(&doc.doc, target).map(|master| deckcraft_model::resolve::Ctx::for_master(&doc.doc, master))
+        }
+    };
+    Some(ctx.map_or(raw.clone(), |ctx| deckcraft_model::resolve::run(&ctx, shape, paragraph, &raw)))
 }
 
 /// Adjust the selected text outline without changing its colour.

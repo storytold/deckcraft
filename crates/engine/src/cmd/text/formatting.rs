@@ -11,6 +11,84 @@ pub(crate) fn format_run(s: &mut Session, f: &(dyn Fn(&mut RunProps) + Send + Sy
     format_run_levels(s, f, &|r, _| f(r))
 }
 
+/// Apply a run-property change using each run's resolved values as its starting point. This is
+/// for controls that edit a subfield of an inherited property: materialize only the changed
+/// property on the affected runs, leaving their other explicit properties untouched.
+pub(crate) fn format_run_resolved(s: &mut Session, f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync)) -> Result<Value> {
+    let st = s.doc()?;
+    let doc = st.doc.clone();
+    let selection = st.selection.clone();
+    let ctx = crate::cmd::text::ctx_for(&doc, &selection);
+    if let Some(t) = selection.text.clone() {
+        let Some(shape) = st.shape(t.shape).cloned() else { return ok() };
+        let (a, b) = format_range(st, &t);
+        edit_text(s, |body, _| format_resolved_body(body, &shape, ctx.as_ref(), Some((a, b)), f))?;
+        return ok();
+    }
+
+    let ids = selection.shapes.clone();
+    if ids.is_empty() {
+        return Err(bad("format", SELECT_TEXT_OR_SHAPE));
+    }
+    let cells = selection.cells;
+    edit_shapes(s, &json!({"ids": ids}), "format", |sh| {
+        let shape = sh.clone();
+        match &mut sh.kind {
+            ShapeKind::Table(table) => {
+                let range = crate::cmd::table::selected_range(cells, sh.id, table);
+                for (row, cells) in table.rows.iter_mut().enumerate() {
+                    for (column, cell) in cells.cells.iter_mut().enumerate() {
+                        if crate::cmd::table::in_range(range, row, column) {
+                            if cell.text.paragraphs.is_empty() {
+                                cell.text.paragraphs.push(Default::default());
+                            }
+                            format_resolved_body(&mut cell.text, &shape, ctx.as_ref(), None, f);
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(body) = sh.text.as_mut() {
+                    if body.paragraphs.is_empty() {
+                        body.paragraphs.push(Default::default());
+                    }
+                    format_resolved_body(body, &shape, ctx.as_ref(), None, f);
+                }
+            }
+        }
+        Ok(())
+    })?;
+    for id in ids {
+        fit_text_box(s, id)?;
+    }
+    ok()
+}
+
+fn format_resolved_body(
+    body: &mut TextBody,
+    shape: &deckcraft_model::Shape,
+    ctx: Option<&deckcraft_model::resolve::Ctx<'_>>,
+    range: Option<(Pos, Pos)>,
+    f: &(dyn Fn(&mut RunProps, &RunProps) + Send + Sync),
+) {
+    let Some(last) = body.paragraphs.len().checked_sub(1) else { return };
+    let (start, end) = range.unwrap_or(((0, 0), (last, usize::MAX)));
+    let (start, end) = (start.0.min(last), end.0.min(last));
+    for pi in start..=end {
+        let original = body.paragraphs[pi].clone();
+        let from = if pi == start { start.1.min(original.char_len()) } else { 0 };
+        let to = if pi == end { end.1.min(original.char_len()) } else { original.char_len() };
+        let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };
+        ed::format(&mut one, (0, from), (0, to), &|raw| {
+            let effective = ctx.map_or_else(|| raw.clone(), |ctx| deckcraft_model::resolve::run(ctx, shape, &original, raw));
+            f(raw, &effective);
+        });
+        if let Some(updated) = one.paragraphs.into_iter().next() {
+            body.paragraphs[pi] = updated;
+        }
+    }
+}
+
 /// Like [`format_run`], with a separate change for the list-style levels of a layout or master
 /// placeholder: `lf` gets the level's own run props and the level's effective ones (what a run at
 /// that level resolves to), so a relative change (grow/shrink) steps each level from its own value.
