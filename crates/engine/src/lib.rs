@@ -437,7 +437,7 @@ impl Prefs {
                     && name.chars().all(|c| !c.is_control())
                     && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&w)
                     && crate::cmd::design::SLIDE_SIZE_RANGE.contains(&h))
-                    .then_some((name, w, h))
+                .then_some((name, w, h))
             })
             .take(100)
             .collect();
