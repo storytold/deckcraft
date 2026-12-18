@@ -167,7 +167,7 @@ fn fullscreen_controls_reveal_at_the_corner_and_stay_while_hovered() {
 /// Keyboard focus keeps the actual toolbar mounted until Tab moves it elsewhere.
 #[test]
 fn fullscreen_controls_keep_keyboard_focus_until_it_leaves() {
-    use egui_kittest::kittest::{NodeT as _, Queryable};
+    use egui_kittest::kittest::Queryable;
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
