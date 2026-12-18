@@ -1170,6 +1170,8 @@ impl Session {
         if let Some(composition) = before.composition.take() {
             before.doc = composition.before;
             before.selection = composition.before_selection;
+            before.autocorrect_punctuation = composition.before_autocorrect_punctuation;
+            before.autocorrect_undo = composition.before_autocorrect_undo;
         }
         self.text_edit_session = Some(TextEditSession { target, before: Arc::new(before), latest, journal_start: self.journal.len() });
         Ok(())

@@ -6191,6 +6191,43 @@ fn typed_space_does_not_repeat_a_typed_punctuation_correction() {
 }
 
 #[test]
+fn adopted_composition_boundary_restores_autocorrect_context_after_document_switch() {
+    let mut s = session();
+    let first = 0;
+    s.execute("file.new", &json!({})).unwrap();
+    let second = s.active_index().unwrap();
+    assert_ne!(first, second);
+
+    let title_for = |s: &Session| s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+    let text_for = |s: &Session, title: u32| {
+        s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|sh| sh.id.0 == title).unwrap().text.as_ref().unwrap().paragraphs[0].text()
+    };
+    s.set_active(first);
+    let title = title_for(&s);
+    s.execute("text.autocorrect", &json!({"on": true, "sentenceCaps": false, "add": ["foo", "bar"]})).unwrap();
+    s.execute("text.autocorrect", &json!({"add": ["bar", "baz"]})).unwrap();
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({"dir": "backward"})).unwrap();
+    for c in "foo,".chars() {
+        s.execute("text.insert", &json!({"text": c.to_string()})).unwrap();
+    }
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text_for(&s, title), "bar, ");
+
+    s.execute("text.compose", &json!({"text": "x"})).unwrap();
+    assert_eq!(text_for(&s, title), "bar,x");
+    s.set_active(second);
+    s.set_active(first);
+    assert!(s.doc().unwrap().composition.is_some());
+    s.begin_text_edit_session().unwrap();
+    s.finish_text_edit_session(true).unwrap();
+    assert_eq!(text_for(&s, title), "bar, ");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    assert_eq!(text_for(&s, title), "bar,  ", "the next space must not cascade bar into baz");
+}
+
+#[test]
 fn undo_restores_autocorrect_context_after_resize_and_ink_erase() {
     let mut s = session();
     let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": ""})).unwrap();
