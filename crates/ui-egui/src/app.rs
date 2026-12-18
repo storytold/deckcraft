@@ -194,6 +194,7 @@ impl SlideApp {
             collab_session: None,
             squiggles,
             thesaurus_query: String::new(),
+            presenter_disabled: false,
             hide_about_community_link: false,
             show: None,
             anim_preview: None,

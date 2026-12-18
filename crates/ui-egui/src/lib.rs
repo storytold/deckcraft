@@ -257,6 +257,8 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
+    /// Whether the embedding host has disabled Presenter View for this app instance.
+    pub(crate) presenter_disabled: bool,
     /// Hide only the community link in the About dialog and File page for embedded Web startup.
     pub(crate) hide_about_community_link: bool,
     /// The running slide show.
