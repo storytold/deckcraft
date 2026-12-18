@@ -294,6 +294,13 @@ impl SlideApp {
     /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
     #[cfg(not(target_arch = "wasm32"))]
     fn print_preview(&mut self, params: Value) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let status = self.print_preview_status_tx.clone();
+            let ctx = self.print_preview_ctx.clone();
+            self.print_preview_with(params, move |path| Self::open_print_preview(path, status, ctx))
+        }
+        #[cfg(all(not(target_os = "linux"), not(target_os = "freebsd")))]
         self.print_preview_with(params, Self::open_print_preview)
     }
 
@@ -318,6 +325,9 @@ impl SlideApp {
         match self.run("file.export", params) {
             Ok(_) => match open_target(&path) {
                 Ok(()) => {
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    self.set_status(tl!("Opening the presentation PDF with the system viewer"));
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
                     self.set_status(tl!("Sent the presentation PDF to the system viewer"));
                     true
                 }
@@ -343,14 +353,30 @@ impl SlideApp {
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn open_print_preview(path: &str) -> Result<(), String> {
+    fn open_print_preview(path: &str, status: std::sync::mpsc::Sender<Result<(), String>>, ctx: egui::Context) -> Result<(), String> {
         let mut command = Self::xdg_open_print_preview_command(Path::new(path))?;
-        spawn_with_reaper(move || command.spawn())
+        spawn_with_reaper(
+            move || command.spawn(),
+            move |result| {
+                drop(status.send(result));
+                ctx.request_repaint();
+            },
+        )
     }
 
     #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "linux", target_os = "freebsd"))))]
     fn open_print_preview(path: &str) -> Result<(), String> {
         craft::platform::open::open_external(path)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn poll_print_preview_status(&mut self) {
+        while let Ok(result) = self.print_preview_status_rx.try_recv() {
+            match result {
+                Ok(()) => self.set_status(tl!("The PDF viewer launcher exited successfully")),
+                Err(error) => self.set_status(format!("{}: {error}", tl!("Couldn't open the PDF print preview"))),
+            }
+        }
     }
 
     /// Pick a document or outline without borrowing a platform picker closure.
@@ -1172,25 +1198,29 @@ fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String 
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 trait ReapChild: Send + 'static {
-    fn reap(self);
+    fn reap(self) -> Result<(), String>;
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 impl ReapChild for std::process::Child {
-    fn reap(mut self) {
-        drop(self.wait());
+    fn reap(mut self) -> Result<(), String> {
+        let status = self.wait().map_err(|error| error.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("xdg-open exited with {status}")) }
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn spawn_with_reaper<C: ReapChild>(spawn: impl FnOnce() -> std::io::Result<C> + Send + 'static) -> Result<(), String> {
+fn spawn_with_reaper<C: ReapChild>(
+    spawn: impl FnOnce() -> std::io::Result<C> + Send + 'static,
+    completion: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
     let (result_sender, result_receiver) = std::sync::mpsc::sync_channel(1);
     let reaper = std::thread::Builder::new()
         .name("deckcraft-print-preview".into())
         .spawn(move || match spawn() {
             Ok(child) => {
                 drop(result_sender.send(Ok(())));
-                child.reap();
+                completion(child.reap());
             }
             Err(error) => {
                 drop(result_sender.send(Err(error.to_string())));
@@ -1214,9 +1244,10 @@ mod xdg_open_print_preview_reaper_tests {
     }
 
     impl ReapChild for FakeChild {
-        fn reap(self) {
+        fn reap(self) -> Result<(), String> {
             assert!(self.wait_started.send(()).is_ok());
             assert!(self.finish_wait.recv().is_ok());
+            Ok(())
         }
     }
 
@@ -1225,14 +1256,19 @@ mod xdg_open_print_preview_reaper_tests {
         let (wait_started_sender, wait_started_receiver) = mpsc::channel();
         let (finish_wait_sender, finish_wait_receiver) = mpsc::channel();
         let (result_sender, result_receiver) = mpsc::channel();
+        let (completion_sender, completion_receiver) = mpsc::channel();
         let caller = std::thread::spawn(move || {
-            let result = spawn_with_reaper(|| Ok(FakeChild { wait_started: wait_started_sender, finish_wait: finish_wait_receiver }));
+            let result = spawn_with_reaper(
+                || Ok(FakeChild { wait_started: wait_started_sender, finish_wait: finish_wait_receiver }),
+                move |result| drop(completion_sender.send(result)),
+            );
             assert!(result_sender.send(result).is_ok());
         });
 
         wait_started_receiver.recv_timeout(Duration::from_secs(2))?;
         assert!(result_receiver.recv_timeout(Duration::from_secs(2))?.is_ok());
         finish_wait_sender.send(())?;
+        assert_eq!(completion_receiver.recv_timeout(Duration::from_secs(2))?, Ok(()));
         assert!(caller.join().is_ok());
         Ok(())
     }
@@ -1240,13 +1276,32 @@ mod xdg_open_print_preview_reaper_tests {
     #[test]
     fn launch_failure_returns_without_a_child_to_reap() -> Result<(), Box<dyn std::error::Error>> {
         let (spawn_called_sender, spawn_called_receiver) = mpsc::channel();
-        let result = spawn_with_reaper::<FakeChild>(move || {
-            assert!(spawn_called_sender.send(()).is_ok());
-            Err(std::io::Error::other("injected launch failure"))
-        });
+        let result = spawn_with_reaper::<FakeChild>(
+            move || {
+                assert!(spawn_called_sender.send(()).is_ok());
+                Err(std::io::Error::other("injected launch failure"))
+            },
+            |_| {},
+        );
 
         spawn_called_receiver.recv_timeout(Duration::from_secs(2))?;
         assert_eq!(result, Err("injected launch failure".into()));
+        Ok(())
+    }
+
+    struct FailedChild;
+
+    impl ReapChild for FailedChild {
+        fn reap(self) -> Result<(), String> {
+            Err("xdg-open exited with exit status: 7".into())
+        }
+    }
+
+    #[test]
+    fn nonzero_launcher_exit_is_reported_after_the_async_launch_returns() -> Result<(), Box<dyn std::error::Error>> {
+        let (completion_sender, completion_receiver) = mpsc::channel();
+        assert!(spawn_with_reaper(|| Ok(FailedChild), move |result| drop(completion_sender.send(result))).is_ok());
+        assert_eq!(completion_receiver.recv_timeout(Duration::from_secs(2))?, Err("xdg-open exited with exit status: 7".into()));
         Ok(())
     }
 }

@@ -138,6 +138,8 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let (print_preview_status_tx, print_preview_status_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             host,
             control,
@@ -202,6 +204,12 @@ impl SlideApp {
             pending_urls: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_status_tx,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_status_rx,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_ctx: ctx.clone(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
@@ -410,6 +418,8 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.poll_print_preview_status();
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();

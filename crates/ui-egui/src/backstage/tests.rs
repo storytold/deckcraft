@@ -830,6 +830,9 @@ fn print_previews_pages_and_prints_a_pdf() {
         Ok(())
     }));
     assert!(opened.is_some(), "the native handler receives the generated PDF path");
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Opening the presentation PDF with the system viewer"));
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Sent the presentation PDF to the system viewer"));
     assert!(!h.state_mut().print_preview_with(params, |_| Err("no default handler".into())));
     assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Couldn't open the PDF print preview: no default handler"));
