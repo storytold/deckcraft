@@ -2884,6 +2884,41 @@ fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_cha
     let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
     assert_ne!(editing.pixels, full.pixels, "edit mode keeps the compatible placeholder affordance");
 
+    {
+        // An empty resolved placeholder remains transparent even when its transform moves and
+        // resizes it away from the layout picture's transform.
+        let mut p = Presentation::default();
+        let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+        add_layout_picture(&mut p, media);
+        let lid = p.slides[0].layout;
+        let layout = std::sync::Arc::make_mut(&mut p.masters[0]).layouts.iter_mut().find(|l| l.id == lid).expect("layout");
+        let parent = layout.shapes.iter_mut().find(|shape| shape.id == ShapeId(2)).expect("picture placeholder");
+        parent.fill = Some(Fill::solid(ColorRef::rgb(deckcraft_color::Rgba::rgb(20, 20, 220))));
+        let mut moved = Shape { id: ShapeId(6), ph: ph(), ..Default::default() };
+        moved.xfrm = Some(Xfrm::new(145.0, 125.0, 250.0, 150.0));
+        std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(moved.clone());
+        let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+        let full_overlap = full.pixel(200, 200);
+        assert!(full_overlap[0] > 180 && full_overlap[2] < 50, "layout artwork wins over the contrasting fill: {full_overlap:?}");
+        assert_eq!(split_content.pixel(200, 200)[3], 0, "moved empty placeholder contributes no split content");
+
+        // Morph renders changed shapes directly rather than through slide(). It must match the
+        // backdrop-only frame at an interior mix, including where the moved placeholder overlaps art.
+        let mut outgoing = (*p.slides[0]).clone();
+        outgoing.shapes.clear();
+        let incoming = (*p.slides[0]).clone();
+        p.slides = vec![std::sync::Arc::new(outgoing), std::sync::Arc::new(incoming)];
+        let opts = RenderOpts { scale: 1.0, ..Default::default() };
+        let parts = &[(moved, false)];
+        let blend = render_blend(&p, (0, 1), 0.5, parts, &[], &[], &opts);
+        let backdrop_only = render_blend(&p, (0, 1), 0.5, &[], &[], &[], &opts);
+        assert_eq!(blend.pixel(200, 200), backdrop_only.pixel(200, 200), "Morph keeps the overlapping layout artwork");
+        let morph_overlap = blend.pixel(200, 200);
+        assert!(morph_overlap[0] > 180 && morph_overlap[2] < 50, "Morph preserves artwork over contrasting fill: {morph_overlap:?}");
+        assert_eq!(blend.pixels, backdrop_only.pixels, "the empty placeholder adds no content throughout the frame");
+    }
+
     // Content-bearing shapes with placeholder metadata remain in the split content layer.
     let chart_shape = Shape {
         id: ShapeId(4),

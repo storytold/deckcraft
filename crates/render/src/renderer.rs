@@ -84,9 +84,7 @@ fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: b
     {
         return false;
     }
-    resolve::parents(rctx, s).0.is_some_and(|parent| {
-        matches!(parent.kind, ShapeKind::Picture { .. }) && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
-    })
+    resolve::parents(rctx, s).0.is_some_and(|parent| matches!(parent.kind, ShapeKind::Picture { .. }))
 }
 
 /// A shape being drawn: its resolved geometry, fill, line and effects, in shape space `m` at size
@@ -280,11 +278,17 @@ impl Renderer {
         }
         let fo = Frame { pres, opts, fields: Self::fields(pres, old.1, opts) };
         let fnew = Frame { pres, opts, fields: Self::fields(pres, new.1, opts) };
+        let (show_layout_old, _) = resolve::show_master_shapes(old.0, co.layout);
+        let (show_layout_new, _) = resolve::show_master_shapes(new.0, cn.layout);
         let mut drawn: Vec<ShapeId> = Vec::new();
         // Set only now: the backdrop's ids may clash with the frame's.
         self.paths = paths.to_vec();
         for (s, from_old) in shapes {
             let (f, c) = if *from_old { (&fo, &co) } else { (&fnew, &cn) };
+            let show_layout = if *from_old { show_layout_old } else { show_layout_new };
+            if inherits_layout_picture_placeholder(s, c, show_layout, opts.edit) {
+                continue;
+            }
             let Some(tm) = text.iter().find(|m| m.old == s.id || m.new == s.id) else {
                 self.shape(&mut ctx, f, c, s, view, 0);
                 continue;
