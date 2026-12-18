@@ -177,16 +177,15 @@ pub(super) fn tick(ctx: &egui::Context, rec: &mut RecordView) {
     teleprompter::tick(ctx, rec);
 }
 
-/// Whether a notes editor owns the keyboard this frame. The shell skips show navigation while it
-/// does, so Space and the arrows type into the script instead of advancing the show.
 /// The editor's focus id, for the tests that check who owns the keyboard.
 #[cfg(test)]
 pub(super) fn editor_id_for_tests() -> egui::Id {
     edit::editor_id()
 }
 
-pub(super) fn has_focus(ctx: &egui::Context) -> bool {
-    edit::has_focus(ctx)
+/// Whether the notes field owns this frame's Escape (including the frame egui leaves it on).
+pub(super) fn owns_escape(ctx: &egui::Context) -> bool {
+    edit::owns_escape(ctx)
 }
 
 /// Save an in-progress script edit before the Record view goes away. The draft stays and the

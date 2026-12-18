@@ -56,10 +56,17 @@ pub(super) fn has_focus(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.has_focus(editor_id()))
 }
 
+/// Whether the notes editor owns this frame's Escape. egui surrenders a text field's focus at
+/// the start of the frame a plain Escape arrives in (`Memory::begin_pass`), so by the time any
+/// UI runs `has_focus` is already false; `had_focus_last_frame` still names the field the Escape
+/// came from. The Record shell and the show must not read that Escape as a close request.
+pub(super) fn owns_escape(ctx: &egui::Context) -> bool {
+    ctx.memory(|m| m.has_focus(editor_id()) || m.had_focus_last_frame(editor_id()))
+}
+
 /// Draw the editable script for `slide`, saving an edit once the field loses focus.
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Arc<Presentation>, slide: usize) {
     let notes = doc.slides.get(slide).map(|s| s.notes.clone()).unwrap_or_default();
-    let focused = has_focus(ui.ctx());
     // A draft written for another slide, or an unedited draft whose notes changed elsewhere
     // (even with focus still in the field after a slide deletion), is replaced by what the
     // document holds now. An edited draft is kept until it is saved.
@@ -82,8 +89,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
         }
         rec.notes_edit.undo_for = undo_for;
     }
-    // Escape leaves the field; it must not leave the Record view or stop the take.
-    if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    // Escape leaves the field; it must not leave the Record view or stop the take. egui has
+    // already surrendered the field's focus at the start of this frame, so consume the key here
+    // before the Record shell or the show can read it as a close request.
+    if owns_escape(ui.ctx()) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
     }
 

@@ -579,12 +579,12 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
 }
 
 /// Whether the Record shell owns Escape this frame: a running or paused take, its end-recording
-/// confirmation, or the focused notes field must not be closed by the show's plain Cancel
-/// command. The notes field uses Escape only to leave the field.
+/// confirmation, or the notes field (including the frame egui leaves it on Escape) must not be
+/// closed by the show's plain Cancel command. The notes field uses Escape only to leave the field.
 pub(super) fn record_owns_escape(show: &Show, ctx: &egui::Context) -> bool {
     show.record
         && !show.recording_preview
-        && (show.record_view.status != super::record::RecordStatus::Idle || show.record_view.close_confirm || super::record::notes_has_focus(ctx))
+        && (show.record_view.status != super::record::RecordStatus::Idle || show.record_view.close_confirm || super::record::notes_owns_escape(ctx))
 }
 
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {

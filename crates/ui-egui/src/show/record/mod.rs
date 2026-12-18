@@ -404,9 +404,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     keep
 }
 
-/// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
-pub(super) fn notes_has_focus(ctx: &egui::Context) -> bool {
-    notes::has_focus(ctx)
+/// Whether the notes field owns this frame's Escape, so the shell must not navigate slides or
+/// let the show's Cancel close the Record view.
+pub(super) fn notes_owns_escape(ctx: &egui::Context) -> bool {
+    notes::owns_escape(ctx)
 }
 
 fn clock(secs: f64) -> String {

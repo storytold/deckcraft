@@ -244,16 +244,19 @@ impl SlideApp {
         // A recording whose presentation or slide is gone gets its own Save/Discard/Cancel prompt
         // instead of being attributed to whichever presentation happens to be active.
         let audio_uid = if self.audio_recording() { self.audio_owner_uid() } else { None };
-        let mut dirty: Vec<_> = self
-            .session
-            .documents()
-            .iter()
-            .filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid))
-            .map(|doc| doc.uid)
-            .collect();
+        // An orphaned recording is answered first: its Save inserts the recording on the active
+        // presentation, so that presentation's own Save must come after it, not before it.
+        let mut dirty = Vec::new();
         if self.audio_orphaned() {
             dirty.push(crate::record::ORPHAN_AUDIO_UID);
         }
+        dirty.extend(
+            self.session
+                .documents()
+                .iter()
+                .filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid))
+                .map(|doc| doc.uid),
+        );
         if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {
             if self.dialogs.closing.is_none() && !dirty.is_empty() {
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);

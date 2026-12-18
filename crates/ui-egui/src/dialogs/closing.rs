@@ -24,10 +24,13 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, sco
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).into_iter().collect(),
         _ => {
-            let mut uids: Vec<u64> = app.session.documents().iter().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).collect();
+            // The orphaned recording is answered first: its Save inserts onto the active
+            // presentation, which must not already have been saved without it.
+            let mut uids = Vec::new();
             if app.audio_orphaned() {
                 uids.push(ORPHAN_AUDIO_UID);
             }
+            uids.extend(app.session.documents().iter().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid));
             uids
         }
     };
@@ -169,22 +172,23 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 // A presentation changed while the questions were open (a script, another window) gets its own
                 // question; one still in the state it was answered for is not asked again. A take or
                 // standalone audio that started after an answer is also unanswered.
-                let mut unanswered: Vec<u64> = app
-                    .session
-                    .documents()
-                    .iter()
-                    .filter(|doc| doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
-                    .map(|doc| doc.uid)
-                    .collect();
+                let mut unanswered = Vec::new();
+                if app.audio_orphaned() {
+                    unanswered.push(ORPHAN_AUDIO_UID);
+                }
+                unanswered.extend(
+                    app.session
+                        .documents()
+                        .iter()
+                        .filter(|doc| doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
+                        .map(|doc| doc.uid),
+                );
                 if let Some((uid, version)) = app.show.as_ref().and_then(Show::unsaved_take_identity)
                     && app.session.documents().iter().any(|doc| doc.uid == uid)
                     && !closing.answered.iter().any(|a| a.uid == uid && a.take == Some(version))
                     && !unanswered.contains(&uid)
                 {
                     unanswered.push(uid);
-                }
-                if app.audio_orphaned() {
-                    unanswered.push(ORPHAN_AUDIO_UID);
                 }
                 if let Some(uid) = app.audio_owner_uid()
                     && let Some(version) = app.audio_unsaved_version_for(uid)

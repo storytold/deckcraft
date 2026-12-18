@@ -60,9 +60,10 @@ fn shortcut(key: egui::Key, m: egui::Modifiers, status: RecordStatus) -> Option<
 }
 
 /// Whether the Record shortcuts are read this frame. The notes editor owns the keyboard while it
-/// is focused; a focused button must not swallow Ctrl+R, Ctrl+Shift+P or Ctrl+Z.
+/// is focused (including the frame that leaves it on Escape); a focused button must not swallow
+/// Ctrl+R, Ctrl+Shift+P or Ctrl+Z.
 fn reads_shortcuts(rec: &RecordView, ctx: &egui::Context) -> bool {
-    !rec.close_confirm && !super::notes::has_focus(ctx)
+    !rec.close_confirm && !super::notes::owns_escape(ctx)
 }
 
 /// Draw the top bar. Returns `close` when Edit (or Escape, confirmed) asked to leave.
