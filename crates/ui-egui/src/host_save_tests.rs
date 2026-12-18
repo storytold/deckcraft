@@ -284,12 +284,9 @@ fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
 fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
     let original_bytes = pptx(1);
     let files = Arc::new(
-        ScriptedFiles::answering([
-            Picked::Cancelled,
-            Picked::Saved { path: "Recovered.pptx".into(), file_type: None },
-        ])
-        .failing_writes("Original.pptx")
-        .with_file("Original.pptx", original_bytes.clone()),
+        ScriptedFiles::answering([Picked::Cancelled, Picked::Saved { path: "Recovered.pptx".into(), file_type: None }])
+            .failing_writes("Original.pptx")
+            .with_file("Original.pptx", original_bytes.clone()),
     );
     let (mut h, got) = host_app_with_files(files.clone());
     let app = h.state_mut();
