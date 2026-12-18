@@ -51,6 +51,12 @@ pub trait MicIn {
     fn dropped(&self) -> bool {
         false
     }
+    /// Seconds the current buffer spans from its first kept sample to the newest sample the
+    /// device received, including any dropped after the buffer filled. `None` means the host
+    /// cannot say and the caller falls back to the retained sample count.
+    fn buffered_seconds(&self) -> Option<f64> {
+        None
+    }
     /// Why capture stopped on its own (the device was unplugged, the stream errored), if it did.
     /// `start` clears it; a recorder that sees one must not present the take as complete.
     fn failure(&self) -> Option<String> {

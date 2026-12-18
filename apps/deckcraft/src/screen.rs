@@ -189,19 +189,11 @@ impl ScreenIn for PlatformScreen {
     }
 
     fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
-        // The monitors are only known once a capture has run; the worker caches them.
-        let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
-        if targets.is_empty() {
-            // Ask for one picture so the picker has the monitor list to show. A capture that never
-            // answers (a permission prompt waiting for the user) is an error, not a frozen UI.
-            self.capture_once()?;
-            let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
-            if targets.is_empty() {
-                return Err(ScreenError::NoDevice);
-            }
-            return Ok(targets);
-        }
-        Ok(targets)
+        self.listed_targets(false)
+    }
+
+    fn refresh_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        self.listed_targets(true)
     }
 
     fn request_permission(&mut self) -> bool {
@@ -263,6 +255,23 @@ impl ScreenIn for PlatformScreen {
 }
 
 impl PlatformScreen {
+    /// The targets the last capture listed, or a new capture when there are none or Refresh asked
+    /// for one. The monitors are only known once a capture has run; the worker caches them.
+    fn listed_targets(&mut self, refresh: bool) -> Result<Vec<CaptureTarget>, ScreenError> {
+        let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
+        if refresh || targets.is_empty() {
+            // Ask for one picture so the picker has the monitor list to show. A capture that never
+            // answers (a permission prompt waiting for the user) is an error, not a frozen UI.
+            self.capture_once()?;
+            let targets = self.shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?.targets.clone();
+            if targets.is_empty() {
+                return Err(ScreenError::NoDevice);
+            }
+            return Ok(targets);
+        }
+        Ok(targets)
+    }
+
     /// One capture, so the picker can list the monitors. The wait is bounded: the UI thread calls
     /// this, and a platform that waits on a permission prompt must not freeze the window.
     fn capture_once(&mut self) -> Result<(), ScreenError> {
@@ -284,6 +293,9 @@ impl PlatformScreen {
                 Ok(craft::platform::screen::Capture::Images(images)) => targets_for(images, &mut state.target_keys, &mut state.next_target_id),
                 _ => Vec::new(),
             };
+        } else {
+            // A failed refresh must not leave the old list looking current beside a refusal.
+            state.targets.clear();
         }
         match error {
             Some(error) => Err(error),
@@ -449,9 +461,13 @@ mod tests {
         assert_eq!(ids, vec![0, 1], "duplicate names get distinct ids");
         let chosen_right = Chosen::Display { id: ids[1], key: DisplayKey::of(&right) };
         assert_eq!(pick_image(&[left.clone(), right.clone()], &chosen_right), Ok(1));
-        let duplicate = display("DELL U2720Q", [0, 0], [3840, 2160]);
-        let ambiguous = pick_image(&[left.clone(), duplicate], &chosen_right).expect_err("two identical entries are ambiguous");
+        let ambiguous = pick_image(&[right.clone(), right.clone()], &chosen_right).expect_err("two identical entries are ambiguous");
         assert!(ambiguous.to_string().contains("more than one display"), "{ambiguous}");
         assert_eq!(pick_image(std::slice::from_ref(&right), &chosen_right), Ok(0));
+        // A display whose resolution or position changed has a new identity key, so a refresh
+        // lists it under a new id instead of leaving the picker on the old, now-unmatched id.
+        let resized = display("DELL U2720Q", [3840, 0], [2560, 1440]);
+        let refreshed: Vec<u64> = targets_for(&[left, resized], &mut keys, &mut next).iter().map(|t| t.id).collect();
+        assert_eq!(refreshed, vec![0, 2], "the changed identity is rediscovered under a fresh id");
     }
 }

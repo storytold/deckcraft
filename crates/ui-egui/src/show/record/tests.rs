@@ -321,3 +321,105 @@ fn a_microphone_failure_is_reported_even_after_a_retry() {
     assert!(show.mic_ok && show.mic_error.is_none());
     assert_eq!(show.mic_take_error.as_deref(), Some("the device was unplugged"));
 }
+
+/// A rejected take awaiting retry is not ordinary Idle: the Record button and shortcut cannot
+/// start a new take over its buffers; only an explicit discard clears them.
+#[test]
+fn a_retained_rejected_take_cannot_be_overwritten_by_record() {
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    let slide = h.state().session.active().unwrap().doc.slides[0].id;
+    {
+        let show = h.state_mut().show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.timings.push((slide, 2.0));
+        show.recorded.push((slide, vec![(0.1, 0.1), (0.2, 0.2)], crate::show::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
+        show.narration_cut = true;
+        show.record_view.awaiting_retry = true;
+        show.record_view.status = RecordStatus::Idle;
+        show.end_recording();
+    }
+    h.run_steps(1);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Idle);
+    // The enabled/disabled Record button and Ctrl+R must not clear the retained take.
+    h.get_by_label("Record").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::R);
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(show.record_view.awaiting_retry, "the take still awaits retry");
+    assert_eq!(show.timings.len(), 1, "retained timings survive");
+    assert_eq!(show.recorded.len(), 1, "retained ink survives");
+    assert!(show.narration_cut, "retained narration state survives");
+    assert_eq!(show.record_view.status, RecordStatus::Idle);
+    // The explicit Discard take action clears the buffers and lets Record start again.
+    h.get_by_label("Discard take").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().unwrap();
+    assert!(!show.record_view.awaiting_retry && !show.record_view.captured, "the retained take is discarded");
+    assert!(show.timings.is_empty() && show.recorded.is_empty(), "its buffers are cleared");
+    h.get_by_label("Record").click();
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording, "a new take can start after discard");
+}
+
+/// Pen points carry their capture membership while they are collected: points drawn while paused
+/// stay out of the take and points drawn while recording survive a pause before release.
+#[test]
+fn pen_strokes_track_capture_membership_through_pause_and_resume() {
+    fn move_to(h: &mut Harness<'static, SlideApp>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+    }
+    fn button(h: &mut Harness<'static, SlideApp>, at: egui::Pos2, pressed: bool) {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    let mut h = harness(app_with(1));
+    open_record(&mut h, 0);
+    h.get_by_label("Record").click();
+    h.run_steps(2);
+    h.get_by_label("Pen").click();
+    h.run_steps(2);
+    assert!(h.state().show.as_ref().unwrap().pen, "the pen tool is active");
+    let center = {
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let show = h.state().show.as_ref().unwrap();
+        show.view.to_screen(craft::behavior::kurbo::Point::new(doc.slide_size.width / 2.0, doc.slide_size.height / 2.0))
+    };
+    let pause = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    // Start capturing, then pause while holding the pointer and release while paused.
+    let (a, b, c) = (center + vec2(-60.0, -30.0), center + vec2(-20.0, -30.0), center + vec2(20.0, -30.0));
+    move_to(&mut h, a);
+    button(&mut h, a, true);
+    move_to(&mut h, b);
+    h.key_press_modifiers(pause, egui::Key::P);
+    h.run_steps(1);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Paused);
+    move_to(&mut h, c);
+    button(&mut h, c, false);
+    h.run_steps(1);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.ink_strokes.len(), 1, "the captured part is kept even though release happened while paused");
+    assert!(show.ink_strokes[0].in_take);
+    assert_eq!(show.ink_strokes[0].points.len(), 2, "only the points drawn while capturing are recorded");
+    // Start while paused, resume while holding the pointer, then draw and release while capturing.
+    let (d, e, f, g) = (center + vec2(-60.0, 30.0), center + vec2(-20.0, 30.0), center + vec2(20.0, 30.0), center + vec2(60.0, 30.0));
+    move_to(&mut h, d);
+    button(&mut h, d, true);
+    move_to(&mut h, e);
+    h.key_press_modifiers(pause, egui::Key::P);
+    h.run_steps(1);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+    move_to(&mut h, f);
+    move_to(&mut h, g);
+    button(&mut h, g, false);
+    h.run_steps(1);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(show.ink_strokes.len(), 2, "the resumed part joins the take");
+    assert_eq!(show.ink_strokes[1].points.len(), 2, "the points drawn while paused stay out");
+    assert!(show.ink_strokes[1].in_take);
+}

@@ -6,7 +6,7 @@ use egui::Ui;
 use serde_json::json;
 
 use crate::SlideApp;
-use crate::state::AltTextDraft;
+use crate::state::{AltTextDraft, AltTextTree};
 use crate::theme::Tokens;
 
 use super::run;
@@ -20,50 +20,69 @@ fn text_draft(stored: Option<(String, String)>, descr: &str) -> String {
     }
 }
 
-/// The object the pane would describe now, if the selection has one, and the tree it is in.
-fn selected(app: &SlideApp) -> Option<(u64, u32, crate::Target)> {
-    let st = app.session.active()?;
-    let id = st.selected_shapes().first()?.id.0;
-    Some((st.uid, id, st.selection.target))
+/// The stable tree identity of the current selection, or `None` when the target names no tree.
+pub(crate) fn tree_of(doc: &deckcraft_model::Presentation, target: crate::Target) -> Option<AltTextTree> {
+    match target {
+        crate::Target::Slides => Some(AltTextTree::Slides),
+        crate::Target::Master { master } => doc.masters.get(master).map(|m| AltTextTree::Master(m.id)),
+        crate::Target::Layout { master, layout } => {
+            let master = doc.masters.get(master)?;
+            let layout = master.layouts.get(layout)?;
+            Some(AltTextTree::Layout { master: master.id, layout: layout.id })
+        }
+        crate::Target::Handout => Some(AltTextTree::Handout),
+        crate::Target::NotesMaster => Some(AltTextTree::NotesMaster),
+    }
 }
 
-/// The tree and place an object lives in, resolved inside the tree the draft was typed in so a
-/// master and a layout that share a shape id cannot stand in for each other.
+/// The object the pane would describe now, if the selection has one, and the stable tree it is in.
+fn selected(app: &SlideApp) -> Option<(u64, u32, AltTextTree)> {
+    let st = app.session.active()?;
+    let id = st.selected_shapes().first()?.id.0;
+    Some((st.uid, id, tree_of(&st.doc, st.selection.target)?))
+}
+
+/// The tree and place an object lives in, resolved by stable master/layout ids inside the tree the
+/// draft was typed in, so a master and a layout that share a shape id cannot stand in for each
+/// other and deleting another tree cannot shift the draft onto a different one.
 fn locate<'a>(
     doc: &'a deckcraft_model::Presentation,
     id: deckcraft_model::ShapeId,
-    target: crate::Target,
+    tree: AltTextTree,
     slide: Option<deckcraft_model::SlideId>,
 ) -> Option<(&'a deckcraft_model::Shape, crate::Target, Option<usize>)> {
-    match target {
-        crate::Target::Slides => {
+    match tree {
+        AltTextTree::Slides => {
             if let Some(slide_id) = slide {
                 let i = doc.slides.iter().position(|s| s.id == slide_id)?;
                 let sh = deckcraft_model::find_shape(&doc.slides[i].shapes, id)?;
-                return Some((sh, target, Some(i)));
+                return Some((sh, crate::Target::Slides, Some(i)));
             }
             for (i, sl) in doc.slides.iter().enumerate() {
                 if let Some(sh) = deckcraft_model::find_shape(&sl.shapes, id) {
-                    return Some((sh, target, Some(i)));
+                    return Some((sh, crate::Target::Slides, Some(i)));
                 }
             }
             None
         }
-        crate::Target::Master { master } => {
-            let sh = deckcraft_model::find_shape(&doc.masters.get(master)?.shapes, id)?;
-            Some((sh, target, None))
+        AltTextTree::Master(master) => {
+            let mi = doc.masters.iter().position(|m| m.id == master)?;
+            let sh = deckcraft_model::find_shape(&doc.masters[mi].shapes, id)?;
+            Some((sh, crate::Target::Master { master: mi }, None))
         }
-        crate::Target::Layout { master, layout } => {
-            let sh = deckcraft_model::find_shape(&doc.masters.get(master)?.layouts.get(layout)?.shapes, id)?;
-            Some((sh, target, None))
+        AltTextTree::Layout { master, layout } => {
+            let mi = doc.masters.iter().position(|m| m.id == master)?;
+            let li = doc.masters[mi].layouts.iter().position(|l| l.id == layout)?;
+            let sh = deckcraft_model::find_shape(&doc.masters[mi].layouts[li].shapes, id)?;
+            Some((sh, crate::Target::Layout { master: mi, layout: li }, None))
         }
-        crate::Target::Handout => {
+        AltTextTree::Handout => {
             let sh = deckcraft_model::find_shape(&doc.handout_master.as_ref()?.shapes, id)?;
-            Some((sh, target, None))
+            Some((sh, crate::Target::Handout, None))
         }
-        crate::Target::NotesMaster => {
+        AltTextTree::NotesMaster => {
             let sh = deckcraft_model::find_shape(&doc.notes_master.as_ref()?.shapes, id)?;
-            Some((sh, target, None))
+            Some((sh, crate::Target::NotesMaster, None))
         }
     }
 }
@@ -115,7 +134,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // The draft belongs to the object it was typed for: another selection commits it first.
     let keeps = match (&app.ui.alt_text_draft, selected(app)) {
-        (Some(d), Some((uid, id, target))) => d.uid == uid && d.shape == id && d.target == target,
+        (Some(d), Some((uid, id, tree))) => d.uid == uid && d.shape == id && d.target == tree,
         _ => false,
     };
     if !keeps {
@@ -127,23 +146,23 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
         ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
         return;
     };
+    let Some(tree) = tree_of(&st.doc, st.selection.target) else { return };
     let what = if sh.is_cameo() { "camera" } else { "object" };
     ui.label(format!("How would you describe this {what} and its context to someone who is blind or has low vision?"));
     ui.add_space(4.0);
 
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
-    let target = st.selection.target;
-    let slide = st.doc.slides.get(st.selection.slide).map(|sl| sl.id);
+    let slide = if tree == AltTextTree::Slides { st.doc.slides.get(st.selection.slide).map(|sl| sl.id) } else { None };
     let stored =
-        app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0 && d.target == target).map(|d| (d.base.clone(), d.text.clone()));
+        app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0 && d.target == tree).map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
-    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target, slide, base: sh.descr.clone(), text: draft.clone() });
+    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, target: tree, slide, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;

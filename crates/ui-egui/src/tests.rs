@@ -1278,6 +1278,33 @@ fn mouse_wheel_over_a_zoomed_canvas_pans_and_outside_the_canvas_does_not_navigat
     assert_eq!(slide_at(h.state()), 0, "wheel input outside the canvas is ignored");
 }
 
+/// Every invalid control `show.start` destination is refused before the current take is
+/// finalized: the recording stays open, capturing, with nothing written to its deck.
+#[test]
+fn a_refused_control_show_start_keeps_the_recording_take() {
+    let session = Session::with_new();
+    let (mut h, tx) = control_harness(session);
+    let ctx = h.ctx.clone();
+    h.state_mut().run("show.record", json!({"from": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().show.as_ref().is_some_and(|s| s.record && s.capturing && s.record_view.captured), "the take started");
+    let before = h.state().show.as_ref().unwrap().clock_snapshot();
+    for params in [json!({"from": -1}), json!({"custom": "Missing"})] {
+        let (req, reply) = craft::automation::control::ControlRequest::new("show.start", params);
+        tx.send(req).unwrap();
+        h.state_mut().raw_input_hook(&ctx, &mut egui::RawInput::default());
+        let answer = reply.recv_timeout(std::time::Duration::from_secs(1)).unwrap();
+        assert_eq!(answer["ok"], false, "{answer}");
+        let show = h.state().show.as_ref().expect("the take's show stays open");
+        assert!(show.record && show.capturing && show.record_view.captured, "the invalid start did not finalize the take");
+        assert_eq!(show.clock_snapshot(), before, "the recording clocks were not reset");
+    }
+    assert!(
+        h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+        "nothing was saved to the deck"
+    );
+}
+
 /// An indexed show request refuses non-indices and slides beyond the deck.
 #[test]
 fn show_start_refuses_a_from_that_is_not_a_slide() {
@@ -1624,6 +1651,45 @@ fn hidden_viewport_advances_show_and_presenter_clocks_from_logic() {
     assert_eq!(resumed.state.slide, 1);
     assert!((resumed.presenter_elapsed(20.0) - 10.0).abs() < 1e-9);
     assert!((resumed.clock_snapshot().slide_start - 12.0).abs() < 1e-9);
+}
+
+/// A hidden show advances the deck it started on even after another presentation became active:
+/// switching tabs does not lend the hidden show the active deck's slides or timings.
+#[test]
+fn a_hidden_show_advances_its_own_deck_after_a_tab_switch() {
+    fn raw_at(time: f64, minimized: bool, occluded: bool) -> egui::RawInput {
+        let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
+        raw.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo { minimized: Some(minimized), occluded: Some(occluded), native_pixels_per_point: Some(1.0), ..Default::default() },
+        );
+        raw
+    }
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.execute("transition.timing", &json!({"index": 0, "after": 1000})).unwrap();
+    session.execute("transition.timing", &json!({"index": 1, "after": null})).unwrap();
+    session.execute("file.new", &json!({})).unwrap();
+    let b_index = session.active_index().unwrap();
+    session.set_active(0);
+    let mut harness = crate::test_harness::harness(session, Services::default());
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    app.start_show(0, false);
+    ctx.run_ui(raw_at(10.0, false, false), |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    })
+    .drop_without_applying_deltas();
+    let start = app.show.as_ref().expect("show started").clock_snapshot();
+    let t0 = web_time::Instant::now();
+    app.show.as_mut().expect("show started").observe_visible_frame(10.0, t0);
+    app.session.set_active(b_index);
+    let _ = ctx.run_logic(&raw_at(12.0, true, false), |ctx| app.tick_hidden_show(ctx, t0 + std::time::Duration::from_secs(2)));
+    let hidden = app.show.as_ref().expect("hidden show");
+    assert_eq!(hidden.state.slide, 1, "the show's own After transition advances while another tab is active");
+    assert!((hidden.clock_snapshot().slide_start - 12.0).abs() < 1e-9, "the visible frame at 10 s anchored the clock: {start:?}");
+    assert_eq!(app.session.active_index(), Some(b_index), "the user's active tab stays put");
 }
 
 /// A visible window can receive an overdue logic-only pass before the next paint. That pass

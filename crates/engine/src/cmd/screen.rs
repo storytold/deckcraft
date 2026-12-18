@@ -191,9 +191,21 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             // request: report it with an empty list so the "Grant permission…" button can appear.
             // The error's own code says which state it is; there is no second mapping here.
             let ui = s.ui_caller();
+            let refresh = match p.get("refresh") {
+                None | Some(Value::Null) => false,
+                Some(Value::Bool(refresh)) => *refresh,
+                Some(_) => return Err(bad(CMD, "`refresh` must be true or false")),
+            };
             // Metadata-only automation callers read the cached list: when the cache is empty
             // they must not cause the host to capture the whole desktop just to list targets.
-            let listed = if ui { s.screen.targets() } else { s.screen.cached_targets() };
+            // The window's explicit Refresh re-lists through the host instead of its cache.
+            let listed = if !ui {
+                s.screen.cached_targets()
+            } else if refresh {
+                s.screen.refresh_targets()
+            } else {
+                s.screen.targets()
+            };
             let targets = match listed {
                 Ok(t) => t,
                 Err(e) if matches!(e.code(), "permissionDenied" | "unavailable" | "noDevice") => Vec::new(),
@@ -490,6 +502,64 @@ mod tests {
         assert_eq!(state_json(&s.screen)["state"], "stopping");
         let slide = s.active().expect("doc").selection.slide;
         assert!(pump_until_inserted(&mut s, slide), "the finished take is still inserted");
+    }
+
+    /// The picker's explicit Refresh re-lists through the host: a display whose identity key
+    /// changed (resolution or position) is rediscovered under its new id, while a plain listing
+    /// keeps the cached list and a malformed flag is refused.
+    #[test]
+    fn refresh_re_lists_targets_through_the_host() {
+        struct RefreshingScreen {
+            generation: std::sync::Arc<std::sync::Mutex<u32>>,
+        }
+        impl deckcraft_screen::ScreenIn for RefreshingScreen {
+            fn status(&mut self) -> deckcraft_screen::CaptureStatus {
+                deckcraft_screen::CaptureStatus::Ready
+            }
+            fn targets(&mut self) -> Result<Vec<deckcraft_screen::CaptureTarget>, deckcraft_screen::ScreenError> {
+                Ok(vec![deckcraft_screen::CaptureTarget {
+                    id: 1,
+                    kind: deckcraft_screen::TargetKind::Display,
+                    title: "Display 1".into(),
+                    width: 160,
+                    height: 120,
+                }])
+            }
+            fn refresh_targets(&mut self) -> Result<Vec<deckcraft_screen::CaptureTarget>, deckcraft_screen::ScreenError> {
+                let mut generation = self.generation.lock().map_err(|_| deckcraft_screen::ScreenError::Failed("poisoned".into()))?;
+                *generation += 1;
+                Ok(vec![deckcraft_screen::CaptureTarget {
+                    id: u64::from(*generation) + 1,
+                    kind: deckcraft_screen::TargetKind::Display,
+                    title: format!("Display {}", *generation + 1),
+                    width: 320,
+                    height: 240,
+                }])
+            }
+            fn start(&mut self, _o: &CaptureOptions) -> Result<(), deckcraft_screen::ScreenError> {
+                Ok(())
+            }
+            fn frame(&mut self) -> Result<Option<deckcraft_screen::ScreenFrame>, deckcraft_screen::ScreenError> {
+                Ok(None)
+            }
+            fn stop(&mut self) {}
+        }
+        let mut s = ui_session();
+        let generation = std::sync::Arc::new(std::sync::Mutex::new(1));
+        s.set_screen_host(Some(Box::new(RefreshingScreen { generation })));
+        let plain = s.execute(CMD, &json!({"action": "targets"})).unwrap();
+        assert_eq!(plain["targets"][0]["id"], 1, "{plain}");
+        let again = s.execute(CMD, &json!({"action": "targets"})).unwrap();
+        assert_eq!(again["targets"][0]["id"], 1, "a plain listing reads the host's cached list: {again}");
+        let refreshed = s.execute(CMD, &json!({"action": "targets", "refresh": true})).unwrap();
+        assert_eq!(refreshed["targets"][0]["id"], 3, "Refresh re-lists and returns the rediscovered display: {refreshed}");
+        assert_eq!(refreshed["targets"][0]["width"], 320, "{refreshed}");
+        assert!(s.execute(CMD, &json!({"action": "targets", "refresh": "yes"})).is_err(), "a malformed refresh flag is refused");
+        // An automation caller cannot trigger a fresh capture, even with the flag.
+        let mut remote = Session::with_new();
+        remote.set_screen_host(Some(Box::new(RefreshingScreen { generation: std::sync::Arc::new(std::sync::Mutex::new(10)) })));
+        let remote_refresh = remote.execute(CMD, &json!({"action": "targets", "refresh": true})).unwrap();
+        assert_eq!(remote_refresh["targets"][0]["id"], 1, "remote callers keep the metadata-only cached list: {remote_refresh}");
     }
 
     #[test]

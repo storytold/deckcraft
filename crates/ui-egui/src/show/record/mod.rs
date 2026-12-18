@@ -102,6 +102,10 @@ pub(crate) struct RecordView {
     pub(super) pending: Option<RecordCommand>,
     /// A take has started in this view, so leaving it should save the recording.
     pub(crate) captured: bool,
+    /// A rejected take's buffers are retained for another End attempt. The view is Idle, but
+    /// Record must not start a new take and overwrite them until saving succeeds or the user
+    /// explicitly discards the retained take.
+    pub(crate) awaiting_retry: bool,
     /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
     /// clock, exactly as its Record button does.
     pub(crate) pending_start: bool,
@@ -133,6 +137,7 @@ impl Default for RecordView {
             camera_preview: false,
             pending: None,
             captured: false,
+            awaiting_retry: false,
             pending_start: false,
             close_confirm: false,
             undo_elapsed: None,
@@ -167,12 +172,28 @@ impl RecordView {
     /// Start capturing from `now`. The slide clocks restart so the first recorded timing does not
     /// include the time spent looking at the view before Record was pressed.
     pub(crate) fn start(&mut self, show: &mut Show, now: f64) {
+        // A retained rejected take owns the only unsaved copy of the recording: starting a new
+        // take would clear its timings, ink, laser traces and narration. Saving it again or an
+        // explicit discard must happen first.
+        if self.awaiting_retry {
+            return;
+        }
         self.status = RecordStatus::Recording;
         self.timer = PresenterTimer::start(now);
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
         show.begin_recording(now);
+    }
+
+    /// Explicitly throw away a retained rejected take's buffers so a new take can start.
+    pub(crate) fn discard(&mut self, show: &mut Show) {
+        show.discard_take();
+        self.captured = false;
+        self.awaiting_retry = false;
+        self.pending_start = false;
+        self.status = RecordStatus::Idle;
+        self.ink.active = false;
     }
 
     /// Hold the capture clock. The slide clock is held by the show's pause bookkeeping.

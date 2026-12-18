@@ -166,6 +166,13 @@ pub trait ScreenIn: Send {
     /// The displays and windows this host can capture.
     fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError>;
 
+    /// Re-list the displays and windows, bypassing any cached list: the picker's explicit
+    /// Refresh asks the platform again so a display whose identity key changed is rediscovered.
+    /// Hosts whose `targets()` already re-lists can leave this forward to it.
+    fn refresh_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        self.targets()
+    }
+
     /// Targets already known without asking the platform for a capture. Metadata-only clients
     /// read this so listing targets cannot trigger a whole-desktop capture of its own. Hosts
     /// whose `targets()` is already metadata-only can leave this forward to it.

@@ -30,7 +30,9 @@ pub struct ScreenUi {
     /// The window is open (picking or controlling a recording).
     pub open: bool,
     targets: Vec<TargetRow>,
-    selected: usize,
+    /// The chosen target's index. `None` after a reload whose chosen identity disappeared: the
+    /// user must pick the rediscovered target instead of the picker silently substituting one.
+    selected: Option<usize>,
     /// Record the whole target rather than `region`.
     full: bool,
     region: [i64; 4],
@@ -51,7 +53,7 @@ impl Default for ScreenUi {
         ScreenUi {
             open: false,
             targets: Vec::new(),
-            selected: 0,
+            selected: None,
             full: true,
             region: [0, 0, 64, 64],
             fps: 30,
@@ -69,15 +71,27 @@ impl Default for ScreenUi {
 pub fn pick(app: &mut SlideApp) {
     app.screen.open = true;
     app.screen.error = None;
-    reload(app);
+    reload(app, false);
 }
 
-fn reload(app: &mut SlideApp) {
+/// What the picker selects after a reload: the target whose id was chosen before, or the first
+/// target on the picker's first listing. A chosen identity that disappeared is not replaced
+/// silently; the user must confirm the rediscovered target.
+fn selection_after_reload(chosen: Option<u64>, initial: bool, targets: &[TargetRow]) -> Option<usize> {
+    match chosen {
+        Some(id) => targets.iter().position(|t| t.id == id),
+        None => (initial && !targets.is_empty()).then_some(0),
+    }
+}
+
+fn reload(app: &mut SlideApp, refresh: bool) {
     // The list is re-read here (the picker opening, Refresh, a granted permission): the target the
-    // user chose and the region they typed for it must survive that.
-    let chosen = app.screen.targets.get(app.screen.selected).map(|t| t.id);
+    // user chose and the region they typed for it must survive that. Explicit Refresh asks the
+    // host to re-list so a display whose identity changed is discovered under its new id.
+    let chosen = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| t.id);
+    let initial = app.screen.targets.is_empty() && app.screen.selected.is_none();
     let region = app.screen.region;
-    match app.run("show.screenRecord", serde_json::json!({"action": "targets"})) {
+    match app.run("show.screenRecord", serde_json::json!({"action": "targets", "refresh": refresh})) {
         Ok(v) => {
             app.screen.status = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
             app.screen.implicit = v.get("implicit").and_then(serde_json::Value::as_bool).unwrap_or(false);
@@ -98,12 +112,8 @@ fn reload(app: &mut SlideApp) {
                         .collect()
                 })
                 .unwrap_or_default();
-            let n = app.screen.targets.len();
-            // A target that is still listed keeps the selection, wherever the new list put it; one
-            // that is gone leaves the index to be clamped.
-            let kept = chosen.and_then(|id| app.screen.targets.iter().position(|t| t.id == id));
-            app.screen.selected = kept.unwrap_or_else(|| app.screen.selected.min(n.saturating_sub(1)));
-            if let Some(t) = app.screen.targets.get(app.screen.selected) {
+            app.screen.selected = selection_after_reload(chosen, initial, &app.screen.targets);
+            if let Some(t) = app.screen.selected.and_then(|i| app.screen.targets.get(i)) {
                 app.screen.region = region_after_reload(region, chosen == Some(t.id), t);
             }
             app.screen.error = None;
@@ -111,6 +121,7 @@ fn reload(app: &mut SlideApp) {
         Err(e) => {
             app.screen.status.clear();
             app.screen.targets.clear();
+            app.screen.selected = None;
             app.screen.error = Some(e);
         }
     }
@@ -142,7 +153,7 @@ fn start(app: &mut SlideApp) {
         "cursor": app.screen.cursor,
         "quality": app.screen.quality.clamp(10, 51),
     });
-    if let Some(t) = app.screen.targets.get(app.screen.selected) {
+    if let Some(t) = app.screen.selected.and_then(|i| app.screen.targets.get(i)) {
         p["target"] = serde_json::json!(t.id);
         // Ids are only unique within a kind: a display and a window can share one.
         p["targetKind"] = serde_json::json!(t.kind);
@@ -172,8 +183,8 @@ fn command(app: &mut SlideApp, action: &str) -> bool {
 
 /// Whether the picker can start a take: the host is ready and either lists a target or chooses the
 /// source itself (`implicit`, as on Linux where `scap` lists none).
-fn can_record(status: &str, targets: usize, implicit: bool) -> bool {
-    status == "ready" && (targets > 0 || implicit)
+fn can_record(status: &str, targets: usize, implicit: bool, selected: bool) -> bool {
+    status == "ready" && (implicit || (targets > 0 && selected))
 }
 
 fn clock(ms: u64) -> String {
@@ -301,11 +312,16 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                         let note = if app.screen.implicit { "select a screen when recording" } else { "no screen found" };
                         ui.label(RichText::new(note).color(Color32::from_gray(170)));
                     } else {
-                        let current = app.screen.targets.get(app.screen.selected).map(TargetRow::label).unwrap_or_default();
+                        let current = app
+                            .screen
+                            .selected
+                            .and_then(|i| app.screen.targets.get(i))
+                            .map(TargetRow::label)
+                            .unwrap_or_else(|| "Select a display".into());
                         egui::ComboBox::from_id_salt("screen-target").selected_text(current).show_ui(ui, |ui| {
                             for (i, t) in app.screen.targets.iter().enumerate() {
-                                if ui.selectable_label(app.screen.selected == i, t.label()).clicked() {
-                                    app.screen.selected = i;
+                                if ui.selectable_label(app.screen.selected == Some(i), t.label()).clicked() {
+                                    app.screen.selected = Some(i);
                                     app.screen.region = [0, 0, i64::from(t.width).max(64), i64::from(t.height).max(64)];
                                 }
                             }
@@ -323,7 +339,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                         ui.label("Region");
                         // The region must stay inside the picked target: an origin past its edge
                         // makes the recorder reject every frame.
-                        let size = app.screen.targets.get(app.screen.selected).map(|t| (t.width, t.height)).unwrap_or((0, 0));
+                        let size = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| (t.width, t.height)).unwrap_or((0, 0));
                         for (label, i) in [("x", 0), ("y", 1), ("w", 2), ("h", 3)] {
                             ui.label(label);
                             let mut v = app.screen.region[i];
@@ -371,7 +387,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     quality.on_hover_text("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better");
                 });
                 ui.add_space(8.0);
-                let ready = can_record(&app.screen.status, app.screen.targets.len(), app.screen.implicit);
+                let ready = can_record(&app.screen.status, app.screen.targets.len(), app.screen.implicit, app.screen.selected.is_some());
                 if ui.add_enabled(ready, egui::Button::new(RichText::new("Record").color(Color32::WHITE)).fill(accent)).clicked() {
                     begin = true;
                 }
@@ -397,11 +413,11 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
         open = false;
     }
     if refresh {
-        reload(app);
+        reload(app, true);
     }
     if permission {
         command(app, "permission");
-        reload(app);
+        reload(app, false);
     }
     if begin {
         start(app);
@@ -433,7 +449,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{TargetRow, can_record, region_after_reload};
+    use super::{TargetRow, can_record, region_after_reload, selection_after_reload};
 
     fn target(id: u64, width: u32, height: u32) -> TargetRow {
         TargetRow { id, kind: "display".into(), title: format!("Display {id}"), width, height }
@@ -486,10 +502,23 @@ mod tests {
     /// disable Record for a missing list (Linux, where `scap` chooses when the recorder is built).
     #[test]
     fn the_picker_starts_without_a_listed_target_when_the_host_picks() {
-        assert!(can_record("ready", 0, true), "a self-picking host needs no target");
-        assert!(!can_record("ready", 0, false), "a host with neither a target nor a choice cannot record");
-        assert!(can_record("ready", 1, false), "a listed target is enough");
-        assert!(!can_record("unavailable", 1, true), "an unsupported host stays unavailable");
-        assert!(!can_record("permissionDenied", 0, true), "so does one without permission");
+        assert!(can_record("ready", 0, true, false), "a self-picking host needs no target");
+        assert!(!can_record("ready", 0, false, false), "a host with neither a target nor a choice cannot record");
+        assert!(can_record("ready", 1, false, true), "a listed target is enough once selected");
+        assert!(!can_record("ready", 1, false, false), "a listed target with no confirmed selection cannot record");
+        assert!(!can_record("unavailable", 1, true, true), "an unsupported host stays unavailable");
+        assert!(!can_record("permissionDenied", 0, true, false), "so does one without permission");
+    }
+
+    /// Refresh keeps a target that is still listed; when the chosen display's identity changed and
+    /// its old id is gone, the picker does not substitute another target — the user must pick it.
+    #[test]
+    fn a_refresh_requires_a_new_selection_when_the_chosen_identity_is_gone() {
+        let old = vec![target(1, 160, 120), target(2, 1920, 1080)];
+        let rediscovered = vec![target(2, 1920, 1080), target(3, 2560, 1440)];
+        assert_eq!(selection_after_reload(Some(2), false, &rediscovered), Some(0), "a still-listed target keeps its selection");
+        assert_eq!(selection_after_reload(Some(1), false, &rediscovered), None, "a gone identity needs a new selection");
+        assert_eq!(selection_after_reload(None, true, &old), Some(0), "the first listing picks the first target");
+        assert_eq!(selection_after_reload(None, false, &old), None, "a lost choice stays unselected across another refresh");
     }
 }

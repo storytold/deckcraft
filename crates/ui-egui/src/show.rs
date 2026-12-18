@@ -49,6 +49,13 @@ pub(crate) struct InkStroke {
     pub in_take: bool,
 }
 
+/// A live pen stroke: the points drawn and whether a take was capturing when each was collected.
+#[derive(Clone, Debug)]
+pub(crate) struct LiveStroke {
+    pub points: Vec<Point>,
+    pub in_take: Vec<bool>,
+}
+
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
 
 use crate::SlideApp;
@@ -99,6 +106,9 @@ pub struct Show {
     pub(crate) capturing: bool,
     /// The Record view shell's own state (clock, layout, sections, device hooks).
     pub(crate) record_view: record::RecordView,
+    /// The take's capture has already been finalized (last timing sampled, mic drained, ink and
+    /// laser stashed) even when saving was refused and the buffers await a retry.
+    capture_finalized: bool,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
@@ -136,7 +146,7 @@ pub struct Show {
     pen: bool,
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
-    strokes: Vec<Vec<Point>>,
+    strokes: Vec<LiveStroke>,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -314,6 +324,7 @@ impl Show {
             record: false,
             capturing: false,
             record_view: record::RecordView::default(),
+            capture_finalized: false,
             doc_uid: None,
             record_paused_at: None,
             pause_slide: None,
@@ -595,13 +606,19 @@ impl Show {
                 || self.state.advance_after(doc).is_some()
                 || !self.pending_media.is_empty())
     }
-    /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
+    /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take,
+    /// until its capture has been finalized for saving (including a refused take awaiting retry).
     fn keeps_recording(&self) -> bool {
-        if self.recording_preview {
+        if self.recording_preview || self.capture_finalized {
             return false;
         }
 
         self.rehearse || (self.record && self.capturing)
+    }
+
+    /// Whether a point collected now belongs to the take's ink.
+    pub(crate) fn captures_ink(&self) -> bool {
+        self.record && self.capturing && !self.recording_preview
     }
 
     /// A take that quitting must not silently drop, capturing or already stopped but unsaved.
@@ -632,12 +649,31 @@ impl Show {
         self.mic_error = None;
         self.mic_take_error = None;
         self.capturing = true;
+        self.capture_finalized = false;
         self.timings.clear();
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
         self.narration_cut = false;
         self.slide_visit = self.slide_visit.wrapping_add(1);
+        self.ink_strokes.clear();
+        self.laser_live.clear();
+    }
+
+    /// Drop a retained take's buffers on an explicit discard, leaving nothing to save or retry.
+    pub(crate) fn discard_take(&mut self) {
+        self.end_recording();
+        self.rehearse = false;
+        self.capture_finalized = false;
+        self.mic_tried = false;
+        self.mic_ok = false;
+        self.mic_error = None;
+        self.mic_take_error = None;
+        self.timings.clear();
+        self.recorded.clear();
+        self.laser_saved.clear();
+        self.narration.clear();
+        self.narration_cut = false;
         self.ink_strokes.clear();
         self.laser_live.clear();
     }
@@ -697,6 +733,14 @@ impl Show {
         if moved {
             self.step_start = now;
             self.slide_start = now;
+            // Moving while paused entered a fresh visit; its capture resumes now, so any earlier
+            // visit's pending narration must not be saved under this visit's timing.
+            if self.record
+                && let Some(slide) = self.slide_id
+            {
+                let visit = self.slide_visit;
+                self.narration.retain(|n| n.slide != slide || n.visit == visit);
+            }
         } else if dt.is_finite() {
             self.step_start += dt;
             self.slide_start += dt;
@@ -767,7 +811,13 @@ impl Show {
 
     /// Remember a completed pen stroke for the recording: normalized slide coordinates, the live
     /// tool/colour/width and its slide time. Paused strokes stay out of the take.
+    #[cfg(test)]
     pub(crate) fn record_ink(&mut self, doc: &Presentation, points: &[Point], now: f64) {
+        let in_take = self.captures_ink();
+        self.push_ink_stroke(doc, points, in_take, now);
+    }
+
+    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, now: f64) {
         let mode = self.ink_mode;
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !mode.draws() || !(w > 0.0 && h > 0.0) || points.len() < 2 {
@@ -784,7 +834,6 @@ impl Show {
             return;
         }
         let at_ms = (((self.clock(now) - self.slide_start).max(0.0)) * 1000.0) as u32;
-        let in_take = self.record && self.capturing;
         self.ink_strokes.push(InkStroke {
             points: norm,
             mode,
@@ -793,6 +842,26 @@ impl Show {
             at_ms: Some(at_ms),
             in_take,
         });
+    }
+
+    /// Record the parts of a live stroke collected while a take was capturing, splitting at
+    /// capture changes so points drawn while paused stay out and captured points survive a later
+    /// pause before release.
+    pub(crate) fn record_live_stroke(&mut self, doc: &Presentation, stroke: &LiveStroke, now: f64) {
+        let mut start = None;
+        for i in 0..=stroke.points.len() {
+            let captured = stroke.in_take.get(i).copied().unwrap_or(false);
+            match (start, captured) {
+                (None, true) => start = Some(i),
+                (Some(from), false) => {
+                    if i - from >= 2 {
+                        self.push_ink_stroke(doc, &stroke.points[from..i], true, now);
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
@@ -897,7 +966,7 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                let live = self.rehearse || (self.record && self.capturing);
+                let live = self.keeps_recording();
                 if live {
                     let left = self.slide_id.or_else(|| {
                         let index = self.timeline.as_ref().map(|t| t.0).unwrap_or(i);
@@ -938,7 +1007,13 @@ impl Show {
                 self.media_clock = None;
                 self.strokes.clear();
                 self.slide_id = doc.slides.get(i).map(|s| s.id);
-                self.slide_visit = self.slide_visit.wrapping_add(1);
+                let visit = self.slide_visit.wrapping_add(1);
+                // A new captured visit supersedes the earlier visit's pending narration even if
+                // it has no microphone samples; the deck's own narration stays unless supplied.
+                if live && let Some(slide) = self.slide_id {
+                    self.narration.retain(|n| n.slide != slide || n.visit == visit);
+                }
+                self.slide_visit = visit;
                 if self.preview_only {
                     return false;
                 }
@@ -1109,6 +1184,11 @@ impl Show {
                 }
             }
         }
+        if self.media_slide == Some(self.state.slide)
+            && let Some(due) = self.pending_media.iter().map(|(_, due)| *due).min_by(f64::total_cmp)
+        {
+            consider(due);
+        }
         if !self.goto.is_empty() {
             consider(self.goto_at + zoom::GOTO_HOLD);
         }
@@ -1272,21 +1352,26 @@ fn saved_status(narr: bool, ink: bool, laser: bool) -> &'static str {
     }
 }
 
-/// Queue the clip a slide starts with on a hidden logic pass.
-#[allow(dead_code)]
-pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+/// Start the slide-entry media and run media cues and due automatic clips on a hidden logic
+/// pass, matching the visible playback path.
+pub(crate) fn dispatch_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     media::show_media(app, show, doc_uid, doc, now);
+    media::run_pending_media(app, show, doc_uid, doc, now);
+    media::run_media_cues(app, show, doc_uid, doc);
 }
 
 /// Hand the microphone's buffer to the slide it was spoken on. The buffer's start is derived from
-/// its duration and the drain time, so a device that opens late still lands at its real slide
-/// offset; a later visit to the same slide replaces that slide's earlier narration.
+/// the duration the device captured (including any samples its cap dropped) and the drain time,
+/// so a device that opens late still lands at its real slide offset and a capped buffer keeps its
+/// retained audio at the right offset; a later visit to the same slide replaces that slide's
+/// earlier narration.
 pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut Show, now: f64) {
     if !show.mic_ok {
         return;
     }
     let Some(mic) = mic else { return };
     let dropped = mic.dropped();
+    let span = mic.buffered_seconds();
     let (rate, samples) = mic.take();
     if dropped {
         show.narration_cut = true;
@@ -1296,7 +1381,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
     let Some(slide) = show.slide_id else { return };
     let elapsed = (show.clock(now) - show.slide_start).max(0.0);
-    let captured_secs = samples.len() as f64 / f64::from(rate);
+    let captured_secs = span.filter(|secs| secs.is_finite() && *secs >= 0.0).unwrap_or_else(|| samples.len() as f64 / f64::from(rate));
     let start = (elapsed - captured_secs).max(0.0);
     let pad = (start * f64::from(rate)).round() as usize;
     let visit = show.slide_visit;
@@ -1382,30 +1467,37 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         show.end_recording();
         show.record = false;
         show.rehearse = false;
+        show.capture_finalized = false;
         show.record_view.captured = false;
+        show.record_view.awaiting_retry = false;
         show.record_view.status = record::RecordStatus::Idle;
         return SaveOutcome::Failed(message);
     };
-    let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
-    if show.mic_tried
-        && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
-    {
-        show.note_mic_failure(e);
-    }
-    if show.record {
-        take_narration(app.services.mic.as_deref_mut(), show, now);
-    }
-    if show.mic_tried {
-        app.stop_mic();
-    }
-    show.mic_ok = false;
-    show.stash_ink(&doc, live, now);
-    show.stash_laser(&doc, live);
-    if live {
-        let slide = show.slide_id.or_else(|| doc.slides.get(show.state.slide).map(|s| s.id));
-        if let Some(slide) = slide {
-            show.timings.push((slide, now - show.slide_start));
+    // Finalize the live capture exactly once. A refused save keeps these buffers for a retry;
+    // the retry must replay them without sampling the clock or draining the microphone again.
+    if !show.capture_finalized {
+        let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
+        if show.mic_tried
+            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+        {
+            show.note_mic_failure(e);
         }
+        if show.record {
+            take_narration(app.services.mic.as_deref_mut(), show, now);
+        }
+        if show.mic_tried {
+            app.stop_mic();
+        }
+        show.mic_ok = false;
+        show.stash_ink(&doc, live, now);
+        show.stash_laser(&doc, live);
+        if live {
+            let slide = show.slide_id.or_else(|| doc.slides.get(show.state.slide).map(|s| s.id));
+            if let Some(slide) = slide {
+                show.timings.push((slide, now - show.slide_start));
+            }
+        }
+        show.capture_finalized = true;
     }
     // A deleted slide must be reported before any of its material is consumed: the buffers stay
     // in the show so restoring the slide (Undo) and ending again can still save them.
@@ -1426,6 +1518,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         app.set_status(message.clone());
         show.end_recording();
         show.mic_ok = false;
+        show.record_view.awaiting_retry = true;
         show.record_view.status = record::RecordStatus::Idle;
         return SaveOutcome::Retry(message);
     }
@@ -1518,6 +1611,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         app.session.clear_staged_media();
         show.end_recording();
         show.mic_ok = false;
+        show.record_view.awaiting_retry = true;
         show.record_view.status = record::RecordStatus::Idle;
         return SaveOutcome::Retry(message);
     }
@@ -1550,7 +1644,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
     show.mic_take_error = None;
     show.record = false;
     show.rehearse = false;
+    show.capture_finalized = false;
     show.record_view.captured = false;
+    show.record_view.awaiting_retry = false;
     show.record_view.status = record::RecordStatus::Idle;
     show.timings.clear();
     show.recorded.clear();

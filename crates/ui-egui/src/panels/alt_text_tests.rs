@@ -9,7 +9,7 @@ use deckcraft_model::ShapeId;
 use egui_kittest::Harness;
 use serde_json::json;
 
-use crate::state::AltTextDraft;
+use crate::state::{AltTextDraft, AltTextTree};
 use crate::{Services, SlideApp};
 
 /// A slide with one selected Cameo and the Alt Text pane open.
@@ -37,7 +37,7 @@ fn a_pane_that_is_not_drawn_commits_its_draft() {
     h.state_mut().ui.alt_text_draft = Some(AltTextDraft {
         uid,
         shape: id.0,
-        target: crate::Target::Slides,
+        target: AltTextTree::Slides,
         slide: h.state().session.active().unwrap().doc.slides.first().map(|sl| sl.id),
         base: original.clone(),
         text: "A webcam view of the speaker".into(),
@@ -60,7 +60,7 @@ fn a_save_writes_the_description_the_pane_holds() {
     h.state_mut().ui.alt_text_draft = Some(AltTextDraft {
         uid,
         shape: id.0,
-        target: crate::Target::Slides,
+        target: AltTextTree::Slides,
         slide: h.state().session.active().unwrap().doc.slides.first().map(|sl| sl.id),
         base: original.clone(),
         text: "Kept on save".into(),
@@ -91,8 +91,9 @@ fn a_master_or_layout_alt_text_draft_is_committed_to_its_own_tree() {
         };
         let selection = s.active().unwrap().selection.clone();
         let target = s.active().unwrap().selection.target;
+        let tree = super::alt_text::tree_of(&s.active().unwrap().doc, target).unwrap();
         let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: shape_id, target, slide: None, base, text: "Master note".into() });
+        app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: shape_id, target: tree, slide: None, base, text: "Master note".into() });
         super::alt_text::flush(&mut app);
         let st = app.session.active().unwrap();
         let found = if layout {
@@ -120,12 +121,14 @@ fn a_shared_shape_id_commits_only_to_the_drafts_tree() {
         Arc::make_mut(&mut doc.masters[0]).layouts[0].shapes.push(shared);
     }
     let uid = s.active().unwrap().uid;
+    let master = s.active().unwrap().doc.masters[0].id;
+    let layout = s.active().unwrap().doc.masters[0].layouts[0].id;
     let mut app = crate::test_harness::test_app(s, Services::default());
     app.session.active_mut().unwrap().selection.target = crate::Target::Layout { master: 0, layout: 0 };
     app.ui.alt_text_draft = Some(AltTextDraft {
         uid,
         shape: shape.0,
-        target: crate::Target::Layout { master: 0, layout: 0 },
+        target: AltTextTree::Layout { master, layout },
         slide: None,
         base: String::new(),
         text: "Layout note".into(),
@@ -136,4 +139,52 @@ fn a_shared_shape_id_commits_only_to_the_drafts_tree() {
     let master = deckcraft_model::find_shape(&st.doc.masters[0].shapes, shape).unwrap().descr.clone();
     assert_eq!(layout, "Layout note", "the draft commits to its layout tree");
     assert!(master.is_empty(), "the master object with the same id is untouched: {master:?}");
+}
+
+/// A draft typed in one layout follows its stable id: deleting an earlier unused layout shifts
+/// the indices, but the commit still lands in the originating layout and not its neighbour that
+/// shares the same shape id and starting description.
+#[test]
+fn a_layout_draft_survives_another_layouts_deletion() {
+    let mut s = Session::with_new();
+    // Drop the title slide so the first layout is unused and can be deleted.
+    s.edit(|doc, _| {
+        doc.slides.clear();
+        Ok(())
+    })
+    .unwrap();
+    let shape = ShapeId(9001);
+    let original = s.active().unwrap().doc.clone();
+    let master_id = original.masters[0].id;
+    let first = original.masters[0].layouts[1].id;
+    let neighbour = original.masters[0].layouts[2].id;
+    // Both layouts carry the same shape id and the same base description: only the stable tree
+    // identity tells them apart after the earlier layout is removed.
+    let shared = deckcraft_model::Shape { id: shape, descr: "Original".into(), ..Default::default() };
+    {
+        let st = s.active_mut().unwrap();
+        let doc = Arc::make_mut(&mut st.doc);
+        let master = Arc::make_mut(&mut doc.masters[0]);
+        master.layouts[1].shapes.push(shared.clone());
+        master.layouts[2].shapes.push(shared);
+    }
+    let uid = s.active().unwrap().uid;
+    let mut app = crate::test_harness::test_app(s, Services::default());
+    app.ui.alt_text_draft = Some(AltTextDraft {
+        uid,
+        shape: shape.0,
+        target: AltTextTree::Layout { master: master_id, layout: first },
+        slide: None,
+        base: "Original".into(),
+        text: "First layout note".into(),
+    });
+    // Deleting layout 0 shifts the original layout 1 to index 0 and its neighbour to index 1.
+    app.session.execute("master.deleteLayout", &json!({"master": 0, "layout": 0})).unwrap();
+    super::alt_text::flush(&mut app);
+    let doc = app.session.active().unwrap().doc.clone();
+    let found: Vec<String> =
+        doc.masters[0].layouts.iter().filter_map(|l| deckcraft_model::find_shape(&l.shapes, shape).map(|sh| sh.descr.clone())).collect();
+    assert_eq!(found, vec!["First layout note".to_string(), "Original".to_string()], "only the originating layout changes");
+    assert_eq!(doc.masters[0].layouts[0].id, first, "the originating layout is still the first one");
+    assert_eq!(doc.masters[0].layouts[1].id, neighbour, "the shared-id neighbour keeps its description");
 }

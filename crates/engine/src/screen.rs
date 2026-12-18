@@ -539,6 +539,11 @@ impl ScreenState {
         self.host.as_mut().ok_or(ScreenError::Unavailable)?.targets()
     }
 
+    /// Re-list the displays and windows, bypassing any cached list (the picker's Refresh).
+    pub fn refresh_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+        self.host.as_mut().ok_or(ScreenError::Unavailable)?.refresh_targets()
+    }
+
     /// Targets the host already cached, without starting a capture.
     pub fn cached_targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
         self.host.as_mut().ok_or(ScreenError::Unavailable)?.cached_targets()

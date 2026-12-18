@@ -563,9 +563,12 @@ impl SlideApp {
             ctx.request_repaint();
         }
         let show_page = self.show.is_some();
-        let page_kind = match (self.show.as_ref(), self.session.active()) {
-            (Some(show), Some(doc)) => show.page_kind(&doc.doc, self.services.presenter.is_some()),
-            _ => PageKind::BelowTitle,
+        let page_kind = match self.show.as_ref() {
+            Some(show) => {
+                let doc = show.doc_uid.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid)).or_else(|| self.session.active());
+                doc.map_or(PageKind::BelowTitle, |doc| show.page_kind(&doc.doc, self.services.presenter.is_some()))
+            }
+            None => PageKind::BelowTitle,
         };
         let page_scope = if show_page { show::SHOW_SCOPE } else { craft::menu::ribbon::BackstageCommands::SCOPE };
         let editor = !show_page && self.backstage.is_none() && self.session.active().is_some();

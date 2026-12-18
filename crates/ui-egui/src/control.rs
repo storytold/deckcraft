@@ -249,6 +249,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         return err(problem);
                     }
                     crate::show::SaveOutcome::Failed(problem) => {
+                        if let Some(host) = app.services.presenter.as_mut() {
+                            host.close();
+                        }
                         app.media.stop_owned(crate::media::Owner::Show);
                         return err(problem);
                     }
@@ -565,7 +568,6 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if app.session.active().is_none() {
         return Err("no presentation open".into());
     }
-    app.finish_open_take()?;
     let custom = match params.get("custom") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
@@ -577,11 +579,15 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         if app.session.active().and_then(|document| deckcraft_anim::ShowState::play_custom(&document.doc, name)).is_none() {
             return Err(format!("custom show `{name}` has no playable slides"));
         }
+        // Only a request that can actually start may finalize the take that is open now: an
+        // invalid destination leaves the recording running.
+        app.finish_open_take()?;
         app.start_custom_show(name, reading);
     } else {
         let from = from
             .unwrap_or_else(|| if preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
+        app.finish_open_take()?;
         app.start_show_with(from, reading, presenter);
     }
     if let Some(show) = app.show.as_mut() {

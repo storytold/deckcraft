@@ -1950,6 +1950,7 @@ fn a_rejected_take_is_kept_for_a_retry() {
     };
     assert!(problem.contains("could not be saved") && problem.contains("retry"), "{problem}");
     assert!(show.record_view.captured, "the take is still marked for saving");
+    assert!(show.record_view.awaiting_retry, "the rejected take awaits retry instead of ordinary Idle");
     assert!(show.record, "the show stays a recording");
     assert_eq!(show.recorded.len(), 1, "the recorded strokes are kept");
     assert_eq!(show.timings.len(), 1, "the timings are kept");
@@ -1962,7 +1963,7 @@ fn a_rejected_take_is_kept_for_a_retry() {
     show.mic_error = None;
     show.recorded[0].1 = vec![(1.0, 1.0), (2.0, 2.0)];
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "the retry saves the take");
-    assert!(!show.record_view.captured && !show.record, "the saved take is consumed");
+    assert!(!show.record_view.captured && !show.record && !show.record_view.awaiting_retry, "the saved take is consumed");
     assert!(show.recorded.is_empty() && show.timings.is_empty());
     let doc = app.session.active().unwrap().doc.clone();
     let ink: Vec<_> = doc.slides[0]
@@ -2054,8 +2055,162 @@ fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
     assert!(problem.contains("no longer in the presentation"), "{problem}");
     assert!(show.record_view.captured && show.record, "the take stays for a retry");
     assert_eq!(show.timings.len(), 1, "the timing is kept for the missing slide");
+    assert!(show.record_view.awaiting_retry);
     app.session.execute("edit.undo", &json!({})).unwrap();
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved), "restoring the slide lets the retry save");
+}
+
+/// A rehearsal refused by a missing slide keeps the timing it sampled on the first end; restoring
+/// the slide and retrying writes that frozen timing instead of sampling the clock again.
+#[test]
+fn a_retried_rehearsal_keeps_its_frozen_timings() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let second = doc.slides[1].id;
+    let mut show = Show::new(&doc, 1, false, false);
+    show.doc_uid = Some(uid);
+    show.rehearse = true;
+    show.slide_id = Some(second);
+    show.slide_start = 0.0;
+    app.session.execute("slide.delete", &json!({"index": 1})).unwrap();
+    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Retry(_)));
+    assert_eq!(show.timings, vec![(second, 5.0)], "the first end samples the timing once");
+    app.session.execute("edit.undo", &json!({})).unwrap();
+    assert!(matches!(super::save_take(&mut app, &mut show, 15.0), super::SaveOutcome::Saved), "the retry saves after restoring the slide");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert_eq!(doc.slides[1].transition.as_ref().and_then(|t| t.advance_after_ms), Some(5_000), "the frozen timing is written");
+    assert!(show.timings.is_empty(), "the saved take is consumed");
+}
+
+/// `show.start` validates its destination before finalizing the open take: an invalid from or
+/// custom show leaves the recording running and writes nothing.
+#[test]
+fn an_invalid_show_start_keeps_the_recording_take_running() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    {
+        let show = app.show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.doc_uid = Some(uid);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.timings.push((slide, 2.0));
+    }
+    assert!(app.run("show.start", json!({"from": -1})).is_err());
+    {
+        let show = app.show.as_ref().expect("the take's show stays open");
+        assert!(show.record && show.capturing && show.record_view.captured, "the take was not finalized");
+        assert_eq!(show.timings.len(), 1, "its buffers are kept");
+    }
+    assert_eq!(app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), None, "nothing was written");
+    assert!(app.run("show.start", json!({"custom": "Missing"})).is_err());
+    assert!(app.show.as_ref().is_some_and(|s| s.record && s.capturing && s.record_view.captured), "an invalid custom show leaves the take open");
+}
+
+/// A replacement start that cannot save the old take because its destination is closed discards
+/// the old show and closes its presenter link; a retryable refusal restores it and keeps the link.
+#[test]
+fn a_failed_replacement_save_closes_the_presenter_and_retry_keeps_it() {
+    struct CountCloses(std::rc::Rc<std::cell::Cell<usize>>);
+    impl craft::web_host::link::WindowLink for CountCloses {
+        fn open(&mut self) -> Result<(), craft::web_host::link::LinkError> {
+            Ok(())
+        }
+        fn state(&self) -> craft::web_host::link::LinkState {
+            craft::web_host::link::LinkState::Open
+        }
+        fn take(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn take_ready(&mut self) -> bool {
+            false
+        }
+        fn post(&mut self, _payload: &str) -> Result<(), craft::web_host::link::LinkError> {
+            Ok(())
+        }
+        fn close(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+    let closes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let services = Services { presenter: Some(Box::new(CountCloses(closes.clone()))), ..Default::default() };
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), services);
+    app.start_show(0, false);
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    {
+        let show = app.show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.timings.push((slide, 1.0));
+        show.doc_uid = Some(u64::MAX);
+    }
+    app.start_show(0, false);
+    assert_eq!(closes.get(), 1, "the discarded show's presenter link is closed");
+    assert!(app.show.is_none(), "the old show is discarded after a failed save");
+    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("is closed")), "{:?}", app.status);
+
+    let closes = std::rc::Rc::new(std::cell::Cell::new(0));
+    let services = Services { presenter: Some(Box::new(CountCloses(closes.clone()))), ..Default::default() };
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), services);
+    app.start_show(0, false);
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    {
+        let show = app.show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.doc_uid = Some(app.session.active().unwrap().uid);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.recorded.push((slide, vec![(f64::NAN, 1.0), (2.0, 3.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
+    }
+    app.start_show(0, false);
+    assert_eq!(closes.get(), 0, "a retryable take keeps the presenter open");
+    assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the rejected take is restored");
+}
+
+/// A show stays bound to its own deck while capturing: switching the active tab to another
+/// presentation and navigating records the show's slide, not the active deck's slide.
+#[test]
+fn a_show_keeps_capturing_its_own_deck_after_a_tab_switch() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let a_first = session.active().unwrap().doc.slides[0].id;
+    session.execute("file.new", &json!({})).unwrap();
+    let b_index = session.active_index().unwrap();
+    session.set_active(0);
+    let mut h =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.05), |_| {});
+    h.state_mut().ui.presenter_view = false;
+    h.run_steps(2);
+    h.state_mut().start_show(0, false);
+    h.run_steps(2);
+    {
+        let show = h.state_mut().show.as_mut().expect("show started");
+        show.begin_recording(0.0);
+        show.record = true;
+        show.record_view.captured = true;
+    }
+    h.state_mut().session.set_active(b_index);
+    h.run_steps(2);
+    h.get_by_label("Next slide").click();
+    h.run_steps(2);
+    let show = h.state().show.as_ref().expect("the show stays on its own deck");
+    assert_eq!(show.state.slide, 1, "navigation uses the show's two-slide deck, not the active single-slide deck");
+    assert_eq!(show.timings.first().map(|(id, _)| *id), Some(a_first), "the timing belongs to the show's slide");
+    assert_eq!(h.state().session.active_index(), Some(b_index), "the user's active tab is not changed");
 }
 
 /// A pen stroke drawn on the Record canvas is captured with its tool and saved on Stop.
@@ -2114,6 +2269,89 @@ fn starting_another_show_keeps_a_rejected_take() {
     assert!(
         app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured),
         "the rejected take stays in the show and the replacement is refused"
+    );
+}
+
+/// A capped microphone buffer's real duration aligns its retained samples at the slide start
+/// instead of inferring a 601 s offset that consumes the narration budget and drops the speech.
+#[test]
+fn a_capped_microphone_buffer_keeps_its_real_slide_offset() {
+    let session = deckcraft_engine::Session::with_new();
+    let slide = session.active().unwrap().doc.slides[0].id;
+    let rate = 8_000u32;
+    let mut show = Show::new(&session.active().unwrap().doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.slide_id = Some(slide);
+    show.slide_visit = 1;
+    show.mic_ok = true;
+    show.slide_start = 0.0;
+    struct CappedMic {
+        rate: u32,
+        samples: Vec<f32>,
+        span: f64,
+    }
+    impl deckcraft_media::MicIn for CappedMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (self.rate, std::mem::take(&mut self.samples))
+        }
+        fn dropped(&self) -> bool {
+            true
+        }
+        fn buffered_seconds(&self) -> Option<f64> {
+            Some(self.span)
+        }
+        fn stop(&mut self) {}
+    }
+    // One untimed slide for 1201 s: the device kept the first 600 s and dropped the tail.
+    let retained = vec![0.25f32; rate as usize * 600];
+    let mut mic = CappedMic { rate, samples: retained, span: 1201.0 };
+    super::take_narration(Some(&mut mic), &mut show, 1201.0);
+    let entry = &show.narration[0];
+    assert_eq!(entry.samples.len(), rate as usize * 600, "no 601 s leading silence consumes the budget");
+    assert!(entry.samples.iter().all(|s| *s == 0.25), "the retained speech stays at the slide start");
+    assert!(show.narration_cut, "dropping the capped tail is reported");
+    assert!(super::narration_wav(entry).is_some(), "the retained speech still saves as narration");
+}
+
+/// A new visit to a slide supersedes its earlier pending narration even when the new visit has
+/// no microphone samples; the deck receives no stale narration timed for the later visit.
+#[test]
+fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let first = doc.slides[0].id;
+    let second = doc.slides[1].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(first);
+    show.slide_visit = 1;
+    let mut entry = super::NarrationTake::new(first, 1, 8_000);
+    let mut cut = false;
+    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
+    show.narration.push(entry);
+    let mut mic: super::MicSlot = None;
+    let to_second = show.state.goto(&doc, 1);
+    assert!(show.apply_with_mic(to_second, &doc, 1.0, &mut mic));
+    let to_first = show.state.goto(&doc, 0);
+    assert!(show.apply_with_mic(to_first, &doc, 3.0, &mut mic));
+    show.slide_start = 3.0;
+    assert!(show.narration.iter().all(|n| n.slide != first), "the earlier visit's pending narration is gone");
+    assert_eq!(show.timings.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![first, second], "timings stay bound to their slides");
+    assert!(matches!(super::save_take(&mut app, &mut show, 5.0), super::SaveOutcome::Saved));
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(
+        !doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
+        "no stale narration is written"
     );
 }
 

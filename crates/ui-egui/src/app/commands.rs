@@ -215,12 +215,20 @@ impl SlideApp {
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
+                let custom = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from);
+                let from = if custom.is_none() { Some(self.show_from(p)?.unwrap_or_else(|| self.show_start_index())) } else { None };
+                if let Some(name) = &custom
+                    && self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name)).is_none()
+                {
+                    return Err(format!("custom show `{name}` has no playable slides"));
+                }
+                // Validate the destination first: an invalid start must leave an open take
+                // recording instead of finalizing and removing its show.
                 self.finish_open_take()?;
-                if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    self.start_custom_show(name, false);
+                if let Some(name) = custom {
+                    self.start_custom_show(&name, false);
                 } else {
-                    let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    self.start_show(from, false);
+                    self.start_show(from.unwrap_or(0), false);
                 }
                 if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);

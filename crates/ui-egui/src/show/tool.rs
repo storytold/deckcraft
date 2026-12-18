@@ -1,5 +1,5 @@
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, LinkJump, LiveStroke, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -160,7 +160,8 @@ impl CanvasTool for ShowTool<'_> {
             if !self.slide_point(at) {
                 return ToolAction::Ignored;
             }
-            self.show.strokes.push(vec![at]);
+            let captured = self.show.captures_ink();
+            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured] });
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -171,11 +172,13 @@ impl CanvasTool for ShowTool<'_> {
             return;
         }
         let at = self.show.view.to_doc(pointer.pos);
+        let captured = self.show.captures_ink();
         if self.slide_point(at)
             && let Some(stroke) = self.show.strokes.last_mut()
-            && stroke.last() != Some(&at)
+            && stroke.points.last() != Some(&at)
         {
-            stroke.push(at);
+            stroke.points.push(at);
+            stroke.in_take.push(captured);
             cx.request_repaint();
         }
     }
@@ -195,11 +198,11 @@ impl CanvasTool for ShowTool<'_> {
         }
         if self.show.pen {
             // A press without movement leaves no ink geometry behind.
-            if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
+            if self.show.strokes.last().is_some_and(|stroke| stroke.points.len() < 2) {
                 self.show.strokes.pop();
             } else if let Some(stroke) = self.show.strokes.last().cloned() {
                 let now = self.time(cx);
-                self.show.record_ink(self.doc, &stroke, now);
+                self.show.record_live_stroke(self.doc, &stroke, now);
             }
             return;
         }
@@ -319,8 +322,8 @@ impl CanvasTool for ShowTool<'_> {
         }
         let ink = DataColor::new(data_color(self.doc.show.pen_color));
         for stroke in &self.show.strokes {
-            if stroke.len() > 1 {
-                let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
+            if stroke.points.len() > 1 {
+                let points = stroke.points.iter().map(|at| self.show.view.to_screen(*at)).collect();
                 draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
             }
         }

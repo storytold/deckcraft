@@ -82,7 +82,15 @@ impl SlideApp {
                 self.show = Some(show);
                 Err(problem)
             }
-            show::SaveOutcome::Failed(problem) => Err(problem),
+            show::SaveOutcome::Failed(problem) => {
+                // The old show is discarded: close its presenter link and stop its media like a
+                // terminal show exit, unlike `Retry` which restores the show for another attempt.
+                if let Some(host) = self.services.presenter.as_mut() {
+                    host.close();
+                }
+                self.media.stop_owned(media::Owner::Show);
+                Err(problem)
+            }
         }
     }
 
@@ -180,35 +188,55 @@ impl SlideApp {
     /// and advances from there. A forced hidden paint draws the current state but does not
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
+        if self.show.is_none() {
+            return;
+        }
+        // The show's own deck drives hidden playback too, not whichever tab is active now.
+        let owner = self.show.as_ref().and_then(|show| show.doc_uid);
+        let found = match owner {
+            Some(uid) => self.session.documents().iter().find(|d| d.uid == uid).map(|d| (d.uid, d.doc.clone())),
+            None => self.session.active().map(|d| (d.uid, d.doc.clone())),
+        };
+        let Some((doc_uid, doc)) = found else {
+            if self.show.as_ref().is_some_and(|show| show.mic_tried) {
+                self.stop_mic();
+            }
+            self.show = None;
+            if let Some(host) = self.services.presenter.as_mut() {
+                host.close();
+            }
+            self.media.stop_owned(media::Owner::Show);
+            return;
+        };
+        let Some(mut show) = self.show.take() else { return };
         let visible = WindowHost::of(ctx).visible();
-        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return };
-        let Some(show) = self.show.as_mut() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
             show.presenter_grid = false;
         }
-        if visible {
+        if visible || !show.hidden_started() {
             // A visible logic-only pass (`run_logic`) carries the last full frame's input time.
             // Anchoring that stale time to `now` would move the hidden clock backwards if the
             // window hides before the next full pass. The show page body calls
             // `observe_visible_frame` on every visible full pass with the current pass time.
-            return;
-        }
-        if !show.hidden_started() {
+            self.show = Some(show);
             return;
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
         let keep = show.advance_hidden(&doc, show_time, &mut self.services.mic);
         if !keep {
-            self.show = None;
             return;
         }
+        // Hidden playback runs the same slide-entry and due-media handling as a visible pass,
+        // so delayed autoplay starts once its deadline passes without a draw.
+        show::dispatch_media(self, &mut show, doc_uid, &doc, show_time);
         if let Some(deadline) = show.next_wake(&doc, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
+        self.show = Some(show);
     }
 }
 

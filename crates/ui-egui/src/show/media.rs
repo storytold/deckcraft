@@ -62,7 +62,6 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 
 /// Start the automatic clips whose slide-start delay has come. Entries for a slide the show has
 /// left are dropped, so a pending start never fires late on another slide.
-#[allow(dead_code)]
 pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
@@ -370,6 +369,26 @@ mod tests {
         // Before its time the start is kept; the slide it belongs to is still showing.
         run_pending_media(&mut app, &mut show, uid, &doc, 11.0);
         assert_eq!(show.pending_media.len(), 1);
+    }
+
+    /// The hidden logic tick must keep waking for a pending start, and dispatch it once due:
+    /// a hidden window leaves the clip silent past its deadline otherwise.
+    #[test]
+    fn a_due_delayed_clip_starts_on_a_hidden_pass_and_wakes_for_its_deadline() {
+        let mut app = app_with_delayed_clip(Some(2_000));
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show.started = true;
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        assert_eq!(show.pending_media.len(), 1);
+        assert_eq!(show.next_wake(&doc, 11.0), Some(12.0), "the pending deadline wakes the hidden show");
+        let id = show.pending_media[0].0;
+        let mut mic: super::super::MicSlot = None;
+        assert!(show.advance_hidden(&doc, 12.0, &mut mic));
+        super::super::dispatch_media(&mut app, &mut show, uid, &doc, 12.0);
+        assert!(app.media.is_playing(id), "the due clip starts on the hidden timeline");
+        assert!(show.pending_media.is_empty(), "the dispatched start is consumed");
     }
 
     /// The hidden logic tick must keep waking for a pending start, or a hidden window leaves the

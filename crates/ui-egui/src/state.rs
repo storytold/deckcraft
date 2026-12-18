@@ -98,6 +98,17 @@ pub struct UiState {
     pub language: String,
 }
 
+/// The shape tree an Alt Text draft belongs to. Masters and layouts are kept by stable id so
+/// deleting or reordering another tree cannot make the draft commit to a different one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AltTextTree {
+    Slides,
+    Master(MasterId),
+    Layout { master: MasterId, layout: LayoutId },
+    Handout,
+    NotesMaster,
+}
+
 /// A description typed into the Alt Text pane, with the text the document held when typing
 /// started: an undo or another edit replaces the draft instead of overwriting it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +116,7 @@ pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
     /// The shape tree the draft was typed in (slides, a master, a layout, handout or notes).
-    pub target: Target,
+    pub target: AltTextTree,
     /// The slide the draft was typed on when `target` is `Slides`.
     pub slide: Option<SlideId>,
     pub base: String,

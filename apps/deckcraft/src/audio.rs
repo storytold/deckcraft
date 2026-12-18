@@ -104,6 +104,9 @@ fn max_samples_for(rate: u32) -> usize {
 struct Capture {
     rate: u32,
     samples: Vec<f32>,
+    /// Mono frames received since the buffer (re)started or was last taken, including those
+    /// dropped after the cap: the buffer's real duration for slide-relative alignment.
+    written: usize,
 }
 
 /// The default input device. A worker thread owns the stream, so opening the device and the
@@ -182,6 +185,7 @@ fn open_capture_into(
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
                         }
+                        g.written = g.written.saturating_add(all.len() / channels.max(1));
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -200,6 +204,7 @@ fn open_capture_into(
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
                         }
+                        g.written = g.written.saturating_add(all.len() / channels.max(1));
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -257,6 +262,7 @@ impl MicIn for CpalIn {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
             g.rate = 0;
             g.samples.clear();
+            g.written = 0;
         }
         self.dead.store(false, Ordering::Relaxed);
         self.dropped.store(false, Ordering::Relaxed);
@@ -334,6 +340,8 @@ impl MicIn for CpalIn {
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
         let samples = std::mem::take(&mut g.samples);
+        g.written = 0;
+        self.dropped.store(false, Ordering::Relaxed);
         (rate, samples)
     }
 
@@ -343,6 +351,11 @@ impl MicIn for CpalIn {
 
     fn dropped(&self) -> bool {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    fn buffered_seconds(&self) -> Option<f64> {
+        let g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        (g.written > 0 && g.rate > 0).then(|| g.written as f64 / f64::from(g.rate))
     }
 
     fn failure(&self) -> Option<String> {

@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, run_media_cues, run_pending_media, shapes_under_pointer, show_media};
+use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -47,7 +47,14 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if measure::active(&ctx) {
         return;
     }
-    let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
+    // A show belongs to the document it started on: switching the active tab while it runs
+    // (or records) must not make it navigate, play or capture another presentation's slides.
+    let owner = app.show.as_ref().and_then(|show| show.doc_uid);
+    let found = match owner {
+        Some(uid) => app.session.documents().iter().find(|d| d.uid == uid).map(|d| (d.uid, d.doc.clone())),
+        None => app.session.active().map(|d| (d.uid, d.doc.clone())),
+    };
+    let Some((doc_uid, doc)) = found else {
         // The show is being dropped: stop a live take's microphone before the show goes away.
         if app.show.as_ref().is_some_and(|show| show.mic_tried) {
             app.stop_mic();
@@ -544,9 +551,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc, now);
-    run_pending_media(app, show, doc_uid, doc, now);
-    run_media_cues(app, show, doc_uid, doc);
+    super::dispatch_media(app, show, doc_uid, doc, now);
 }
 
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
@@ -566,5 +571,16 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     }
     app.media.stop_owned(crate::media::Owner::Show);
     let last = show.state.slide;
-    let _ = app.run("slide.go", json!({"index": last}));
+    if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
+        let previous = app.session.active_index();
+        if previous != Some(idx) {
+            app.session.set_active(idx);
+        }
+        let _ = app.run("slide.go", json!({"index": last}));
+        if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
+            app.session.set_active(prev);
+        }
+    } else {
+        let _ = app.run("slide.go", json!({"index": last}));
+    }
 }
