@@ -44,7 +44,7 @@ pub(crate) fn shape_para(
     let mut char_style: Vec<usize> = vec![];
     for run in &para.runs {
         let rp = resolve::run(ctx, shape, para, &run.props);
-        let st = make_style(ctx, &rp, scale, opts.prompt_color);
+        let st = make_style(db, ctx, &rp, scale, opts.prompt_color);
         let t: String = match &run.kind {
             RunKind::Text => run.text.clone(),
             RunKind::Break => "\u{b}".into(),
@@ -56,13 +56,13 @@ pub(crate) fn shape_para(
         char_style.extend(std::iter::repeat_n(si, t.chars().count()));
         text.push_str(&t);
     }
-    let cells = shape_cells(ctx, &text, &char_style, &styles, &mut faces, rtl, vertical);
+    let cells = shape_cells(db, ctx, &text, &char_style, &styles, &mut faces, rtl, vertical);
     let lead = para.runs.first().map(|r| resolve::run(ctx, shape, para, &r.props)).unwrap_or_else(|| resolve::run(ctx, shape, para, &para.end_props));
-    let lead_style = make_style(ctx, &lead, scale, opts.prompt_color);
+    let lead_style = make_style(db, ctx, &lead, scale, opts.prompt_color);
     let lead_size = lead_style.size;
     let lead_face = lead_style.face.clone();
     // The paragraph mark, which ends the last line when no break does.
-    let end_style = make_style(ctx, &resolve::run(ctx, shape, para, &para.end_props), scale, opts.prompt_color);
+    let end_style = make_style(db, ctx, &resolve::run(ctx, shape, para, &para.end_props), scale, opts.prompt_color);
     let (end_size, end_face) = (end_style.size, end_style.face.clone());
     // Bullet.
     let bullet = match &props.bullet {
@@ -80,7 +80,7 @@ pub(crate) fn shape_para(
             rp.underline = None;
             rp.strike = None;
             rp.highlight = None;
-            let mut st = make_style(ctx, &rp, scale, opts.prompt_color);
+            let mut st = make_style(db, ctx, &rp, scale, opts.prompt_color);
             st.baseline = 0.0;
             // Symbol fonts (Wingdings) aren't available: map common private-use bullets.
             let ch = map_symbol_bullet(char, props.bullet_font.as_deref());
@@ -107,7 +107,7 @@ pub(crate) fn shape_para(
             }
             rp.size = Some(props.bullet_size_points.unwrap_or(lead.size.unwrap_or(18.0) * props.bullet_size.unwrap_or(1.0)));
             rp.underline = None;
-            let mut st = make_style(ctx, &rp, scale, opts.prompt_color);
+            let mut st = make_style(db, ctx, &rp, scale, opts.prompt_color);
             let label = autonum(scheme, start_at.saturating_sub(1).saturating_add(number.unwrap_or(1)));
             bullet_face(db, &mut st, &label);
             Some((label, st))
@@ -140,6 +140,7 @@ pub(crate) fn run_effects(ctx: &Ctx, r: &RunProps, scale: f64) -> Option<RunEffe
 
 #[allow(clippy::too_many_arguments)]
 fn shape_cells(
+    db: &FontDb,
     ctx: &Ctx,
     text: &str,
     char_style: &[usize],
@@ -148,7 +149,6 @@ fn shape_cells(
     rtl: bool,
     vertical: Upright,
 ) -> Vec<Cell> {
-    let db = FontDb::global();
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     // Byte offset of each character (and of the end).
@@ -213,20 +213,12 @@ fn shape_cells(
         let face = match (sym_face, prev.as_ref()) {
             (Some(f), _) => f,
             (None, Some(p))
-                if can_reuse_previous_face(
-                    p,
-                    cluster,
-                    neutral,
-                    char_style.get(a.wrapping_sub(1)) == Some(&si),
-                    st.style_name,
-                    st.fake_bold,
-                    st.fake_italic,
-                ) =>
+                if can_reuse_previous_face(p, cluster, neutral, char_style.get(a.wrapping_sub(1)) == Some(&si), st.style_name, st.fake_bold) =>
             {
                 p.clone()
             }
             (None, _) => {
-                let chain = chains.entry((si, slot, sc)).or_insert_with(|| face_chain(ctx, st, slot, sc));
+                let chain = chains.entry((si, slot, sc)).or_insert_with(|| face_chain(db, ctx, st, slot, sc));
                 db.cascade(cluster, chain, st.style_name)
             }
         };
@@ -310,31 +302,23 @@ fn shape_cells(
 
 /// Reuse of a preceding face is only safe when it preserves emphasis already carried by that
 /// face. A regular fallback may draw a missing symbol, but must not capture following neutral
-/// characters from a run whose requested font has a real bold or italic face.
-fn can_reuse_previous_face(
-    face: &FontFace,
-    cluster: &[char],
-    neutral: bool,
-    same_style: bool,
-    style_name: &str,
-    fake_bold: bool,
-    fake_italic: bool,
-) -> bool {
+/// characters from a bold run whose requested font has a real bold face.
+fn can_reuse_previous_face(face: &FontFace, cluster: &[char], neutral: bool, same_style: bool, style_name: &str, fake_bold: bool) -> bool {
     neutral
         && same_style
         && !face.is_color()
         && !is_symbol_font(&face.family)
         && deckcraft_fonts::covers_cluster(face, cluster)
         && (!style_name.contains("Bold") || fake_bold || face.weight >= 550.0)
-        && (!style_name.contains("Italic") || fake_italic || face.italic)
 }
 
 #[cfg(test)]
 mod fallback_emphasis_tests {
     use super::*;
+    use deckcraft_model::{LayoutType, Presentation, defaults};
 
     #[test]
-    fn bold_digits_resume_after_symbol_falls_back_to_regular_face() {
+    fn bold_digits_resume_after_symbol_falls_back_to_regular_face() -> Result<(), &'static str> {
         let fixture_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/approximation-fonts");
         let db = FontDb::with_font_dirs(vec![fixture_dir]);
         db.set_system_fallback(false);
@@ -342,29 +326,61 @@ mod fallback_emphasis_tests {
 
         let primary_bold = db.face("Approximation Primary", "Bold");
         let fallback_regular = db.face("Approximation Fallback", "Regular");
-        let bold_chain = [primary_bold.clone(), fallback_regular.clone()];
-
-        assert!(deckcraft_fonts::covers_cluster(&primary_bold, &['6', '.', '0']));
+        assert!(deckcraft_fonts::covers_cluster(&primary_bold, &['6', '.', '0', '/', '2']));
         assert!(!deckcraft_fonts::covers_cluster(&primary_bold, &['≈']));
         assert!(deckcraft_fonts::covers_cluster(&fallback_regular, &['≈']));
-        assert!(deckcraft_fonts::covers_cluster(&fallback_regular, &['6', '.', '0']));
+        assert!(deckcraft_fonts::covers_cluster(&fallback_regular, &['6', '.', '0', '/', '2']));
 
-        let symbol_face = db.cascade(&['≈'], &bold_chain, "Bold");
-        assert_eq!(symbol_face.family, fallback_regular.family);
-        assert!(!can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", false, false));
+        let mut presentation = Presentation::default();
+        let layout = defaults::layout_of_kind(&presentation, LayoutType::TitleAndContent).ok_or("title-and-content layout")?;
+        let slide = defaults::new_slide(&mut presentation, layout).ok_or("new slide")?;
+        presentation.slides = vec![Arc::new(slide)];
+        let ctx = Ctx::for_slide(&presentation, &presentation.slides[0]).ok_or("slide context")?;
+        let run = RunProps { font: Some("Approximation Primary".into()), bold: Some(true), ..RunProps::default() };
+        let bold_style = make_style(&db, &ctx, &run, 1.0, None);
+        assert_eq!(bold_style.face.family, primary_bold.family);
+        assert!(!bold_style.fake_bold);
 
-        let digits_face = if can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", false, false) {
-            symbol_face
-        } else {
-            db.cascade(&['6', '.', '0'], &bold_chain, "Bold")
+        let shape_faces = |text: &str, style: &Style| {
+            let char_style = vec![0; text.chars().count()];
+            let mut faces = Vec::new();
+            let cells = shape_cells(&db, &ctx, text, &char_style, std::slice::from_ref(style), &mut faces, false, Upright::None);
+            (cells, faces)
         };
-        assert_eq!(digits_face.family, primary_bold.family);
-        assert!(digits_face.weight >= 550.0);
+        let (approx_cells, approx_faces) = shape_faces("≈ 6.000", &bold_style);
+        assert_eq!(approx_cells.len(), "≈ 6.000".chars().count());
+        let symbol_face = &approx_faces[approx_cells[0].face];
+        assert_eq!(symbol_face.family, fallback_regular.family);
+        assert!(symbol_face.weight < 550.0);
+        assert!(deckcraft_fonts::covers_cluster(symbol_face, &['≈', ' ', '6', '.', '0']));
+        assert!(!can_reuse_previous_face(symbol_face, &['6'], false, true, "Bold", false));
+        for cell in approx_cells.iter().skip(2) {
+            assert_eq!(approx_faces[cell.face].family, primary_bold.family);
+        }
 
-        let regular_face = db.cascade(&['≈'], &[fallback_regular.clone()], "Regular");
-        assert!(can_reuse_previous_face(&regular_face, &['6', '.', '0'], true, true, "Regular", false, false));
-        assert!(can_reuse_previous_face(&symbol_face, &['6', '.', '0'], true, true, "Bold", true, false));
-        assert!(!can_reuse_previous_face(&fallback_regular, &['6', '.', '0'], true, false, "Bold", false, false));
+        let (bare_cells, bare_faces) = shape_faces("03/2026", &bold_style);
+        for cell in &bare_cells {
+            assert_eq!(bare_faces[cell.face].family, primary_bold.family);
+        }
+
+        let regular_run = RunProps { font: Some("Approximation Primary".into()), ..RunProps::default() };
+        let regular_style = make_style(&db, &ctx, &regular_run, 1.0, None);
+        let (regular_cells, regular_faces) = shape_faces("≈ 6.000", &regular_style);
+        let regular_fallback = &regular_faces[regular_cells[0].face];
+        assert!(regular_fallback.weight < 550.0);
+        for cell in regular_cells.iter().skip(2) {
+            assert_eq!(regular_faces[cell.face].family, regular_fallback.family);
+        }
+
+        let synthetic_bold_run = RunProps { font: Some("Approximation Fallback".into()), bold: Some(true), ..RunProps::default() };
+        let synthetic_bold_style = make_style(&db, &ctx, &synthetic_bold_run, 1.0, None);
+        assert!(synthetic_bold_style.fake_bold);
+        let (synthetic_cells, synthetic_faces) = shape_faces("≈ 6.000", &synthetic_bold_style);
+        let synthetic_symbol_family = &synthetic_faces[synthetic_cells[0].face].family;
+        for cell in synthetic_cells.iter().skip(2) {
+            assert_eq!(&synthetic_faces[cell.face].family, synthetic_symbol_family);
+        }
+        Ok(())
     }
 }
 
