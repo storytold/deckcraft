@@ -383,8 +383,26 @@ pub struct Prefs {
     /// itself always stores points.
     pub units: deckcraft_geom::Unit,
     /// User-named slide dimensions in points, saved in application preferences.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_slide_size_presets")]
     pub slide_size_presets: Vec<(String, f64, f64)>,
+}
+
+fn deserialize_slide_size_presets<'de, D>(deserializer: D) -> Result<Vec<(String, f64, f64)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_array() else { return Ok(Vec::new()) };
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let fields = entry.as_array()?;
+            if fields.len() != 3 {
+                return None;
+            }
+            Some((fields[0].as_str()?.to_owned(), fields[1].as_f64()?, fields[2].as_f64()?))
+        })
+        .collect())
 }
 
 impl Default for Prefs {

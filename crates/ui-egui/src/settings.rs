@@ -117,6 +117,26 @@ mod tests {
     }
 
     #[test]
+    fn malformed_slide_size_presets_do_not_discard_legacy_preferences() -> TestResult {
+        let wrong_shape = serde_json::json!({"gridSpacing": 11.0, "slideSizePresets": {"bad": ["Wide", 960.0, 540.0]}}).to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(wrong_shape.as_bytes()))])?;
+        assert!(errors.is_empty());
+        assert_eq!(settings.prefs.grid_spacing, 11.0);
+        assert!(settings.prefs.slide_size_presets.is_empty());
+
+        let mixed_entries = serde_json::json!({
+            "gridSpacing": 13.0,
+            "slideSizePresets": [["Wide", 960.0, 540.0], ["bad width", "wide", 540.0], "not a preset", ["Tall", 420.0, 595.0]]
+        })
+        .to_string();
+        let (settings, errors) = parse_legacy(&[Ok(None), Ok(Some(mixed_entries.as_bytes()))])?;
+        assert!(errors.is_empty());
+        assert_eq!(settings.prefs.grid_spacing, 13.0);
+        assert_eq!(settings.prefs.slide_size_presets, vec![("Wide".into(), 960.0, 540.0), ("Tall".into(), 420.0, 595.0)]);
+        Ok(())
+    }
+
+    #[test]
     fn out_of_range_values_are_brought_into_range() -> TestResult {
         let recent: Vec<String> = (0..5000).map(|i| format!("/tmp/deck{i}.pptx")).collect();
         let ui = serde_json::json!({
