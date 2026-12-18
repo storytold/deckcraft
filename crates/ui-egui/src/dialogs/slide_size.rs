@@ -1,6 +1,6 @@
 use craft::ui::contract::Bind;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult};
-use craft::ui::runtime::env::{LengthUnits, UnitKind, Word};
+use craft::ui::runtime::env::{Label, LengthUnits, UnitKind, Word};
 use deckcraft_model::defaults::SLIDE_SIZES;
 use serde_json::json;
 
@@ -112,7 +112,7 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     HostedParamDialog::new(ctx, "slideSize", fields, move |fields| {
         let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
         for (index, (name, _, _)) in saved_presets.iter().enumerate() {
-            options.push((format!("saved:{index}"), Word::plain(format!("{} {name}", tl!("Saved:"))).into()));
+            options.push((format!("saved:{index}"), Label::from(format!("{} {name}", tl!("Saved:")))));
         }
         options.push(("custom".into(), Word::plain("Custom").into()));
         let rows = vec![
