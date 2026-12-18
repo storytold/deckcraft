@@ -110,11 +110,13 @@ fn format_resolved_body(
     let start_para = start.0.min(last);
     // A cross-paragraph selection ending at character zero does not include a run in that
     // paragraph. Leave its end mark and formatting alone.
-    let end_para = end.0.min(last).saturating_sub(usize::from(end.0 > start.0 && end.1 == 0));
+    let excluded_endpoint_para = end.0 > start.0 && end.1 == 0;
+    let end_para = end.0.min(last).saturating_sub(usize::from(excluded_endpoint_para));
+    let end_character = if excluded_endpoint_para { usize::MAX } else { end.1 };
     for (pi, paragraph) in body.paragraphs.iter_mut().enumerate().take(end_para + 1).skip(start_para) {
         let original = paragraph.clone();
         let from = if pi == start_para { start.1.min(original.char_len()) } else { 0 };
-        let to = if pi == end_para { end.1.min(original.char_len()) } else { original.char_len() };
+        let to = if pi == end_para { end_character.min(original.char_len()) } else { original.char_len() };
         let cell_level =
             shape.is_some_and(|shape| matches!(shape.kind, ShapeKind::Table(_))).then(|| body.list_style.level(original.level).cloned()).flatten();
         let mut one = TextBody { paragraphs: vec![original.clone()], ..TextBody::default() };

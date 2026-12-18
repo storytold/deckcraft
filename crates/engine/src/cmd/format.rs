@@ -471,6 +471,7 @@ mod tests {
         let mut s = Session::with_new();
         s.execute("text.edit", &json!({"notes": true}))?;
         s.execute("text.insert", &json!({"text": "Speaker note"}))?;
+        s.execute("text.selectAll", &json!({}))?;
         s.execute("format.textShadow", &json!({"on": true}))?;
         s.execute("format.textShadow", &json!({"transparency": 0.35}))?;
         let state = s.doc()?;
@@ -527,6 +528,9 @@ mod tests {
         s.execute("format.textShadow", &json!({"transparency": 0.2}))?;
         let st = s.doc()?;
         let body = st.shape(id).and_then(|shape| shape.text.as_ref()).ok_or_else(|| crate::EngineError::Other("shape text is missing".into()))?;
+        assert_eq!(body.paragraphs[0].runs[0].props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.8));
+        assert_eq!(body.paragraphs[0].end_props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.8));
+        assert!(body.paragraphs[1].runs[0].props.shadow.is_none(), "the paragraph beginning at the exclusive endpoint stays untouched");
         assert_eq!(body.paragraphs[1].end_props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.6));
         Ok(())
     }
