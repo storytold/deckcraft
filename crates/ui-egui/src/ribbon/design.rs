@@ -119,7 +119,7 @@ fn design_options(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 if let Some(colors) = opened
                     && MenuItem::new(opened_scheme_label(&colors.name))
                         .check(opened_current)
-                        .sample(ThumbAspect::new(48, 10), color_scheme_sample(u64::MAX, colors))
+                        .sample(ThumbAspect::new(48, 10), color_scheme_sample(opened_color_key(colors), colors))
                         .show(ui)
                         .ran
                 {
@@ -244,6 +244,15 @@ fn opened_scheme_label(name: &str) -> String {
     } else {
         crate::i18n::fmt(tl!("{name} (opened presentation)"), &[("name", name)])
     }
+}
+
+/// The paint key of an opened palette: it names the displayed colours, so a different
+/// document's palette is a different face. The top bit keeps it apart from built-in indexes.
+fn opened_color_key(scheme: &ColorScheme) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    scheme.colors.iter().take(10).skip(2).for_each(|color| color.hash(&mut hasher));
+    hasher.finish() | (1 << 63)
 }
 
 fn color_scheme_sample(key: u64, scheme: &ColorScheme) -> FacePaint {

@@ -459,8 +459,15 @@ fn master_index(doc: &Presentation, sel: &crate::Selection) -> usize {
 }
 
 fn themes(s: &mut Session, _p: &Value) -> Result<Value> {
-    let opened = s.active().and_then(DocState::opened_design_schemes).map(|(colors, fonts)| {
-        json!({"colorScheme": colors.name, "fontScheme": {"name": fonts.name, "major": fonts.major.latin, "minor": fonts.minor.latin}})
+    let opened = s.active().and_then(|st| {
+        let (colors, fonts) = st.opened_design_schemes()?;
+        // `theme` is present only when `design.theme {opened: true}` can restore the whole theme.
+        let theme = st.opened_design_theme().map(|(theme, applied)| json!({"name": theme.name, "applied": applied}));
+        Some(json!({
+            "colorScheme": colors.name,
+            "fontScheme": {"name": fonts.name, "major": fonts.major.latin, "minor": fonts.minor.latin},
+            "theme": theme,
+        }))
     });
     Ok(json!({
         "themes": builtin_themes().iter().map(|t| json!({"name": t.name, "major": t.fonts.major.latin, "minor": t.fonts.minor.latin, "colors": t.colors.colors.iter().map(|c| format!("#{}", c.hex())).collect::<Vec<_>>()})).collect::<Vec<_>>(),
@@ -528,6 +535,8 @@ mod opened_theme_tests {
         let builtin = builtin_themes().into_iter().find(|t| t.name == "Ember").unwrap();
         assert_eq!(state.design_master().unwrap().theme, builtin);
         assert_eq!(state.opened_design_theme(), Some((&opened, false)));
+        let choices = session.execute("design.themes", &json!({})).unwrap();
+        assert_eq!(choices["opened"]["theme"], json!({"name": "Ember", "applied": false}));
 
         // Emulate removal of an unused format-scheme asset after changing and saving the theme.
         session
@@ -550,6 +559,8 @@ mod opened_theme_tests {
         assert_eq!(state.opened_design_theme(), Some((&opened, true)));
         assert_eq!(state.doc.masters[1].theme.name, "Second master");
         assert_eq!(state.doc.media(picture).unwrap().data.as_slice(), swatch);
+        let choices = session.execute("design.themes", &json!({})).unwrap();
+        assert_eq!(choices["opened"]["theme"], json!({"name": "Ember", "applied": true}));
 
         session.execute("file.new", &json!({})).unwrap();
         assert!(session.active().unwrap().opened_design_theme().is_none());
@@ -681,6 +692,7 @@ mod opened_theme_tests {
         let choices = session.execute("design.themes", &json!({})).unwrap();
         assert_eq!(choices["opened"]["colorScheme"], "Imported palette");
         assert_eq!(choices["opened"]["fontScheme"]["name"], "Imported fonts");
+        assert_eq!(choices["opened"]["theme"]["applied"], false);
 
         session.execute("design.fonts", &json!({"opened": true})).unwrap();
         let state = session.active().unwrap();
