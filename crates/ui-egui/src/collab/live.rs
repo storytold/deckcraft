@@ -30,7 +30,7 @@ use super::HostSession;
 use crate::SlideApp;
 use crate::presence::{LinkState, Participant, ParticipantRole, PresenceView, RemoteMark};
 use deckcraft_collab_adapter::{
-    ChangeSet, Client, ClientEvent, Endpoint, Link, LinkEvent, MediaFetch, MediaUrl, Op, PresenceFrame, PresenceKind, Role, Scope,
+    ChangeSet, Client, ClientEvent, Endpoint, Link, LinkEvent, MediaError, MediaFetch, MediaUrl, Op, PresenceFrame, PresenceKind, Role, Scope,
     Session as CollabSession, Status, Token, media_fetch,
 };
 use deckcraft_engine::{DocState, Target};
@@ -128,6 +128,14 @@ pub trait RoomFeed {
     /// the room grants the scopes it touches.
     fn submit(&mut self, _ops: Vec<Op>) -> Result<(), String> {
         Err("this feed carries no document".into())
+    }
+
+    /// Submit one local edit whose step names payloads that must reach the room's media store
+    /// first (`(id, content_type, bytes)`). The feed uploads them and sends the set only once the
+    /// store accepted every one; a refusal rolls this side back like any refused set. A feed
+    /// without a media route refuses a non-empty upload.
+    fn submit_media(&mut self, ops: Vec<Op>, uploads: Vec<(u32, String, Vec<u8>)>) -> Result<(), String> {
+        if uploads.is_empty() { self.submit(ops) } else { Err("this feed has no media store".into()) }
     }
 
     /// The room's refusal of the last set, once, so the caller can say why it rolled back.
@@ -246,6 +254,14 @@ struct Outgoing {
     need: BTreeSet<Scope>,
 }
 
+/// One local edit waiting for the payloads its step names to reach the room's media store before
+/// the set travels. `pending` holds each payload's bytes by id until the store accepts them, so
+/// the replica can install them when the accepted set creates its media entry.
+struct PendingUpload {
+    ops: Vec<Op>,
+    pending: BTreeMap<u32, Vec<u8>>,
+}
+
 /// The room's pictures by id: the route, the transport that fetches one and the payloads this feed
 /// already holds. A welcome snapshot names an asset and never carries its bytes, so a joining
 /// replica asks for each id once and installs the answer into the document it restored. The held
@@ -253,8 +269,10 @@ struct Outgoing {
 /// the same session, so a room whose store is down cannot turn the pump into a request loop.
 struct MediaSide {
     fetch: Option<Box<dyn MediaFetch>>,
-    /// Payloads by id, kept for the replica's next restore.
+    /// Payloads by id, kept for the replica's next restore and for the media-store upload.
     held: BTreeMap<u32, Vec<u8>>,
+    /// Held ids already handed to the current replica.
+    installed: BTreeSet<u32>,
     /// Ids requested and not answered yet.
     asking: BTreeSet<u32>,
     /// Ids the room refused or the transport failed, until the next reconnect.
@@ -266,7 +284,35 @@ struct MediaSide {
 impl MediaSide {
     fn new(session: &HostSession) -> Self {
         let fetch = MediaUrl::from_sync(&session.ws_url, &session.session_id).ok().map(|url| media_fetch(url, Token::new(&session.token)));
-        Self { fetch, held: BTreeMap::new(), asking: BTreeSet::new(), failed: BTreeSet::new(), error: None }
+        Self { fetch, held: BTreeMap::new(), installed: BTreeSet::new(), asking: BTreeSet::new(), failed: BTreeSet::new(), error: None }
+    }
+
+    /// Hand every held payload the replica now names to the document. Returns whether a payload
+    /// reached it (the caller adopts the moved document).
+    fn install_held(&mut self, replica: &mut Option<CollabSession>) -> bool {
+        let Some(replica) = replica.as_mut() else { return false };
+        let pending: Vec<u32> = self.held.keys().copied().filter(|id| !self.installed.contains(id)).collect();
+        let mut reached = false;
+        for id in pending {
+            if let Some(bytes) = self.held.get(&id).cloned()
+                && replica.install_media(id, bytes)
+            {
+                self.installed.insert(id);
+                reached = true;
+            }
+        }
+        reached
+    }
+
+    /// Start one upload to the room's media store; the answer arrives through [`poll_puts`](Self::poll_puts).
+    fn put(&mut self, id: u32, content_type: String, bytes: Vec<u8>) -> bool {
+        let Some(fetch) = self.fetch.as_mut() else { return false };
+        fetch.put(id, content_type, bytes);
+        true
+    }
+
+    fn poll_puts(&mut self) -> Vec<(u32, Result<(), MediaError>)> {
+        self.fetch.as_mut().map(|fetch| fetch.poll_puts()).unwrap_or_default()
     }
 
     /// Ask for every id the snapshot names that this side does not hold and is not already asking
@@ -291,14 +337,17 @@ impl MediaSide {
     /// whether a payload reached the document, so the caller adopts it.
     fn drain(&mut self, replica: &mut Option<CollabSession>) -> bool {
         let Some(fetch) = self.fetch.as_mut() else { return false };
-        let mut installed = false;
+        let mut reached = false;
         for (id, answer) in fetch.poll() {
             self.asking.remove(&id);
             match answer {
                 Ok(blob) => {
                     self.held.insert(id, blob.bytes.clone());
-                    if let Some(replica) = replica.as_mut() {
-                        installed |= replica.install_media(id, blob.bytes);
+                    if let Some(replica) = replica.as_mut()
+                        && replica.install_media(id, blob.bytes)
+                    {
+                        self.installed.insert(id);
+                        reached = true;
                     }
                 }
                 Err(error) => {
@@ -307,7 +356,7 @@ impl MediaSide {
                 }
             }
         }
-        installed
+        reached
     }
 
     fn take_error(&mut self) -> Option<String> {
@@ -324,7 +373,8 @@ pub struct Joined {
     pub link: Box<dyn Link>,
     /// The room's pictures, when the dial opened a transport the default fetch cannot speak (a
     /// `wss://` session behind the deployment's chain). `None` lets the feed derive its own: a
-    /// plain `ws://` room fetches over plain HTTP, and the browser keeps its own `fetch`.
+    /// plain `ws://` room fetches and uploads over plain HTTP, and the browser keeps its own
+    /// `fetch`.
     pub media: Option<Box<dyn MediaFetch>>,
     /// The same dial again, for the reconnect: the client keeps its pending sets, only the socket
     /// is replaced. `None` leaves the feed on its own link (the adapter's), which the default
@@ -377,6 +427,8 @@ pub struct ClientFeed {
     history_error: Option<String>,
     /// The room's pictures, fetched by id behind the session's own ticket.
     media: MediaSide,
+    /// One local edit waiting for its payloads to reach the media store before its set travels.
+    uploading: Option<PendingUpload>,
 }
 
 impl ClientFeed {
@@ -438,6 +490,7 @@ impl ClientFeed {
             refused: None,
             history_error: None,
             media: media_side,
+            uploading: None,
         }
     }
 
@@ -564,9 +617,15 @@ impl ClientFeed {
     /// document, so a success only advances the replica; a failure rolls back.
     fn accept_own(&mut self, set: ChangeSet, scopes: &[Scope]) {
         self.release(scopes);
-        let Some(replica) = self.replica.as_mut() else { return };
-        match replica.apply_remote(set) {
-            Ok(applied) => self.applied = applied.version,
+        let outcome = match self.replica.as_mut() {
+            Some(replica) => replica.apply_remote(set),
+            None => return,
+        };
+        match outcome {
+            Ok(applied) => {
+                self.applied = applied.version;
+                self.want_replica_media();
+            }
             Err(reject) => {
                 self.refused = Some(reject.message);
                 self.changed = true;
@@ -584,6 +643,47 @@ impl ClientFeed {
                 self.changed = true;
             }
             Err(reject) => self.refused = Some(reject.message),
+        }
+        self.want_replica_media();
+    }
+
+    /// Ask the room's store for every payload id the replica's document names and this side does
+    /// not hold (a picture step a peer wrote names its media id without bytes).
+    fn want_replica_media(&mut self) {
+        let ids = self.replica.as_ref().and_then(|replica| replica.document().map(|document| document.embedded_payload_ids())).unwrap_or_default();
+        self.media.want(ids);
+    }
+
+    /// Fold the upload answers into the pending edit. Every payload must be accepted by the room's
+    /// media store before the set that names its id travels; a refusal drops the set and marks
+    /// the replica changed so the caller puts the room's document back.
+    fn drain_puts(&mut self) {
+        let answers = self.media.poll_puts();
+        if answers.is_empty() {
+            return;
+        }
+        let Some(upload) = self.uploading.as_mut() else { return };
+        for (id, result) in answers {
+            match result {
+                Ok(()) => {
+                    if let Some(bytes) = upload.pending.remove(&id) {
+                        self.media.held.insert(id, bytes);
+                    }
+                }
+                Err(error) => {
+                    self.uploading = None;
+                    self.refused = Some(format!("the picture {id} did not reach the room: {error}"));
+                    self.changed = true;
+                    return;
+                }
+            }
+        }
+        if self.uploading.as_ref().is_some_and(|upload| upload.pending.is_empty())
+            && let Some(upload) = self.uploading.take()
+            && let Err(reason) = self.queue(upload.ops)
+        {
+            self.refused = Some(reason);
+            self.changed = true;
         }
     }
 
@@ -611,7 +711,9 @@ impl ClientFeed {
                         Err(reject) => self.refused = Some(reject.message),
                     }
                     self.media.reconnect();
-                    self.media.want(wanted);
+                    self.media.installed.clear();
+                    self.media.want(wanted.clone());
+                    self.want_replica_media();
                     self.version = version.max(self.version);
                 }
                 ClientEvent::Apply { version, set } => {
@@ -691,7 +793,11 @@ impl RoomFeed for ClientFeed {
             }
         }
         self.drain_events();
+        self.drain_puts();
         if self.media.drain(&mut self.replica) {
+            self.changed = true;
+        }
+        if self.media.install_held(&mut self.replica) {
             self.changed = true;
         }
         Ok(())
@@ -746,7 +852,7 @@ impl RoomFeed for ClientFeed {
     }
 
     fn idle(&self) -> bool {
-        self.outbox.is_empty() && self.inflight.is_empty() && !self.client.awaiting_history()
+        self.outbox.is_empty() && self.inflight.is_empty() && self.uploading.is_none() && !self.client.awaiting_history()
     }
 
     fn submit(&mut self, ops: Vec<Op>) -> Result<(), String> {
@@ -754,6 +860,24 @@ impl RoomFeed for ClientFeed {
             return Ok(());
         }
         self.queue(ops)
+    }
+
+    fn submit_media(&mut self, ops: Vec<Op>, uploads: Vec<(u32, String, Vec<u8>)>) -> Result<(), String> {
+        if uploads.is_empty() {
+            return self.submit(ops);
+        }
+        if self.uploading.is_some() {
+            return Err("another upload is still in flight".into());
+        }
+        let mut pending = BTreeMap::new();
+        for (id, content_type, bytes) in uploads {
+            pending.insert(id, bytes.clone());
+            if !self.media.put(id, content_type, bytes) {
+                return Err("the room has no media route for an upload".into());
+            }
+        }
+        self.uploading = Some(PendingUpload { ops, pending });
+        Ok(())
     }
 
     fn take_refusal(&mut self) -> Option<String> {
@@ -923,7 +1047,8 @@ fn share_local(app: &mut SlideApp, feed: &mut dyn RoomFeed) -> Result<(), String
         if !super::capture::reproduces(&edit.before, &ops, &after) {
             return Err(format!("`{}` changes content the adapter cannot send yet", edit.command));
         }
-        feed.submit(ops)?;
+        let uploads = super::capture::uploads_for(&ops, &edit.before, &after);
+        feed.submit_media(ops, uploads)?;
         index += 1;
         if !feed.idle() {
             // The set is queued or travelling: the rest waits, in this order, for its answer.
@@ -1413,11 +1538,25 @@ mod tests {
     struct FakeFetch {
         answers: Rc<RefCell<Vec<(u32, Result<MediaBlob, MediaError>)>>>,
         asked: Rc<RefCell<Vec<u32>>>,
+        puts: Rc<RefCell<Vec<(u32, String, Vec<u8>)>>>,
+        put_answers: Rc<RefCell<VecDeque<(u32, Result<(), MediaError>)>>>,
+        put_status: Rc<RefCell<Option<u16>>>,
     }
 
     impl FakeFetch {
         fn new(answers: Vec<(u32, Result<MediaBlob, MediaError>)>) -> Self {
-            Self { answers: Rc::new(RefCell::new(answers)), asked: Rc::new(RefCell::new(Vec::new())) }
+            Self {
+                answers: Rc::new(RefCell::new(answers)),
+                asked: Rc::new(RefCell::new(Vec::new())),
+                puts: Rc::new(RefCell::new(Vec::new())),
+                put_answers: Rc::new(RefCell::new(VecDeque::new())),
+                put_status: Rc::new(RefCell::new(None)),
+            }
+        }
+
+        /// Refuse every upload with a status (a viewer's `403`, a stranger's `401`).
+        fn refusing_puts(&self, status: u16) {
+            *self.put_status.borrow_mut() = Some(status);
         }
     }
 
@@ -1428,6 +1567,19 @@ mod tests {
 
         fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)> {
             std::mem::take(&mut *self.answers.borrow_mut())
+        }
+
+        fn put(&mut self, id: u32, content_type: String, bytes: Vec<u8>) {
+            self.puts.borrow_mut().push((id, content_type, bytes));
+            let answer = match *self.put_status.borrow() {
+                None => Ok(()),
+                Some(status) => Err(MediaError::Status(status)),
+            };
+            self.put_answers.borrow_mut().push_back((id, answer));
+        }
+
+        fn poll_puts(&mut self) -> Vec<(u32, Result<(), MediaError>)> {
+            self.put_answers.borrow_mut().drain(..).collect()
         }
     }
 
@@ -1822,13 +1974,14 @@ mod tests {
     /// A feed the capture path can submit to without a socket.
     struct Recorder {
         submitted: Vec<Vec<Op>>,
+        uploads: Vec<Vec<(u32, String, Vec<u8>)>>,
         document: Option<Arc<Presentation>>,
         busy: bool,
     }
 
     impl Recorder {
         fn new(document: Arc<Presentation>) -> Self {
-            Self { submitted: Vec::new(), document: Some(document), busy: false }
+            Self { submitted: Vec::new(), uploads: Vec::new(), document: Some(document), busy: false }
         }
     }
 
@@ -1863,6 +2016,15 @@ mod tests {
         }
         fn submit(&mut self, ops: Vec<Op>) -> Result<(), String> {
             self.submitted.push(ops);
+            self.busy = true;
+            Ok(())
+        }
+        fn submit_media(&mut self, ops: Vec<Op>, uploads: Vec<(u32, String, Vec<u8>)>) -> Result<(), String> {
+            if uploads.is_empty() {
+                return self.submit(ops);
+            }
+            self.submitted.push(ops);
+            self.uploads.push(uploads);
             self.busy = true;
             Ok(())
         }
@@ -2896,5 +3058,130 @@ mod tests {
             matches!(ops.as_slice(), [Op::SmartArt { shape: captured, change: SmartArtChange::ToText }] if *captured == group_key),
             "toText is one structural conversion step: {ops:?}"
         );
+    }
+
+    /// A 1×1 PNG: enough for `insert.picture` to accept the bytes.
+    const PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    #[test]
+    fn a_picture_insert_is_captured_as_a_media_id_step_and_its_bytes_wait_for_the_upload() {
+        let ctx = egui::Context::default();
+        let mut app = test_app(&ctx);
+        app.capture_local_edits = false;
+        let png = deckcraft_engine::cmd::base64_decode(PNG_BASE64).expect("png");
+        app.capture_local_edits = true;
+        app.run(
+            "insert.picture",
+            json!({"name": "photo.png", "data": deckcraft_engine::cmd::base64_encode(&png), "rect": [100.0, 80.0, 200.0, 150.0]}),
+        )
+        .expect("picture");
+        let after = app.session.active().expect("doc").doc.clone();
+        let media = after.media.iter().find(|item| !item.data.is_empty()).expect("the new media item").id.0;
+        let mut feed = Recorder::new(after.clone());
+        share_local(&mut app, &mut feed).expect("the picture is captured and proved");
+
+        assert_eq!(feed.submitted.len(), 1, "one set travels");
+        assert!(
+            matches!(
+                feed.submitted[0].as_slice(),
+                [Op::PictureInsert { media: op_media, name, content_type, descr, rect, crop, .. }]
+                    if op_media.0 == media
+                        && name.as_str() == "photo.png"
+                        && content_type.as_str() == "image/png"
+                        && descr.as_str() == "photo.png"
+                        && *rect == [100.0, 80.0, 200.0, 150.0]
+                        && *crop == [0.0; 4]
+            ),
+            "a new picture is one PictureInsert with its media id: {:?}",
+            feed.submitted[0]
+        );
+        let json = serde_json::to_string(&feed.submitted[0]).expect("json");
+        assert!(!json.contains("iVBOR") && !json.contains("\"data\""), "the picture bytes stay out of the step: {json}");
+        assert_eq!(feed.uploads.len(), 1, "the bytes travel to the store, not the wire");
+        assert_eq!(feed.uploads[0], vec![(media, "image/png".to_string(), png)], "the upload names the same media id");
+    }
+
+    #[test]
+    fn a_new_picture_uploads_before_its_step_and_a_peer_fetches_it_by_id() {
+        let hub = MockHub::new();
+        let bytes = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4, 5];
+        let media = 500u32;
+        let ada_session = session("ada-token", "ada@example.com", "Ada");
+        let ada_fetch = FakeFetch::new(Vec::new());
+        let puts = Rc::clone(&ada_fetch.puts);
+        let mut ada =
+            ClientFeed::connect_with(&ada_session, Box::new(ChannelLink { id: "ada@example.com".into(), hub: Rc::clone(&hub) }), Box::new(ada_fetch));
+        ada.drive(0).expect("ada connects");
+        let bo_session = session("bo-token", "bo@example.com", "Bo");
+        let bo_fetch = FakeFetch::new(Vec::new());
+        let asked = Rc::clone(&bo_fetch.asked);
+        let bo_answers = Rc::clone(&bo_fetch.answers);
+        let mut bo =
+            ClientFeed::connect_with(&bo_session, Box::new(ChannelLink { id: "bo@example.com".into(), hub: Rc::clone(&hub) }), Box::new(bo_fetch));
+        bo.drive(0).expect("bo connects");
+        let slide = ada.document().expect("ada's replica").slides[0].id.0;
+        let op = Op::PictureInsert {
+            slide: deckcraft_collab_adapter::SlideKey(slide),
+            media: deckcraft_model::MediaId(media),
+            name: "new.png".into(),
+            content_type: "image/png".into(),
+            descr: "New picture".into(),
+            rect: [100.0, 80.0, 200.0, 150.0],
+            crop: [0.0; 4],
+        };
+        ada.submit_media(vec![op], vec![(media, "image/png".into(), bytes.clone())]).expect("the picture edit is queued");
+        assert!(!ada.idle(), "the upload is in flight");
+        for _ in 0..6 {
+            ada.drive(0).expect("ada drives");
+        }
+        assert_eq!(ada.applied(), 1, "the step lands after the upload");
+        // The store serves the uploaded bytes when the peer asks for the new id.
+        bo_answers.borrow_mut().push((media, Ok(MediaBlob { bytes: bytes.clone(), content_type: "image/png".into() })));
+        for _ in 0..4 {
+            bo.drive(0).expect("bo drives");
+        }
+        assert_eq!(bo.applied(), 1, "the peer adopts the picture step");
+        assert_eq!(*puts.borrow(), vec![(media, "image/png".to_string(), bytes.clone())], "the bytes reached the store under the media id");
+        assert_eq!(*asked.borrow(), vec![media], "the peer asks the room for the new id by id");
+        for (name, replica) in [("ada", &ada), ("bo", &bo)] {
+            let document = replica.document().expect("a replica");
+            let item = document.media.iter().find(|item| item.id.0 == media).expect("the media entry");
+            assert_eq!((item.name.as_str(), item.content_type.as_str()), ("new.png", "image/png"));
+            assert_eq!(item.data.as_slice(), bytes.as_slice(), "{name} holds the payload");
+            let picture = document.slides[0].shapes.iter().find(|shape| shape.id.0 == media + 1).expect("the picture shape");
+            assert!(matches!(picture.kind, deckcraft_model::ShapeKind::Picture { .. }));
+            assert_eq!(picture.descr, "New picture");
+        }
+        assert_eq!(json!(&*ada.document().expect("ada")), json!(&*bo.document().expect("bo")), "both replicas converge");
+    }
+
+    #[test]
+    fn a_refused_upload_rolls_the_picture_back_before_its_step_travels() {
+        let hub = MockHub::new();
+        let media = 600u32;
+        let session = session("ada-token", "ada@example.com", "Ada");
+        let fetch = FakeFetch::new(Vec::new());
+        fetch.refusing_puts(403);
+        let mut ada =
+            ClientFeed::connect_with(&session, Box::new(ChannelLink { id: "ada@example.com".into(), hub: Rc::clone(&hub) }), Box::new(fetch));
+        ada.drive(0).expect("ada connects");
+        let slide = ada.document().expect("ada's replica").slides[0].id.0;
+        let op = Op::PictureInsert {
+            slide: deckcraft_collab_adapter::SlideKey(slide),
+            media: deckcraft_model::MediaId(media),
+            name: "denied.png".into(),
+            content_type: "image/png".into(),
+            descr: String::new(),
+            rect: [10.0, 10.0, 50.0, 50.0],
+            crop: [0.0; 4],
+        };
+        ada.submit_media(vec![op], vec![(media, "image/png".into(), vec![0x89, b'P', b'N', b'G'])]).expect("the edit queues the upload");
+        ada.drive(0).expect("the upload answer arrives");
+        let reason = ada.take_refusal().expect("the refusal is reported");
+        assert!(reason.contains("403"), "{reason}");
+        assert_eq!(ada.applied(), 0, "no set travelled after a refused upload");
+        assert!(ada.take_changed().is_some(), "the caller adopts the room's document back");
+        assert!(ada.idle(), "nothing stays queued");
+        assert_eq!(hub.borrow().server.session().version(), 0, "the room never saw the step");
     }
 }

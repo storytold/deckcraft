@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deckcraft_collab_adapter::{
     APP, ChangeSet, Client, ClientEvent, Endpoint, Host, JwtAuthenticator, JwtClaims, Link, LinkEvent, LockTable, MediaBlob, MediaError, MediaFetch,
-    MediaUrl, Op, Role, RoomServer, Session, ShapeKey, Token, WsLink, media_fetch,
+    MediaUrl, Op, Role, RoomServer, Scope, Session, ShapeKey, SlideKey, Token, WsLink, media_fetch,
 };
 use deckcraft_collab_server::{Limits, Server};
 use deckcraft_engine::Session as Engine;
@@ -952,4 +952,114 @@ fn the_adapter_fetches_a_room_picture_by_id_behind_the_ticket() {
     let replica = snapshot.restore_with(vec![(id, fetched.bytes)]).expect("the replica restores");
     let item = replica.document().expect("a deck").media.iter().find(|item| item.id.0 == id).expect("the picture");
     assert_eq!(item.data.as_slice(), payload.as_slice(), "the fetch the replica made is the picture it holds");
+}
+
+/// One upload through the adapter's own fetch handle, polled until the store answers.
+fn put_once(mut fetch: Box<dyn MediaFetch>, id: u32, content_type: &str, bytes: Vec<u8>) -> Result<(), MediaError> {
+    fetch.put(id, content_type.to_string(), bytes);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        if let Some((answered, answer)) = fetch.poll_puts().into_iter().next() {
+            assert_eq!(answered, id, "the answer belongs to the id that was uploaded");
+            return answer;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the upload of {id} did not answer before the deadline");
+}
+
+/// A new picture's bytes go to the room's store over PUT before the step that names the id; the
+/// room accepts the step, fills the media entry from the store on replay, keeps the blob from GC
+/// and serves it to a reader by id.
+#[test]
+fn the_adapter_uploads_a_new_picture_and_the_room_keeps_it_by_id() {
+    let dir = store_dir("media-upload");
+    let document = seed();
+    let room = DurableRoom::start_document(dir.clone(), &document, Limits::default());
+    let url = MediaUrl::from_sync(&room.room.url, DOC).expect("the room's asset route");
+    let media = 777u32;
+    let payload = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 4, 3, 2, 1];
+
+    // The editor uploads the bytes under the media id before the step lands.
+    put_once(media_fetch(url.clone(), room.ticket("alice", Role::Editor, DOC)), media, "image/png", payload.clone())
+        .expect("the upload reaches the store");
+    assert_eq!(room.server.media().expect("the room holds media").blobs(), 1);
+
+    // A viewer and a ticket for another room are refused without writing a blob.
+    let viewer = put_once(media_fetch(url.clone(), room.ticket("bob", Role::Viewer, DOC)), media + 1, "image/png", b"no".to_vec());
+    assert!(matches!(viewer, Err(MediaError::Status(403))), "a viewer may not upload: {viewer:?}");
+    let foreign = put_once(media_fetch(url.clone(), room.ticket("mallory", Role::Editor, "deck-2")), media + 1, "image/png", b"no".to_vec());
+    assert!(matches!(foreign, Err(MediaError::Status(401))), "a foreign ticket: {foreign:?}");
+    assert_eq!(room.server.media().expect("the room holds media").blobs(), 1, "refusals wrote nothing");
+
+    // A live client takes the slide lock and sends the picture step naming that id.
+    let mut alice = Peer::connect(&room.room, "alice", room.ticket("alice", Role::Editor, DOC));
+    assert!(alice.settle(|peer| peer.client.status().is_live()), "alice joins: {:?}", event_kinds(&alice.events));
+    let slide = SlideKey(document.slides[0].id.0);
+    let scope = Scope::slide(slide);
+    let frame = alice.client.lock(scope.clone()).expect("lock").expect("a frame while live");
+    alice.write(frame);
+    assert!(
+        alice.settle(|peer| peer.events.iter().any(|event| matches!(event, ClientEvent::Locked { scope: held, holder: None, .. } if *held == scope))),
+        "the slide lock is granted: {:?}",
+        event_kinds(&alice.events)
+    );
+    let set = ChangeSet::new(
+        "alice:new-picture",
+        0,
+        "alice",
+        vec![Op::PictureInsert {
+            slide,
+            media: deckcraft_model::MediaId(media),
+            name: "new.png".into(),
+            content_type: "image/png".into(),
+            descr: "A new picture".into(),
+            rect: [100.0, 100.0, 200.0, 150.0],
+            crop: [0.0; 4],
+        }],
+    );
+    let frame = alice.client.submit(set).expect("submit").expect("a frame while live");
+    alice.write(frame);
+    assert!(
+        alice.settle(|peer| peer.events.iter().any(|event| matches!(event, ClientEvent::Applied { version: 1, .. }))),
+        "the picture step lands: {:?}",
+        event_kinds(&alice.events)
+    );
+
+    // The room's journaled image plus the store restores the picture's bytes into the entry the
+    // step created, and the blob survives the media sweep because the document names the id.
+    let restored = room
+        .server
+        .store()
+        .expect("the room is journaled")
+        .load_with_media(room.server.media())
+        .expect("the store replays")
+        .expect("the store holds a room");
+    let restored_doc = restored.document().expect("a deck");
+    let item = restored_doc.media.iter().find(|item| item.id.0 == media).expect("the media entry");
+    assert_eq!((item.name.as_str(), item.content_type.as_str()), ("new.png", "image/png"));
+    assert_eq!(item.data.as_slice(), payload.as_slice(), "the journal step's placeholder is filled from the store");
+    assert!(restored_doc.slides[0].shapes.iter().any(|shape| shape.id.0 == media + 1), "the picture shape has the consumed id");
+    assert!(restored.snapshot().media.contains(&media), "the snapshot names the new media id");
+
+    let swept = room.server.media_gc().expect("the sweep runs");
+    assert_eq!(swept.blobs, 0, "the document names the uploaded picture");
+    let (head, bytes) = get_bytes(&room.room.addr, &format!("/rooms/deck-1/media/{media}"), Some(&room.ticket("alice", Role::Editor, DOC)));
+    assert_eq!(status_of(&head), "200", "{head}");
+    assert_eq!(bytes, payload, "the stored bytes come back unchanged by id");
+
+    // A restart on the same directory serves the same picture and restores the same payload.
+    let second = DurableRoom::start_document(dir, &document, Limits::default());
+    let (head, bytes) = get_bytes(&second.room.addr, &format!("/rooms/deck-1/media/{media}"), Some(&second.ticket("alice", Role::Editor, DOC)));
+    assert_eq!(status_of(&head), "200", "{head}");
+    assert_eq!(bytes, payload);
+    let restored = second
+        .server
+        .store()
+        .expect("the room is journaled")
+        .load_with_media(second.server.media())
+        .expect("the store replays")
+        .expect("the store holds a room");
+    let item = restored.document().expect("a deck").media.iter().find(|item| item.id.0 == media).expect("the media entry");
+    assert_eq!(item.data.as_slice(), payload.as_slice());
 }

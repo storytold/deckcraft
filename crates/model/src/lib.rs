@@ -1200,7 +1200,8 @@ impl Presentation {
     }
     /// Every embedded payload the document holds as `(id, content type, bytes)`: media items with
     /// bytes plus kept chart package parts addressed by id. A host seeding a room's store writes
-    /// this inventory; linked media and empty placeholders stay out.
+    /// this inventory; linked media and empty placeholders stay out (the id list of the snapshot
+    /// is [`embedded_payload_ids`](Self::embedded_payload_ids), which names placeholders too).
     pub fn embedded_payloads(&self) -> Vec<(u32, String, Vec<u8>)> {
         let mut out: Vec<(u32, String, Vec<u8>)> = self
             .media
@@ -1217,13 +1218,14 @@ impl Presentation {
         });
         out
     }
-    /// Ids of the embedded payloads above, sorted and deduplicated.
+    /// Ids of the payloads the document names for its media store, sorted and deduplicated: every
+    /// embedded media item (a placeholder whose bytes have not arrived yet included, because that
+    /// upload lands in the store under the same id) and every kept chart part addressed by a media
+    /// id. External links stay out: the store never holds their bytes.
     pub fn embedded_payload_ids(&self) -> Vec<u32> {
-        let mut ids: Vec<u32> = self.media.iter().filter(|item| !item.data.is_empty()).map(|item| item.id.0).collect();
+        let mut ids: Vec<u32> = self.media.iter().filter(|item| item.link.is_none()).map(|item| item.id.0).collect();
         chart::visit_parts(self, &mut |part| {
-            if let Some(id) = part.media
-                && !part.bytes.is_empty()
-            {
+            if let Some(id) = part.media {
                 ids.push(id.0);
             }
         });

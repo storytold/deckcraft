@@ -390,7 +390,7 @@ fn shape_ops(before: &Presentation, after: &Presentation, common: &[u32], covere
             if old_ids.contains(&shape.id.0) || cover.is_some_and(|cover| cover.added.contains(&shape.id.0)) {
                 continue;
             }
-            ops.push(insert_op(*slide_id, shape)?);
+            ops.push(insert_op(*slide_id, shape, after)?);
         }
     }
     Ok(())
@@ -400,23 +400,58 @@ fn slide_id_from(id: u32) -> deckcraft_model::SlideId {
     deckcraft_model::SlideId(id)
 }
 
-/// A shape the edit added, as the `ShapeInsert` that recreates it: a preset, its bounds and its
-/// text. Anything else — a group, a picture, a custom outline — cannot be described and fails.
-fn insert_op(slide: u32, shape: &deckcraft_model::Shape) -> Result<Op, String> {
-    let Geom::Preset { name, .. } = &shape.geom else {
-        return Err(format!("the inserted shape {} has custom geometry the adapter cannot send", shape.id.0));
-    };
+/// A shape the edit added, as the step that recreates it: a picture becomes `PictureInsert` with
+/// its media id (the bytes stay in the room's store), a preset shape becomes `ShapeInsert` with
+/// its bounds and text. Anything else — a group, a custom outline — cannot be described and fails.
+fn insert_op(slide: u32, shape: &deckcraft_model::Shape, after: &Presentation) -> Result<Op, String> {
     let Some(xfrm) = shape.xfrm else {
         return Err(format!("the inserted shape {} inherits its box from a layout", shape.id.0));
     };
     let bounds = xfrm.bounds();
+    let rect = [bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0];
+    if let ShapeKind::Picture { fill } = &shape.kind {
+        let item = after
+            .media
+            .iter()
+            .find(|item| item.id == fill.media)
+            .ok_or_else(|| format!("the inserted picture names media {} the document does not hold", fill.media.0))?;
+        return Ok(Op::PictureInsert {
+            slide: SlideKey(slide),
+            media: fill.media,
+            name: item.name.clone(),
+            content_type: item.content_type.clone(),
+            descr: shape.descr.clone(),
+            rect,
+            crop: fill.crop,
+        });
+    }
+    let Geom::Preset { name, .. } = &shape.geom else {
+        return Err(format!("the inserted shape {} has custom geometry the adapter cannot send", shape.id.0));
+    };
     let text = shape.text.as_ref().map(TextBody::text).filter(|text| !text.is_empty());
-    Ok(Op::ShapeInsert {
-        slide: SlideKey(slide),
-        preset: name.clone(),
-        rect: [bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0],
-        text,
-    })
+    Ok(Op::ShapeInsert { slide: SlideKey(slide), preset: name.clone(), rect, text })
+}
+
+/// The payloads a captured step needs in the room's media store before its change set travels:
+/// for every `PictureInsert` whose media the before document did not already hold with bytes, the
+/// after document's payload by that id. The media id is what the change set carries; the bytes go
+/// to `PUT /rooms/<room>/media/<id>` and never into the set or its proof.
+pub fn uploads_for(ops: &[Op], before: &Presentation, after: &Presentation) -> Vec<(u32, String, Vec<u8>)> {
+    let mut uploads: Vec<(u32, String, Vec<u8>)> = Vec::new();
+    for op in ops {
+        let Op::PictureInsert { media, .. } = op else { continue };
+        let id = media.0;
+        if uploads.iter().any(|(known, ..)| *known == id) {
+            continue;
+        }
+        if before.media.iter().any(|item| item.id.0 == id && !item.data.is_empty()) {
+            continue;
+        }
+        if let Some(item) = after.media.iter().find(|item| item.id.0 == id && !item.data.is_empty()) {
+            uploads.push((id, item.content_type.clone(), item.data.as_ref().clone()));
+        }
+    }
+    uploads
 }
 
 fn approx(a: f64, b: f64) -> bool {

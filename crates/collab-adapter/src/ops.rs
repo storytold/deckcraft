@@ -8,7 +8,7 @@
 use deckcraft_model::anim::{AnimStart, TextBuild};
 use deckcraft_model::style::{Fill, Glow, Gradient, Line, PatternFill, Shadow};
 use deckcraft_model::text::{Align, Anchor};
-use deckcraft_model::{Animation, Shape, ShapeId, Slide, TextBody, Transition};
+use deckcraft_model::{Animation, MediaId, Shape, ShapeId, Slide, TextBody, Transition};
 use serde::{Deserialize, Serialize};
 
 pub use deckcraft_model::SmartArtChange;
@@ -460,6 +460,23 @@ pub enum Op {
     ShapeDelete {
         shape: ShapeKey,
     },
+    /// Insert a picture whose bytes live in the room's media-by-id store (`media`, behind
+    /// `PUT /rooms/<room>/media/<id>`). The change set carries no bytes: the media inventory
+    /// entry for `media` (name/content type, a placeholder until the store fills it) and the
+    /// picture shape are written deterministically from the step on every replica, and the
+    /// authoring replica uploads the payload under that id before the set travels. Structural on
+    /// the slide scope, because the new shape id is minted from the document counter at the head.
+    PictureInsert {
+        slide: SlideKey,
+        media: MediaId,
+        name: String,
+        content_type: String,
+        #[serde(default)]
+        descr: String,
+        rect: [f64; 4],
+        #[serde(default)]
+        crop: [f64; 4],
+    },
     /// Grouping and z-order as one ordered structural step over slide keys. See [`Arrange`] and
     /// [`Place`]; every replica runs the engine's own `arrange.*` command, so group frames, the
     /// topmost-member slot and refit stay in the engine on both sides.
@@ -747,7 +764,9 @@ impl Op {
     pub fn scope(&self) -> Scope {
         match self {
             Op::SlideInsert { .. } => Scope::presentation(),
-            Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } => Scope::slide(*slide),
+            Op::SlideDelete { slide, .. } | Op::SlideMove { slide, .. } | Op::ShapeInsert { slide, .. } | Op::PictureInsert { slide, .. } => {
+                Scope::slide(*slide)
+            }
             Op::Arrange { change } => change.slide().map_or_else(Scope::presentation, Scope::slide),
             Op::ShapeDelete { shape }
             | Op::ShapeGeometry { shape, .. }

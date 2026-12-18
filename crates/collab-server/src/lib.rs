@@ -619,6 +619,9 @@ impl<A: Authenticator + Send + 'static> Server<A> {
             self.route(deliveries);
             return;
         };
+        if deliveries.iter().any(|delivery| delivery.durable) {
+            self.install_stored_media();
+        }
         let (durable, transient): (Vec<Delivery>, Vec<Delivery>) = deliveries.into_iter().partition(|delivery| delivery.durable);
         for delivery in &durable {
             let kept = decode_apply(&delivery.bytes).and_then(|(version, set)| self.keep(store, version, &set));
@@ -648,6 +651,26 @@ impl<A: Authenticator + Send + 'static> Server<A> {
         if store.needs_compaction() {
             // The fold only cuts records the image already covers; a failure keeps the journal.
             let _ = self.compact();
+        }
+    }
+
+    /// Put payloads the room's store already holds into the live document when an accepted set
+    /// names a new media id. A client uploads the bytes before the step that names them, so the
+    /// upload's own `install_media` had no entry to fill yet; the accepted step created the
+    /// placeholder, and this fills it from the store.
+    fn install_stored_media(&self) {
+        let Some(media) = self.media.as_ref() else { return };
+        let missing: Vec<u32> = {
+            let room = self.lock_room();
+            room.session()
+                .document()
+                .map(|document| document.media.iter().filter(|item| item.link.is_none() && item.data.is_empty()).map(|item| item.id.0).collect())
+                .unwrap_or_default()
+        };
+        for id in missing {
+            if let Ok(Some(bytes)) = media.read(id) {
+                self.lock_room().install_media(id, bytes);
+            }
         }
     }
 

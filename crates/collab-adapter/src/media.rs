@@ -122,14 +122,25 @@ impl MediaUrl {
     }
 }
 
-/// One fetch of a room's asset by id. `request` only starts it; `poll` takes the answers that have
-/// arrived since the last call, so the caller's own cadence decides when a payload is installed.
+/// One fetch of a room's asset by id, and one upload to the room's media store by the same id.
+/// `request`/`put` only start the exchange; `poll`/`poll_puts` take the answers that have arrived
+/// since the last call, so the caller's own cadence decides when a payload is installed or a step
+/// that names it is sent.
 pub trait MediaFetch {
     /// Start a fetch of `id`. A request for an id already in flight is the caller's to avoid.
     fn request(&mut self, id: u32);
 
     /// The answers that arrived since the last call, in completion order.
     fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)>;
+
+    /// Start a `PUT` of one asset under `id` (`PUT /rooms/<room>/media/<id>`) with the content
+    /// type the uploader named. The answer arrives through [`poll_puts`](Self::poll_puts); the
+    /// payload and the ticket are never formatted into an error.
+    fn put(&mut self, id: u32, content_type: String, bytes: Vec<u8>);
+
+    /// Upload answers since the last call, in completion order: `200` is `Ok(())`, any other
+    /// status is an explicit refusal.
+    fn poll_puts(&mut self) -> Vec<(u32, Result<(), MediaError>)>;
 }
 
 /// The platform's fetch: native threads over plain HTTP, the browser's `fetch` in the page. A
@@ -177,6 +188,8 @@ mod native {
         allow_secure: bool,
         sender: Sender<(u32, Result<MediaBlob, MediaError>)>,
         answers: Receiver<(u32, Result<MediaBlob, MediaError>)>,
+        put_sender: Sender<(u32, Result<(), MediaError>)>,
+        put_answers: Receiver<(u32, Result<(), MediaError>)>,
     }
 
     impl NativeFetch {
@@ -194,7 +207,8 @@ mod native {
 
         fn build(url: MediaUrl, token: Token, connect: MediaConnect, allow_secure: bool) -> Self {
             let (sender, answers) = mpsc::channel();
-            Self { url, token, connect: Arc::from(connect), allow_secure, sender, answers }
+            let (put_sender, put_answers) = mpsc::channel();
+            Self { url, token, connect: Arc::from(connect), allow_secure, sender, answers, put_sender, put_answers }
         }
     }
 
@@ -214,6 +228,61 @@ mod native {
         fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)> {
             self.answers.try_iter().collect()
         }
+
+        fn put(&mut self, id: u32, content_type: String, bytes: Vec<u8>) {
+            let url = self.url.asset(id);
+            let token = self.token.expose().to_string();
+            let sender = self.put_sender.clone();
+            let connect = Arc::clone(&self.connect);
+            let allow_secure = self.allow_secure;
+            std::thread::spawn(move || {
+                let result = http_put(&url, &token, &content_type, &bytes, allow_secure, &*connect);
+                let _ = sender.send((id, result));
+            });
+        }
+
+        fn poll_puts(&mut self) -> Vec<(u32, Result<(), MediaError>)> {
+            self.put_answers.try_iter().collect()
+        }
+    }
+
+    /// One HTTP PUT of an asset under the caller's transport. The answer's status is the verdict:
+    /// `2xx` stored, any other status is a named refusal (the body is never quoted).
+    fn http_put(
+        url: &str,
+        token: &str,
+        content_type: &str,
+        bytes: &[u8],
+        allow_secure: bool,
+        connect: &(dyn Fn(&str, u16) -> Result<Box<dyn MediaLink>, MediaError> + Send + Sync),
+    ) -> Result<(), MediaError> {
+        if bytes.len() > MAX_MEDIA_BYTES {
+            return Err(MediaError::TooLarge);
+        }
+        let Route { authority, target, secure } = split(url, allow_secure)?;
+        let (host, port) = host_port(authority, secure)?;
+        let mut stream = connect(host, port)?;
+        let head = format!(
+            "PUT {target} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {token}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        stream.write_all(head.as_bytes()).map_err(|error| MediaError::Transport(error.to_string()))?;
+        stream.write_all(bytes).map_err(|error| MediaError::Transport(error.to_string()))?;
+        let mut response = Vec::new();
+        (&mut stream).take(MAX_HEAD as u64).read_to_end(&mut response).map_err(|error| MediaError::Transport(error.to_string()))?;
+        status_of(&response)
+    }
+
+    /// The status of one short HTTP answer: `2xx` is `Ok`, anything else is the room's refusal.
+    fn status_of(response: &[u8]) -> Result<(), MediaError> {
+        let head = String::from_utf8_lossy(response);
+        let status = head
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|code| code.parse::<u16>().ok())
+            .ok_or_else(|| MediaError::Transport("the status line is not an HTTP status".into()))?;
+        if (200..300).contains(&status) { Ok(()) } else { Err(MediaError::Status(status)) }
     }
 
     /// One HTTP GET of an asset over the caller's transport. Only `http://` is spoken by the plain
@@ -366,11 +435,12 @@ mod page {
         url: MediaUrl,
         token: Token,
         answers: Rc<RefCell<VecDeque<(u32, Result<MediaBlob, MediaError>)>>>,
+        put_answers: Rc<RefCell<VecDeque<(u32, Result<(), MediaError>)>>>,
     }
 
     impl PageFetch {
         pub fn new(url: MediaUrl, token: Token) -> Self {
-            Self { url, token, answers: Rc::new(RefCell::new(VecDeque::new())) }
+            Self { url, token, answers: Rc::new(RefCell::new(VecDeque::new())), put_answers: Rc::new(RefCell::new(VecDeque::new())) }
         }
 
         fn start(&self, id: u32) -> Result<(), MediaError> {
@@ -389,6 +459,34 @@ mod page {
             });
             Ok(())
         }
+
+        fn start_put(&self, id: u32, content_type: &str, bytes: Vec<u8>) -> Result<(), MediaError> {
+            let window = web_sys::window().ok_or_else(|| MediaError::Transport("the page has no window".into()))?;
+            let headers = web_sys::Headers::new().map_err(describe)?;
+            headers.set("Authorization", &format!("Bearer {}", self.token.expose())).map_err(describe)?;
+            headers.set("Content-Type", content_type).map_err(describe)?;
+            let init = RequestInit::new();
+            init.set_method("PUT");
+            init.set_headers(&headers);
+            init.set_body(&JsValue::from(js_sys::Uint8Array::from(bytes.as_slice())));
+            let request = Request::new_with_str_and_init(&self.url.asset(id), &init).map_err(describe)?;
+            let promise = window.fetch_with_request(&request);
+            let answers = Rc::clone(&self.put_answers);
+            spawn_local(async move {
+                let result = answer_put(promise).await;
+                answers.borrow_mut().push_back((id, result));
+            });
+            Ok(())
+        }
+    }
+
+    /// Await one upload's answer: a `2xx` status stored the payload, anything else is the room's
+    /// refusal.
+    async fn answer_put(promise: js_sys::Promise) -> Result<(), MediaError> {
+        let value = JsFuture::from(promise).await.map_err(describe)?;
+        let response: Response = value.dyn_into().map_err(|_| MediaError::Transport("the page answered no response".into()))?;
+        let status = response.status();
+        if (200..300).contains(&status) { Ok(()) } else { Err(MediaError::Status(status)) }
     }
 
     /// Await one promise answer: its status, its type and its bytes, against the client's cap.
@@ -422,6 +520,16 @@ mod page {
 
         fn poll(&mut self) -> Vec<(u32, Result<MediaBlob, MediaError>)> {
             self.answers.borrow_mut().drain(..).collect()
+        }
+
+        fn put(&mut self, id: u32, content_type: String, bytes: Vec<u8>) {
+            if let Err(error) = self.start_put(id, &content_type, bytes) {
+                self.put_answers.borrow_mut().push_back((id, Err(error)));
+            }
+        }
+
+        fn poll_puts(&mut self) -> Vec<(u32, Result<(), MediaError>)> {
+            self.put_answers.borrow_mut().drain(..).collect()
         }
     }
 }

@@ -4199,3 +4199,175 @@ fn an_invalid_smartart_step_is_refused_without_moving_the_version() {
     let refused = server.submit(Role::Editor.into(), late).expect_err("the diagram is gone");
     assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
 }
+
+// --- A new picture's bytes in a live room: media by id and one PictureInsert step ---------------
+
+/// The wire form names the media by id on the slide scope and carries no bytes.
+#[test]
+fn a_picture_insert_step_names_its_media_by_id_on_the_slide_scope() {
+    let document = seed();
+    let (slide, _) = first_slide(&document);
+    let op = Op::PictureInsert {
+        slide,
+        media: MediaId(42),
+        name: "photo.png".into(),
+        content_type: "image/png".into(),
+        descr: "A photo".into(),
+        rect: [10.0, 20.0, 100.0, 80.0],
+        crop: [0.1, 0.2, 0.0, 0.0],
+    };
+    let encoded = serde_json::to_value(&op).expect("json");
+    assert_eq!(encoded["op"], "pictureInsert");
+    assert_eq!(encoded["media"], 42);
+    assert_eq!(encoded["content_type"], "image/png");
+    let text = encoded.to_string();
+    assert!(!text.contains("data") && !text.contains("bytes") && !text.contains("iVBOR"), "{text}");
+    let decoded: Op = serde_json::from_value(encoded).expect("round trip");
+    assert_eq!(decoded, op);
+    assert_eq!(op.class(), Class::Structural, "the shape id is minted at the head");
+    assert_eq!(op.scope(), Scope::slide(slide));
+
+    // `descr` and `crop` default: a minimal step names the file and the box only.
+    let minimal: Op = serde_json::from_value(json!({
+        "op": "pictureInsert",
+        "slide": slide,
+        "media": 7,
+        "name": "a.png",
+        "content_type": "image/png",
+        "rect": [0.0, 0.0, 10.0, 10.0],
+    }))
+    .expect("minimal decodes");
+    assert!(matches!(minimal, Op::PictureInsert { media, descr, crop, .. } if media.0 == 7 && descr.is_empty() && crop == [0.0; 4]));
+}
+
+/// The step needs the slide lock, converges on every replica with the media entry by id, fills
+/// the bytes from the store, survives journal replay and compaction, and undoes/redoes exactly.
+#[test]
+fn a_picture_step_requires_the_slide_lock_converges_and_fills_its_media_from_the_store() {
+    let document = seed();
+    let (slide, _) = first_slide(&document);
+    let media = document.next_id + 10;
+    let bytes = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7, 6, 5];
+    let op = Op::PictureInsert {
+        slide,
+        media: MediaId(media),
+        name: "new.png".into(),
+        content_type: "image/png".into(),
+        descr: "Fresh picture".into(),
+        rect: [400.0, 200.0, 160.0, 120.0],
+        crop: [0.25, 0.0, 0.0, 0.0],
+    };
+    let mut server = session_from(&document);
+    let mut replica = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+    let empty = LockTable::new(10_000);
+
+    let set = ChangeSet::new("alice:pic-1", 0, "alice", vec![op.clone()]);
+    let refused = server.submit_locked(Role::Editor.into(), &empty, set.clone(), 0).expect_err("a structural step needs the slide lock");
+    assert_eq!((refused.code, server.version()), (RejectCode::Locked, 0));
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::slide(slide), "alice", 0).expect("slide lock");
+    let stale = ChangeSet::new("alice:pic-stale", 5, "alice", vec![op.clone()]);
+    assert_eq!(server.submit_locked(Role::Editor.into(), &locks, stale, 0).expect_err("stale").code, RejectCode::Stale);
+    server.submit_locked(Role::Editor.into(), &locks, set.clone(), 0).expect("the picture step lands");
+    replica.apply_remote(set).expect("the replica applies");
+    assert_eq!(server.version(), 1);
+    assert_eq!(json_of(server.document()), json_of(replica.document()), "both replicas hold the same document");
+
+    let shared = server.document().expect("document");
+    let item = shared.media.iter().find(|item| item.id == MediaId(media)).expect("the media entry is created by id");
+    assert_eq!((item.name.as_str(), item.content_type.as_str()), ("new.png", "image/png"));
+    assert!(item.data.is_empty(), "the change set carries the id, not the bytes");
+    let picture = shared.slides[0].shapes.iter().find(|shape| shape.id == ShapeId(media + 1)).expect("the shape id follows the consumed media id");
+    assert_eq!(picture.descr, "Fresh picture");
+    match &picture.kind {
+        ShapeKind::Picture { fill } => assert_eq!((fill.media, fill.crop), (MediaId(media), [0.25, 0.0, 0.0, 0.0])),
+        other => panic!("not a picture: {other:?}"),
+    }
+    assert_eq!(picture.xfrm.expect("box").bounds().x0, 400.0);
+    assert_eq!(server.document().expect("document").next_id, shared.next_id, "both counters agree");
+
+    // The upload reaches the room's store by id: install fills the document on the room and the
+    // replica, and the JSON stays identical (`data` is not in the model's JSON).
+    assert!(server.install_media(media, bytes.clone()), "the room names the id");
+    assert!(replica.install_media(media, bytes.clone()), "the replica names the id");
+    let item = server.document().expect("document").media.iter().find(|item| item.id == MediaId(media)).expect("media");
+    assert_eq!(item.data.as_slice(), bytes.as_slice());
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+
+    // A snapshot before compaction names the id while the base does not hold the entry yet: the
+    // restore installs the store's payload after the journal step creates it.
+    let image = server.snapshot();
+    assert!(image.media.contains(&media), "the image names the new media id: {:?}", image.media);
+    let restored = image.restore_with([(media, bytes.clone())]).expect("journal replay with the store's payload");
+    let item = restored.document().expect("document").media.iter().find(|item| item.id == MediaId(media)).expect("media");
+    assert_eq!(item.data.as_slice(), bytes.as_slice(), "the payload waits for the journal step that names it");
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+
+    // Undo removes the picture, keeping the media inventory entry by id; redo puts it back.
+    server.undo(Role::Editor.into(), "alice").expect("undo the picture");
+    let undo = server.journal().last().cloned().expect("undo journaled");
+    replica.apply_remote(undo).expect("the replica undoes");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    assert!(!server.document().expect("document").slides[0].shapes.iter().any(|shape| shape.id == ShapeId(media + 1)));
+    assert!(server.document().expect("document").media.iter().any(|item| item.id == MediaId(media)), "the media entry stays for redo");
+    server.redo(Role::Editor.into(), "alice").expect("redo the picture");
+    let redo = server.journal().last().cloned().expect("redo journaled");
+    replica.apply_remote(redo).expect("the replica redoes");
+    assert_eq!(json_of(server.document()), json_of(replica.document()));
+    let item = server.document().expect("document").media.iter().find(|item| item.id == MediaId(media)).expect("media");
+    assert_eq!(item.data.as_slice(), bytes.as_slice(), "redo restores the shape and the held payload stays");
+    assert!(server.document().expect("document").slides[0].shapes.iter().any(|shape| shape.id == ShapeId(media + 1)));
+
+    // A peer's later edit of the same picture shape makes the undo a crossing conflict.
+    let picture_key = ShapeKey::new(slide.id(), ShapeId(media + 1));
+    let peer =
+        ChangeSet::new("bob:pic-geo", server.version(), "bob", vec![Op::ShapeGeometry { shape: picture_key, rect: [420.0, 210.0, 160.0, 120.0] }]);
+    server.submit(Role::Editor.into(), peer.clone()).expect("the peer moves the picture");
+    replica.apply_remote(peer).expect("the replica applies");
+    let version = server.version();
+    let refused = server.undo(Role::Editor.into(), "alice").expect_err("the peer's move crosses the undo");
+    assert_eq!((refused.code, server.version()), (RejectCode::UndoConflict, version));
+
+    // Compaction folds the step into the base; the image plus the store restores the bytes too.
+    server.compact().expect("compact");
+    let compacted = server.snapshot();
+    assert!(compacted.media.contains(&media));
+    let restored = compacted.restore_with([(media, bytes.clone())]).expect("compacted restore");
+    let item = restored.document().expect("document").media.iter().find(|item| item.id == MediaId(media)).expect("media");
+    assert_eq!(item.data.as_slice(), bytes.as_slice());
+    assert_eq!(json_of(restored.document()), json_of(server.document()));
+}
+
+/// Bad media metadata and a deleted slide are refused without moving the version.
+#[test]
+fn an_invalid_picture_step_is_refused_without_moving_the_version() {
+    let document = seed();
+    let (slide, _) = first_slide(&document);
+    let mut server = session_from(&document);
+    let mut locks = LockTable::new(10_000);
+    server.acquire_lock(Role::Editor.into(), &mut locks, Scope::slide(slide), "alice", 0).expect("slide lock");
+    let baseline = json_of(server.document());
+    let good = |media, name: &str, content_type: &str| Op::PictureInsert {
+        slide,
+        media: MediaId(media),
+        name: name.into(),
+        content_type: content_type.into(),
+        descr: String::new(),
+        rect: [10.0, 10.0, 100.0, 80.0],
+        crop: [0.0; 4],
+    };
+    let cases = vec![vec![good(0, "a.png", "image/png")], vec![good(50, "", "image/png")], vec![good(50, "a.bin", "application/octet-stream")]];
+    for (index, ops) in cases.into_iter().enumerate() {
+        let set = ChangeSet::new(format!("alice:bad-pic-{index}"), 0, "alice", ops);
+        let refused = server.submit_locked(Role::Editor.into(), &locks, set, 0).expect_err("the illegal picture step is refused");
+        assert_eq!(refused.code, RejectCode::Invalid, "case {index}");
+        assert_eq!(server.version(), 0, "case {index} moves no version");
+        assert_eq!(json_of(server.document()), baseline, "case {index} changes nothing");
+    }
+
+    // A step on a deleted slide is dead.
+    server.submit(Role::Editor.into(), ChangeSet::new("bob:drop-slide", 0, "bob", vec![Op::SlideDelete { slide }])).expect("the slide is removed");
+    let late = ChangeSet::new("alice:late-pic", 1, "alice", vec![good(77, "late.png", "image/png")]);
+    let refused = server.submit_locked(Role::Editor.into(), &locks, late, 0).expect_err("the slide is gone");
+    assert_eq!((refused.code, server.version()), (RejectCode::Dead, 1));
+}

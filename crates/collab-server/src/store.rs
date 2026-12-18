@@ -348,6 +348,24 @@ impl Store {
             }
             since += 1;
         }
+        // A journal step can create a media entry the image predates (a picture inserted by media
+        // id): the replay above made its placeholder, so fill every payload the store holds but
+        // the restored document still lacks.
+        if let Some(store) = media
+            && let Some(document) = session.document()
+        {
+            let loaded: std::collections::BTreeSet<u32> = document.embedded_payloads().into_iter().map(|(id, ..)| id).collect();
+            let missing: Vec<u32> = document.embedded_payload_ids().into_iter().filter(|id| !loaded.contains(id)).collect();
+            for id in missing {
+                match store.read(id) {
+                    Ok(Some(bytes)) => {
+                        session.install_media(id, bytes);
+                    }
+                    Ok(None) => {}
+                    Err(_) => return Err(StoreError::Media { path: self.dir.join(media::MEDIA_DIR), id }),
+                }
+            }
+        }
         self.set_since(since);
         Ok(Some(session))
     }

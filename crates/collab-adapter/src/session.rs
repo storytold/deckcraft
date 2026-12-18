@@ -209,8 +209,10 @@ impl Session {
 
     /// The same restore with the payloads a media store holds for the ids the image names. A
     /// payload is written into the model before the journal replays, because `MediaItem.data` is
-    /// not in the model's JSON; an id the store does not hold stays a placeholder and
-    /// [`install_media`](Self::install_media) can fill it when the upload lands.
+    /// not in the model's JSON; an id the base document does not name yet (a journal step creates
+    /// its media entry) is kept until the replay finishes and installed then. An id the store does
+    /// not hold stays a placeholder and [`install_media`](Self::install_media) can fill it when the
+    /// upload lands.
     pub fn restore_with_media(snapshot: Snapshot, media: impl IntoIterator<Item = (u32, Vec<u8>)>) -> Result<Self, Reject> {
         let applied = snapshot.applied.clone();
         let retired = snapshot.retired.clone();
@@ -219,11 +221,19 @@ impl Session {
         // tombstones, since the `Ungroup` that made them may have been folded into `base`. The
         // replay below re-adds any the journal still names, which is the same set.
         session.retired = retired.into_iter().map(GroupId::new).collect();
+        let mut pending = Vec::new();
         for (id, bytes) in media {
-            session.install_media(id, bytes);
+            // Only an id the base document already names is filled before the replay; a picture
+            // step in the journal creates its media entry as it lands, so its payload waits.
+            if !session.install_media(id, bytes.clone()) {
+                pending.push((id, bytes));
+            }
         }
         for set in snapshot.journal {
             session.apply_remote(set)?;
+        }
+        for (id, bytes) in pending {
+            session.install_media(id, bytes);
         }
         if session.version != snapshot.version {
             return Err(Reject::invalid(format!("the snapshot reaches version {} but the image says {}", session.version, snapshot.version)));
@@ -918,6 +928,22 @@ impl Session {
                 }
                 self.call("shape.insert", args)
             }
+            Op::PictureInsert { slide, media, name, content_type, descr, rect, crop } => {
+                let index = self.slide_index(*slide)?;
+                self.select_slide(index)?;
+                let descr = if descr.is_empty() { name.as_str() } else { descr.as_str() };
+                self.call(
+                    "insert.pictureExact",
+                    json!({
+                        "media": media.0,
+                        "name": name,
+                        "contentType": content_type,
+                        "descr": descr,
+                        "rect": rect,
+                        "crop": crop,
+                    }),
+                )
+            }
             Op::ShapeDelete { shape } => {
                 let (index, id) = self.shape(*shape)?;
                 self.select_slide(index)?;
@@ -1498,7 +1524,7 @@ impl Session {
                 }
             }
             Op::SlideDelete { slide } | Op::SlideMove { slide, .. } => touched.push(Touch::Slide(slide.0)),
-            Op::ShapeInsert { slide, .. } => {
+            Op::ShapeInsert { slide, .. } | Op::PictureInsert { slide, .. } => {
                 let known: HashSet<u32> = before
                     .slides
                     .iter()
