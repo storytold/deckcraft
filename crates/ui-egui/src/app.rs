@@ -761,7 +761,8 @@ mod tests {
         let ctx = egui::Context::default();
         app.set_pending_close(&ctx, true);
         let mut pending = false;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ctx| pending = app.pending_close(ctx));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ctx| pending = app.pending_close(ctx));
+        out.textures_delta.clear();
         assert!(pending, "the close request is still pending on the next frame");
     }
 }
