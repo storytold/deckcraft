@@ -1355,6 +1355,16 @@ fn ungrouping_a_top_level_group_with_a_group_inside_it_frees_both() {
 /// .deckcraft file no longer opens, and past 64 commands such as format.languageAll miss the text.
 #[test]
 fn groups_nest_only_as_deep_as_a_saved_file_reopens() {
+    std::thread::Builder::new()
+        .name("groups_nest_only_as_deep_as_a_saved_file_reopens".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack)
+        .expect("spawn the deep nesting regression with enough stack")
+        .join()
+        .expect("the deep nesting regression passes");
+}
+
+fn groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack() {
     let mut s = session();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     // A table (deeper in the file than a text box) at the bottom of the nesting.
