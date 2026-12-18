@@ -2556,3 +2556,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-18 — drift: origin/main eb4464a9 merged into collab/integration
+
+- **Drift.** `origin/main` `eb4464a9` (+9 commits: PR #2927 Presenter View opt-out for parent
+  embeds — web flag `disable_presenter_view`, rejected unavailable presenter requests,
+  preserved presenter preferences in opted-out embeds, documentation of the disabled start
+  response) merged cleanly into truth `b7cb03e2` as `b393272d` (`--no-ff`). Eleven files
+  changed (+182/−64): `apps/deckcraft-web/src/web.rs`, `crates/ui-egui/src/{app.rs,
+  app/commands.rs, app/playback.rs, control.rs, lib.rs, ribbon/slide_show.rs,
+  ribbon/states.rs, show/tests.rs}`, `docs/control-protocol.md`, `packaging/web/README.md`.
+  No `.github`, no crate pins (`craft-live` `copoka/craft-libs@83724dbd`, `craft-crdt`
+  `c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `b393272d` — fmt, pdf-deps,
+  clippy, test **2793 run, 2793 passed, 2 skipped**, doctest, assets, layers, wasm — log
+  `../.craft/artifacts/20261218/deckcraft-gate-drift-eb4464a9.log`.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
+  of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
