@@ -650,6 +650,7 @@ fn fold_slide_paragraph_builds(slide: &mut deckcraft_model::Slide, info: &SlideT
 pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import(bytes, &DeckDefaults).map(convert::pres_from_craft)?;
+    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
     post_import_timing(bytes, &mut pres);
     Ok(pres)
 }
@@ -669,6 +670,7 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
     let (p, lost, warnings) = craft_pptx::import_report(bytes, &DeckDefaults)?;
     missing.extend(lost);
     let mut pres = convert::pres_from_craft(p);
+    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
     post_import_timing(bytes, &mut pres);
     Ok((pres, missing, warnings))
 }
@@ -679,8 +681,18 @@ pub fn import_report(bytes: &[u8]) -> Result<(Presentation, Vec<String>, Vec<Str
 pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentation, PptxError> {
     preflight_slides(bytes)?;
     let mut pres = craft_pptx::import_with_chart_budget(bytes, &DeckDefaults, points).map(convert::pres_from_craft)?;
+    pres.save_subset_fonts_explicit = has_explicit_save_subset_fonts(bytes);
     post_import_timing(bytes, &mut pres);
     Ok(pres)
+}
+
+fn has_explicit_save_subset_fonts(bytes: &[u8]) -> bool {
+    let Ok(mut pkg) = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS) else { return false };
+    let root_rels = pkg.rels("").unwrap_or_default();
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else { return false };
+    let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else { return false };
+    pres_el.attr_local("saveSubsetFonts").is_some()
 }
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
@@ -1028,6 +1040,42 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
     craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
 }
 
+fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
+    let pkg = craft_opc::Package::open(&bytes, &craft_pptx::LIMITS).map_err(|e| PptxError::Write(e.to_string()))?;
+    let root_rels = pkg.rels("");
+    let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
+    let Some(pres_bytes) = pkg.get(&pres_path) else { return Ok(bytes) };
+    let mut xml = String::from_utf8(pres_bytes.to_vec()).map_err(|e| PptxError::Write(e.to_string()))?;
+    if let Some(start) = xml.find("saveSubsetFonts") {
+        let value_start =
+            xml[start..].find('=').map(|n| start + n + 1).ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
+        let quote = xml[value_start..].chars().next().ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
+        if quote != '\'' && quote != '"' {
+            return Err(PptxError::Write("malformed saveSubsetFonts attribute".into()));
+        }
+        let value_end = xml[value_start + 1..]
+            .find(quote)
+            .map(|n| value_start + 1 + n)
+            .ok_or_else(|| PptxError::Write("malformed saveSubsetFonts attribute".into()))?;
+        xml.replace_range(value_start + 1..value_end, "0");
+    } else {
+        let root =
+            xml.find("<p:presentation").or_else(|| xml.find("<presentation")).ok_or_else(|| PptxError::Write("presentation root missing".into()))?;
+        let close = xml[root..].find('>').map(|n| root + n).ok_or_else(|| PptxError::Write("presentation root is unterminated".into()))?;
+        xml.insert_str(close, " p:saveSubsetFonts=\"0\"");
+    }
+    let mut patches = std::collections::HashMap::new();
+    patches.insert(pres_path.clone(), xml.into_bytes());
+    let entries: Vec<(String, Vec<u8>)> = pkg
+        .names()
+        .filter_map(|name| {
+            let data = patches.remove(name).or_else(|| pkg.get(name).map(<[u8]>::to_vec))?;
+            Some((name.to_string(), data))
+        })
+        .collect();
+    craft_opc::zip_entries(&entries).map_err(|e| PptxError::Write(e.to_string()))
+}
+
 /// Write a `.pptx` package.
 pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
     export_as(p, "pptx")
@@ -1041,7 +1089,8 @@ pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
     let mut exported = convert::pres_to_craft(p);
     audio::convert_embedded_flac(&mut exported)?;
     let bytes = craft_pptx::export_as(&exported, &DeckDefaults, &ext)?;
-    patch_exported_slides(p, bytes)
+    let bytes = patch_exported_slides(p, bytes)?;
+    if p.save_subset_fonts_explicit && !p.save_subset_fonts { preserve_explicit_false_save_subset_fonts(bytes) } else { Ok(bytes) }
 }
 
 #[cfg(test)]
@@ -1127,6 +1176,7 @@ mod import_theme_tests {
     fn save_subset_fonts_serialization_omits_false_but_preserves_true() {
         let default = serde_json::to_value(Presentation::default()).unwrap();
         assert!(default.get("saveSubsetFonts").is_none());
+        assert!(default.get("saveSubsetFontsExplicit").is_none());
 
         let enabled = Presentation { save_subset_fonts: true, ..Presentation::default() };
         let serialized = serde_json::to_value(&enabled).unwrap();
@@ -1134,6 +1184,46 @@ mod import_theme_tests {
 
         let older = serde_json::from_value::<Presentation>(serde_json::json!({})).unwrap();
         assert!(!older.save_subset_fonts);
+    }
+
+    #[test]
+    fn explicit_false_save_subset_fonts_survives_repeated_pptx_round_trip() {
+        let bytes = crate::export(&Presentation::default()).expect("export default");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_owned();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            if name == "ppt/presentation.xml" {
+                let xml = String::from_utf8(data).unwrap();
+                let root = xml.find("<p:presentation").unwrap();
+                let close = xml[root..].find('>').unwrap() + root;
+                let mut xml = xml;
+                xml.insert_str(close, " p:saveSubsetFonts=\"0\"");
+                data = xml.into_bytes();
+            }
+            entries.push((name, data));
+        }
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        let explicit_false = out.finish().unwrap().into_inner();
+        let imported = crate::import(&explicit_false).unwrap();
+        assert!(!imported.save_subset_fonts);
+        assert!(imported.save_subset_fonts_explicit);
+
+        let first_save = crate::export(&imported).unwrap();
+        let first = crate::import(&first_save).unwrap();
+        assert!(!first.save_subset_fonts);
+        assert!(first.save_subset_fonts_explicit);
+        let second_save = crate::export(&first).unwrap();
+        let second = crate::import(&second_save).unwrap();
+        assert!(!second.save_subset_fonts);
+        assert!(second.save_subset_fonts_explicit);
     }
 
     #[test]

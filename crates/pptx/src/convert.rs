@@ -2310,6 +2310,7 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             })
             .collect(),
         save_subset_fonts: p.save_subset_fonts,
+        save_subset_fonts_explicit: false,
         table_styles: p.table_styles.into_iter().map(table_style_def_from).collect(),
         tags: p.tags,
         kept_parts: p
