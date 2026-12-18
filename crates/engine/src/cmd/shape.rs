@@ -735,10 +735,10 @@ mod home_chart_fill_tests {
                 for shape in std::sync::Arc::make_mut(slide).shapes.iter_mut() {
                     if shape.id == verbatim || shape.id == chartex {
                         shape.xfrm = None;
-                        if shape.id == verbatim {
-                            if let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind {
-                                chart.verbatim = true;
-                            }
+                        if shape.id == verbatim
+                            && let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind
+                        {
+                            chart.verbatim = true;
                         }
                     }
                 }
