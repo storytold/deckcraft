@@ -2848,6 +2848,22 @@ fn picture_placeholder_split_content_keeps_empty_placeholder_out_and_retains_cha
     let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
     assert_ne!(editing.pixels, normal.pixels, "edit mode still draws the fallback-resolved placeholder affordance");
 
+    // Placeholder resolution may also select a Picture parent for a compatible Obj child by
+    // index. Suppression follows that resolved parent instead of requiring equal child kinds.
+    let mut p = Presentation::default();
+    let media = p.add_media("layout.png", "image/png", solid.clone()).expect("media");
+    add_layout_picture(&mut p, media);
+    let obj = Shape { id: ShapeId(3), ph: Some(Placeholder { kind: PhType::Obj, idx: 11, ..Default::default() }), ..Default::default() };
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(obj);
+    let full = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_back = render_slide_part(&p, 0, SlidePart::Backdrop, &RenderOpts { scale: 1.0, ..Default::default() });
+    let split_content = render_slide_part(&p, 0, SlidePart::Content, &RenderOpts { scale: 1.0, ..Default::default() });
+    assert!(full.pixel(200, 200)[0] > 180, "the compatible Picture parent remains visible on the full slide");
+    assert!(split_back.pixel(200, 200)[0] > 180, "the compatible Picture parent remains in the split backdrop");
+    assert_eq!(split_content.pixel(200, 200)[3], 0, "the compatible empty placeholder contributes no content");
+    let editing = render_slide(&p, 0, &RenderOpts { scale: 1.0, edit: true, ..Default::default() });
+    assert_ne!(editing.pixels, full.pixels, "edit mode keeps the compatible placeholder affordance");
+
     // Content-bearing shapes with placeholder metadata remain in the split content layer.
     let chart_shape = Shape {
         id: ShapeId(4),

@@ -70,7 +70,9 @@ pub(crate) struct Frame<'a> {
 }
 
 fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: bool, edit: bool) -> bool {
-    let Some(ph) = s.ph.as_ref() else { return false };
+    if s.ph.is_none() {
+        return false;
+    }
     if !show_layout
         || edit
         || !matches!(s.kind, ShapeKind::Shape)
@@ -83,9 +85,7 @@ fn inherits_layout_picture_placeholder(s: &Shape, rctx: &Ctx<'_>, show_layout: b
         return false;
     }
     resolve::parents(rctx, s).0.is_some_and(|parent| {
-        matches!(parent.kind, ShapeKind::Picture { .. })
-            && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind)
-            && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
+        matches!(parent.kind, ShapeKind::Picture { .. }) && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
     })
 }
 
