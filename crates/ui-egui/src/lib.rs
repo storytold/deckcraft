@@ -254,11 +254,13 @@ pub struct SlideApp {
     #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    print_preview_status_tx: std::sync::mpsc::Sender<Result<(), String>>,
+    print_preview_status_tx: std::sync::mpsc::Sender<(u64, Result<(), String>)>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    print_preview_status_rx: std::sync::mpsc::Receiver<Result<(), String>>,
+    print_preview_status_rx: std::sync::mpsc::Receiver<(u64, Result<(), String>)>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     print_preview_ctx: egui::Context,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    print_preview_sequence: u64,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.

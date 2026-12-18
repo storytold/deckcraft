@@ -210,6 +210,8 @@ impl SlideApp {
             print_preview_status_rx,
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             print_preview_ctx: ctx.clone(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_sequence: 0,
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),

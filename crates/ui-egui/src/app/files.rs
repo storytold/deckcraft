@@ -296,9 +296,11 @@ impl SlideApp {
     fn print_preview(&mut self, params: Value) -> bool {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
+            self.print_preview_sequence = self.print_preview_sequence.wrapping_add(1);
+            let sequence = self.print_preview_sequence;
             let status = self.print_preview_status_tx.clone();
             let ctx = self.print_preview_ctx.clone();
-            self.print_preview_with(params, move |path| Self::open_print_preview(path, status, ctx))
+            self.print_preview_with(params, move |path| Self::open_print_preview(path, sequence, status, ctx))
         }
         #[cfg(all(not(target_os = "linux"), not(target_os = "freebsd")))]
         self.print_preview_with(params, Self::open_print_preview)
@@ -353,12 +355,17 @@ impl SlideApp {
     }
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn open_print_preview(path: &str, status: std::sync::mpsc::Sender<Result<(), String>>, ctx: egui::Context) -> Result<(), String> {
+    fn open_print_preview(
+        path: &str,
+        sequence: u64,
+        status: std::sync::mpsc::Sender<(u64, Result<(), String>)>,
+        ctx: egui::Context,
+    ) -> Result<(), String> {
         let mut command = Self::xdg_open_print_preview_command(Path::new(path))?;
         spawn_with_reaper(
             move || command.spawn(),
             move |result| {
-                drop(status.send(result));
+                drop(status.send((sequence, result)));
                 ctx.request_repaint();
             },
         )
@@ -371,7 +378,10 @@ impl SlideApp {
 
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(super) fn poll_print_preview_status(&mut self) {
-        while let Ok(result) = self.print_preview_status_rx.try_recv() {
+        while let Ok((sequence, result)) = self.print_preview_status_rx.try_recv() {
+            if !is_current_print_preview_completion(sequence, self.print_preview_sequence) {
+                continue;
+            }
             match result {
                 Ok(()) => self.set_status(tl!("The PDF viewer launcher exited successfully")),
                 Err(error) => self.set_status(format!("{}: {error}", tl!("Couldn't open the PDF print preview"))),
@@ -833,6 +843,11 @@ impl SlideApp {
             FilePlace::Unspecified => Err("there was no slide to put it on".into()),
         }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn is_current_print_preview_completion(completion_sequence: u64, current_sequence: u64) -> bool {
+    completion_sequence == current_sequence
 }
 
 /// Images for the browser download: the current slide, or every slide (named `<name>1.png`,
@@ -1303,5 +1318,14 @@ mod xdg_open_print_preview_reaper_tests {
         assert!(spawn_with_reaper(|| Ok(FailedChild), move |result| drop(completion_sender.send(result))).is_ok());
         assert_eq!(completion_receiver.recv_timeout(Duration::from_secs(2))?, Err("xdg-open exited with exit status: 7".into()));
         Ok(())
+    }
+
+    #[test]
+    fn an_older_preview_completion_cannot_replace_a_newer_error() {
+        let newest_error = Err("newest launcher failed".to_owned());
+        let completions = [(2, newest_error.clone()), (1, Ok(()))];
+        let current: Vec<_> = completions.into_iter().filter(|(sequence, _)| super::is_current_print_preview_completion(*sequence, 2)).collect();
+
+        assert_eq!(current, [(2, newest_error)]);
     }
 }
