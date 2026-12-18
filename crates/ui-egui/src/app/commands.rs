@@ -23,6 +23,19 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 }
 
 impl SlideApp {
+    pub(crate) fn run_control(&mut self, ctx: &egui::Context, id: &str, params: Value) -> Result<Value, String> {
+        if id == "app.changePictureFromClipboard" {
+            return match self.change_picture_from_clipboard(ctx) {
+                Ok(reply) => Ok(reply),
+                Err(error) => {
+                    self.set_status(error.clone());
+                    Err(error)
+                }
+            };
+        }
+        self.run(id, params)
+    }
+
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
@@ -416,6 +429,11 @@ impl SlideApp {
             }
             "edit.copy" | "edit.cut" if fired.command.key_text().as_ref() == fired.command.id.as_str() => {
                 self.publish_clipboard(ctx, id == "edit.cut");
+            }
+            "app.changePictureFromClipboard" => {
+                if let Err(error) = self.change_picture_from_clipboard(ctx) {
+                    self.set_status(error);
+                }
             }
             "file.save" if fired.command.params.get("path").is_none() => self.save(),
             "show.fromStart" => self.start_show(self.show_start_index(), false),
