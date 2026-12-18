@@ -1089,6 +1089,43 @@ mod import_theme_tests {
     }
 
     #[test]
+    fn save_subset_fonts_survives_import_export_and_absent_defaults_false() {
+        for value in [false, true] {
+            let mut p = Presentation::default();
+            p.save_subset_fonts = value;
+            let bytes = crate::export(&p).expect("export");
+            let imported = crate::import(&bytes).expect("import");
+            assert_eq!(imported.save_subset_fonts, value);
+            let saved_again = crate::export(&imported).expect("second export");
+            assert_eq!(crate::import(&saved_again).unwrap().save_subset_fonts, value);
+        }
+
+        let bytes = crate::export(&Presentation::default()).expect("export default");
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut entries = Vec::new();
+        for index in 0..archive.len() {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().to_owned();
+            let mut data = Vec::new();
+            file.read_to_end(&mut data).unwrap();
+            if name == "ppt/presentation.xml" {
+                let xml = String::from_utf8(data).unwrap();
+                let without_flag = xml.replace(" saveSubsetFonts=\"false\"", "");
+                assert_ne!(without_flag, xml, "fixture must contain the default attribute");
+                data = without_flag.into_bytes();
+            }
+            entries.push((name, data));
+        }
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, data) in entries {
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        let absent = out.finish().unwrap().into_inner();
+        assert!(!crate::import(&absent).unwrap().save_subset_fonts);
+    }
+
+    #[test]
     fn non_theme_packages_are_errors() {
         assert!(crate::import_theme(b"not a zip").is_err());
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
