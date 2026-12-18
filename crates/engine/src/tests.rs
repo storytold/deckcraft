@@ -2807,6 +2807,12 @@ fn rtl_toggle_uses_each_selected_shape_alignment() {
     s.execute("format.align", &json!({"align": "center"})).unwrap();
     s.execute("edit.select", &json!({"ids": [left]})).unwrap();
     s.execute("format.align", &json!({"align": "left"})).unwrap();
+    {
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|shape| shape.id.0 == unset as u32).unwrap();
+        shape.text.as_mut().unwrap().paragraphs[0].props.align = None;
+    }
     s.execute("edit.select", &json!({"ids": [centered, left, unset]})).unwrap();
 
     s.execute("format.rtl", &json!({"on": true})).unwrap();
