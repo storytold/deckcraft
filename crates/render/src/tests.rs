@@ -2783,6 +2783,21 @@ fn layout_picture_placeholders_draw_template_artwork_without_overriding_slide_pi
     });
     let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
     assert_eq!(img.pixel(200, 200), [255, 255, 255, 255], "an empty layout placeholder remains unpainted");
+
+    // The full slide paints content after its backdrop. An empty slide child inherits the
+    // layout picture's fill, but must not paint that fill over the picture itself.
+    let mut p = Presentation::default();
+    let artwork = p.add_media("filled-layout.png", "image/png", half(false, image::Rgba([220, 120, 20, 255]))).expect("media");
+    let lid = p.slides[0].layout;
+    let master = std::sync::Arc::make_mut(&mut p.masters[0]);
+    master.layouts.iter_mut().find(|l| l.id == lid).expect("layout").shapes.push(layout_picture(artwork));
+    std::sync::Arc::make_mut(&mut p.slides[0]).shapes.push(Shape { id: ShapeId(3), ph: placeholder(), ..Default::default() });
+    let img = render_slide(&p, 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let full_slide = img.pixel(200, 200);
+    assert!(
+        full_slide[0] > 180 && full_slide[1] > 80 && full_slide[2] < 50,
+        "the inherited picture remains visible on the full slide: {full_slide:?}"
+    );
 }
 
 #[test]

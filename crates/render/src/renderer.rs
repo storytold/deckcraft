@@ -185,7 +185,27 @@ impl Renderer {
         let f = Frame { pres, opts, fields: Self::fields(pres, index, opts) };
         if let Some(rctx) = Ctx::for_slide(pres, slide) {
             self.backdrop(&mut ctx, &f, &rctx, slide, view);
+            let (show_layout, _) = resolve::show_master_shapes(slide, rctx.layout);
             for s in &slide.shapes {
+                // An empty slide placeholder inherits the layout placeholder's fill. If that
+                // placeholder is a picture, painting the inherited fill here covers its artwork.
+                // Keep explicit slide content and non-picture placeholder behavior unchanged.
+                let inherited_picture_placeholder = s.ph.as_ref().is_some_and(|ph| {
+                    s.text.as_ref().is_none_or(TextBody::is_empty)
+                        && s.fill.is_none()
+                        && s.line.is_none()
+                        && s.style.is_none()
+                        && !matches!(s.kind, ShapeKind::Picture { .. } | ShapeKind::Media(_))
+                        && show_layout
+                        && resolve::parents(&rctx, s).0.is_some_and(|parent| {
+                            matches!(parent.kind, ShapeKind::Picture { .. })
+                                && parent.ph.as_ref().is_some_and(|parent_ph| parent_ph.kind == ph.kind && parent_ph.idx == ph.idx)
+                                && s.xfrm.as_ref().is_none_or(|xfrm| parent.xfrm.as_ref() == Some(xfrm))
+                        })
+                });
+                if inherited_picture_placeholder {
+                    continue;
+                }
                 self.shape(&mut ctx, &f, &rctx, s, view, 0);
             }
         }
