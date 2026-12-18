@@ -692,7 +692,7 @@ fn has_explicit_save_subset_fonts(bytes: &[u8]) -> bool {
     let pres_path = root_rels.first("officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "ppt/presentation.xml".into());
     let Ok(Some(pres_bytes)) = pkg.read_limited(&pres_path, craft_pptx::MAX_XML_PART as u64) else { return false };
     let Ok(pres_el) = craft_drawingml::xmlx::parse(&pres_bytes) else { return false };
-    pres_el.attr_local("saveSubsetFonts").is_some()
+    pres_el.attr("saveSubsetFonts").is_some()
 }
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
@@ -1062,7 +1062,7 @@ fn preserve_explicit_false_save_subset_fonts(bytes: Vec<u8>) -> Result<Vec<u8>, 
         let root =
             xml.find("<p:presentation").or_else(|| xml.find("<presentation")).ok_or_else(|| PptxError::Write("presentation root missing".into()))?;
         let close = xml[root..].find('>').map(|n| root + n).ok_or_else(|| PptxError::Write("presentation root is unterminated".into()))?;
-        xml.insert_str(close, " p:saveSubsetFonts=\"0\"");
+        xml.insert_str(close, " saveSubsetFonts=\"0\"");
     }
     let mut patches = std::collections::HashMap::new();
     patches.insert(pres_path.clone(), xml.into_bytes());
@@ -1098,6 +1098,14 @@ mod import_theme_tests {
     use std::io::{Read, Write};
 
     use deckcraft_model::Presentation;
+
+    fn save_subset_fonts_xml_value(bytes: &[u8]) -> Option<String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        archive.by_name("ppt/presentation.xml").unwrap().read_to_string(&mut xml).unwrap();
+        let root = craft_drawingml::xmlx::parse(xml.as_bytes()).unwrap();
+        root.attr("saveSubsetFonts").map(str::to_owned)
+    }
 
     fn custom() -> Presentation {
         let mut p = Presentation::default();
@@ -1142,6 +1150,12 @@ mod import_theme_tests {
         for value in [false, true] {
             let p = Presentation { save_subset_fonts: value, ..Presentation::default() };
             let bytes = crate::export(&p).expect("export");
+            let xml_value = save_subset_fonts_xml_value(&bytes);
+            if value {
+                assert!(matches!(xml_value.as_deref(), Some("1" | "true")));
+            } else {
+                assert_eq!(xml_value, None);
+            }
             let imported = crate::import(&bytes).expect("import");
             assert_eq!(imported.save_subset_fonts, value);
             let saved_again = crate::export(&imported).expect("second export");
@@ -1158,7 +1172,7 @@ mod import_theme_tests {
             file.read_to_end(&mut data).unwrap();
             if name == "ppt/presentation.xml" {
                 let xml = String::from_utf8(data).unwrap();
-                assert!(!xml.contains("saveSubsetFonts"), "default fixture must omit the attribute");
+                assert_eq!(craft_drawingml::xmlx::parse(xml.as_bytes()).unwrap().attr("saveSubsetFonts"), None);
                 data = xml.into_bytes();
             }
             entries.push((name, data));
@@ -1201,7 +1215,7 @@ mod import_theme_tests {
                 let root = xml.find("<p:presentation").unwrap();
                 let close = xml[root..].find('>').unwrap() + root;
                 let mut xml = xml;
-                xml.insert_str(close, " p:saveSubsetFonts=\"0\"");
+                xml.insert_str(close, " saveSubsetFonts=\"0\"");
                 data = xml.into_bytes();
             }
             entries.push((name, data));
@@ -1212,15 +1226,18 @@ mod import_theme_tests {
             out.write_all(&data).unwrap();
         }
         let explicit_false = out.finish().unwrap().into_inner();
+        assert_eq!(save_subset_fonts_xml_value(&explicit_false).as_deref(), Some("0"));
         let imported = crate::import(&explicit_false).unwrap();
         assert!(!imported.save_subset_fonts);
         assert!(imported.save_subset_fonts_explicit);
 
         let first_save = crate::export(&imported).unwrap();
+        assert_eq!(save_subset_fonts_xml_value(&first_save).as_deref(), Some("0"));
         let first = crate::import(&first_save).unwrap();
         assert!(!first.save_subset_fonts);
         assert!(first.save_subset_fonts_explicit);
         let second_save = crate::export(&first).unwrap();
+        assert_eq!(save_subset_fonts_xml_value(&second_save).as_deref(), Some("0"));
         let second = crate::import(&second_save).unwrap();
         assert!(!second.save_subset_fonts);
         assert!(second.save_subset_fonts_explicit);
