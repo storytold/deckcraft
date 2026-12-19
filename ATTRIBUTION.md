@@ -83,7 +83,7 @@ They are text, not files in this repository; without the checkout the interface 
 | Asset | Author | Source | Licence | Use |
 |---|---|---|---|---|
 | craft-i18n interface catalogs | craft-i18n translators, credited in its [ATTRIBUTION.md](https://github.com/storytold/craft-i18n/blob/main/ATTRIBUTION.md) | https://github.com/storytold/craft-i18n at `craft-i18n.rev` | MIT OR Apache-2.0 | Interface languages other than English (German first); clean-room translations from the English interface labels |
-| craft-i18n Language data | Per-file authors in the [Language data notices](https://github.com/storytold/craft-i18n/blob/9dd32eab30d91e907648dae160b1e0409eca5fc1/ATTRIBUTION.md#language-data) | [Pinned language-data tree](https://github.com/storytold/craft-i18n/tree/9dd32eab30d91e907648dae160b1e0409eca5fc1/language-data) | Per-file licences in the linked notices | Build inputs for `craft-proof` (dictionaries, word lists and hyphenation patterns) |
+| craft-i18n Language data | Per-file authors in the [Language data notices](https://github.com/storytold/craft-i18n/blob/e388c15f1b3a5f0c4b6a8f7a9f1a2024f7aca832/ATTRIBUTION.md#language-data) | [Pinned language-data tree](https://github.com/storytold/craft-i18n/tree/e388c15f1b3a5f0c4b6a8f7a9f1a2024f7aca832/language-data) | Per-file licences in the linked notices | Build inputs for `craft-proof` (dictionaries, word lists and hyphenation patterns) |
 
 ## PDF writer colour profiles
 
