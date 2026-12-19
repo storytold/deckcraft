@@ -3,7 +3,8 @@ use super::{
 };
 
 pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
-    let v = on_param(p, Some(current_run(s).shadow.is_some()));
+    let current = current_run(s);
+    let v = on_param(p, Some(current.shadow.is_some() || current.inner_shadow.is_some()));
     let sh = deckcraft_model::style::Shadow {
         color: deckcraft_model::ColorRef::rgb(deckcraft_color::Rgba::BLACK).with(deckcraft_color::ColorTransform::Alpha(43000)),
         blur: 3.0,
@@ -17,7 +18,12 @@ pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
         align: String::new(),
         rotate_with_shape: false,
     };
-    format_run(s, &move |r| r.shadow = if v { Some(sh.clone()) } else { None })
+    format_run(s, &move |r| {
+        r.shadow = if v { Some(sh.clone()) } else { None };
+        if !v {
+            r.inner_shadow = None;
+        }
+    })
 }
 
 pub(super) fn text_outline(s: &mut Session, p: &Value) -> Result<Value> {
