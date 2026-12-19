@@ -753,8 +753,7 @@ mod selected_run_props_tests {
     fn table_cell_style_is_read_below_run_and_paragraph_properties() {
         let shape = Shape { kind: ShapeKind::Table(Default::default()), ..Default::default() };
         let mut body = deckcraft_model::text::TextBody::default();
-        let mut paragraph = deckcraft_model::text::Paragraph::default();
-        paragraph.level = 1;
+        let mut paragraph = deckcraft_model::text::Paragraph { level: 1, ..Default::default() };
         body.list_style.set(
             1,
             deckcraft_model::text::LevelStyle {
