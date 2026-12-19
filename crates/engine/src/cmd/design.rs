@@ -145,6 +145,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("master.renameLayout", "Rename Layout", ["Slide Master", "Edit Master"], None, "{name, master?, layout?}", has_doc, rename_layout),
         cmd!("master.deleteLayout", "Delete Layout", ["Slide Master", "Edit Master"], None, "{master?, layout?}", has_doc, delete_layout),
         cmd!(
+            "master.insert",
+            "Insert Slide Master",
+            ["Slide Master", "Edit Master"],
+            None,
+            "{} → {id, name, master} (insert a new standard master in Slide Master view)",
+            insert_master::enabled,
+            insert_master::insert
+        ),
+        cmd!(
             "master.insertPlaceholder",
             "Insert Placeholder",
             ["Slide Master", "Master Layout"],
@@ -477,6 +486,8 @@ fn themes(s: &mut Session, _p: &Value) -> Result<Value> {
         "opened": opened,
     }))
 }
+
+mod insert_master;
 
 #[cfg(test)]
 mod tests;
