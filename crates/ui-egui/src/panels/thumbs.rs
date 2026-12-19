@@ -474,6 +474,24 @@ mod tests {
         let wider = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
         assert!(wider.height() > wide.height(), "the preview grows when pane width exceeds the 100-point base cap");
         assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+
+        h.key_press(Key::ArrowUp);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Master { master: 0 });
+        let resized_layout = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        let old_bottom = resized_layout.top() + wide.height();
+        assert!(resized_layout.bottom() > old_bottom, "the newly exposed part of the layout row remains after selecting the master");
+        let at = Pos2::new(resized_layout.center().x, (old_bottom + resized_layout.bottom()) / 2.0);
+        assert!(resized_layout.contains(at) && h.ctx.content_rect().contains(at), "the click is inside the newly exposed visible row");
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+
         h.state_mut().ui.thumbs_width = 120.0;
         h.run_steps(5);
         let narrow = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
