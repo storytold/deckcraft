@@ -78,7 +78,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .tooltip(TooltipSpec::new(tl!("Screenshot")).disabled_text(tl!("Screenshot (not available yet)")))
             .show(ui);
     });
-    row.group(RibbonGroup::new("illustrations", "Illustrations", Icon::Shapes.id().into()), |ui| {
+    row.group(RibbonGroup::new("illustrations", tl!("Illustrations"), Icon::Shapes.id().into()), |ui| {
         let shapes = Button::new(tl!("Shapes"))
             .icon(Icon::Shapes.id())
             .arrangement(Arrangement::Stacked)
@@ -115,7 +115,7 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let entries: Vec<_> = chart_menu_types()
             .into_iter()
             .map(|kind| match kind {
-                Some(kind) => Entry::new(format!("{kind:?}"), kind.label()),
+                Some(kind) => Entry::new(format!("{kind:?}"), tl!(kind.label())),
                 None => Entry::separator(),
             })
             .collect();
@@ -147,9 +147,23 @@ pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Action"))])).opened_by(&action.response, Trigger::Click).show(
             ui,
             |ui, cx| {
-                for kind in ["back", "forward", "beginning", "end", "home", "information", "return", "movie", "document", "sound", "help", "custom"] {
+                // Named as the buttons' pictures read, not by their command ids.
+                for (kind, name) in [
+                    ("back", "Back or Previous"),
+                    ("forward", "Forward or Next"),
+                    ("beginning", "Beginning"),
+                    ("end", "End"),
+                    ("home", "Home"),
+                    ("information", "Information"),
+                    ("return", "Return"),
+                    ("movie", "Video"),
+                    ("document", "Document"),
+                    ("sound", "Sound"),
+                    ("help", "Help"),
+                    ("custom", "Custom"),
+                ] {
                     MenuItem::command(CommandRef::with_params("insert.actionButton", json!({"kind": kind})))
-                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", kind)]))
+                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", tl!(name))]))
                         .show(ui);
                 }
                 Divider::horizontal().show(ui);

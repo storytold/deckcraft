@@ -1,6 +1,6 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, ribbon menus and pane choices go through the catalogs, #2112; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 DeckCraft's interface is shown in English, German, French or Spanish. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
@@ -14,8 +14,10 @@ not shown. Command ids, engine labels returned to scripts, the control channel, 
 English. The placeholder prompts on slides (`Click to add title`) are drawn in the interface
 language too where the catalog has them: the renderer takes the UI's lookup
 (`RenderOpts::prompt`, #2107); the wiring covers every generated prompt, and a prompt without a row
-in the catalog shows English. Still English:
-status messages from the engine, the native macOS menu bar and some dialog choice lists. Other requests: #30 and PR #34
+in the catalog shows English. Labels built from a number or a name (`Slide {n} of {total}`, `{n} Columns`) are looked up with their
+placeholders before the value goes in, and counts take the language's plural form. Still English:
+status messages from the engine, the native macOS menu bar and three areas other open PRs translate: the File tab's Print page
+(#1530), the Background pane (#1571) and the Animation Pane's start and effect lists (#1530). Other requests: #30 and PR #34
 (Ukrainian) and the language PRs listed in storytold/craft-i18n#48, whose catalogs can now land
 in craft-i18n; each language is offered only once a DeckCraft change adds its code to `LANGUAGES`
 (see below). Dimension score: **~21% ready** (estimated: English complete, German, French and
@@ -48,7 +50,7 @@ support partly there), **40–71 h** to parity (the sum of the twelve rows below
 | Portuguese | pt | 0 (0%) | no | full (Latin) | no | none | yes (pt-BR, pt-PT) | 3–5 |
 | Indonesian | id | 0 (0%) | no | full (Latin) | no | none | yes | 3–5 |
 | Japanese | ja | 0 (0%) | no | renders with system or craft-fonts Japanese faces; IME composition (#101); vertical text is rotated, not laid out vertically | no | none | yes | 4–7 |
-| German | de | ~840 rows (654 DeckCraft, 185 shared): ribbon, menus, palette, status bar, File tab, dialogs, panes | partly / yes / no help | full (Latin) | no | **partial** | yes | 1–3 |
+| German | de | at the pinned craft-i18n commit: 664 DeckCraft rows plus the shared `common.tsv` (1,214 rows): ribbon, menus, palette, status bar, File tab, dialogs, panes | partly / yes / no help | full (Latin) | no | **partial** | yes | 1–3 |
 | Korean | ko | 0 (0%) | no | system Hangul fonts, in the interface too; IME composition (#101) | no | none | yes | 4–7 |
 | Vietnamese | vi | 0 (0%) | no | stacked diacritics through HarfRust | no | none | **no** (Windows only) | 3–5 |
 
@@ -85,8 +87,10 @@ A dictionary of the other script would flag every word, so it is never used.
 |---|---|---|
 | 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones, which no native speaker has reviewed; one catalog for Spain and Latin America |
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
+| 2026-11-13 | minor | Ribbon menus, the canvas context menu and pane choices go through the catalogs (#2112) |
 | 2026-11-13 | minor | French interface (`fr`, #1492): ~650 DeckCraft rows in craft-i18n plus the shared ones; catalogs craft-i18n has for languages not yet offered are embedded but not shown |
 | 2026-11-13 | minor | Placeholder prompts on slides follow the interface language (#2107); score unchanged until the catalogs have the rows |
+| 2026-11-10 | minor | Labels built with `format!` and dialog choice lists go through the catalogs (#2014); score unchanged |
 | 2026-10-31 | minor | Review › Language offers Serbian (Cyrillic and Latin); each run's language tag picks a dictionary in the script it names |
 | 2026-10-28 | major | Interface catalogs from craft-i18n, system language and Preferences › Interface language (#15); German partial (~840 rows) |
 | 2026-10-24 | minor | Local 0.37 candidate adds an opt-in native LXGW WenKai Lite glyph fallback and CJK interface-test coverage. This records local implementation only: managed tests, formatting, clippy, wasm-size and native GUI qualification remain pending. Browser font budget and uniform Chinese typography are unchanged. |
