@@ -108,6 +108,43 @@ fn reorder_is_the_drag_and_drop_among_siblings() {
     assert!(s.execute("arrange.reorder", &json!({"id": a})).is_err());
 }
 
+// @rcmola 2026-11-29 (#2453): `ids` moves several siblings as one block that keeps their order,
+// in one undo step, and refuses objects that don't share a parent.
+#[test]
+fn reorder_ids_moves_siblings_as_one_block() {
+    let (mut s, ids) = deck();
+    let (a, b, c, d, e, h, g) = (ids[0], ids[1], ids[2], ids[3], ids[4], ids[6], ids[7]);
+    // A and B (given front-first) to the front: they keep their file order, A behind B.
+    let n = s.doc().unwrap().history.undo.len();
+    s.execute("arrange.reorder", &json!({"ids": [b, a], "index": 99})).unwrap();
+    assert_eq!(tree(&s), "C G[D H[E F]] A B");
+    assert_eq!(s.doc().unwrap().history.undo.len(), n + 1, "one undo step for the block");
+    // Not touching each other: C and B to the back close up into one block.
+    s.execute("arrange.reorder", &json!({"ids": [c, b], "index": 0})).unwrap();
+    assert_eq!(tree(&s), "C B G[D H[E F]] A");
+    // A block that is a group's whole child list has nowhere else to go.
+    s.execute("arrange.reorder", &json!({"ids": [d, h], "index": 0})).unwrap();
+    assert_eq!(tree(&s), "C B G[D H[E F]] A", "already the whole group: no change");
+    // A child block moves inside its group only: E alone behind F, then back (repeats are one id).
+    s.execute("arrange.reorder", &json!({"ids": [e, e, e], "index": 1})).unwrap();
+    assert_eq!(tree(&s), "C B G[D H[F E]] A");
+    undo(&mut s);
+    let n = s.doc().unwrap().history.undo.len();
+    s.execute("arrange.reorder", &json!({"ids": [c, b], "index": 0})).unwrap();
+    assert_eq!(s.doc().unwrap().history.undo.len(), n, "a drop in place leaves no undo step");
+    // Mixed parents, unknown or bad ids are refused and change nothing.
+    let before = tree(&s);
+    assert!(s.execute("arrange.reorder", &json!({"ids": [a, d], "index": 0})).is_err());
+    assert!(s.execute("arrange.reorder", &json!({"ids": [e, g], "index": 0})).is_err());
+    assert!(s.execute("arrange.reorder", &json!({"ids": [a, 4242], "index": 0})).is_err());
+    assert!(s.execute("arrange.reorder", &json!({"ids": [a, -1], "index": 0})).is_err());
+    assert!(s.execute("arrange.reorder", &json!({"ids": [], "index": 0})).is_err());
+    assert_eq!(tree(&s), before);
+    undo(&mut s);
+    undo(&mut s);
+    assert_eq!(tree(&s), "A B C G[D H[E F]]");
+}
+
 #[test]
 fn eye_show_all_and_hide_all() {
     let (mut s, ids) = deck();
