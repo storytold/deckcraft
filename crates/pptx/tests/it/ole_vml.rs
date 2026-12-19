@@ -27,11 +27,16 @@ fn png(v: u8) -> Vec<u8> {
     image_bytes(v, image::ImageFormat::Png)
 }
 
-/// [`VML`] inside a conditional comment. The shared reader cannot parse the comment, so the
-/// adapter's own fallback has to find the preview.
-fn conditional_vml() -> String {
+/// [`VML`]'s root with `shapes` inside a conditional comment.
+fn conditional_vml_with(shapes: &str) -> String {
     let head = &VML[..VML.find('>').expect("xml start") + 1];
-    format!(r#"{head}<!--[if gte vml 1]><v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape><![endif]--></xml>"#)
+    format!(r#"{head}<!--[if gte vml 1]>{shapes}<![endif]--></xml>"#)
+}
+
+/// [`VML`] inside a conditional comment: the shapes sit in an XML comment, which the shared
+/// reader doesn't see, so the adapter's own fallback has to find the preview.
+fn conditional_vml() -> String {
+    conditional_vml_with(r#"<v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape>"#)
 }
 
 /// A new deck whose first slide holds [`FRAME`], with the VML drawing, its rels and two pictures.
@@ -305,4 +310,93 @@ fn many_objects_sharing_one_vml_drawing_each_get_their_preview() {
         };
         assert_eq!(name, want, "frame {i}");
     }
+}
+
+/// The picture media name a shape got, found anywhere in the tree.
+fn preview_name(p: &deckcraft_model::Presentation, name: &str) -> Option<String> {
+    let mut shape = None;
+    deckcraft_model::walk(&p.slides[0].shapes, &mut |s, _| {
+        if s.name == name {
+            shape = Some(s);
+        }
+    });
+    let s = shape.unwrap_or_else(|| panic!("no shape {name}"));
+    let ShapeKind::Opaque { preview, .. } = &s.kind else { panic!("{name}: {:?}", s.kind) };
+    preview.and_then(|m| p.media(m)).map(|m| m.name.clone())
+}
+
+/// In a group, so only a walk that enters groups finds it.
+fn grouped(inner: &str) -> String {
+    format!(
+        r#"<p:grpSp><p:nvGrpSpPr><p:cNvPr id="2" name="Group 1"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="914400"/><a:chOff x="0" y="0"/><a:chExt cx="1828800" cy="914400"/></a:xfrm></p:grpSpPr>{inner}</p:grpSp>"#
+    )
+}
+
+/// [`FRAME`] renamed to `name`, pointing at `spid`.
+fn frame(name: &str, spid: &str) -> String {
+    FRAME.replace("name=\"Object 3\"", &format!("name=\"{name}\"")).replace("_x0000_s2050", spid)
+}
+
+#[test]
+fn objects_sharing_a_cnvpr_id_each_keep_their_own_vml_preview() {
+    // Two objects PowerPoint wrote with the same cNvPr id: the import renumbers the second, so a
+    // lookup by id gives both the first object's picture.
+    let frames = format!("{}{}", frame("Object 3", "_x0000_s2050"), frame("Object 4", "_x0000_s2049"));
+    let vml = conditional_vml_with(
+        r#"<v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape><v:shape id="_x0000_s1026" o:spid="_x0000_s2049"><v:imagedata o:relid="rIdA"/></v:shape>"#,
+    );
+    let p = deckcraft_pptx::import(&deck_with_vml(&frames, vml)).expect("import");
+    assert_eq!(preview_name(&p, "Object 3").as_deref(), Some("preview.png"));
+    assert_eq!(preview_name(&p, "Object 4").as_deref(), Some("other.png"));
+}
+
+#[test]
+fn a_missing_spid_does_not_give_another_objects_preview() {
+    // Object 3's spid is absent from the drawing; Object 4's picture must not land on it.
+    let frames = format!("{}{}", frame("Object 3", "_x0000_s2050"), frame("Object 4", "_x0000_s2049"));
+    let vml = conditional_vml_with(r#"<v:shape id="_x0000_s1026" o:spid="_x0000_s2049"><v:imagedata o:relid="rIdA"/></v:shape>"#);
+    let p = deckcraft_pptx::import(&deck_with_vml(&frames, vml)).expect("import");
+    assert_eq!(preview_name(&p, "Object 3"), None);
+    assert_eq!(preview_name(&p, "Object 4").as_deref(), Some("other.png"));
+}
+
+#[test]
+fn a_grouped_object_keeps_its_own_vml_preview() {
+    let frames = format!("{}{}", frame("Object 3", "_x0000_s2050"), grouped(&frame("Object 4", "_x0000_s2049")));
+    let vml = conditional_vml_with(
+        r#"<v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape><v:shape id="_x0000_s1026" o:spid="_x0000_s2049"><v:imagedata o:relid="rIdA"/></v:shape>"#,
+    );
+    let p = deckcraft_pptx::import(&deck_with_vml(&frames, vml)).expect("import");
+    assert_eq!(preview_name(&p, "Object 3").as_deref(), Some("preview.png"));
+    assert_eq!(preview_name(&p, "Object 4").as_deref(), Some("other.png"));
+    let mut in_group = false;
+    deckcraft_model::walk(&p.slides[0].shapes, &mut |s, depth| {
+        if s.name == "Object 4" && depth > 0 {
+            in_group = true;
+        }
+    });
+    assert!(in_group, "Object 4 really is inside the group");
+}
+
+#[test]
+fn objects_sharing_one_vml_picture_share_one_media_item() {
+    // Both objects point at the same VML shape: `add_media` must reuse one media item.
+    let frames = format!("{}{}", frame("Object 3", "_x0000_s2050"), frame("Object 4", "_x0000_s2050"));
+    let vml = conditional_vml_with(r#"<v:shape id="_x0000_s1025" o:spid="_x0000_s2050"><v:imagedata o:relid="rIdB"/></v:shape>"#);
+    let p = deckcraft_pptx::import(&deck_with_vml(&frames, vml)).expect("import");
+    assert_eq!(preview_name(&p, "Object 3").as_deref(), Some("preview.png"));
+    assert_eq!(preview_name(&p, "Object 4").as_deref(), Some("preview.png"));
+    assert_eq!(p.media.iter().filter(|m| m.name == "preview.png").count(), 1, "one media item for the shared picture");
+}
+
+#[test]
+fn an_object_with_its_own_picture_keeps_it_beside_a_vml_only_one() {
+    // Object 3 carries a p:pic fallback, so the shared importer sets its preview; Object 4 has
+    // only the VML drawing. Both were written with cNvPr id 90.
+    let pic = r#"<p:pic><p:nvPicPr><p:cNvPr id="0" name="Object 3"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdPic"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>"#;
+    let frames = format!("{}{}", FRAME.replace("</p:oleObj>", &format!("{pic}</p:oleObj>")), frame("Object 4", "_x0000_s2049"));
+    let vml = conditional_vml_with(r#"<v:shape id="_x0000_s1026" o:spid="_x0000_s2049"><v:imagedata o:relid="rIdA"/></v:shape>"#);
+    let p = deckcraft_pptx::import(&deck_with_vml(&frames, vml)).expect("import");
+    assert_eq!(preview_name(&p, "Object 3").as_deref(), Some("preview.png"));
+    assert_eq!(preview_name(&p, "Object 4").as_deref(), Some("other.png"));
 }
