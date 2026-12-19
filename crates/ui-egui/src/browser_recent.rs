@@ -442,7 +442,9 @@ mod tests {
         assert_eq!(h.state().session.documents().len(), initial_documents);
         let stored = recents.0.borrow();
         assert_eq!(stored.rows.len(), 1);
-        assert_eq!(stored.rows[0], (entry, invalid_bytes));
+        let (retained_entry, retained_bytes) = &stored.rows[0];
+        assert!(retained_entry == &entry, "a failed open preserves the complete Recent entry");
+        assert_eq!(retained_bytes, &invalid_bytes, "a failed open preserves the stored bytes");
     }
 
     #[test]
