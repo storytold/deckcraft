@@ -135,6 +135,10 @@ fn trim(rows: &mut Vec<Snapshot>) {
     rows.truncate(keep);
 }
 
+fn read_rows(list: &Array) -> Vec<Snapshot> {
+    list.iter().filter_map(Snapshot::read).take(RECENT_MAX).collect()
+}
+
 struct Outcome {
     entries: Vec<BrowserRecent>,
     open: Option<BrowserRecentOpen>,
@@ -208,7 +212,7 @@ fn read_list(
     writes: bool,
 ) -> Result<Outcome, JsValue> {
     let list = request.result()?.dyn_into::<Array>().unwrap_or_default();
-    let mut rows: Vec<_> = list.iter().take(RECENT_MAX).filter_map(Snapshot::read).collect();
+    let mut rows = read_rows(&list);
     trim(&mut rows);
     let open = action.apply(&mut rows);
     if writes {
@@ -491,9 +495,30 @@ mod tests {
     use wasm_bindgen::JsCast;
 
     use super::{
-        Action, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_PENDING_ACTIONS, Promise,
-        RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, random_id, transact,
+        Action, Array, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_PENDING_ACTIONS, Promise,
+        RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, random_id, read_rows, transact,
     };
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn browser_recent_ignores_invalid_legacy_rows_before_limiting_valid_rows() {
+        let list = Array::new();
+        for _ in 0..RECENT_MAX {
+            list.push(&Array::new());
+        }
+        for index in 0..RECENT_MAX {
+            let row = Array::new();
+            row.push(&format!("{index:032x}").into());
+            row.push(&"Talk.deckcraft".into());
+            row.push(&Uint8Array::from(&b"x"[..]));
+            row.push(&format!("revision-{index}").into());
+            list.push(&row);
+        }
+
+        let rows = read_rows(&list);
+        assert_eq!(rows.len(), RECENT_MAX);
+        assert_eq!(rows.first().unwrap().entry.id, format!("{:032x}", 0));
+        assert_eq!(rows.last().unwrap().entry.id, format!("{:032x}", RECENT_MAX - 1));
+    }
 
     fn remember(id: &str, bytes: &[u8]) -> Action {
         let entry = BrowserRecent { id: id.into(), name: "Talk.deckcraft".into(), revision: Some(random_id().unwrap()) };
