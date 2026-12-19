@@ -884,6 +884,9 @@ fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
         .transpose()?;
     let caret_blink = params.get("caretBlink").map(|value| value.as_bool().ok_or("`caretBlink` must be a boolean")).transpose()?;
     let backstage = params.get("backstage").map(backstage_edit).transpose()?;
+    if backstage.as_ref().is_some_and(|edit| edit.page.is_some()) && app.ui.hide_filetab {
+        return Err("the File tab is turned off in this window".into());
+    }
     if backstage.as_ref().is_some_and(|edit| edit.page.is_none()) && app.backstage.is_none() {
         return Err("the File tab is not open; pass `backstage.page`".into());
     }
@@ -969,6 +972,30 @@ mod tests {
         sender.send(request).map_err(|_| "control channel closed")?;
         harness.run_steps(2);
         Ok(reply.try_recv()?)
+    }
+
+    #[test]
+    fn hidden_file_view_refuses_state_requests_without_applying_other_edits() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.hide_filetab = true;
+        harness.run_steps(2);
+        let width = harness.state().ui.pane_width;
+        let reply = call(&mut harness, &sender, "ui.set", json!({"backstage": {"page": "open"}, "paneWidth": width + 50.0}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|message| message.contains("File tab")), "{reply}");
+        assert!(harness.state().backstage.is_none());
+        assert_eq!(harness.state().ui.pane_width, width, "a refused request must not partially apply");
+        harness.state_mut().ui.hide_filetab = false;
+        let reply = call(&mut harness, &sender, "ui.set", json!({"backstage": {"page": "open"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(harness.state().backstage.as_ref().map(|backstage| backstage.page), Some(crate::backstage::Page::Open));
+        Ok(())
     }
 
     #[test]

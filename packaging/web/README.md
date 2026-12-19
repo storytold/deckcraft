@@ -161,6 +161,10 @@ DeckCraft renders with wgpu. It uses **WebGPU** when the browser has it and fall
 | `?blank` | Start with an empty presentation instead of the sample deck |
 | `?show` | Start the slide show immediately (kiosk/embedded decks) |
 | `?host=parent` | Open and save through the framing page ([above](#opening-and-saving-through-the-page-hostparent)); `&author=` names the user and `&presenter=false` disables Presenter View in this same-origin frame |
+| `?chrome=none` / `?chrome=notitlebar` / `?chrome=nofiletab` | Leave out the title bar and the File tab, only the title bar, or only the File tab; hiding the File tab closes an already-open Backstage and prevents shortcuts or commands reopening it, including the start screen when no presentation is open. Quick Access Home is disabled, and requesting Home reports that the File tab is turned off. Ctrl/Cmd+S still saves |
+
+Chrome values are case-sensitive; an unknown value leaves the default chrome visible and logs a warning naming the supported values.
+When File is hidden, `ui.set` with `backstage.page` returns an error before applying any other requested state changes. The disabled Quick Access Home keyboard slot does not dispatch its command or produce a refusal notice.
 
 For example: `<iframe src="https://example.com/deckcraft/?webgl" ...>`.
 
