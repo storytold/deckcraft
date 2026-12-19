@@ -83,14 +83,14 @@ const BAR_WIDEST: f32 = 420.0;
 
 /// The height of a clip's playback bar as the show draws it: the over-picture media controls.
 pub(super) fn media_bar_height(ctx: &egui::Context, env: &Env) -> f32 {
-    media_controls_height(ctx, env)
-        + Stack::new()
-            .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
-                Button::new(Word::plain("Mute")).show(ui);
-                Slider::new(Bind::given(0.5), 0.0..=1.0).label(Word::plain("Volume")).show(ui);
-                Button::new(Word::plain("Next media")).show(ui);
-            })
-            .y
+    Stack::new()
+        .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
+            MediaControls::new(Word::plain("Media controls"), 0.0, 1.0).over_picture().show(ui);
+            Button::new(Word::plain("Mute")).show(ui);
+            Slider::new(Bind::given(0.5), 0.0..=1.0).label(Word::plain("Volume")).show(ui);
+            Button::new(Word::plain("Next media")).show(ui);
+        })
+        .y
 }
 
 pub(super) fn media_controls_height(ctx: &egui::Context, env: &Env) -> f32 {
@@ -102,12 +102,28 @@ pub(super) fn media_controls_height(ctx: &egui::Context, env: &Env) -> f32 {
 }
 
 /// Playback bar `h` high for one clip: along the bottom inside a large shape, just under a small icon.
-fn media_bar_rect(shape: Rect, h: f32) -> Rect {
+fn media_bar_rect(shape: Rect, h: f32, viewport: Rect) -> Rect {
     let w = shape.width().clamp(160.0, BAR_WIDEST);
-    if shape.height() >= h + 16.0 && shape.width() >= 160.0 {
+    let bar = if shape.height() >= h + 16.0 && shape.width() >= 160.0 {
         Rect::from_min_size(pos2(shape.min.x + 4.0, shape.max.y - h - 4.0), vec2((shape.width() - 8.0).min(w), h))
     } else {
-        Rect::from_min_size(pos2(shape.center().x - w / 2.0, shape.max.y + 4.0), vec2(w, h))
+        let below = shape.max.y + 4.0;
+        let above = shape.min.y - h - 4.0;
+        let y = if below + h <= viewport.max.y {
+            below
+        } else if above >= viewport.min.y {
+            above
+        } else {
+            let max_y = (viewport.max.y - h).max(viewport.min.y);
+            below.clamp(viewport.min.y, max_y)
+        };
+        Rect::from_min_size(pos2(shape.center().x - w / 2.0, y), vec2(w, h))
+    };
+    if bar.min.x < viewport.min.x || bar.max.x > viewport.max.x {
+        let max_x = (viewport.max.x - bar.width()).max(viewport.min.x);
+        Rect::from_min_size(pos2(bar.min.x.clamp(viewport.min.x, max_x), bar.min.y), bar.size())
+    } else {
+        bar
     }
 }
 pub(super) fn current_hidden<'a>(show: &'a Show, doc: &Presentation, slide: usize) -> std::borrow::Cow<'a, [ShapeId]> {
@@ -127,7 +143,7 @@ pub(super) fn slide_media_bars(
         .filter(|(id, _, _)| !hidden.contains(id))
         .map(|(id, x, clip)| {
             let r = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
-            let bar = media_bar_rect(r, bar_height);
+            let bar = media_bar_rect(r, bar_height, view.rect);
             (id, clip, r, bar)
         })
         .collect()

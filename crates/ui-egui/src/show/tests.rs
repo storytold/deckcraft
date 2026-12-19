@@ -595,7 +595,8 @@ fn next_media_pointer_click_selects_other_active_clip() {
     harness.hover_at(first_bar.center());
     harness.run_steps(2);
     assert!(harness.query_by_label("Media controls").is_some(), "pointer movement reveals media controls");
-    harness.get_by_label("Next media").click();
+    let next = harness.get_by_label("Next media").rect();
+    click_at(&mut harness, pos2(next.center().x, next.max.y - 1.0));
     harness.run_steps(1);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "pointer activation does not advance the slideshow");
     assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "pointer activation selects the other active clip");
@@ -638,6 +639,81 @@ fn next_media_pointer_click_selects_other_active_clip() {
     harness.event(egui::Event::PointerMoved(pos2(0.0, 0.0)));
     harness.run_steps(1);
     assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "moving the pointer away leaves the selected bar");
+}
+
+#[test]
+fn media_control_gaps_absorb_presses_but_outside_clip_clicks_still_toggle() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, _) = show_with_two_live_clips();
+    let (doc, view) = {
+        let state = harness.state();
+        (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let first_bar = slide_media_bars(view, &doc, 0, height, &[]).into_iter().find(|(clip_id, _, _, _)| *clip_id == id).expect("active media bar").3;
+    harness.hover_at(first_bar.center());
+    harness.run_steps(2);
+
+    let media = harness.get_by_label("Media controls").rect();
+    let mute = harness.get_by_label("Mute").rect();
+    let volume = harness.get_by_label("Volume").rect();
+    let next = harness.get_by_label("Next media").rect();
+    let gap = Rect::from_min_max(pos2(media.center().x, media.max.y), pos2(media.center().x, mute.min.y));
+    assert!(gap.height() > 0.0, "the measured media and secondary-control rows leave a background gap");
+    let point = gap.center();
+    assert!(media.union(mute).union(volume).union(next).contains(point), "the measured full overlay includes the gap");
+    assert!(harness.query_by_label("Media controls").is_some());
+
+    click_at(&mut harness, point);
+    harness.run_steps(1);
+    assert!(harness.state().media.is_playing(id), "an empty overlay gap does not pause the clip");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "an empty overlay gap does not advance the show");
+
+    let outside = view.to_screen(craft::behavior::kurbo::Point::new(doc.slide_size.width * 0.7, doc.slide_size.height * 0.55));
+    assert!(!media.union(mute).union(volume).union(next).contains(outside), "the outside point is beyond the displayed control bounds");
+    harness.hover_at(outside);
+    harness.run_steps(1);
+    click_at(&mut harness, outside);
+    harness.run_steps(1);
+    assert!(!harness.state().media.is_playing(id), "a press on the clip outside the control overlay still toggles playback");
+}
+
+#[test]
+fn short_clip_near_viewport_bottom_keeps_full_next_target_reachable() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, second_id) = show_with_two_live_clips();
+    harness
+        .state_mut()
+        .session
+        .edit(|doc, _| {
+            let (width, height) = (doc.slide_size.width, doc.slide_size.height);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let shape = slide.shapes.iter_mut().find(|shape| shape.id == id).expect("first clip shape");
+            shape.xfrm = Some(deckcraft_geom::Xfrm::new(width * 0.9, height * 0.92, width * 0.08, height * 0.07));
+            Ok(())
+        })
+        .unwrap();
+    harness.run_steps(1);
+
+    let (doc, view) = {
+        let state = harness.state();
+        (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let bar = slide_media_bars(view, &doc, 0, height, &[]).into_iter().find(|(clip_id, _, _, _)| *clip_id == id).expect("short clip bar").3;
+    assert!(view.rect.contains_rect(bar), "the measured media and secondary-control footprint fits the viewport");
+    harness.hover_at(bar.center());
+    harness.run_steps(2);
+    let next = harness.get_by_label("Next media").rect();
+    assert!(view.rect.contains_rect(next), "the complete lower Next target remains inside the viewport");
+    click_at(&mut harness, pos2(next.center().x, next.max.y - 1.0));
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the lower Next hit does not advance the slide");
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "the lower Next hit remains actionable");
 }
 
 #[test]

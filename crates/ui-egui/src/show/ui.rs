@@ -448,11 +448,15 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         show.media_controls_rendered = None;
         return;
     }
-    if show.pen || show.laser {
+    if show.pen {
         show.media_controls_focus_handoff = false;
         show.media_controls_focused = false;
         show.media_controls_clip = None;
         show.media_controls_rendered = None;
+    } else if show.laser {
+        show.media_controls_focus_handoff = false;
+        show.media_controls_focused = false;
+        show.media_controls_clip = None;
     }
     if !show.pen {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
@@ -463,6 +467,21 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
             .map(|(id, _, _, _)| *id)
             .collect();
+        let rendered_controls = show.media_controls_rendered.as_ref().filter(|rendered| {
+            rendered.doc_uid == doc_uid
+                && rendered.slide == show.state.slide
+                && bars.iter().any(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
+                && rendered.error == app.media.status(rendered.clip).and_then(|status| status.error)
+        });
+        let cached_target = pointer.filter(|_| pointer_awake).zip(rendered_controls).and_then(|(point, rendered)| {
+            if rendered.response_bounds.contains(point) {
+                bars.iter()
+                    .find(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
+                    .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
+            } else {
+                None
+            }
+        });
         let can_enter_by_keyboard = !show.laser && !show.media_controls_focused && !active_ids.is_empty();
         let keyboard_entry = can_enter_by_keyboard && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F6));
         let pointer_target =
@@ -472,15 +491,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             && pointer_moved
             && !show.media_controls_focus_handoff
             && pointer_target.as_ref().is_none_or(|(id, _, _)| Some(*id) != show.media_controls_clip);
-        let pointer_in_rendered_controls = pointer_would_release
-            && pointer.zip(show.media_controls_rendered.as_ref()).is_some_and(|(point, rendered)| {
-                rendered.doc_uid == doc_uid
-                    && rendered.slide == show.state.slide
-                    && Some(rendered.clip) == show.media_controls_clip
-                    && bars.iter().any(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
-                    && rendered.response_bounds.contains(point)
-                    && rendered.error == app.media.status(rendered.clip).and_then(|status| status.error)
-            });
+        let pointer_in_rendered_controls =
+            pointer_would_release && cached_target.as_ref().is_some_and(|(id, _, _)| Some(*id) == show.media_controls_clip);
         if pointer_would_release && !pointer_in_rendered_controls {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
@@ -493,7 +505,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         } else if show.laser {
             // Laser mode keeps only controls directly under an awake pointer. It must not
             // inherit keyboard focus or fall back to an idle active clip.
-            pointer_target
+            pointer_target.or(cached_target)
         } else if show.media_controls_focused {
             show.media_controls_clip
                 .and_then(|id| {
@@ -509,12 +521,20 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                         .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
                 })
         } else if pointer_awake && pointer.is_some() {
-            pointer_target
+            pointer_target.or(cached_target)
         } else {
             None
         };
         if let Some((id, clip, rect)) = target {
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
+            let interaction_bounds =
+                rendered_controls.filter(|rendered| rendered.clip == id).map_or(rect, |rendered| rect.union(rendered.response_bounds));
+            // Register before children so this no-focus surface owns empty stack gaps while their controls keep their hits.
+            let _background_press = ui.interact(
+                interaction_bounds.intersect(ui.clip_rect()),
+                ui.id().with(("show.media.background", id.0)),
+                egui::Sense::CLICK | egui::Sense::DRAG,
+            );
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
             let focus_intent = if keyboard_entry {
@@ -542,8 +562,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                 show.media_controls_focused = focused;
                 show.media_controls_clip = focused.then_some(id);
             }
-            show.media_controls_rendered = (show.media_controls_focused && show.media_controls_clip == Some(id))
-                .then_some(super::RenderedMediaControls { doc_uid, slide: show.state.slide, clip: id, predicted_bar: rect, response_bounds, error });
+            show.media_controls_rendered =
+                Some(super::RenderedMediaControls { doc_uid, slide: show.state.slide, clip: id, predicted_bar: rect, response_bounds, error });
         } else {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
