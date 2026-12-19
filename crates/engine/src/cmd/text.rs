@@ -191,8 +191,15 @@ pub(crate) fn replace_text_range(
                     _ => "text.insert",
                 };
                 let label = super::find_command(command).ok_or_else(|| bad("text.replaceRange", "the edit command is not registered"))?.label;
-                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind });
+                push_undo(st, HistoryEntry { label: label.into(), doc: before, selection: before_selection, vertex_kind: vertex_kind.clone() });
+                // The text as typed, before AutoCorrect changed it: its own step, undone first, as
+                // `Session::execute` records it for `text.insert` (#2626).
+                if let Some((doc, selection)) = st.autocorrected.take().filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
+                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind });
+                }
             }
+            // A snapshot this edit left unused must not become a later command's undo step (#2627).
+            s.doc_mut()?.autocorrected = None;
         }
     }
     let st = s.doc()?;
