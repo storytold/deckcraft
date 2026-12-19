@@ -57,6 +57,8 @@ pub struct UiState {
     pub notes: bool,
     pub notes_height: f32,
     pub thumbs_width: f32,
+    /// The slide thumbnail pane is folded away, the slide taking its room.
+    pub thumbs_hidden: bool,
     /// Open task pane: `format`, `animation`, `selection`, `comments`, `designer`, `background`,
     /// `smartart` (Text Pane), `thesaurus`, `revisions`.
     pub pane: Option<String>,
@@ -101,6 +103,7 @@ impl Default for UiState {
             // Two lines of notes with the pane's padding: the height the pane stood at, and saved, in 0.19.
             notes_height: 78.0,
             thumbs_width: 236.0,
+            thumbs_hidden: false,
             pane: None,
             pane_width: 300.0,
             ruler: false,

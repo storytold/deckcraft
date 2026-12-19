@@ -175,7 +175,10 @@ pub(crate) fn show_editor(app: &mut SlideApp, ui: &mut Ui) {
     let mut outer = Vec::new();
     if app.ui.view == ViewMode::Outline {
         outer.push(Pane::Outline);
-    } else if app.session.active().is_some_and(|doc| !doc.selection.target.is_page_master()) {
+    } else if app.session.active().is_some_and(|doc| {
+        // Folded away (`view.thumbnails`), the slides give the slide their room; a master's layouts stay listed.
+        !doc.selection.target.is_page_master() && (doc.selection.target != deckcraft_engine::Target::Slides || !app.ui.thumbs_hidden)
+    }) {
         outer.push(Pane::Thumbs);
     }
     if let Some(id) = &app.ui.pane {

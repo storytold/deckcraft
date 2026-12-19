@@ -23,6 +23,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.notesPage", label: "Notes Page", params: "{}" },
     UiCommand { id: "view.reading", label: "Reading View", params: "{}" },
     UiCommand { id: "view.notes", label: "Notes", params: "{on?: bool}" },
+    UiCommand { id: "view.thumbnails", label: "Thumbnails", params: "{on?: bool}" },
     UiCommand { id: "view.ruler", label: "Ruler", params: "{on?: bool}" },
     UiCommand { id: "view.gridlines", label: "Gridlines", params: "{on?: bool}" },
     UiCommand { id: "view.guides", label: "Guides", params: "{on?: bool}" },
