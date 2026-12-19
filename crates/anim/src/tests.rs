@@ -1846,7 +1846,7 @@ fn morph_group_layout_preserves_ordered_connector_attachments() {
 fn morph_group_signature_ignores_nested_presentation_formatting() {
     use deckcraft_model::{Line, ShapeKind};
 
-    let group = |root, child, link, table, x, formatted| Shape {
+    let group = |root, child, link, table, x, formatted: bool| Shape {
         id: ShapeId(root),
         name: "Group 1".into(),
         xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
