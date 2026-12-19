@@ -159,7 +159,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                     .min_span(f64::from(animtimeline::MIN_DURATION_MS) / 1000.0)
                     .series(series)
                     .readout(format!("Start: {:.2}s, End: {:.2}s", b.start, b.start + b.span))
-                    .label(format!("Timing bar {}", i + 1));
+                    .label(crate::i18n::fmt(tl!("Timing bar {n}"), &[("n", &(i + 1).to_string())]));
                 let commits = &commits;
                 row = row.cell_field(TIMING, slider, move |out| {
                     if let Some((Mixed::Same(start), Mixed::Same(end))) = out.events.committed() {
