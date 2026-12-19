@@ -495,6 +495,7 @@ impl BrowserRecents for Recents {
             let mut state = self.state.borrow_mut();
             if state.open.is_none() {
                 state.open = Some(BrowserRecentOpen::Unavailable);
+                state.open_pending = true;
             }
             self.egui.request_repaint();
         }
@@ -897,14 +898,18 @@ mod tests {
 
         assert_eq!(worker.state.borrow().queue.len(), queued_before);
         assert_eq!(worker.state.borrow().pending_bytes, pending_bytes_before);
-        assert!(!worker.state.borrow().open_pending);
+        assert!(worker.state.borrow().open_pending, "the refusal occupies the one-shot result slot");
         assert!(worker.entries() == entries_before);
-        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Unavailable)));
-        assert!(worker.take_open().is_none(), "a refused click yields one consumable result");
         let unchanged = perform(&worker.database, Action::Open { id: saved.id.clone(), promote: false }).await.unwrap();
         assert!(matches!(unchanged.open, Some(BrowserRecentOpen::Found { entry, bytes }) if entry == saved && bytes == b"saved bytes"));
 
         worker.clone().drain().await;
+        worker.open(&saved.id);
+        assert_eq!(worker.state.borrow().queue.len(), 0, "an unconsumed refusal holds the result slot after the queue drains");
+        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Unavailable)));
+        assert!(!worker.state.borrow().open_pending);
+        assert!(worker.take_open().is_none(), "a refused click yields one consumable result");
+
         worker.state.borrow_mut().active = true;
         worker.open(&saved.id);
         let accepted_queue_len = worker.state.borrow().queue.len();
