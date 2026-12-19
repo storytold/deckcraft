@@ -285,6 +285,7 @@ fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Opti
 /// Edit the active text body and selection; refits auto-sizing text boxes afterwards.
 pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut TextSel) -> T) -> Result<T> {
     let t0 = s.doc()?.selection.text.clone().ok_or_else(|| bad("text", NO_TEXT_POINT))?;
+    let was = if t0.notes || t0.cell.is_some() { None } else { crate::cmd::smartart::scale_before_edit(s, t0.shape) };
     // Materialise an inherited placeholder box before editing (so autofit can change it).
     let r = s.edit(|doc, sel| {
         let mut t = t0.clone();
@@ -304,7 +305,7 @@ pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut T
     })?;
     if !t0.notes && t0.cell.is_none() {
         fit_text_box(s, t0.shape)?;
-        crate::cmd::smartart::share_after_edit(s, t0.shape)?;
+        crate::cmd::smartart::share_after_text_edit(s, t0.shape, was)?;
     }
     Ok(r)
 }

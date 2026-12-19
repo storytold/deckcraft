@@ -24,9 +24,28 @@ fn diagram_group(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
     None
 }
 
+/// Before text in shape `id` changes: the scale generation gives the text its graphic has now, for
+/// [`share_after_text_edit`] to tell the sizes generation gave from the ones the user set. `None` where
+/// `id` is not in a generated, automatically sized graphic.
+pub(crate) fn scale_before_edit(s: &Session, id: ShapeId) -> Option<f64> {
+    let st = s.doc().ok()?;
+    let g = current_shapes(&st.doc, &st.selection).and_then(|l| diagram_group(l, id))?;
+    let mut d = g.diagram.clone().filter(|d| !d.imported && d.font_size.is_none())?;
+    let ShapeKind::Group { children, child } = &g.kind else { return None };
+    sync_text(&mut d, children);
+    Some(super::paint::generated_scale(&d, *child))
+}
+
+/// [`share_after_text_edit`] where no text changed (the graphic's box did, or its text shrinks again).
+pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
+    let was = scale_before_edit(s, id);
+    share_after_text_edit(s, id, was)
+}
+
 /// After text in a node changed: fit the graphic's text afresh at one shared scale, so the nodes
 /// that were not edited do not keep a scale from the old text (PowerPoint sizes them alike).
-pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
+/// `was` is what [`scale_before_edit`] gave before the change.
+pub(crate) fn share_after_text_edit(s: &mut Session, id: ShapeId, was: Option<f64>) -> Result<()> {
     // Look before cloning: most text edits are not in a graphic.
     let st = s.doc()?;
     let Some(gid) = current_shapes(&st.doc, &st.selection).and_then(|l| diagram_group(l, id)).map(|g| g.id) else { return Ok(()) };
@@ -43,10 +62,13 @@ pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
     let mut kids = children;
     // A generated graphic sized automatically takes the sizes a fresh layout gives the new text, so
     // removing the long word that shrank every node brings the size back (PowerPoint fits the text
-    // again when text is deleted as when it is added).
-    if let Some(mut dg) = diagram.filter(|d| !d.imported && d.font_size.is_none()) {
+    // again when text is deleted as when it is added). Only while every size is still the one
+    // generation gave the text before the edit: a size the user set stays, with the rest.
+    if let (Some(mut dg), Some(was)) = (diagram.filter(|d| !d.imported && d.font_size.is_none()), was) {
         sync_text(&mut dg, &kids);
-        super::paint::size_afresh(&dg, child, &mut kids);
+        if super::paint::sized_at(&dg, child, &kids, was) {
+            super::paint::size_afresh(&dg, child, &mut kids);
+        }
     }
     // Nested groups too: an imported drawing may keep a node's shapes in a group of their own.
     super::paint::each_shape_mut(&mut kids, 0, &mut |sh| {

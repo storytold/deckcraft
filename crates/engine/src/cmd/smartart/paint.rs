@@ -422,6 +422,36 @@ fn apply_scale(sh: &mut Shape, scale: f64) {
     }
 }
 
+/// The one scale generation gives the text of `d` laid out in `area`: below 1 where a word is too
+/// long for its line ([`layout_items`]).
+pub(super) fn generated_scale(d: &Diagram, area: Xfrm) -> f64 {
+    layout_raw(d, area).iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min)
+}
+
+/// Whether every size in `kids` (the shapes of `d`, its text already synced, in layout order) is
+/// the one generation gives at `scale`, the scale the graphic had before the edit. A size the user
+/// set is not, however close to a shrunk one: a smaller size on all of a graphic's only text, or
+/// one picked at the caret in an empty paragraph, which the end mark holds for the text typed next.
+pub(super) fn sized_at(d: &Diagram, area: Xfrm, kids: &[Shape], scale: f64) -> bool {
+    let fresh = layout_raw(d, area);
+    if fresh.len() != kids.len() {
+        return false;
+    }
+    let same = |now: Option<f64>, start: Option<f64>| match (now, start) {
+        (Some(now), Some(start)) if scale >= 0.999 => now == start,
+        (Some(now), Some(start)) => now == (start * scale * 2.0).floor() / 2.0,
+        _ => false,
+    };
+    kids.iter().zip(&fresh).all(|(kid, (raw, _))| {
+        let (Some(kt), Some(rt)) = (&kid.text, &raw.text) else { return true };
+        kt.paragraphs.len() == rt.paragraphs.len()
+            && kt.paragraphs.iter().zip(&rt.paragraphs).all(|(kp, rp)| {
+                let start = rp.runs.first().and_then(|r| r.props.size).or(rp.end_props.size);
+                if kp.runs.is_empty() { same(kp.end_props.size, start) } else { kp.runs.iter().all(|r| same(r.props.size, start)) }
+            })
+    })
+}
+
 /// After a node's text changed in a generated, automatically sized graphic: the text of `kids`
 /// (the graphic's shapes, in layout order) takes the sizes and indents a fresh layout of `d` (its
 /// text already synced) gives it. Only when every run still has the size generation gave it, at

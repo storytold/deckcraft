@@ -9327,6 +9327,78 @@ fn editing_a_smartart_node_keeps_a_size_generation_cannot_give() {
     assert!(sizes(&s).contains(&Some(off_grid)), "a size off the half-point grid is the user's: {:?}", sizes(&s));
 }
 
+/// A size picked at the caret in an emptied node is held by the paragraph's end mark until text is
+/// typed. It is the user's: the refit of the same command leaves it, and the text typed next has it
+/// (the refit used to put the layout's size back on the end mark).
+#[test]
+fn a_size_set_at_the_caret_in_an_empty_smartart_node_stays() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    let para = |s: &Session| s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs[0].clone();
+    let generated = para(&s).runs[0].props.size.unwrap();
+    let picked = generated + 8.0;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    assert!(para(&s).runs.is_empty(), "the node is empty");
+    s.execute("format.size", &json!({"size": picked})).unwrap();
+    assert_eq!(para(&s).end_props.size, Some(picked), "the size picked at the caret is kept for the text typed next");
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    assert_eq!(para(&s).runs[0].props.size, Some(picked), "the typed text has the picked size");
+    // The other nodes were not touched: they keep the generated size.
+    assert!(smartart_runs(&s, gid).iter().filter(|r| r.0 == Some(generated)).count() >= 2, "{:?}", smartart_runs(&s, gid));
+}
+
+/// The only text of a graphic set smaller: no other node's size shows that the size is not the
+/// layout's own, and a smaller size on the half-point grid looks like a shrunk one. It is still the
+/// user's, in the command that sets it and after later typing (the refit used to undo it).
+#[test]
+fn a_smaller_size_set_on_the_only_text_of_a_smartart_graphic_stays() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Solo"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    let generated = sizes(&s)[0].unwrap();
+    let smaller = generated - 4.0;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.size", &json!({"size": smaller})).unwrap();
+    assert!(sizes(&s).iter().all(|z| *z == Some(smaller)), "the size set stays in the command that sets it: {:?}", sizes(&s));
+    s.execute("text.move", &json!({"to": "end"})).unwrap_or_default();
+    s.execute("text.insert", &json!({"text": "c"})).unwrap();
+    assert!(sizes(&s).iter().all(|z| *z == Some(smaller)), "and after the next keystroke: {:?}", sizes(&s));
+}
+
+/// `text.set` refits like typing: a long word shrinks every node, and the size comes back when a
+/// later `text.set` takes the word away.
+#[test]
+fn text_set_on_a_smartart_node_brings_the_size_back_when_the_long_word_goes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    let before = sizes(&s);
+    s.execute("text.set", &json!({"id": first.0, "text": "Supercalifragilisticexpialidocious_and_more_letters_still"})).unwrap();
+    let v = sizes(&s);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one size: {v:?}");
+    assert!(v[0].unwrap() < before[0].unwrap(), "the long word shrinks the graphic: {v:?} (was {before:?})");
+    s.execute("text.set", &json!({"id": first.0, "text": "A"})).unwrap();
+    assert_eq!(sizes(&s), before, "the size comes back with the word gone");
+}
+
 /// A left margin the user set on a bullet stays, and the bullet's indent, still the layout's,
 /// follows the new size on its own (the two used to be kept or replaced only together).
 #[test]
