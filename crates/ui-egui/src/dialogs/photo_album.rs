@@ -120,7 +120,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             Stack::new()
                 .show(ui, |ui, _| {
                     let Ok(mut list) = items(fields) else {
-                        Text::new("The picture list is invalid").show(ui);
+                        Text::new(tl!("The picture list is invalid")).show(ui);
                         return;
                     };
                     let mut sel = selected(fields, &list);

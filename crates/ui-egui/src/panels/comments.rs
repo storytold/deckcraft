@@ -19,7 +19,7 @@ pub(super) fn comments(app: &mut SlideApp, ui: &mut Ui) {
     Divider::horizontal().show(ui);
     let threads = app.session.active().map(|st| threads(&st.doc)).unwrap_or_default();
     // The replies form writes each comment's date and time, so it needs no clock.
-    let out = CommentsPanel::new(Word::plain("Comments"), &threads, &mut app.comments_pane)
+    let out = CommentsPanel::new(Word::plain(tl!("Comments")), &threads, &mut app.comments_pane)
         .header(CommentsHeader::Hosted)
         .form(CommentsForm::Replies)
         .page_label(|slide| slide.saturating_add(1).to_string())
