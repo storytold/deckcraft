@@ -219,6 +219,11 @@ pub struct DocState {
     pub selection: Selection,
     pub history: History,
     pub path: Option<String>,
+    /// Fingerprint of the file at `path` when it was opened or last saved. A changed file must
+    /// not be overwritten by Save, even if the in-memory presentation is unchanged.
+    pub file_fingerprint: Option<u64>,
+    /// Resolved file destination captured while `path` existed, including symlink targets.
+    pub file_resolved_path: Option<String>,
     /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
@@ -270,6 +275,8 @@ impl DocState {
             selection: Selection::default(),
             history: History { limit: 500, ..Default::default() },
             path,
+            file_fingerprint: None,
+            file_resolved_path: None,
             powerpoint_source_directory: None,
             revision: 1,
             interaction: None,

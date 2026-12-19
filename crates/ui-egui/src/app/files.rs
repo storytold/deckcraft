@@ -4,7 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
-use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
+use deckcraft_engine::cmd::file::{
+    WRITABLE_EXTENSIONS, check_save_destination_with, format_for_path, mark_saved_snapshot, record_file_baseline, save_bytes,
+    writable_format_for_path,
+};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
@@ -51,10 +54,19 @@ pub(crate) enum FileOperation {
 #[derive(Clone)]
 pub(crate) struct SaveTransfer {
     source: SaveSource,
+    export_source: Option<ExportSource>,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
+}
+
+/// The source identity of an exported copy, retained even after its document closes.
+#[derive(Clone)]
+struct ExportSource {
+    path: Option<String>,
+    resolved_path: Option<String>,
+    fingerprint: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -915,6 +927,7 @@ impl SlideApp {
             let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
             let transfer = SaveTransfer {
                 source: SaveSource::Document(snapshot),
+                export_source: None,
                 files: vec![(name, bytes)],
                 write_on_answer: true,
                 save_as: false,
@@ -969,6 +982,15 @@ impl SlideApp {
             return self.file_failure("There are no slides to export".into());
         }
         let browser = self.host.files().browser_saves();
+        let export_source = if source.document_snapshot().is_none() && !browser {
+            self.session.documents().iter().find(|d| d.uid == uid).map(|d| ExportSource {
+                path: d.path.clone(),
+                resolved_path: d.file_resolved_path.clone(),
+                fingerprint: d.file_fingerprint,
+            })
+        } else {
+            None
+        };
         let batch = Rc::new(RefCell::new(SaveBatch {
             uid,
             remaining: if browser { files.len() } else { 1 },
@@ -990,6 +1012,7 @@ impl SlideApp {
                     target,
                     operation: FileOperation::Save(SaveTransfer {
                         source: source.clone(),
+                        export_source: None,
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
                         save_as,
@@ -1017,7 +1040,7 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { source, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer { source, export_source, files, write_on_answer: true, save_as, batch: batch.clone() }),
             });
             tickets.push(ticket);
         }
@@ -1094,7 +1117,7 @@ impl SlideApp {
         }
     }
 
-    fn write_saved_files(&self, transfer: &SaveTransfer, path: &Path) -> Result<(), String> {
+    fn write_saved_files(&mut self, transfer: &SaveTransfer, path: &Path) -> Result<(), String> {
         if !transfer.write_on_answer {
             return Ok(());
         }
@@ -1134,7 +1157,69 @@ impl SlideApp {
                 }
                 SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
+            let document_save = transfer.source.document_snapshot().is_some();
+            // Every native write can target the open file, regardless of its suggested format.
+            // Separate destinations are a no-op in check_save_destination_with.
+            let uid = transfer.batch.borrow().uid;
+            let same_open_file = {
+                let check = |open_path: Option<&str>, resolved_path: Option<&str>, fingerprint| {
+                    check_save_destination_with(open_path, resolved_path, fingerprint, &out.to_string_lossy(), |path, expected| {
+                        deckcraft_engine::file_access::check_write_path(Path::new(path))?;
+                        // Keep the installed transport (including virtual files) authoritative.
+                        // Only the comparison result escapes this write-authorized read.
+                        deckcraft_engine::file_access::unconfined(|| {
+                            self.host.files().read(Path::new(path)).map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
+                        })
+                        .map_err(|error| match error {
+                            craft::host::FileError::NotFound(_) => format!(
+                                "{path}: the file was moved or deleted since it was opened or saved; use Save As to choose a different name or location"
+                            ),
+                            other => other.to_string(),
+                        })
+                    })
+                    .map_err(|e| e.to_string())
+                };
+                let live = self.session.documents().iter().find(|d| d.uid == uid);
+                if document_save {
+                    let st = live.ok_or("the presentation is closed")?;
+                    check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?
+                } else {
+                    let source = transfer.export_source.as_ref().ok_or("the export has no source baseline")?;
+                    // A successful Save supersedes the captured baseline for the same destination.
+                    // After Save As, the captured and live identities still protect their own files.
+                    let same_live_file = match live {
+                        Some(st) => check(st.path.as_deref(), st.file_resolved_path.as_deref(), st.file_fingerprint)?,
+                        None => false,
+                    };
+                    if !same_live_file {
+                        check(source.path.as_deref(), source.resolved_path.as_deref(), source.fingerprint)?;
+                    }
+                    same_live_file
+                }
+            };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            if document_save || same_open_file {
+                record_file_baseline(&mut self.session, uid, &out.to_string_lossy(), bytes).map_err(|e| e.to_string())?;
+            }
+            // Queued copies must also recognize our own writes after the source closes or
+            // moves to a new path. Match identities, not document ids: A's baseline stays at A.
+            let mut fingerprint = if document_save || same_open_file {
+                self.session.documents().iter().find(|d| d.uid == uid).and_then(|d| d.file_fingerprint)
+            } else {
+                None
+            };
+            for pending in &mut self.pending_files {
+                if let FileOperation::Save(pending) = &mut pending.operation
+                    && let Some(source) = &mut pending.export_source
+                    && source
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| deckcraft_engine::io::same_file_path(path, source.resolved_path.as_deref(), &out.to_string_lossy()))
+                {
+                    source.fingerprint = Some(*fingerprint.get_or_insert_with(|| deckcraft_engine::io::fingerprint(bytes)));
+                    source.resolved_path = deckcraft_engine::io::resolved_path(&out.to_string_lossy());
+                }
+            }
         }
         Ok(())
     }
