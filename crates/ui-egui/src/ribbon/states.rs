@@ -130,9 +130,7 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").accesskit_node().toggled(), None);
         assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").accesskit_node().toggled(), None);
-        h.get_by_role_and_label(Role::Button, "Text Direction").click();
-        h.run_steps(3);
-        h.state_mut().session.execute("format.rtl", &json!({"on": false}))?;
+        h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").click();
         h.run_steps(3);
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
@@ -145,8 +143,13 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::True));
         assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::False));
+        h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::False));
         h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
@@ -155,7 +158,10 @@ mod tests {
         assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::False));
         assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::True));
         h.state_mut().session.execute("edit.undo", &json!({}))?;
+        h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::False));
         Ok(())
     }
 
