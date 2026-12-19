@@ -475,13 +475,13 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             show.media_controls_clip = None;
             show.media_controls_rendered = None;
         }
-        let rendered_controls = show.media_controls_rendered.as_ref().filter(|rendered| {
+        let mut rendered_controls = show.media_controls_rendered.take().filter(|rendered| {
             rendered.doc_uid == doc_uid
                 && rendered.slide == show.state.slide
                 && bars.iter().any(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
                 && rendered.error == app.media.status(rendered.clip).and_then(|status| status.error)
         });
-        let cached_target = pointer.filter(|_| pointer_awake).zip(rendered_controls).and_then(|(point, rendered)| {
+        let cached_target = pointer.filter(|_| pointer_awake).zip(rendered_controls.as_ref()).and_then(|(point, rendered)| {
             if rendered.response_bounds.contains(point) {
                 bars.iter()
                     .find(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
@@ -504,7 +504,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         if pointer_would_release && !pointer_in_rendered_controls {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
-            show.media_controls_rendered = None;
+            rendered_controls = None;
         }
         let target = if keyboard_entry {
             active_ids
@@ -577,7 +577,6 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             show.media_controls_focused = false;
             show.media_controls_clip = None;
             show.media_controls_focus_handoff = false;
-            show.media_controls_rendered = None;
         }
     }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
