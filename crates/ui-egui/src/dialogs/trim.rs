@@ -244,7 +244,8 @@ mod trim_media_tests {
     fn hosted_trim_play_is_rejected_while_a_show_is_active() {
         let (mut session, first, _) = session_with_two_clips();
         let state = session.active_mut().unwrap();
-        let slide = Arc::make_mut(&mut state.doc.slides[0]);
+        let doc = Arc::make_mut(&mut state.doc);
+        let slide = Arc::make_mut(&mut doc.slides[0]);
         let shape = slide.shapes.iter_mut().find(|shape| shape.id == first).unwrap();
         let ShapeKind::Media(clip) = &mut shape.kind else { panic!("selected shape is media") };
         clip.volume = 0.0;
