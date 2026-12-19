@@ -8873,6 +8873,1002 @@ fn save_to_image_path_is_an_error_not_zip_bytes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn smartart_runs(s: &Session, gid: u64) -> Vec<(Option<f64>, Option<deckcraft_model::Fill>)> {
+    match s.doc().unwrap().shape(deckcraft_model::ShapeId(gid as u32)).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .flat_map(|t| t.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| (r.props.size, r.props.fill.clone()))))
+            .collect(),
+        _ => panic!("not a group"),
+    }
+}
+
+/// A node with many lines shrinks the whole graphic, not only itself: every shape carries the
+/// one scale the fullest node needs, so their text stays the same size, as in PowerPoint.
+#[test]
+fn smartart_shrinks_every_node_alike_for_a_tall_one() {
+    let mut s = session();
+    let mut items = vec![json!("Plan")];
+    items.extend((0..14).map(|i| json!(format!("\tStep {i}"))));
+    items.extend([json!("Build"), json!("\tTest")]);
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let scales: Vec<(Option<f64>, f64)> = match s.doc().unwrap().shape(deckcraft_model::ShapeId(gid as u32)).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .filter_map(|t| match t.body.autofit {
+                Some(deckcraft_model::text::AutoFit::Shrink { font_scale, line_reduction }) => Some((font_scale, line_reduction)),
+                _ => None,
+            })
+            .collect(),
+        _ => panic!("not a group"),
+    };
+    assert!(scales.len() >= 2, "{scales:?}");
+    assert!(scales.iter().all(|s| *s == scales[0]), "one scale for every shape: {scales:?}");
+    assert!(scales[0].0.is_some_and(|f| f < 1.0), "the tall node shrinks them all: {scales:?}");
+    // A set size turns the shared fit off.
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 12})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.0 == Some(12.0)));
+}
+
+/// SmartArt text is sized alike for every node, and the user can set that size.
+#[test]
+fn smartart_font_size_is_one_value_for_every_node() {
+    let mut s = session();
+    let r = s
+        .execute(
+            "insert.smartArt",
+            &json!({"kind": "blockList", "items": ["Internationalisationinternationalisationinternationalisation", "\tScope", "Build", "\tTest"]}),
+        )
+        .unwrap();
+    let gid = r["id"].as_u64().unwrap();
+    // Automatic: the long word shrinks the whole graphic, titles and bullets by the same factor.
+    let auto = smartart_runs(&s, gid);
+    let (title, bullet) = (auto[0].0.unwrap(), auto[1].0.unwrap());
+    assert!(title < 20.0, "the long word shrinks the text: {title}");
+    assert_eq!(auto[2].0.unwrap(), title, "the other node's title is sized alike");
+    assert_eq!(auto[3].0.unwrap(), bullet, "and its bullet");
+    // Set: one size for every node.
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 18})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.0 == Some(18.0)));
+    // At a set size the long word no longer narrows the bullets' indents: they match a graphic
+    // without it.
+    let indents = |s: &Session, gid: u64| match s.doc().unwrap().shape(deckcraft_model::ShapeId(gid as u32)).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .flat_map(|t| t.paragraphs.iter().map(|p| (p.props.margin_left, p.props.indent)))
+            .collect::<Vec<_>>(),
+        _ => panic!("not a group"),
+    };
+    let short =
+        s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "\tScope", "Build", "\tTest"]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("smartArt.fontSize", &json!({"id": short, "size": 18})).unwrap();
+    assert_eq!(indents(&s, gid), indents(&s, short));
+    // format.size with the graphic selected does the same, and it survives an edit.
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.size", &json!({"size": 26})).unwrap();
+    s.execute("smartArt.addNode", &json!({"id": gid, "text": "More"})).unwrap();
+    let runs = smartart_runs(&s, gid);
+    assert!(runs.len() >= 5 && runs.iter().all(|r| r.0 == Some(26.0)), "{runs:?}");
+    // Back to automatic.
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": null})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().any(|r| r.0 != Some(26.0)));
+    assert!(s.execute("smartArt.fontSize", &json!({"id": gid})).is_err());
+    assert!(s.execute("smartArt.fontSize", &json!({"id": gid, "size": -3})).is_err());
+}
+
+/// A SmartArt graphic selected together with a text box: `format.size` sizes the graphic's nodes
+/// and the text box, and the selection stays as it was (regenerating the graphic used to collapse
+/// it to the graphic alone, so the other shapes were skipped).
+#[test]
+fn format_size_on_a_mixed_selection_reaches_the_other_shapes_and_keeps_the_selection() {
+    let mut s = session();
+    let g = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "Build"]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60], "text": "Note"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [g, b]})).unwrap();
+    s.execute("format.size", &json!({"size": 40})).unwrap();
+    let st = s.doc().unwrap();
+    assert_eq!(st.selection.shapes, vec![ShapeId(g as u32), ShapeId(b as u32)], "the selection is as it was");
+    let run = &st.shape(ShapeId(b as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props;
+    assert_eq!(run.size, Some(40.0), "the text box was sized too: {run:?}");
+    let graphic = st.shape(ShapeId(g as u32)).unwrap();
+    assert_eq!(graphic.diagram.as_ref().unwrap().font_size, Some(40.0));
+    assert!(graphic.text.is_none(), "the run formatting skipped the graphic itself, which has no text of its own");
+}
+
+/// Font Color on a SmartArt graphic colours every node's text (it answered ok and changed
+/// nothing).
+#[test]
+fn format_color_on_a_smartart_graphic_colours_every_node() {
+    let mut s = session();
+    let r = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "\tScope", "Build"]})).unwrap();
+    let gid = r["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    let want = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+    let runs = smartart_runs(&s, gid);
+    assert!(runs.len() >= 3 && runs.iter().all(|r| r.1 == want), "{runs:?}");
+    s.execute("smartArt.addNode", &json!({"id": gid, "text": "Ship"})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.1 == want), "the colour survives a regenerate");
+}
+
+/// A picture's own fill shows behind its transparent pixels, as PowerPoint's Format Picture ▸ Fill
+/// sets it: `shape.fill` sets it on a picture and the .pptx keeps it.
+#[test]
+fn shape_fill_on_a_picture_sets_the_fill_behind_it() {
+    const PNG: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf,
+        0xc0, 0xf0, 0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60,
+        0x82,
+    ];
+    let mut s = session();
+    let id = s.execute("insert.picture", &json!({"data": cmd::base64_encode(PNG), "name": "a.png"})).unwrap()["id"].clone();
+    let sid = ShapeId(id.as_u64().unwrap() as u32);
+    s.execute("shape.fill", &json!({"id": id, "color": "#FF0000"})).unwrap();
+    let pic = s.doc().unwrap().shape(sid).unwrap().clone();
+    assert!(format!("{:?}", pic.fill).contains("r: 255"), "{:?}", pic.fill);
+    let bytes = deckcraft_pptx::export(&s.doc().unwrap().doc).unwrap();
+    let back = deckcraft_pptx::import(&bytes).unwrap();
+    let pic = back.slides.iter().flat_map(|sl| sl.shapes.iter()).find(|x| matches!(x.kind, deckcraft_model::ShapeKind::Picture { .. })).unwrap();
+    assert!(format!("{:?}", pic.fill).contains("r: 255"), "the fill survives a save: {:?}", pic.fill);
+    // No Fill takes it away again.
+    s.execute("shape.fill", &json!({"id": id, "none": true})).unwrap();
+    assert!(s.doc().unwrap().shape(sid).unwrap().fill.as_ref().is_none_or(|f| f.is_none()));
+}
+
+/// SmartArt colours are theme references (accent slots), so a theme change recolours the
+/// graphic, as in PowerPoint where Change Colors sets are theme-bound.
+#[test]
+fn a_theme_change_recolours_a_smartart_graphic() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let r = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "Scope", "Build"]})).unwrap();
+    let id = r["id"].clone();
+    let sl = s.execute("slide.inspect", &json!({})).unwrap();
+    let b = sl["shapes"].as_array().unwrap().iter().find(|x| x["id"] == id).unwrap()["box"].clone();
+    let (x0, y0, w, h) = (b[0].as_f64().unwrap(), b[1].as_f64().unwrap(), b[2].as_f64().unwrap(), b[3].as_f64().unwrap());
+    let sample = |s: &mut Session| -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for i in 0..12 {
+            for j in 0..8 {
+                let v = s
+                    .execute(
+                        "slide.colorAt",
+                        &json!({"x": x0 + w * (f64::from(i) + 0.5) / 12.0, "y": y0 + h * (f64::from(j) + 0.5) / 8.0, "scale": 1}),
+                    )
+                    .unwrap();
+                out.insert(v["color"].as_str().unwrap().to_string());
+            }
+        }
+        out
+    };
+    let bg = |s: &mut Session| s.execute("slide.colorAt", &json!({"x": 1, "y": 1, "scale": 1})).unwrap()["color"].as_str().unwrap().to_string();
+    let (bg_before, mut before) = (bg(&mut s), sample(&mut s));
+    s.execute("design.theme", &json!({"name": "Ember"})).unwrap();
+    let (bg_after, mut after) = (bg(&mut s), sample(&mut s));
+    before.remove(&bg_before);
+    after.remove(&bg_after);
+    assert!(!before.is_empty(), "the graphic is drawn: {before:?}");
+    assert_ne!(before, after, "the graphic keeps its old colours after a theme change");
+}
+
+/// Increase and Decrease Font Size on a selected SmartArt graphic step every node's text from the
+/// size they share, as Font Size sets it, and the step survives a regenerate; a text box selected
+/// with it steps from its own size.
+#[test]
+fn grow_and_shrink_on_a_smartart_graphic_step_every_node() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "\tScope", "Build"]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60], "text": "Note"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 18})).unwrap();
+    s.execute("edit.select", &json!({"ids": [b]})).unwrap();
+    s.execute("format.size", &json!({"size": 12})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid, b]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let size_of = |s: &Session| s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    let box_size = |s: &Session| s.doc().unwrap().shape(ShapeId(b as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.size;
+    assert_eq!(size_of(&s), Some(20.0), "18 grows to the next size, 20");
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.0 == Some(20.0)));
+    assert_eq!(box_size(&s), Some(14.0), "the text box steps from its own 12");
+    assert_eq!(s.doc().unwrap().selection.shapes, vec![ShapeId(gid as u32), ShapeId(b as u32)], "the selection is as it was");
+    s.execute("smartArt.addNode", &json!({"id": gid, "text": "Ship"})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.0 == Some(20.0)), "the step survives a regenerate");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
+    assert_eq!(size_of(&s), Some(16.0));
+    // An automatically sized graphic steps from the size its nodes show.
+    let auto = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let first = smartart_runs(&s, auto)[0].0.unwrap();
+    s.execute("edit.select", &json!({"ids": [auto]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let grown = s.doc().unwrap().shape(ShapeId(auto as u32)).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+    assert!(grown > first, "{first} grew to {grown}");
+}
+
+/// An automatically sized graphic whose text overflows is shown shrunk (the scale saved on its
+/// shapes), and Decrease and Increase Font Size step from that shown size, not the larger run size:
+/// shrinking never enlarges the text.
+#[test]
+fn grow_and_shrink_on_a_shrunk_smartart_graphic_step_from_the_shown_size() {
+    let mut s = session();
+    let items: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let run = smartart_runs(&s, gid)[0].0.unwrap();
+    let scale = {
+        let st = s.doc().unwrap();
+        let mut f = None;
+        if let Some(deckcraft_model::ShapeKind::Group { children, .. }) = st.shape(ShapeId(gid as u32)).map(|x| &x.kind) {
+            for c in children {
+                if let Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(v), .. }) = c.text.as_ref().and_then(|t| t.body.autofit) {
+                    f = Some(v);
+                }
+            }
+        }
+        f.unwrap_or(1.0)
+    };
+    assert!(scale < 1.0, "the graphic overflows and shrinks: {scale}");
+    let shown = run * scale;
+    let size_of = |s: &Session| s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
+    let down = size_of(&s);
+    assert!(down < shown, "shrink from the shown {shown} (run {run}) gives {down}");
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": null})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let up = size_of(&s);
+    let next = super::cmd::format::SIZES.iter().copied().find(|v| *v > shown + 0.01).unwrap();
+    assert_eq!(up, next, "grow from the shown {shown} (run {run}) gives the next list size");
+}
+
+/// An imported graphic keeps its drawing: the data model says 20 pt but the drawing shows 20 pt
+/// text at a 0.5 scale, so Increase Font Size steps from the shown 10 pt, not from 20.
+#[test]
+fn grow_on_an_imported_smartart_graphic_steps_from_its_drawing_not_the_data_size() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        let d = g.diagram.as_mut().unwrap();
+        d.imported = true;
+        d.font_size = Some(20.0);
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(0.5), line_reduction: 0.0 });
+                for r in t.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                    r.props.size = Some(20.0);
+                }
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(10.5), "shown 10 pt grows to 10.5, not 24 from the data size");
+}
+
+/// A run with no size of its own shows the paragraph default's: a 12 pt default under a 20 pt run
+/// at a 0.5 scale shows 6 pt, so Decrease Font Size steps from 6 (to 5), not from the explicit 10.
+#[test]
+fn shrink_on_an_imported_smartart_graphic_counts_inherited_run_sizes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        let d = g.diagram.as_mut().unwrap();
+        d.imported = true;
+        d.font_size = Some(20.0);
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(0.5), line_reduction: 0.0 });
+                for r in t.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                    r.props.size = Some(20.0);
+                }
+            }
+            if let Some(t) = children.iter_mut().find_map(|c| c.text.as_mut()) {
+                t.paragraphs[0].def_props.size = Some(12.0);
+                t.paragraphs[0].runs[0].props.size = None;
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(5.0), "the inherited 12 pt shows 6 pt and shrinks to 5, not to 9 from the explicit run");
+}
+
+/// Where the nodes' text differs in size (a 20 pt title over 14 pt bullets), Increase Font Size
+/// steps from the largest size shown and Decrease from the smallest: the one size every node gets
+/// never makes any text move the other way. Increase used to step from the smallest and shrank
+/// the titles.
+#[test]
+fn grow_and_shrink_on_a_smartart_graphic_never_move_any_text_the_other_way() {
+    for up in [true, false] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["Plan", "\tScope", "Build", "\tTest"]})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let before: Vec<f64> = smartart_runs(&s, gid).iter().map(|r| r.0.unwrap()).collect();
+        let (lo, hi) = before.iter().fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(*z), hi.max(*z)));
+        assert!(lo < hi, "titles and bullets differ: {before:?}");
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        s.execute(if up { "format.grow" } else { "format.shrink" }, &json!({})).unwrap();
+        let to = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+        if up {
+            assert!(to > hi, "Increase gives every node more than the largest {hi}: {to}");
+        } else {
+            assert!(to < lo, "Decrease gives every node less than the smallest {lo}: {to}");
+        }
+    }
+}
+
+/// A scale below the renderer's 0.1 floor is drawn at 0.1, so a step starts from that shown size.
+#[test]
+fn grow_on_a_smartart_graphic_clamps_an_imported_scale_like_the_renderer() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let list = crate::shapes_mut(doc, &sel).unwrap();
+        let g = deckcraft_model::find_shape_mut(list, ShapeId(gid as u32)).unwrap();
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for c in children {
+                if let Some(t) = c.text.as_mut() {
+                    t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(0.05), line_reduction: 0.0 });
+                    for r in t.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                        r.props.size = Some(100.0);
+                    }
+                }
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(10.5), "100 pt at the clamped 0.1 shows 10 pt; grow gives 10.5");
+}
+
+/// A node whose runs differ in size (a 20 pt title over 14 pt body) steps from the smallest, so
+/// Decrease and Increase never enlarge the body text.
+#[test]
+fn shrink_on_a_smartart_graphic_steps_from_the_smallest_run_size() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::None);
+                let mut second = t.paragraphs[0].runs[0].clone();
+                second.props.size = Some(14.0);
+                t.paragraphs[0].runs[0].props.size = Some(20.0);
+                t.paragraphs[0].runs.push(second);
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.shrink", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(12.0), "14 pt is the smallest shown size, so shrink gives 12");
+}
+
+/// A shape saved with a scale of 1.0 whose text overflows is drawn shrunk by the renderer, so a
+/// step starts from that drawn size and Decrease never enlarges the text.
+#[test]
+fn shrink_on_a_smartart_graphic_steps_from_the_renderer_calculated_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+                for r in t.paragraphs.iter_mut().flat_map(|p| p.runs.iter_mut()) {
+                    r.props.size = Some(200.0);
+                }
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let shown = crate::cmd::smartart::shown_size(&s, ShapeId(gid as u32)).unwrap();
+    assert!(shown > 96.0 && shown < 199.0, "200 pt is drawn smaller: {shown}");
+    s.execute("format.shrink", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+    // Above the size list a step is 8 points (#2059): from the drawn size, not from 200.
+    assert!((z - (shown - 8.0).max(96.0)).abs() < 1e-6, "one step down from the drawn size {shown}, not from 200: {z}");
+}
+
+/// The Font dialog's size on a selected graphic is the graphic's size, as Font Size sets it: kept
+/// on the diagram and drawn on every node.
+#[test]
+fn the_font_dialog_size_on_a_smartart_graphic_is_kept_on_the_diagram() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"size": 30})).unwrap();
+    let runs = |s: &Session| -> Vec<Option<f64>> {
+        match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+            Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+                .iter()
+                .filter_map(|c| c.text.as_ref())
+                .flat_map(|t| t.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.props.size)))
+                .collect(),
+            _ => panic!("not a group"),
+        }
+    };
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, Some(30.0));
+    assert!(!runs(&s).is_empty() && runs(&s).iter().all(|r| *r == Some(30.0)), "{:?}", runs(&s));
+    assert_eq!(s.doc().unwrap().selection.shapes, vec![id], "the graphic stays selected");
+    // Without a size the dialog leaves the graphic's size alone.
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"italic": true})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, Some(30.0));
+}
+
+/// Text in a nested group of an imported drawing is measured in the box it has on the slide: the
+/// nested group's own stretch counts with the graphic's, so the shown size is what is drawn.
+#[test]
+fn the_shown_size_of_an_imported_smartart_graphic_counts_a_nested_groups_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    // Long text that fits its node at 20 pt; then the node goes into a group drawn at a quarter size.
+    let nest = |s: &mut Session, k: f64| {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+        let at = children.iter().position(|c| c.text.is_some()).unwrap();
+        let mut node = children[at].clone();
+        let t = node.text.as_mut().unwrap();
+        t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
+        for p in &mut t.paragraphs {
+            for r in &mut p.runs {
+                r.text = "some words that take a few lines to set in the node ".repeat(3);
+                r.props.size = Some(20.0);
+            }
+        }
+        let x = node.xfrm.unwrap();
+        children[at] = deckcraft_model::Shape {
+            id: ShapeId(node.id.0 + 100_000),
+            xfrm: Some(deckcraft_geom::Xfrm::new(x.x, x.y, x.w * k, x.h * k)),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![node], child: x },
+            ..Default::default()
+        };
+    };
+    let mut flat = session();
+    let fid = flat.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(fid, gid);
+    nest(&mut flat, 1.0);
+    nest(&mut s, 0.25);
+    let full = crate::cmd::smartart::shown_size(&flat, id).unwrap();
+    let small = crate::cmd::smartart::shown_size(&s, id).unwrap();
+    assert!(small < full * 0.9, "a quarter-size nested group shrinks its text further: {small} (unscaled group: {full})");
+}
+
+/// A resized graphic measures its text in the box each node has on the slide, as the renderer
+/// draws it: text that fits in the child space but overflows the shrunk graphic shares a shrink,
+/// and the shown size reflects it.
+#[test]
+fn a_resized_smartart_graphic_fits_its_text_in_the_displayed_box() {
+    let mut s = session();
+    let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let scales = |s: &Session| -> Vec<f64> {
+        match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+            Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+                .iter()
+                .filter_map(|c| c.text.as_ref())
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale.unwrap_or(1.0),
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
+                })
+                .collect(),
+            _ => panic!("not a group"),
+        }
+    };
+    assert!(scales(&s).iter().all(|v| *v == 1.0), "the text fits the graphic at full size: {:?}", scales(&s));
+    let full = crate::cmd::smartart::shown_size(&s, id).unwrap();
+    // Shrink the group's box and keep its child space: the shapes draw at 0.35 of their size.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        let x = g.xfrm.as_mut().unwrap();
+        x.w *= 0.35;
+        x.h *= 0.35;
+    }
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    crate::cmd::smartart::share_after_edit(&mut s, first).unwrap();
+    let v = scales(&s);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0] && *x < 1.0), "one shared shrink for the displayed box: {v:?}");
+    let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+    assert!(shown < full, "the shown size {shown} reflects the shrink (was {full})");
+}
+
+/// Editing one node's text refits the whole graphic at one scale, so the other nodes do not keep
+/// the scale of the old text and Increase Font Size steps from what every node shows.
+#[test]
+fn editing_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
+    let mut s = session();
+    let long = "word ".repeat(60);
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let scales = |s: &Session| -> Vec<Option<f64>> {
+        match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
+            Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+                .iter()
+                .filter_map(|c| c.text.as_ref())
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
+                })
+                .collect(),
+            _ => panic!("not a group"),
+        }
+    };
+    let first = match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": long})).unwrap();
+    let v = scales(&s);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
+/// A word an edit makes too long for its line wraps mid-word without overflowing down, so the
+/// text layout asks for no shrink; the graphic still shrinks every node alike, as a freshly
+/// generated one would.
+#[test]
+fn editing_a_smartart_node_to_a_long_word_shrinks_every_node() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let scales = |s: &Session| -> Vec<Option<f64>> {
+        match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
+            Some(deckcraft_model::ShapeKind::Group { children, .. }) => children
+                .iter()
+                .filter_map(|c| c.text.as_ref())
+                .map(|t| match t.body.autofit {
+                    Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                    other => panic!("a node without shrink-on-overflow: {other:?}"),
+                })
+                .collect(),
+            _ => panic!("not a group"),
+        }
+    };
+    let first = match s.doc().unwrap().shape(ShapeId(gid as u32)).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "Supercalifragilisticexpialidocious_and_more_letters_still"})).unwrap();
+    let v = scales(&s);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long word shrinks the graphic: {v:?}");
+}
+
+/// The saved shrink scale of every shape with text in a graphic, those inside nested groups too.
+fn smartart_scales_deep(s: &Session, gid: ShapeId) -> Vec<Option<f64>> {
+    let mut out = vec![];
+    let g = s.doc().unwrap().shape(gid).unwrap().clone();
+    deckcraft_model::walk(std::slice::from_ref(&g), &mut |sh, _| {
+        if let Some(t) = &sh.text {
+            match t.body.autofit {
+                Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => out.push(font_scale),
+                other => panic!("a node without shrink-on-overflow: {other:?}"),
+            }
+        }
+    });
+    out
+}
+
+/// An imported drawing may keep a node's shape inside a group of its own. Text typed there shrinks
+/// every node alike, the nested one included: it used to be left out of the shared fit, so it
+/// shrank on its own while the others stayed at full size.
+#[test]
+fn editing_a_nested_node_of_an_imported_smartart_graphic_shares_the_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let node = {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+        let at = children.iter().position(|c| c.text.is_some()).unwrap();
+        let node = children[at].clone();
+        let x = node.xfrm.unwrap();
+        children[at] = deckcraft_model::Shape {
+            id: ShapeId(node.id.0 + 100_000),
+            xfrm: Some(x),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![node.clone()], child: x },
+            ..Default::default()
+        };
+        node.id
+    };
+    s.execute("text.edit", &json!({"id": node.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.len() > 2 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale, the nested one too: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
+/// A word is measured at the size its run shows: a run with no size of its own inherits the
+/// paragraph's, so a word that fits its line at an inherited 8 pt does not shrink the graphic
+/// (it was measured at 18 pt, which shrank every node).
+#[test]
+fn a_smartart_word_is_measured_at_the_size_its_run_inherits() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let node = {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("not a group") };
+        let node = children.iter_mut().find(|c| c.text.is_some()).unwrap();
+        // As many letters as fill the line at 12 pt by the rough advance the word rule uses: well
+        // inside it at 8 pt, half as wide again as it at 18 pt.
+        let letters = ((node.xfrm.unwrap().w - 14.4) / (0.6 * 12.0)).floor() as usize;
+        for p in &mut node.text.as_mut().unwrap().paragraphs {
+            p.def_props.size = Some(8.0);
+            for r in &mut p.runs {
+                r.props.size = None;
+                r.text = "a".repeat(letters);
+            }
+        }
+        node.id
+    };
+    crate::cmd::smartart::share_after_edit(&mut s, node).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.iter().all(|x| *x == Some(1.0)), "the word fits at the size it shows, so nothing shrinks: {v:?}");
+}
+
+/// The Font dialog opens on a selected graphic with the size its text shows and sends it back
+/// when the user leaves Size alone: that is no new size, so an automatically sized graphic stays
+/// automatic (it used to be fixed at the dialog's 18 pt default).
+#[test]
+fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_when_its_size_is_unchanged() {
+    let mut s = session();
+    let items: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    let opened = match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+        other => panic!("no font dialog: {other:?}"),
+    };
+    let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+    assert!((opened - shown).abs() < 0.01, "the dialog opens with the shown size {shown}: {opened}");
+    s.execute("format.fontDialog", &json!({"size": opened, "italic": true})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, None, "the unchanged size is not set");
+    s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size, Some(opened + 2.0));
+}
+
+/// Two sizes on one line (a 20 pt run beside a 14 pt run): Increase Font Size steps from the
+/// larger, so the 20 pt text does not shrink (the line used to report only its smallest size).
+#[test]
+fn grow_on_a_smartart_graphic_steps_from_the_largest_run_on_a_line() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+            for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::None);
+                let mut second = t.paragraphs[0].runs[0].clone();
+                second.props.size = Some(14.0);
+                t.paragraphs[0].runs[0].props.size = Some(20.0);
+                t.paragraphs[0].runs.push(second);
+            }
+        }
+    }
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!(z, Some(24.0), "20 pt is the largest size shown, so Increase gives 24");
+}
+
+/// A size set on some text of a node after the graphic's own size was set is what the node shows:
+/// Increase Font Size on the graphic steps from it and does not shrink it to the graphic's size
+/// plus a step.
+#[test]
+fn grow_on_a_sized_smartart_graphic_counts_a_larger_size_set_on_a_node() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 18})).unwrap();
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.size", &json!({"size": 40})).unwrap();
+    assert!(smartart_runs(&s, gid).iter().any(|r| r.0 == Some(40.0)), "the node's text is 40 pt");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.grow", &json!({})).unwrap();
+    let z = s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size.unwrap();
+    assert!(z > 40.0, "Increase steps from the 40 pt the node shows, not from the graphic's 18: {z}");
+}
+
+/// Two automatic graphics that show different sizes, selected together: the Font dialog opens with
+/// the first one's size, and leaving Size alone sets no size on either (the second used to be
+/// fixed at the first one's size).
+#[test]
+fn the_font_dialog_leaves_two_automatic_smartart_graphics_automatic_when_its_size_is_unchanged() {
+    let mut s = session();
+    let long: Vec<String> = (0..6).map(|i| format!("Item number {i} with a rather long line of text to wrap")).collect();
+    let a = s.execute("insert.smartArt", &json!({"kind": "process", "items": long})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let shown = |s: &Session, g: u64| crate::cmd::smartart::shown_size(s, ShapeId(g as u32)).unwrap();
+    assert!(shown(&s, a) < shown(&s, b), "the crowded graphic shows smaller text");
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    let opened = match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+        other => panic!("no font dialog: {other:?}"),
+    };
+    s.execute("format.fontDialog", &json!({"size": opened, "italic": true})).unwrap();
+    let set = |s: &Session, g: u64| s.doc().unwrap().shape(ShapeId(g as u32)).unwrap().diagram.as_ref().unwrap().font_size;
+    assert_eq!((set(&s, a), set(&s, b)), (None, None), "the unchanged size is set on neither graphic");
+    s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+    assert_eq!((set(&s, a), set(&s, b)), (Some(opened + 2.0), Some(opened + 2.0)), "a changed size is set on both");
+}
+
+/// A graphic selected with a text box: the Font dialog opens with the text box's size, or the
+/// default when the graphic comes first, and sends it back when Size is left alone. That is no new
+/// size for the graphic, which stays automatic whichever shape was selected first (it used to be
+/// fixed at the size the dialog showed).
+#[test]
+fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_beside_another_shape() {
+    for graphic_first in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        let tb = s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 60], "text": "Beside"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+        s.execute("format.size", &json!({"size": 24})).unwrap();
+        let ids = if graphic_first { [gid, tb] } else { [tb, gid] };
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        let opened = match s.ui_requests.last() {
+            Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+            other => panic!("no font dialog: {other:?}"),
+        };
+        let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+        assert!((opened - shown).abs() >= 0.01, "the dialog opens with a size the graphic does not show: {opened} vs {shown}");
+        s.execute("format.fontDialog", &json!({"size": opened, "bold": true})).unwrap();
+        let set = |s: &Session| s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size;
+        assert_eq!(set(&s), None, "the unchanged size is not set on the graphic (graphic first: {graphic_first})");
+        let bold = s.doc().unwrap().shape(ShapeId(tb as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.bold;
+        assert_eq!(bold, Some(true), "the text box still takes the dialog's settings");
+        s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+        assert_eq!(set(&s), Some(opened + 2.0), "a changed size is set on the graphic");
+    }
+}
+
+/// `text.set` on a node is a text edit like typing: the other nodes take the one scale the new text
+/// needs (it used to fit the edited node alone, so the nodes showed different sizes).
+#[test]
+fn text_set_on_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
+/// However text comes into a node, the other nodes take the one scale it needs: every change of
+/// text passes the one place that fits a graphic again, also on a slide that is not shown (each of
+/// these used to fit the edited node alone or not at all, so the nodes showed different sizes).
+#[test]
+fn every_way_text_comes_into_a_smartart_node_shares_the_new_scale() {
+    type Way = (&'static str, fn(&mut Session, ShapeId));
+    fn select_all(s: &mut Session, first: ShapeId) {
+        s.execute("text.edit", &json!({"id": first.0})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+    }
+    let ways: [Way; 7] = [
+        ("typing", |s, first| {
+            select_all(s, first);
+            s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+        }),
+        ("pasting", |s, first| {
+            select_all(s, first);
+            s.execute("edit.paste", &json!({"text": "word ".repeat(60)})).unwrap();
+        }),
+        ("AutoCorrect", |s, first| {
+            s.prefs.ac_entries.push(("Aq".to_string(), "word ".repeat(60)));
+            s.execute("text.edit", &json!({"id": first.0})).unwrap();
+            s.execute("text.move", &json!({"to": "end"})).unwrap_or_default();
+            s.execute("text.insert", &json!({"text": " "})).unwrap();
+        }),
+        ("Replace, from another slide", |s, _| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            let r = s.execute("text.replace", &json!({"text": "Aq", "with": "word ".repeat(60)})).unwrap();
+            assert_eq!(r["replaced"], 1);
+        }),
+        ("a spelling change", |s, first| {
+            s.execute("review.spellingChange", &json!({"shape": first.0, "word": "Aq", "to": "word ".repeat(60)})).unwrap();
+        }),
+        ("text.set", |s, first| {
+            s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+        }),
+        ("text.set naming the slide, from another slide", |s, first| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            s.execute("text.set", &json!({"id": first.0, "slide": 0, "text": "word ".repeat(60)})).unwrap();
+        }),
+    ];
+    for (way, run) in ways {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Aq", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+        let first = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().children().iter().find(|c| c.text.is_some()).unwrap().id;
+        run(&mut s, first);
+        let g = s.doc().unwrap().doc.slides[0].shapes.iter().find(|x| x.diagram.is_some()).unwrap().clone();
+        let text = g.children().iter().find(|c| c.id == first).unwrap().text.as_ref().unwrap().text();
+        assert!(text.contains("word word"), "{way}: the long text is in the node: {text:?}");
+        let v: Vec<Option<f64>> = g
+            .children()
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .map(|t| match t.body.autofit {
+                Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                other => panic!("{way}: a node without shrink-on-overflow: {other:?}"),
+            })
+            .collect();
+        assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "{way}: every node has the one shared scale: {v:?}");
+        assert!(v[0].unwrap() < 1.0, "{way}: the long text shrinks the graphic: {v:?}");
+    }
+}
+
+/// A colour set on a node's text moves no line: the graphic's scale stays as it is, also one a
+/// file saved that a fresh fit would not give. Text typed afterwards fits the graphic again.
+#[test]
+fn a_color_on_smartart_text_leaves_the_saved_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let first = s.doc().unwrap().shape(ShapeId(gid)).unwrap().children().iter().find(|c| c.text.is_some()).unwrap().id;
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid)).unwrap();
+        for c in g.children_mut().unwrap() {
+            if let Some(t) = c.text.as_mut() {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(0.5), line_reduction: 0.0 });
+            }
+        }
+    }
+    let saved = smartart_scales_deep(&s, ShapeId(gid));
+    s.select(|_, sel| (sel.shapes, sel.text) = (vec![first], None)).unwrap();
+    s.execute("format.color", &json!({"color": "#C00000"})).unwrap();
+    let run = s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].clone();
+    assert!(run.props.fill.is_some(), "the colour is on the text");
+    assert_eq!(smartart_scales_deep(&s, ShapeId(gid)), saved, "the saved scale stays");
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "b"})).unwrap();
+    assert_ne!(smartart_scales_deep(&s, ShapeId(gid)), saved, "typed text fits the graphic again");
+}
+
+/// The edit and the fit that follows it are one step: Undo puts back the text and every node's
+/// scale together. A second graphic and a text box on the slide are left exactly as they were.
+#[test]
+fn a_smartart_text_edit_and_its_fit_are_one_undo_step_and_touch_nothing_else() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let other = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["D", "E"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let boxed = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 40], "text": "Plain"})).unwrap()["id"].as_u64().unwrap() as u32;
+    s.execute("text.exit", &json!({})).unwrap_or_default();
+    let shape = |s: &Session, id: u32| s.doc().unwrap().shape(ShapeId(id)).unwrap().clone();
+    let first = shape(&s, gid).children().iter().find(|c| c.text.is_some()).unwrap().id;
+    let before = (shape(&s, gid), shape(&s, other), shape(&s, boxed));
+    s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+    assert_ne!(shape(&s, gid), before.0);
+    assert_eq!((shape(&s, other), shape(&s, boxed)), (before.1.clone(), before.2.clone()), "nothing else on the slide changed");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(shape(&s, gid), before.0, "one Undo takes the text and every node's scale back");
+    // Typing in the text box leaves both graphics alone.
+    s.execute("text.edit", &json!({"id": boxed})).unwrap();
+    s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+    assert_eq!((shape(&s, gid), shape(&s, other)), (before.0, before.1));
+}
+
+/// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
+/// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
+#[test]
+fn the_shown_size_of_a_smartart_graphic_counts_the_groups_above_it() {
+    let mut s = session();
+    let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
+    let g = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60]})).unwrap()["id"].as_u64().unwrap();
+    let outer = s.execute("arrange.group", &json!({"ids": [g, b]})).unwrap()["id"].as_u64().unwrap();
+    let full = crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap();
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(outer as u32)).unwrap();
+        let x = sh.xfrm.as_mut().unwrap();
+        x.w *= 0.25;
+        x.h *= 0.25;
+    }
+    let small = crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap();
+    assert!(small < full, "the quarter-size group shrinks the text drawn: {small} (was {full})");
+}
+
+/// A graphic turned a quarter inside a group squeezed to a quarter of its width has its nodes
+/// drawn at a quarter of their height, not of their width: the shown size is the one of a graphic
+/// whose group is squeezed in height (the rotation used to be left out of the measure).
+#[test]
+fn the_shown_size_of_a_smartart_graphic_counts_a_rotation_under_a_resized_group() {
+    let shown = |rot: f64, kw: f64, kh: f64| {
+        let mut s = session();
+        let items: Vec<String> = (0..3).map(|i| format!("Step {i} of the plan with some words")).collect();
+        let g = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60]})).unwrap()["id"].as_u64().unwrap();
+        let outer = s.execute("arrange.group", &json!({"ids": [g, b]})).unwrap()["id"].as_u64().unwrap();
+        {
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            let list = crate::shapes_mut(doc, &sel).unwrap();
+            deckcraft_model::find_shape_mut(list, ShapeId(g as u32)).unwrap().xfrm.as_mut().unwrap().rot = rot;
+            let x = deckcraft_model::find_shape_mut(list, ShapeId(outer as u32)).unwrap().xfrm.as_mut().unwrap();
+            x.w *= kw;
+            x.h *= kh;
+        }
+        crate::cmd::smartart::shown_size(&s, ShapeId(g as u32)).unwrap()
+    };
+    let (narrow, short) = (shown(0.0, 0.25, 1.0), shown(0.0, 1.0, 0.25));
+    assert!((narrow - short).abs() > 0.5, "a quarter of the width and a quarter of the height fit the text differently: {narrow}, {short}");
+    let turned = shown(90.0, 0.25, 1.0);
+    assert!((turned - short).abs() < 0.05, "turned a quarter, the squeezed width takes the nodes' height: {turned} (short {short}, narrow {narrow})");
+}
+
 #[test]
 fn unsupported_save_paths_are_refused_and_write_nothing() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ext-{}", std::process::id()));
@@ -9260,6 +10256,131 @@ fn outline_export_skips_footer_date_and_slide_number() {
     assert!(!rtf.contains("Company Confidential") && !rtf.contains("1 May 2026"), "{rtf:?}");
 }
 
+/// A line break (`a:br`) with no size of its own resolves to the paragraph default, but it does not
+/// decide a nonempty line's size: 40 pt text with a 12 pt break shows 40, so Increase Font Size
+/// goes to 44 and Decrease to 36. A line holding only a break shows the break's size, the
+/// smallest there, so Decrease steps from that 12 to 11, also for the empty line between two
+/// breaks after 40 pt text.
+#[test]
+fn steps_on_an_imported_smartart_graphic_ignore_breaks_on_nonempty_lines() {
+    use deckcraft_model::text::{Run, RunKind};
+    let step_from = |cmd: &str, text_run: bool, breaks: usize, after: bool| {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A"]})).unwrap()["id"].as_u64().unwrap();
+        {
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid as u32)).unwrap();
+            let d = g.diagram.as_mut().unwrap();
+            d.imported = true;
+            d.font_size = Some(40.0);
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind {
+                let t = children.iter_mut().find_map(|c| c.text.as_mut()).unwrap();
+                t.body.autofit = None;
+                let p = &mut t.paragraphs[0];
+                p.def_props.size = Some(12.0);
+                p.runs.clear();
+                if text_run {
+                    let mut r = Run::new("Plan");
+                    r.props.size = Some(40.0);
+                    p.runs.push(r);
+                }
+                for _ in 0..breaks {
+                    p.runs.push(Run { kind: RunKind::Break, ..Run::new("") });
+                }
+                if after {
+                    let mut r = Run::new("Plan");
+                    r.props.size = Some(40.0);
+                    p.runs.push(r);
+                }
+            }
+        }
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        s.execute(cmd, &json!({})).unwrap();
+        s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().diagram.as_ref().unwrap().font_size
+    };
+    assert_eq!(step_from("format.grow", true, 1, true), Some(44.0), "the 12 pt break beside 40 pt text does not set the size");
+    assert_eq!(step_from("format.shrink", true, 1, true), Some(36.0), "nor does it for Decrease, which steps from the smallest size shown");
+    assert_eq!(step_from("format.shrink", false, 1, false), Some(11.0), "a line of only a break shows the break's size");
+    assert_eq!(step_from("format.shrink", true, 2, false), Some(11.0), "the empty line between two breaks shows the break's size");
+}
+
+/// Font Size on a graphic opened from a file keeps the file's drawing (PowerPoint only resizes its text): the
+/// children keep their ids and geometry, their runs and end marks take the size, and the size is recorded.
+#[test]
+fn format_size_on_an_imported_smartart_graphic_keeps_its_drawing() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let gid = ShapeId(gid as u32);
+    let snapshot = |s: &Session| {
+        let g = s.doc().unwrap().shape(gid).unwrap().clone();
+        let deckcraft_model::ShapeKind::Group { children, .. } = g.kind else { panic!("group") };
+        children
+    };
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), gid).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+    }
+    let before: Vec<_> = snapshot(&s).iter().map(|c| (c.id, c.xfrm)).collect();
+    s.execute("edit.select", &json!({"ids": [gid.0]})).unwrap();
+    s.execute("format.size", &json!({"size": 31})).unwrap();
+    let after = snapshot(&s);
+    assert_eq!(before, after.iter().map(|c| (c.id, c.xfrm)).collect::<Vec<_>>(), "the drawing's ids and geometry stay");
+    let d = s.doc().unwrap().shape(gid).unwrap().diagram.clone().unwrap();
+    assert!(d.imported, "still an imported graphic");
+    assert_eq!(d.font_size, Some(31.0));
+    let texts: Vec<_> = after.iter().filter_map(|c| c.text.as_ref()).collect();
+    assert!(!texts.is_empty());
+    for t in texts {
+        assert_eq!(t.body.autofit, Some(deckcraft_model::text::AutoFit::None));
+        for p in &t.paragraphs {
+            assert_eq!(p.end_props.size, Some(31.0));
+            assert!(p.runs.iter().all(|r| r.props.size == Some(31.0)));
+        }
+    }
+    // Automatic again after a set size: the drawing's own sizes are gone, so the graphic is laid out
+    // afresh and its text is sized automatically, not left at 31 pt (or at 1 pt after a tiny size).
+    s.execute("smartArt.fontSize", &json!({"id": gid.0, "size": null})).unwrap();
+    let again = snapshot(&s);
+    let d = s.doc().unwrap().shape(gid).unwrap().diagram.clone().unwrap();
+    assert!(!d.imported, "laid out afresh");
+    assert_eq!(d.font_size, None);
+    let texts: Vec<_> = again.iter().filter_map(|c| c.text.as_ref()).collect();
+    assert!(!texts.is_empty());
+    for t in texts {
+        assert!(matches!(t.body.autofit, Some(deckcraft_model::text::AutoFit::Shrink { .. })), "shrink on overflow is back");
+        assert!(t.paragraphs.iter().flat_map(|p| &p.runs).all(|r| r.props.size != Some(31.0)), "the set size is gone");
+    }
+}
+
+/// Automatic on an imported graphic that never had a size set keeps the file's drawing.
+#[test]
+fn automatic_size_on_an_untouched_imported_smartart_graphic_keeps_its_drawing() {
+    let mut s = session();
+    let gid = ShapeId(s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap() as u32);
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), gid).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+    }
+    let kids = |s: &Session| -> Vec<(ShapeId, Option<deckcraft_geom::Xfrm>)> {
+        match &s.doc().unwrap().shape(gid).unwrap().kind {
+            deckcraft_model::ShapeKind::Group { children, .. } => children.iter().map(|c| (c.id, c.xfrm)).collect(),
+            _ => panic!("not a group"),
+        }
+    };
+    let before = kids(&s);
+    s.execute("smartArt.fontSize", &json!({"id": gid.0, "size": null})).unwrap();
+    assert_eq!(kids(&s), before, "ids and geometry stay");
+    assert!(s.doc().unwrap().shape(gid).unwrap().diagram.as_ref().unwrap().imported, "still an imported graphic");
+}
+
 #[test]
 fn shape_adjust_and_quick_style_reject_invalid_index() {
     let mut s = session();
@@ -9273,6 +10394,465 @@ fn shape_adjust_and_quick_style_reject_invalid_index() {
     assert_eq!(s.doc().unwrap().shape(id).unwrap().geom, before.geom);
     assert_eq!(s.doc().unwrap().shape(id).unwrap().style, before.style);
     s.execute("shape.adjust", &json!({"value": 0.4})).unwrap();
+}
+
+/// Font Color on a graphic opened from a file keeps the file's drawing (PowerPoint only recolours its text): the
+/// children keep their ids and geometry, their runs and end marks take the colour, and it is recorded.
+#[test]
+fn format_color_on_an_imported_smartart_graphic_keeps_its_drawing() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let children = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        g.diagram.as_mut().unwrap().imported = true;
+    }
+    let before: Vec<_> = children(&s).iter().map(|c| (c.id, c.xfrm)).collect();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    let after = children(&s);
+    assert_eq!(before, after.iter().map(|c| (c.id, c.xfrm)).collect::<Vec<_>>(), "the drawing's ids and geometry stay");
+    let green = deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0));
+    let d = s.doc().unwrap().shape(id).unwrap().diagram.clone().unwrap();
+    assert!(d.imported, "still an imported graphic");
+    assert_eq!(d.text_color, Some(green.clone()));
+    let want = Some(deckcraft_model::Fill::solid(green));
+    let texts: Vec<_> = after.iter().filter_map(|c| c.text.as_ref()).collect();
+    assert!(!texts.is_empty());
+    for t in texts {
+        for p in &t.paragraphs {
+            assert_eq!(p.end_props.fill, want);
+            assert!(p.runs.iter().all(|r| r.props.fill == want));
+        }
+    }
+}
+
+fn smartart_diagram(s: &Session, id: ShapeId) -> deckcraft_model::Diagram {
+    s.doc().unwrap().shape(id).unwrap().diagram.clone().unwrap()
+}
+
+fn mark_imported(s: &mut Session, id: ShapeId) {
+    let st = s.doc_mut().unwrap();
+    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let sel = st.selection.clone();
+    deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap().diagram.as_mut().unwrap().imported = true;
+}
+
+/// The Font dialog's colour (and size) on a selected graphic is the diagram's, like Font Color and Font Size: it lasts
+/// across a regenerate, and the other selected shapes still get the run formatting.
+#[test]
+fn font_dialog_colour_on_a_selected_smartart_graphic_lasts() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"color": "#00AA00", "size": 23})).unwrap();
+    let green = deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0));
+    let d = smartart_diagram(&s, id);
+    assert_eq!((d.text_color, d.font_size), (Some(green), Some(23.0)));
+    // Another edit regenerates the graphic; the colour is still there.
+    s.execute("smartArt.style", &json!({"id": gid, "style": "flat"})).unwrap();
+    assert!(smartart_diagram(&s, id).text_color.is_some());
+}
+
+fn graphic_runs(s: &Session, id: ShapeId) -> Vec<deckcraft_model::RunProps> {
+    match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .flat_map(|t| t.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.props.clone())))
+            .collect(),
+        _ => panic!("group"),
+    }
+}
+
+/// Every setting of the Font dialog on a selected graphic (family, bold, italic, underline, strikethrough, caps,
+/// spacing) is on its text and lasts across a regenerate; on an imported graphic it is applied in place.
+#[test]
+fn font_dialog_run_settings_on_a_selected_smartart_graphic_last() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        if imported {
+            mark_imported(&mut s, id);
+        }
+        s.execute(
+            "format.fontDialog",
+            &json!({"family": "Georgia", "bold": true, "italic": true, "underline": "sng", "strike": "single", "caps": "all", "spacing": 2.0}),
+        )
+        .unwrap();
+        let check = |s: &Session| {
+            let runs = graphic_runs(s, id);
+            assert!(!runs.is_empty());
+            for r in runs {
+                assert_eq!(
+                    (r.font.as_deref(), r.bold, r.italic, r.underline.as_deref(), r.caps, r.spacing),
+                    (Some("Georgia"), Some(true), Some(true), Some("sng"), Some(deckcraft_model::text::Caps::All), Some(2.0)),
+                    "imported={imported}"
+                );
+                assert!(r.strike.is_some());
+            }
+        };
+        check(&s);
+        assert!(smartart_diagram(&s, id).text_style.is_some());
+        if !imported {
+            // A regenerate (any outline edit) keeps them.
+            s.execute("smartArt.style", &json!({"id": gid, "style": "subtle"})).unwrap();
+            check(&s);
+        }
+    }
+}
+
+fn opened_font_dialog(s: &mut Session) -> Value {
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params.clone(),
+        other => panic!("no font dialog: {other:?}"),
+    }
+}
+
+/// The Font dialog sends back every setting it shows. On a graphic only the ones the user changed
+/// are its text's: a new colour leaves a bold title bold and the fonts the theme's (every node used
+/// to be set to the dialog's not-bold, not-italic and one fixed family).
+#[test]
+fn the_font_dialog_changes_only_the_settings_touched_on_a_smartart_graphic() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        if imported {
+            mark_imported(&mut s, id);
+            // The file's drawing has bold text.
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            if let deckcraft_model::ShapeKind::Group { children, .. } =
+                &mut deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap().kind
+            {
+                for r in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|t| &mut t.paragraphs).flat_map(|p| &mut p.runs) {
+                    r.props.bold = Some(true);
+                }
+            }
+        }
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        let before = graphic_runs(&s, id);
+        let mut sent = opened_font_dialog(&mut s);
+        sent["color"] = json!("#00AA00");
+        s.execute("format.fontDialog", &sent).unwrap();
+        let d = smartart_diagram(&s, id);
+        assert!(d.text_color.is_some(), "the colour is set (imported={imported})");
+        assert_eq!((d.text_style, d.font_size), (None, None), "nothing else is (imported={imported})");
+        let after = graphic_runs(&s, id);
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!(
+                (&a.font, a.bold, a.italic, &a.underline, a.strike),
+                (&b.font, b.bold, b.italic, &b.underline, b.strike),
+                "imported={imported}"
+            );
+            assert_eq!((a.baseline, a.caps, a.spacing), (b.baseline, b.caps, b.spacing), "imported={imported}");
+        }
+        // A setting made through the dialog shows when it opens again, so it can be taken back.
+        let mut sent = opened_font_dialog(&mut s);
+        sent["bold"] = json!(true);
+        sent["italic"] = json!(true);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(true) && r.italic == Some(true)), "imported={imported}");
+        let mut sent = opened_font_dialog(&mut s);
+        assert_eq!((&sent["bold"], &sent["italic"]), (&json!(true), &json!(true)), "the dialog shows the graphic's settings");
+        sent["bold"] = json!(false);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(false) && r.italic == Some(true)), "imported={imported}");
+    }
+}
+
+/// Wider text from the Font dialog on an imported graphic is fitted again: the nodes share a new,
+/// smaller scale in the same edit (they used to keep the scale of the narrower text and overflow).
+#[test]
+fn font_dialog_spacing_on_an_imported_smartart_graphic_fits_the_text_again() {
+    let mut s = session();
+    let items = ["word ".repeat(60), "B".to_string(), "C".to_string()];
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    mark_imported(&mut s, id);
+    let before = smartart_scales_deep(&s, id);
+    assert!(before[0].unwrap() < 1.0, "the long text shrinks the graphic: {before:?}");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"spacing": 6.0})).unwrap();
+    let after = smartart_scales_deep(&s, id);
+    assert!(after.len() > 1 && after.iter().all(|x| *x == after[0]), "one shared scale: {after:?}");
+    assert!(after[0].unwrap() < before[0].unwrap(), "the wider text shrinks further: {after:?} (was {before:?})");
+}
+
+/// Font Color on a generated graphic colours its text where it is: colour does not move the layout,
+/// so the nodes keep their ids and the formatting typed into them (the graphic used to be laid out
+/// afresh from its plain text, which dropped a bold word).
+#[test]
+fn format_color_on_a_generated_smartart_graphic_keeps_formatting_typed_into_its_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let kids = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    let first = kids(&s).iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let ids: Vec<ShapeId> = kids(&s).iter().map(|c| c.id).collect();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    assert_eq!(kids(&s).iter().map(|c| c.id).collect::<Vec<_>>(), ids, "the nodes keep their ids");
+    let node = s.doc().unwrap().shape(first).unwrap().text.clone().unwrap();
+    assert!(node.paragraphs[0].runs.iter().all(|r| r.props.bold == Some(true)), "the bold typed into the node stays");
+    let green = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.1 == green), "every node's text is green");
+    assert!(smartart_diagram(&s, id).text_color.is_some(), "and the colour is the diagram's, for the next layout");
+}
+
+/// Clear All Formatting on a selected graphic puts its text colour and size back to automatic, for a generated graphic
+/// and, in place, for an imported one.
+#[test]
+fn clear_formatting_on_a_selected_smartart_graphic_resets_colour_and_size() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+        s.execute("format.size", &json!({"size": 31})).unwrap();
+        s.execute("format.fontDialog", &json!({"bold": true, "italic": true, "underline": "sng", "family": "Georgia"})).unwrap();
+        if imported {
+            mark_imported(&mut s, id);
+        }
+        s.execute("format.clear", &json!({})).unwrap();
+        let d = smartart_diagram(&s, id);
+        assert_eq!((d.text_color, d.font_size, d.imported), (None, None, imported));
+        let kids = match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+            deckcraft_model::ShapeKind::Group { children, .. } => children,
+            _ => panic!("group"),
+        };
+        let green = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+        for t in kids.iter().filter_map(|c| c.text.as_ref()) {
+            assert!(t.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.props.fill != green)), "imported={imported}: the green is gone");
+        }
+        // Bold, italic and the rest go too, with the stored text look.
+        assert!(d.text_style.is_none());
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold.is_none() && r.italic.is_none() && r.underline.is_none() && r.font.is_none()));
+    }
+}
+
+/// Clear All Formatting on an imported graphic is one edit, and brings shrink-on-overflow back only on the text a set
+/// size had fixed: a child the file had at "do not autofit" stays so when no size was set.
+#[test]
+fn clear_formatting_on_an_imported_smartart_graphic_is_one_edit_that_keeps_autofit() {
+    for set_size in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        if set_size {
+            s.execute("format.size", &json!({"size": 31})).unwrap();
+        }
+        mark_imported(&mut s, id);
+        if !set_size {
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            if let deckcraft_model::ShapeKind::Group { children, .. } =
+                &mut deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap().kind
+            {
+                for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+                    t.body.autofit = Some(deckcraft_model::text::AutoFit::None);
+                }
+            }
+        }
+        let before = s.doc().unwrap().revision;
+        crate::cmd::smartart::clear_text_look(&mut s, id, "format.clear").unwrap();
+        assert_eq!(s.doc().unwrap().revision, before + 1, "one edit");
+        let kids = match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+            deckcraft_model::ShapeKind::Group { children, .. } => children,
+            _ => panic!("group"),
+        };
+        for t in kids.iter().filter_map(|c| c.text.as_ref()) {
+            let shrinks = matches!(t.body.autofit, Some(deckcraft_model::text::AutoFit::Shrink { .. }));
+            assert_eq!(shrinks, set_size, "set_size={set_size}");
+        }
+    }
+}
+
+/// Automatic on a generated graphic puts the colours its style paints back on the text where it is: the nodes keep
+/// their ids and a bold word typed into one (the graphic used to be laid out afresh from its plain text). On a
+/// graphic that is already automatic it is no edit.
+#[test]
+fn automatic_color_on_a_generated_smartart_graphic_keeps_formatting_typed_into_its_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let kids = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    let fills = |s: &Session| smartart_runs(s, gid).into_iter().map(|r| r.1).collect::<Vec<_>>();
+    let styled = fills(&s);
+    assert!(styled.iter().any(Option::is_some), "the style paints the text: {styled:?}");
+    let first = kids(&s).iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let ids: Vec<ShapeId> = kids(&s).iter().map(|c| c.id).collect();
+    // Already automatic: nothing changes, so there is nothing to undo.
+    let revision = s.doc().unwrap().revision;
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(s.doc().unwrap().revision, revision, "Automatic on an automatic graphic is no edit");
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    assert_ne!(fills(&s), styled);
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(fills(&s), styled, "the text is back at the colours the style paints");
+    assert_eq!(smartart_diagram(&s, id).text_color, None);
+    assert_eq!(kids(&s).iter().map(|c| c.id).collect::<Vec<_>>(), ids, "the nodes keep their ids");
+    let node = s.doc().unwrap().shape(first).unwrap().text.clone().unwrap();
+    assert!(node.paragraphs[0].runs.iter().all(|r| r.props.bold == Some(true)), "the bold typed into the node stays");
+}
+
+/// A file may colour a node's text as a paragraph default or on a list level of the shape, with no colour on the
+/// runs. Automatic on the imported graphic clears those too, so the text shows the style's colour (it kept the file's).
+#[test]
+fn automatic_color_on_an_imported_smartart_graphic_clears_default_colours() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    mark_imported(&mut s, id);
+    let red = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xAA, 0, 0)));
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("group") };
+        for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+            let level = deckcraft_model::text::LevelStyle {
+                run: deckcraft_model::RunProps { fill: Some(red.clone()), ..Default::default() },
+                ..Default::default()
+            };
+            t.list_style.set(0, level);
+            for p in &mut t.paragraphs {
+                p.def_props.fill = Some(red.clone());
+                p.end_props.fill = None;
+                p.runs.iter_mut().for_each(|r| r.props.fill = None);
+            }
+        }
+    }
+    let shown = |s: &Session| -> Vec<Option<deckcraft_model::Fill>> {
+        let st = s.doc().unwrap();
+        let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection).unwrap();
+        let mut out = vec![];
+        deckcraft_model::walk(std::slice::from_ref(st.shape(id).unwrap()), &mut |sh, _| {
+            for p in sh.text.iter().flat_map(|t| &t.paragraphs) {
+                out.extend(p.runs.iter().map(|r| deckcraft_model::resolve::run(&ctx, sh, p, &r.props).fill));
+            }
+        });
+        out
+    };
+    assert!(!shown(&s).is_empty() && shown(&s).iter().all(|f| *f == Some(red.clone())), "the text shows the file's default colour");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert!(shown(&s).iter().all(|f| *f != Some(red.clone())), "Automatic clears it: {:?}", shown(&s));
+}
+
+/// `format.color` with `color: null` is Automatic on a selected graphic (generated or imported); without a graphic it
+/// is refused like a missing colour.
+#[test]
+fn format_color_null_on_a_selected_smartart_graphic_is_automatic() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+        assert!(smartart_diagram(&s, id).text_color.is_some());
+        if imported {
+            mark_imported(&mut s, id);
+        }
+        s.execute("format.color", &json!({"color": null})).unwrap();
+        let d = smartart_diagram(&s, id);
+        assert_eq!((d.text_color, d.imported), (None, imported));
+        let kids = match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+            deckcraft_model::ShapeKind::Group { children, .. } => children,
+            _ => panic!("group"),
+        };
+        let green = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+        for t in kids.iter().filter_map(|c| c.text.as_ref()) {
+            for p in &t.paragraphs {
+                assert_ne!(p.end_props.fill, green, "imported={imported}: the end mark loses the colour");
+                assert!(p.runs.iter().all(|r| r.props.fill != green), "imported={imported}");
+                if imported {
+                    assert!(p.end_props.fill.is_none() && p.runs.iter().all(|r| r.props.fill.is_none()), "imported: no fill is left");
+                }
+            }
+        }
+    }
+    // The shapes selected with the graphic lose their text colour too, as Automatic does in
+    // PowerPoint: a text box's runs and a chart's text.
+    let mut s = session();
+    let g = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 400, 200, 60], "text": "Note"})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("insert.chart", &json!({"type": "column", "title": "Sales"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [g, b, c]})).unwrap();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(smartart_diagram(&s, ShapeId(g as u32)).text_color, None);
+    let st = s.doc().unwrap();
+    assert_eq!(st.selection.shapes, vec![ShapeId(g as u32), ShapeId(b as u32), ShapeId(c as u32)], "the selection is as it was");
+    let body = st.shape(ShapeId(b as u32)).unwrap().text.as_ref().unwrap();
+    assert!(body.paragraphs.iter().all(|p| p.runs.iter().all(|r| r.props.fill.is_none())), "the text box is Automatic: {body:?}");
+    assert_eq!(chart_of(&s, c).text_color, None, "the chart's text is Automatic");
+    // A chart opened from a file with no colour of its own is already Automatic: its XML is kept.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(c as u32)).unwrap();
+        let deckcraft_model::ShapeKind::Chart(ch) = &mut sh.kind else { panic!("chart") };
+        ch.raw = Some("<c:chartSpace/>".into());
+    }
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(chart_of(&s, c).raw.as_deref(), Some("<c:chartSpace/>"), "the imported chart XML is kept");
+    // A legend entry's own colour wins over the chart's when drawn, so Automatic clears it as a
+    // colour does, and keeps the entry's size.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(c as u32)).unwrap();
+        let deckcraft_model::ShapeKind::Chart(ch) = &mut sh.kind else { panic!("chart") };
+        ch.legend_entries = vec![deckcraft_model::chart::LegendEntry {
+            idx: 0,
+            size: Some(9.0),
+            color: Some(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xAA, 0, 0))),
+            ..Default::default()
+        }];
+    }
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    let ch = chart_of(&s, c);
+    assert_eq!((ch.legend_entries[0].color.clone(), ch.legend_entries[0].size), (None, Some(9.0)), "the entry is Automatic and keeps its size");
+    assert_eq!(ch.raw, None, "the chart changed, so it is written afresh");
+    let mut s = session();
+    let b = s.execute("insert.textBox", &json!({"text": "x"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [b]})).unwrap();
+    assert!(s.execute("format.color", &json!({"color": null})).is_err());
+    assert!(s.execute("format.color", &json!({})).is_err());
 }
 
 #[test]
