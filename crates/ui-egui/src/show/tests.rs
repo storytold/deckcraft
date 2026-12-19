@@ -641,7 +641,7 @@ fn media_control_focus_does_not_cross_show_slides() {
 fn next_media_pointer_click_selects_other_active_clip() {
     use egui_kittest::kittest::Queryable;
 
-    let (mut harness, _, second_id) = show_with_two_live_clips();
+    let (mut harness, first_id, second_id) = show_with_two_live_clips();
     let (doc, view) = {
         let state = harness.state();
         (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
@@ -661,28 +661,50 @@ fn next_media_pointer_click_selects_other_active_clip() {
     harness.run_steps(1);
     assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "pointer movement within the selected bar preserves focus");
 
-    let response = harness.get_by_label("Next media").rect();
-    let (doc, view, slide, hidden) = {
-        let state = harness.state();
-        let show = state.show.as_ref().unwrap();
-        let doc = state.session.active().unwrap().doc.clone();
-        let hidden = super::media::current_hidden(show, &doc, show.state.slide).into_owned();
-        (doc, show.view, show.state.slide, hidden)
+    // A decode error adds a real caption below the transport row. The bar estimate measures
+    // the ordinary controls without this caption. A short clip puts the panel below the shape.
+    let error = {
+        let app = harness.state_mut();
+        app.session
+            .edit(|doc, _| {
+                let broken = doc.add_media("broken.wav", "audio/wav", b"not a WAV file".to_vec()).expect("synthetic broken media");
+                let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+                let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+                let shape = slide.shapes.iter_mut().find(|shape| shape.id == second_id).expect("second clip shape");
+                shape.xfrm = Some(deckcraft_geom::Xfrm::new(w * 0.1, h * 0.1, w * 0.08, h * 0.07));
+                let deckcraft_model::ShapeKind::Media(clip) = &mut shape.kind else { panic!("expected media shape") };
+                clip.media = broken;
+                Ok(())
+            })
+            .unwrap();
+        let active = app.session.active().unwrap();
+        let clip = crate::media::clip_on(&active.doc, 0, second_id).expect("edited clip");
+        app.media.play(active.uid, &active.doc, second_id, &clip, None, crate::media::Owner::Show);
+        assert!(app.media.wait_for_audio(second_id), "the decoder has resolved the broken source");
+        assert!(app.media.is_playing(second_id), "the clip's declared duration keeps the silent voice active");
+        app.media.status(second_id).and_then(|status| status.error).expect("the malformed audio produces a caption")
     };
-    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
-    let height = media_bar_height(&harness.ctx, &env);
-    let predicted = slide_media_bars(view, &doc, slide, height, &hidden)
-        .into_iter()
-        .find(|(id, _, _, _)| *id == second_id)
-        .expect("selected clip has a predicted bar")
-        .3;
-    let overhang = response.max.y - predicted.max.y;
-    assert!(overhang > 0.0, "the rendered Next response extends below the predicted bar");
-    let overhang_point = pos2(response.center().x, predicted.max.y + overhang / 2.0);
-    assert!(response.contains(overhang_point), "the test point is inside the rendered Next response");
-    assert!(!predicted.contains(overhang_point), "the test point is outside the predicted media bar");
-    let heuristic_target = super::media::media_bar_target(&doc, harness.state().show.as_ref().unwrap(), view, view.to_doc(overhang_point), height);
-    assert!(heuristic_target.is_none(), "the heuristic target misses the overhanging response");
+    harness.run_steps(2);
+    assert!(harness.query_by_label(error.as_str()).is_some(), "the actual decoder error is rendered");
+
+    let response = harness.get_by_label("Next media").rect();
+    let overhang_point = {
+        let app = harness.state();
+        let doc = &app.session.active().unwrap().doc;
+        let show = app.show.as_ref().unwrap();
+        let rendered = show.media_controls_rendered.as_ref().expect("the selected clip was drawn");
+        assert_eq!(rendered.clip, second_id, "the rendered Next belongs to the second clip");
+        let predicted = rendered.predicted_bar;
+        assert!(response.max.y > predicted.max.y, "the rendered Next response {response:?} extends below the predicted bar {predicted:?}");
+        let overhang_top = response.min.y.max(predicted.max.y);
+        let point = pos2(response.center().x, (overhang_top + response.max.y) / 2.0);
+        assert!(response.contains(point), "the test point is inside the rendered Next response");
+        assert!(rendered.response_bounds.contains(point), "the cached overlay includes the overhang");
+        assert!(!predicted.contains(point), "the test point is outside the predicted media bar");
+        let heuristic_target = super::media::media_bar_target(doc, show, show.view, show.view.to_doc(point), predicted.height());
+        assert!(heuristic_target.is_none(), "the heuristic target misses the overhanging response");
+        point
+    };
     harness.event(egui::Event::PointerMoved(overhang_point));
     harness.run_steps(1);
     assert_eq!(
@@ -692,6 +714,22 @@ fn next_media_pointer_click_selects_other_active_clip() {
     );
     assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "the rendered control stays mounted in its overhang");
     assert!(harness.query_by_label("Next media").is_some(), "the overhanging Next control remains available");
+
+    harness.drag_at(overhang_point);
+    harness.step();
+    let app = harness.state();
+    assert!(app.media.is_playing(second_id), "the silent clip stays active through the Next press");
+    assert_eq!(app.show.as_ref().unwrap().media_controls_clip, Some(second_id), "the press keeps the second clip selected until release");
+    harness.event(egui::Event::PointerButton {
+        pos: overhang_point,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    assert_eq!(show.state.slide, 0, "clicking the overhang does not advance the slide");
+    assert_eq!(show.media_controls_clip, Some(first_id), "clicking the overhang activates Next media");
 
     harness.event(egui::Event::PointerMoved(pos2(0.0, 0.0)));
     harness.run_steps(1);
