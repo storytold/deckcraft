@@ -256,6 +256,12 @@ struct State {
     pending_bytes: usize,
 }
 
+impl State {
+    fn remaining_byte_budget(&self) -> usize {
+        MAX_BROWSER_RECENT_BYTES.saturating_sub(self.pending_bytes)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Recents {
     state: Rc<RefCell<State>>,
@@ -271,7 +277,7 @@ impl Recents {
     }
 
     fn can_enqueue(state: &State, bytes: usize) -> bool {
-        state.queue.len() < MAX_PENDING_ACTIONS && bytes <= MAX_BROWSER_RECENT_BYTES.saturating_sub(state.pending_bytes)
+        state.queue.len() < MAX_PENDING_ACTIONS && bytes <= state.remaining_byte_budget()
     }
 
     fn enqueue(&self, action: Action) -> bool {
@@ -455,7 +461,7 @@ impl BrowserRecents for Recents {
     }
 
     fn save_budget(&self) -> usize {
-        MAX_BROWSER_RECENT_BYTES.saturating_sub(self.state.borrow().pending_bytes)
+        self.state.borrow().remaining_byte_budget()
     }
 
     fn remember(&self, name: &str, bytes: &[u8]) -> Option<BrowserRecent> {
