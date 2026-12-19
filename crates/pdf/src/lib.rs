@@ -174,7 +174,9 @@ fn export_inner(pres: &Presentation, opts: &PdfOptions) -> Result<Vec<u8>> {
         authors: if pres.props.author.trim().is_empty() { Vec::new() } else { vec![pres.props.author.clone()] },
         ..Default::default()
     };
-    let mut writer = Writer::new(Default::default(), metadata);
+    // Slide colours are sRGB (ECMA-376 DrawingML), so tag them ICCBased sRGB instead of
+    // DeviceRGB, which colour-managed viewers would treat as the display's own space.
+    let mut writer = Writer::new(krilla::SerializeSettings { no_device_cs: true, ..Default::default() }, metadata);
     let pdf = writer.document_mut();
 
     let (sw, sh) = (pres.slide_size.width.max(1.0), pres.slide_size.height.max(1.0));
