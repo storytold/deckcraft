@@ -728,6 +728,15 @@ fn laser_keeps_pointer_targeted_media_controls_without_keyboard_or_idle_fallback
     assert!(harness.query_by_label("Media controls").is_some(), "laser still exposes controls under the pointer");
     assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "laser controls do not take keyboard focus");
 
+    harness.get_by_label("Next media").focus();
+    harness.state_mut().show.as_mut().unwrap().media_controls_clip = Some(id);
+    harness.state_mut().show.as_mut().unwrap().media_controls_focused = true;
+    harness.state_mut().show.as_mut().unwrap().laser = true;
+    harness.key_press(egui::Key::Enter);
+    harness.run_steps(1);
+    assert!(!harness.state().show.as_ref().unwrap().media_controls_focus_handoff, "laser mode blocks Next keyboard focus handoff");
+    assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "laser mode clears the focused clip");
+
     harness.event(egui::Event::PointerGone);
     harness.run_steps(2);
     assert!(harness.query_by_label("Media controls").is_none(), "laser has no idle active-clip fallback");

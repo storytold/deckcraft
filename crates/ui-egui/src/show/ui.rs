@@ -475,7 +475,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let target = if show.laser {
             // Laser mode keeps only controls directly under an awake pointer. It must not
             // inherit keyboard focus or fall back to an idle active clip.
-            if pointer_awake && pointer.is_some() { pointer_target } else { None }
+            pointer_target
         } else if show.media_controls_focused {
             show.media_controls_clip
                 .and_then(|id| {
@@ -506,8 +506,11 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
-            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff);
-            if next_media && let Some(next) = next_active_media(&active_ids, id) {
+            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff, !show.laser);
+            if next_media
+                && !show.laser
+                && let Some(next) = next_active_media(&active_ids, id)
+            {
                 show.media_controls_focused = true;
                 show.media_controls_clip = Some(next);
                 show.media_controls_focus_handoff = true;
@@ -558,6 +561,7 @@ fn media_bar(
     doc_uid: u64,
     target: MediaBarTarget<'_>,
     focus_handoff: bool,
+    allow_keyboard_activation: bool,
 ) -> (bool, bool, Rect, Option<String>) {
     let MediaBarTarget { id, clip, rect, has_other_media } = target;
     let status = app.media.status(id);
@@ -603,7 +607,8 @@ fn media_bar(
     let next_clicked = craft::ui::contract::clicked(&next);
     // Craft tracks component focus while egui retains the slideshow canvas.
     let next_focused = has_other_media && (next.has_focus() || craft::ui::runtime::focus::is_focused(ui.ctx(), next.id));
-    let keyboard_activation = !next_clicked
+    let keyboard_activation = allow_keyboard_activation
+        && !next_clicked
         && next_focused
         && ui.ctx().input_mut(|input| {
             input.consume_key(egui::Modifiers::NONE, egui::Key::Enter) || input.consume_key(egui::Modifiers::NONE, egui::Key::Space)
