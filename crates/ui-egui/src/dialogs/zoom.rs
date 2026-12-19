@@ -1,4 +1,4 @@
-use crate::SlideApp;
+use crate::{SlideApp, ViewMode};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::DialogHost;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout};
@@ -27,25 +27,30 @@ fn percent_changed(fields: &mut DialogFields) {
     }
 }
 
-/// Opens Fit, preset percents and a bounded percent field over the current canvas scale.
+/// Opens Fit, preset percents and a bounded percent field over the current canvas scale. In the Slide Sorter the dialog
+/// works on the thumbnail zoom, which is limited to 50%-300% (#1753).
 pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-    let shown = app.ui.zoom.unwrap_or(app.canvas_scale());
-    let percent = if shown.is_finite() { f64::from((shown * 100.0).round().clamp(10.0, 400.0)) } else { 100.0 };
+    let sorter = app.ui.view == ViewMode::Sorter;
+    let (low, high) = if sorter { (50.0, 300.0) } else { (10.0, 400.0) };
+    let shown = if sorter { app.ui.sorter_zoom } else { app.ui.zoom.unwrap_or(app.canvas_scale()) };
+    let percent = if shown.is_finite() { f64::from((shown * 100.0).round()).clamp(low, high) } else { 100.0 };
     let mut fields = DialogFields::from_pairs([("percent", percent)]);
     percent_changed(&mut fields);
-    if app.ui.zoom.is_none() {
+    if !sorter && app.ui.zoom.is_none() {
         fields.set("zoom", "fit");
     }
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "zoom", fields, move |fields| {
         let mut options = vec![("fit".into(), "Fit".into())];
-        options.extend(ZOOM_PRESETS.iter().map(|percent| (percent.to_string(), format!("{percent}%").into())));
+        options.extend(
+            ZOOM_PRESETS
+                .iter()
+                .filter(|percent| !sorter || (50..=300).contains(*percent))
+                .map(|percent| (percent.to_string(), format!("{percent}%").into())),
+        );
         let rows = vec![
             Param::new("zoom", tl!("Zoom to"), ParamKind::radio(options, None)).on_change(zoom_changed),
-            Param::number("percent", tl!("Percent:"), 100.0, 1.0, 0)
-                .bounds(Some(10.0), Some(400.0))
-                .unit(UnitKind::Percent)
-                .on_change(percent_changed),
+            Param::number("percent", tl!("Percent:"), 100.0, 1.0, 0).bounds(Some(low), Some(high)).unit(UnitKind::Percent).on_change(percent_changed),
         ];
         ParamDialog::new("zoom", tl!("Zoom"), rows)
             .values(Bind::bound(fields))

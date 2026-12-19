@@ -38,6 +38,7 @@ craft::ui::words! {
         zoom: plain = "Zoom";
         zoom_in: plain = "Zoom In";
         zoom_level: plain = "Zoom level";
+        sorter_zoom_range: template "status.sorterZoomRange" = "In the Slide Sorter a zoom between {low} and {high} is required. Closest value inserted.";
         fit: plain = "Fit slide to current window";
     }
 }
@@ -176,22 +177,45 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
     let pixels = f64::from(env.scale.0);
     // PLAN: assumed SlideApp::canvas_scale(&self) -> f32 (canvas-w6)
     let device = f64::from(app.canvas_scale()) * pixels;
-    let percent = scheme.percent(device);
-    let range = scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device));
+    // In the Slide Sorter the slider and the percent field set the thumbnail zoom (50%-300%), not the editing view zoom (#1753).
+    let sorter = app.ui.view == ViewMode::Sorter;
+    let percent = if sorter { f64::from(app.ui.sorter_zoom) * 100.0 } else { scheme.percent(device) };
+    let range =
+        if sorter { 50.0..=300.0 } else { scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device)) };
     let slider = Slider::new(Bind::given(percent), range)
         .scale(SliderScale::Log)
         .label(words.zoom.clone())
         .value_text(env.units().zoom_percent(percent))
         .show(ui);
     if let Some(percent) = slider.events.landed() {
-        let device = scheme.clamp(scheme.device(*percent), document);
-        app.ui.zoom = Some((device / pixels) as f32);
+        if sorter {
+            app.ui.sorter_zoom = (*percent / 100.0).clamp(0.5, 3.0) as f32;
+        } else {
+            let device = scheme.clamp(scheme.device(*percent), document);
+            app.ui.zoom = Some((device / pixels) as f32);
+        }
     }
     IconButton::command(Icon::ZoomIn.id(), "view.zoomIn").label(words.zoom_in.clone()).show(ui);
-    let field = ZoomField::new(words.zoom_level.clone(), Some(app.canvas_view), document).show(ui);
+    let mut shown = app.canvas_view;
+    if sorter {
+        shown.zoom = scheme.device(percent) / pixels;
+    }
+    let field = ZoomField::new(words.zoom_level.clone(), Some(shown), document).show(ui);
     if let Some(view) = field.view.landed() {
-        app.canvas_view = *view;
-        app.ui.zoom = Some(view.zoom as f32);
+        if sorter {
+            let typed = scheme.percent(view.zoom * pixels) / 100.0;
+            let applied = typed.clamp(0.5, 3.0);
+            app.ui.sorter_zoom = applied as f32;
+            // The field takes the editing range, so a value outside the sorter's own range says which range applies.
+            if (typed - applied).abs() > 1e-6 {
+                let format = env.format();
+                let (low, high) = (format.percent(0.5, 0), format.percent(3.0, 0));
+                app.set_status(words.sorter_zoom_range.fill(&[("low", low.as_str()), ("high", high.as_str())]));
+            }
+        } else {
+            app.canvas_view = *view;
+            app.ui.zoom = Some(view.zoom as f32);
+        }
     }
     if let Some(invalid) = field.invalid_zoom {
         app.set_status(invalid.message(env));
