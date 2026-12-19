@@ -833,6 +833,8 @@ impl Session {
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
+        // The one place every change of text passes: a SmartArt graphic is fitted to its new text.
+        cmd::smartart::refit_edited(&st.doc, &mut doc);
         connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
         st.doc = Arc::new(doc);
         st.selection = sel;

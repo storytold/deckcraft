@@ -282,7 +282,8 @@ fn body_mut<'a>(doc: &'a mut Presentation, sel: &Selection, t: &TextSel) -> Opti
     Some(sh.text.get_or_insert_with(TextBody::default))
 }
 
-/// Edit the active text body and selection; refits auto-sizing text boxes afterwards.
+/// Edit the active text body and selection; refits auto-sizing text boxes afterwards. A SmartArt
+/// graphic the text is in is fitted again by [`Session::edit`], as after every change of text.
 pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut TextSel) -> T) -> Result<T> {
     let t0 = s.doc()?.selection.text.clone().ok_or_else(|| bad("text", NO_TEXT_POINT))?;
     // Materialise an inherited placeholder box before editing (so autofit can change it).
@@ -304,7 +305,6 @@ pub(crate) fn edit_text<T>(s: &mut Session, f: impl FnOnce(&mut TextBody, &mut T
     })?;
     if !t0.notes && t0.cell.is_none() {
         fit_text_box(s, t0.shape)?;
-        crate::cmd::smartart::share_after_edit(s, t0.shape)?;
     }
     Ok(r)
 }
