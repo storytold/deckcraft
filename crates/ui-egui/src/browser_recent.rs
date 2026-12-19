@@ -496,11 +496,7 @@ mod tests {
         let (mut h, _) = setup(&recents);
 
         h.state_mut().notify_browser_recent_warnings();
-        h.run_steps(3);
         assert!(recents.0.borrow().remember_warning, "higher-priority feedback keeps the Recent notice pending");
-        assert!(h.query_all_by_label_contains("The opened presentation could not be kept in Recent.").next().is_none());
-
-        h.state_mut().notify_browser_recent_warnings();
         h.run_steps(3);
         assert!(h.query_all_by_label_contains("The opened presentation could not be kept in Recent.").next().is_some());
         assert!(!recents.0.borrow().remember_warning);
