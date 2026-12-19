@@ -94,22 +94,20 @@ fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFi
 pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: &mut HostedParamDialog) {
     let current = targets(app.session.active());
     let selected = same_targets(&current, &app.dialogs.trim_targets).then(|| current.first().cloned()).flatten();
-    for action in dialog.take_actions() {
-        match action.as_str() {
-            "playTrim" => {
-                let result = selected
-                    .as_ref()
-                    .ok_or_else(|| "Select the original clip before previewing.".to_owned())
-                    .and_then(|target| play_preview(app, target.clone(), dialog.fields()));
-                dialog.set_notes(result.err().map(Label::from).into_iter().collect());
-                ctx.request_repaint();
-            }
-            "stopTrim" => {
-                app.media.stop_trim_preview();
-                dialog.set_notes(Vec::new());
-            }
-            _ => {}
+    match dialog.take_action().as_deref() {
+        Some("playTrim") => {
+            let result = selected
+                .as_ref()
+                .ok_or_else(|| "Select the original clip before previewing.".to_owned())
+                .and_then(|target| play_preview(app, target.clone(), dialog.fields()));
+            dialog.set_notes(result.err().map(Label::from).into_iter().collect());
+            ctx.request_repaint();
         }
+        Some("stopTrim") => {
+            app.media.stop_trim_preview();
+            dialog.set_notes(Vec::new());
+        }
+        _ => {}
     }
     match app.media.trim_preview_frame(ctx, selected.as_ref()) {
         Ok(TrimPreviewFrame::Video(frame)) => {
@@ -258,7 +256,16 @@ mod trim_media_tests {
         harness.run_steps(3);
         assert!(harness.state().media.has_trim_preview_voice(), "the hosted action starts the preview voice before a show");
 
+        harness.get_by_label("Stop Preview").click();
+        harness.run_steps(3);
+        assert!(!harness.state().media.has_trim_preview_voice(), "the hosted Stop Preview action removes the voice");
+
+        harness.get_by_label("Play Preview").click();
+        harness.run_steps(3);
+        assert!(harness.state().media.has_trim_preview_voice(), "the hosted Play Preview action can start a new voice after Stop Preview");
+
         harness.state_mut().start_show(0, false);
+        harness.run_steps(2);
         harness.get_by_label("Play Preview").click();
         harness.run_steps(3);
 
