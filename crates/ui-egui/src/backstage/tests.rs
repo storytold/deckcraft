@@ -877,24 +877,46 @@ fn print_previews_pages_and_prints_a_pdf() {
     h.get_by_role_and_label(Role::TextInput, range_label).type_text("1-2");
     h.run_steps(2);
     assert!(!page_button(&h, "Print").accesskit_node().is_disabled());
-    page_button(&h, "Print").click();
-    h.step();
-    let url = h
-        .output()
-        .platform_output
-        .commands
-        .iter()
-        .find_map(|command| match command {
-            egui::OutputCommand::OpenUrl(open) => Some(open.url.as_str()),
-            _ => None,
-        })
-        .expect("Print emits an OpenUrl command");
-    let path = url.strip_prefix("file://").expect("the print viewer opens a local PDF");
-    #[cfg(windows)]
-    let path = path.strip_prefix('/').unwrap_or(path);
-    let printed = Path::new(path);
-    assert!(printed.starts_with(std::env::temp_dir()));
-    assert!(std::fs::read(printed).unwrap().starts_with(b"%PDF"));
+    let state = h.state();
+    let backstage = state.backstage.as_ref().unwrap();
+    let doc = &state.session.active().unwrap().doc;
+    let slides = print_slides(doc, backstage, 0).unwrap();
+    let params = print_params(backstage, &slides);
+    let mut opened = None;
+    assert!(h.state_mut().print_preview_with(params.clone(), |path| {
+        assert!(Path::new(path).starts_with(std::env::temp_dir()));
+        assert!(std::fs::read(path).unwrap().starts_with(b"%PDF"));
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let command = SlideApp::xdg_open_print_preview_command(Path::new(path)).unwrap();
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(args.len(), 1);
+            assert_eq!(Path::new(args[0]), std::path::absolute(Path::new(path)).unwrap());
+        }
+        opened = Some(path.to_owned());
+        Ok(())
+    }));
+    assert!(opened.is_some(), "the native handler receives the generated PDF path");
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Opening the presentation PDF with the system viewer"));
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Sent the presentation PDF to the system viewer"));
+    assert!(!h.state_mut().print_preview_with(params, |_| Err("no default handler".into())));
+    assert_eq!(h.state().status.as_ref().map(|status| status.0.as_str()), Some("Couldn't open the PDF print preview: no default handler"));
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn xdg_open_print_preview_command_uses_one_absolute_pdf_argument() {
+    let relative_path = Path::new("- DeckCraft print preview.pdf");
+    let command = SlideApp::xdg_open_print_preview_command(relative_path).unwrap();
+
+    assert_eq!(command.get_program(), "xdg-open");
+    let args: Vec<_> = command.get_args().collect();
+    assert_eq!(args.len(), 1, "the path is passed without an option separator or shell");
+    let path = Path::new(args[0]);
+    assert!(path.is_absolute());
+    assert!(path.ends_with(relative_path));
 }
 
 #[test]

@@ -305,7 +305,25 @@ impl SlideApp {
 
     /// Writes the print PDF to a private temporary file and opens it in the system's PDF viewer.
     #[cfg(not(target_arch = "wasm32"))]
-    fn print_preview(&mut self, mut params: Value) -> bool {
+    fn print_preview(&mut self, params: Value) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.print_preview_sequence = self.print_preview_sequence.wrapping_add(1);
+            let sequence = self.print_preview_sequence;
+            let status = self.print_preview_status_tx.clone();
+            let ctx = self.print_preview_ctx.clone();
+            let opened = self.print_preview_with(params, move |path| Self::open_print_preview(path, sequence, status, ctx));
+            if opened {
+                self.pending_print_preview_status = Some((sequence, self.status_generation));
+            }
+            opened
+        }
+        #[cfg(all(not(target_os = "linux"), not(target_os = "freebsd")))]
+        self.print_preview_with(params, Self::open_print_preview)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn print_preview_with(&mut self, mut params: Value, open_target: impl FnOnce(&str) -> Result<(), String>) -> bool {
         let Some(title) = self.session.active().map(|d| d.title()) else {
             return false;
         };
@@ -323,14 +341,72 @@ impl SlideApp {
             o.insert("format".into(), json!("pdf"));
         }
         match self.run("file.export", params) {
-            Ok(_) => {
-                self.open_url(&format!("file:///{}", path.replace('\\', "/").trim_start_matches('/')));
-                self.set_status("Opened the presentation as a PDF to print");
-                true
-            }
+            Ok(_) => match open_target(&path) {
+                Ok(()) => {
+                    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                    self.set_status(tl!("Opening the presentation PDF with the system viewer"));
+                    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+                    self.set_status(tl!("Sent the presentation PDF to the system viewer"));
+                    true
+                }
+                Err(e) => {
+                    self.set_status(format!("{}: {e}", tl!("Couldn't open the PDF print preview")));
+                    false
+                }
+            },
             Err(_) => {
                 self.print_previews.discard(&preview_path);
                 false
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) fn xdg_open_print_preview_command(path: &Path) -> Result<std::process::Command, String> {
+        let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(path);
+        command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        Ok(command)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn open_print_preview(
+        path: &str,
+        sequence: u64,
+        status: std::sync::mpsc::Sender<(u64, Result<(), String>)>,
+        ctx: egui::Context,
+    ) -> Result<(), String> {
+        let mut command = Self::xdg_open_print_preview_command(Path::new(path))?;
+        spawn_with_reaper(
+            move || command.spawn(),
+            move |result| {
+                drop(status.send((sequence, result)));
+                ctx.request_repaint();
+            },
+        )
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), not(any(target_os = "linux", target_os = "freebsd"))))]
+    fn open_print_preview(path: &str) -> Result<(), String> {
+        craft::platform::open::open_external(path)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn poll_print_preview_status(&mut self) {
+        while let Ok((sequence, result)) = self.print_preview_status_rx.try_recv() {
+            if !should_apply_print_preview_completion(
+                sequence,
+                self.print_preview_sequence,
+                self.pending_print_preview_status,
+                self.status_generation,
+            ) {
+                continue;
+            }
+            self.pending_print_preview_status = None;
+            match result {
+                Ok(()) => self.set_status(tl!("The PDF viewer launcher exited successfully")),
+                Err(error) => self.set_status(format!("{}: {error}", tl!("Couldn't open the PDF print preview"))),
             }
         }
     }
@@ -385,12 +461,19 @@ impl SlideApp {
 
     /// A presentation was opened from `path`: first in the recent list, shown in Normal view.
     pub(crate) fn note_recent(&mut self, path: &str) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.invalidate_pending_print_preview_status();
         self.status = None; // an older error (a missing file just before this one) must not linger
         self.recent_checked.remove(path);
         self.ui.recent.retain(|p| p != path);
         self.ui.recent.insert(0, path.to_string());
         self.ui.recent.truncate(RECENT_MAX);
         self.ui.view = ViewMode::Normal;
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(super) fn invalidate_pending_print_preview_status(&mut self) {
+        self.pending_print_preview_status = None;
     }
 
     /// Transitions › Sound › Other Sound…: pick an audio file for the selected slides.
@@ -807,6 +890,17 @@ impl SlideApp {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn should_apply_print_preview_completion(
+    completion_sequence: u64,
+    current_sequence: u64,
+    pending_status: Option<(u64, u64)>,
+    current_status_generation: u64,
+) -> bool {
+    completion_sequence == current_sequence
+        && pending_status.is_some_and(|(sequence, generation)| sequence == completion_sequence && generation == current_status_generation)
+}
+
 /// Images for the browser download: the current slide, or every slide (named `<name>1.png`,
 /// `<name>2.png`... like the native export) when `all`. `transparent` leaves the slide
 /// background out (PNG only, #784).
@@ -1172,4 +1266,132 @@ pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static
 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+trait ReapChild: Send + 'static {
+    fn reap(self) -> Result<(), String>;
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+impl ReapChild for std::process::Child {
+    fn reap(mut self) -> Result<(), String> {
+        let status = self.wait().map_err(|error| error.to_string())?;
+        if status.success() { Ok(()) } else { Err(format!("xdg-open exited with {status}")) }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn spawn_with_reaper<C: ReapChild>(
+    spawn: impl FnOnce() -> std::io::Result<C> + Send + 'static,
+    completion: impl FnOnce(Result<(), String>) + Send + 'static,
+) -> Result<(), String> {
+    let (result_sender, result_receiver) = std::sync::mpsc::sync_channel(1);
+    let reaper = std::thread::Builder::new()
+        .name("deckcraft-print-preview".into())
+        .spawn(move || match spawn() {
+            Ok(child) => {
+                drop(result_sender.send(Ok(())));
+                completion(child.reap());
+            }
+            Err(error) => {
+                drop(result_sender.send(Err(error.to_string())));
+            }
+        })
+        .map_err(|error| format!("Couldn't start the PDF viewer launcher: {error}"))?;
+    drop(reaper);
+    result_receiver.recv().map_err(|_| "The PDF viewer launcher stopped before reporting a result".to_owned())?
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod xdg_open_print_preview_reaper_tests {
+    use std::sync::mpsc::{self, Receiver, Sender};
+    use std::time::Duration;
+
+    use super::{ReapChild, spawn_with_reaper};
+
+    struct FakeChild {
+        wait_started: Sender<()>,
+        finish_wait: Receiver<()>,
+    }
+
+    impl ReapChild for FakeChild {
+        fn reap(self) -> Result<(), String> {
+            assert!(self.wait_started.send(()).is_ok());
+            assert!(self.finish_wait.recv().is_ok());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn spawn_result_returns_before_child_wait_finishes() -> Result<(), Box<dyn std::error::Error>> {
+        let (wait_started_sender, wait_started_receiver) = mpsc::channel();
+        let (finish_wait_sender, finish_wait_receiver) = mpsc::channel();
+        let (result_sender, result_receiver) = mpsc::channel();
+        let (completion_sender, completion_receiver) = mpsc::channel();
+        let caller = std::thread::spawn(move || {
+            let result = spawn_with_reaper(
+                || Ok(FakeChild { wait_started: wait_started_sender, finish_wait: finish_wait_receiver }),
+                move |result| drop(completion_sender.send(result)),
+            );
+            assert!(result_sender.send(result).is_ok());
+        });
+
+        wait_started_receiver.recv_timeout(Duration::from_secs(2))?;
+        assert!(result_receiver.recv_timeout(Duration::from_secs(2))?.is_ok());
+        finish_wait_sender.send(())?;
+        assert_eq!(completion_receiver.recv_timeout(Duration::from_secs(2))?, Ok(()));
+        assert!(caller.join().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn launch_failure_returns_without_a_child_to_reap() -> Result<(), Box<dyn std::error::Error>> {
+        let (spawn_called_sender, spawn_called_receiver) = mpsc::channel();
+        let result = spawn_with_reaper::<FakeChild>(
+            move || {
+                assert!(spawn_called_sender.send(()).is_ok());
+                Err(std::io::Error::other("injected launch failure"))
+            },
+            |_| {},
+        );
+
+        spawn_called_receiver.recv_timeout(Duration::from_secs(2))?;
+        assert_eq!(result, Err("injected launch failure".into()));
+        Ok(())
+    }
+
+    struct FailedChild;
+
+    impl ReapChild for FailedChild {
+        fn reap(self) -> Result<(), String> {
+            Err("xdg-open exited with exit status: 7".into())
+        }
+    }
+
+    #[test]
+    fn nonzero_launcher_exit_is_reported_after_the_async_launch_returns() -> Result<(), Box<dyn std::error::Error>> {
+        let (completion_sender, completion_receiver) = mpsc::channel();
+        assert!(spawn_with_reaper(|| Ok(FailedChild), move |result| drop(completion_sender.send(result))).is_ok());
+        assert_eq!(completion_receiver.recv_timeout(Duration::from_secs(2))?, Err("xdg-open exited with exit status: 7".into()));
+        Ok(())
+    }
+
+    #[test]
+    fn an_older_preview_completion_cannot_replace_a_newer_error() {
+        let newest_error = Err("newest launcher failed".to_owned());
+        let completions = [(2, newest_error.clone()), (1, Ok(()))];
+        let current: Vec<_> =
+            completions.into_iter().filter(|(sequence, _)| super::should_apply_print_preview_completion(*sequence, 2, Some((2, 7)), 7)).collect();
+
+        assert_eq!(current, [(2, newest_error)]);
+    }
+
+    #[test]
+    fn a_launcher_result_does_not_replace_a_newer_unrelated_status() {
+        assert!(!super::should_apply_print_preview_completion(2, 2, None, 4));
+        assert!(super::should_apply_print_preview_completion(2, 2, Some((2, 4)), 4));
+        assert!(!super::should_apply_print_preview_completion(2, 2, Some((2, 3)), 4));
+        assert!(!super::should_apply_print_preview_completion(2, 2, Some((1, 4)), 4));
+    }
 }

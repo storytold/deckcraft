@@ -261,6 +261,18 @@ pub struct SlideApp {
     media_seen: HashMap<deckcraft_model::ShapeId, (u64, Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>)>,
     #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    print_preview_status_tx: std::sync::mpsc::Sender<(u64, Result<(), String>)>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    print_preview_status_rx: std::sync::mpsc::Receiver<(u64, Result<(), String>)>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    print_preview_ctx: egui::Context,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    print_preview_sequence: u64,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    status_generation: u64,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pending_print_preview_status: Option<(u64, u64)>,
     #[cfg(not(target_arch = "wasm32"))]
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.

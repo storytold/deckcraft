@@ -138,6 +138,8 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let (print_preview_status_tx, print_preview_status_rx) = std::sync::mpsc::channel();
         let mut app = Self {
             host,
             control,
@@ -205,6 +207,18 @@ impl SlideApp {
             media_seen: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_status_tx,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_status_rx,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_ctx: ctx.clone(),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            print_preview_sequence: 0,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            status_generation: 0,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            pending_print_preview_status: None,
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: Default::default(),
             selpane: Default::default(),
@@ -271,6 +285,11 @@ impl SlideApp {
 
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.status_generation = self.status_generation.wrapping_add(1);
+            self.invalidate_pending_print_preview_status();
+        }
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
     }
 
@@ -413,6 +432,8 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        self.poll_print_preview_status();
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
