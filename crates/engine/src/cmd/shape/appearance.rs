@@ -1,15 +1,15 @@
 use super::{
     ColorRef, ColorTransform, Dash, Effects, Fill, Geom, Glow, Gradient, GradientShape, GradientStop, Line, LineEnd, PictureFill, PictureMode,
-    Reflection, Result, Rgba, SchemeSlot, Session, Shadow, ShapeStyle, Value, apply_fill, bad, bool_or, color_param, color_value, edit_geometry,
-    edit_shapes, f64_param, inherited_fills, json, requested_fill, str_param, targets, usize_param,
+    Reflection, Result, Rgba, SchemeSlot, Session, Shadow, ShapeStyle, Value, apply_fill, bad, bool_or, color_param, color_value, current_shapes,
+    edit_geometry, edit_shapes, f64_param, inherited_fills, json, opt_usize_param, requested_fill, require_any, str_param, target_selection, targets,
 };
 
 pub(super) fn adjust(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = usize_param(p, "index").unwrap_or(0).min(16);
+    let i = opt_usize_param(p, "index", "shape.adjust")?.unwrap_or(0).min(16);
     let v = f64_param(p, "value").ok_or_else(|| bad("shape.adjust", "missing `value`"))?;
     edit_geometry(s, p, "shape.adjust", |sh| {
         if let Geom::Preset { name, adj } = &mut sh.geom {
-            let defaults = deckcraft_geom::preset::info(name).map(|x| x.defaults).unwrap_or(&[]);
+            let defaults = deckcraft_geom::preset::adjust_defaults(name);
             while adj.len() <= i {
                 let k = adj.len();
                 adj.push(defaults.get(k).copied().unwrap_or(0.0));
@@ -68,13 +68,16 @@ pub(super) fn change(s: &mut Session, p: &Value) -> Result<Value> {
     let info = deckcraft_geom::preset::info(name).ok_or_else(|| bad("shape.change", format!("unknown preset `{name}`")))?;
     edit_geometry(s, p, "shape.change", |sh| {
         sh.geom = Geom::preset(info.name);
+        let (tag, value) = crate::icons::INSERTED_ICON_TAG;
+        sh.tags.retain(|(key, tag_value)| key != tag || tag_value != value);
         Ok(())
     })
 }
 
 /// `{stops: [[pos 0–1, color], …], kind?: linear|radial|rectangular|path, angle?: deg (linear),
 /// focus?: [l, t, r, b] fractions (radial/rectangular/path: where the first stop sits),
-/// rotateWithShape?}`.
+/// rotateWithShape?}`. The renderer keeps only linear and radial gradients upright when
+/// `rotateWithShape` is false; rectangular and path gradients turn with the shape.
 pub(crate) fn gradient_param(v: &Value) -> Option<Gradient> {
     let stops: Vec<GradientStop> = v
         .get("stops")?
@@ -136,6 +139,15 @@ fn edit_group_appearance(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut 
 }
 
 pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let explicit_slide = opt_usize_param(p, "slide", "shape.fill")?.is_some();
+    let selection = target_selection(s, p, "shape.fill")?;
+    if explicit_slide {
+        let st = s.doc()?;
+        let shapes = current_shapes(&st.doc, &selection);
+        if !targets(s, p)?.iter().any(|id| shapes.is_some_and(|shapes| deckcraft_model::find_shape(shapes, *id).is_some())) {
+            return Err(bad("shape.fill", "no such shape"));
+        }
+    }
     let new_fill = requested_fill(s, p)?;
     let transparency = f64_param(p, "transparency");
     let pic_props = p.get("pictureProps").filter(|v| v.is_object());
@@ -146,13 +158,14 @@ pub(super) fn fill(s: &mut Session, p: &Value) -> Result<Value> {
         ));
     }
     // Transparency on an inherited (style) fill needs the effective colour.
-    let inherited = inherited_fills(s, p)?;
+    let inherited = inherited_fills(s, p, &selection)?;
     let background = matches!(new_fill, Some(Some(Fill::Background)));
     if background {
         let st = s.doc()?;
         let mut any = false;
+        let shapes = current_shapes(&st.doc, &selection);
         for id in targets(s, p)? {
-            if let Some(sh) = st.shape(id) {
+            if let Some(sh) = shapes.and_then(|shapes| deckcraft_model::find_shape(shapes, id)) {
                 deckcraft_model::walk(std::slice::from_ref(sh), &mut |sh, _| any |= matches!(sh.kind, deckcraft_model::ShapeKind::Shape));
             }
         }
@@ -236,6 +249,7 @@ fn line_end(v: &str) -> Option<LineEnd> {
 }
 
 pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
+    require_any(p, "shape.line", &["color", "none", "width", "dash", "cap", "join", "compound", "head", "tail", "headSize", "tailSize", "reset"])?;
     let reset = bool_or(p, "reset", false);
     let none = bool_or(p, "none", false);
     let color = color_param(p, "color");
@@ -355,6 +369,15 @@ fn shadow_preset(v: &Value) -> Option<Option<Shadow>> {
 }
 
 pub(super) fn effects(s: &mut Session, p: &Value) -> Result<Value> {
+    // `glow: null` and `softEdges: null` clear those effects (No Glow, No Soft Edges), so a null
+    // counts as something to set for them.
+    if !["glow", "softEdges"].iter().any(|k| p.get(*k).is_some()) {
+        require_any(
+            p,
+            "shape.effects",
+            &["shadow", "glow", "softEdges", "reflection", "bevel", "threeD", "shadowProps", "glowProps", "reflectionProps", "reset"],
+        )?;
+    }
     let reset = bool_or(p, "reset", false);
     let shadow = p.get("shadow").and_then(shadow_preset);
     let glow: Option<Option<Glow>> = p.get("glow").map(|g| match g {
@@ -555,7 +578,7 @@ pub fn quick_style_for(index: usize) -> (ShapeStyle, Option<Fill>, Option<Line>)
 }
 
 pub(super) fn quick_style(s: &mut Session, p: &Value) -> Result<Value> {
-    let i = usize_param(p, "index").unwrap_or(1).min(41);
+    let i = opt_usize_param(p, "index", "shape.quickStyle")?.unwrap_or(1).min(41);
     let (st, f, l) = quick_style_for(i);
     edit_shapes(s, p, "shape.quickStyle", |sh| {
         sh.style = Some(st.clone());

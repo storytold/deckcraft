@@ -101,6 +101,7 @@ impl Session {
             let list = cmd::current_shapes(doc, sel).cloned().unwrap_or_default();
             let mut copies: Vec<Shape> = list.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
             let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
+            cmd::edit::detach_on_slide(doc, sel, &mut copies);
             cmd::edit::reid("edit.duplicate", doc, &mut copies)?;
             for (c, b) in copies.iter_mut().zip(boxes) {
                 c.xfrm = Some(b);
@@ -112,22 +113,6 @@ impl Session {
             sel.shapes = new_ids;
             Ok(())
         })
-    }
-
-    /// The drawing guide within `tol` of `p` (only while guides are shown).
-    pub fn guide_at(&self, p: Point, tol: f64) -> Option<usize> {
-        if !self.tool.guides_visible {
-            return None;
-        }
-        let st = self.active()?;
-        st.doc
-            .guides
-            .iter()
-            .enumerate()
-            .map(|(i, g)| (i, if g.vertical { (p.x - g.pos).abs() } else { (p.y - g.pos).abs() }))
-            .filter(|(_, d)| *d <= tol.max(2.0))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
     }
 
     /// Smart guides: snap `r` edges/centres to the slide and other shapes. Returns the offset to

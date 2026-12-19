@@ -4,7 +4,7 @@
 use deckcraft_color::{ColorScheme, Rgba, SchemeSlot};
 use deckcraft_geom::Xfrm;
 
-use crate::style::{ColorRef, Effects, Fill, Line};
+use crate::style::{ColorRef, Effects, Fill, Line, ShapeStyle};
 use crate::text::{Anchor, AutoFit, BodyProps, LevelStyle, ListStyle, ParaProps, RunProps};
 use crate::{Background, Layout, Master, PhType, Presentation, Shape, Slide};
 
@@ -218,6 +218,68 @@ pub fn effects(ctx: &Ctx, shape: &Shape) -> (Option<Effects>, Option<Rgba>) {
     (None, None)
 }
 
+/// Turn a placeholder into a regular shape that looks the same: what it inherited from its layout
+/// and master placeholders (position, fill, line, effects, style, body properties and the text
+/// style of every outline level, the master's title or body style included) becomes its own, and
+/// `ph` is cleared. A shape that is not a placeholder is left as it is.
+///
+/// Theme references (`+mj-lt`, scheme colours) stay references, so the copy still follows the
+/// destination theme, as PowerPoint's default paste does.
+pub fn detach_placeholder(ctx: &Ctx, shape: &mut Shape) {
+    if shape.ph.is_none() {
+        return;
+    }
+    // The text first: `level_style` reads the shape's own style, which changes below.
+    let text = shape.text.as_ref().map(|_| (body(ctx, shape), (0..9).map(|l| Some(level_style(ctx, shape, l))).collect::<Vec<_>>()));
+    let own = shape.clone();
+    let (lp, mp) = parents(ctx, &own);
+    let chain = [Some(&own), lp, mp].into_iter().flatten();
+
+    // Each property comes from where `fill`, `line` and `effects` take it: the first shape in the
+    // chain with an explicit value or a style. Lines merge explicit values up to the first styled
+    // shape, whose style line fills the rest.
+    let fill_src = chain.clone().find(|s| s.fill.is_some() || s.style.is_some());
+    let effects_src = chain.clone().find(|s| s.effects.is_some() || s.style.is_some());
+    let mut line = None;
+    let mut line_src = None;
+    for s in chain.clone() {
+        if let Some(l) = &s.line {
+            line.get_or_insert_with(Line::default).inherit(l);
+        }
+        if s.style.is_some() {
+            line_src = Some(s);
+            break;
+        }
+    }
+    // Text takes its font reference from the shape's style or its layout placeholder's (a table's
+    // from its own only), never the master's.
+    let table = matches!(own.kind, crate::ShapeKind::Table(_));
+    let font_src = own.style.as_ref().or(lp.filter(|_| !table).and_then(|s| s.style.as_ref()));
+
+    // One style for the copy, each reference taken from the shape that supplied that property. A
+    // property with an explicit value ignores its reference, except a gradient without stops,
+    // which takes them from its own shape's style; a neutral reference (index 0) adds nothing.
+    let style_of = |s: Option<&Shape>| s.and_then(|s| s.style.clone());
+    let neutral = (0, ColorRef::scheme(SchemeSlot::Tx1));
+    let style = chain.clone().any(|s| s.style.is_some()).then(|| ShapeStyle {
+        fill_ref: style_of(fill_src).map_or_else(|| neutral.clone(), |st| st.fill_ref),
+        line_ref: style_of(line_src).map_or_else(|| neutral.clone(), |st| st.line_ref),
+        effect_ref: style_of(effects_src).map_or_else(|| neutral.clone(), |st| st.effect_ref),
+        font_ref: font_src.map_or_else(|| ("none".into(), None), |st| st.font_ref.clone()),
+    });
+
+    shape.xfrm = Some(xfrm(ctx, &own));
+    shape.fill = fill_src.and_then(|s| s.fill.clone());
+    shape.effects = effects_src.and_then(|s| s.effects.clone());
+    shape.line = line;
+    shape.style = style;
+    if let (Some(t), Some((body, levels))) = (shape.text.as_mut(), text) {
+        t.body = body;
+        t.list_style = ListStyle { levels };
+    }
+    shape.ph = None;
+}
+
 /// Body properties with defaults filled in.
 pub fn body(ctx: &Ctx, shape: &Shape) -> BodyProps {
     let (lp, mp) = parents(ctx, shape);
@@ -252,6 +314,7 @@ pub fn body(ctx: &Ctx, shape: &Shape) -> BodyProps {
         compat_ln_spc: None,
         vert_overflow: None,
         horz_overflow: None,
+        raw3d: None,
     });
     b
 }
@@ -287,7 +350,12 @@ pub fn level_style(ctx: &Ctx, shape: &Shape, level: u8) -> LevelStyle {
         out.run.inherit(&r);
     }
     add(&mut out, master_list_style(ctx, shape).level(level));
-    add(&mut out, ctx.pres.default_text_style.level(level));
+    // The presentation default fills what a table's other-text style leaves unset (as
+    // `cell_default_sizes` in the engine assumes). Other shapes already took it from
+    // `master_list_style`; a placeholder takes its master text style alone, as in PowerPoint.
+    if matches!(shape.kind, crate::ShapeKind::Table(_)) {
+        add(&mut out, ctx.pres.default_text_style.level(level));
+    }
     // Last resort.
     out.run.inherit(&RunProps { size: Some(18.0), font: Some("+mn-lt".into()), bold: Some(false), italic: Some(false), ..Default::default() });
     out.para.inherit(&ParaProps { margin_left: Some(0.0), indent: Some(0.0), align: Some(crate::text::Align::Left), ..Default::default() });
@@ -310,7 +378,48 @@ pub fn run(ctx: &Ctx, shape: &Shape, para: &crate::text::Paragraph, run: &RunPro
         // kept. A colour that arrived only from a list style is not.
         let from_def = run.link.is_none();
         if run.fill.is_none() && !(from_def && para.def_props.fill.is_some()) {
-            r.fill = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Hlink)));
+            let mut link_color = ColorRef::scheme(SchemeSlot::Hlink);
+            // A built-in theme may use the same colour for its hyperlink and a shape fill. Other
+            // themes, and built-in accents with another hyperlink colour, keep their hyperlink
+            // colour, as its author chose it. An opaque run
+            // highlight covers that fill. For a translucent highlight the effective
+            // colour depends on the painted content below it, so keep the theme hyperlink colour.
+            let shape_background = || {
+                let (shape_fill, ph) = fill(ctx, shape);
+                match shape_fill {
+                    Some(Fill::Solid { color }) => Some(ctx.color(&color, ph)),
+                    _ => None,
+                }
+            };
+            let background = match r.highlight.as_ref().map(|color| ctx.color(color, None)) {
+                Some(highlight) if highlight.a == 255 => Some(highlight),
+                Some(highlight) if highlight.a > 0 => None,
+                _ => shape_background(),
+            };
+            if let Some(bg) = background
+                && bg.a == 255
+                && {
+                    // A transparent hyperlink colour is never readable ink, whoever chose it.
+                    let color = ctx.color(&link_color, None);
+                    color.a != 255 || (crate::theme::has_builtin_accents(&ctx.master.theme.colors) && color.contrast(bg) < 4.5)
+                }
+            {
+                let candidates = [SchemeSlot::Tx1, SchemeSlot::Bg1];
+                // Contrast ignores alpha: a transparent dark candidate is not readable ink.
+                let best = candidates.into_iter().filter(|slot| ctx.color(&ColorRef::scheme(*slot), None).a == 255).max_by(|a, b| {
+                    ctx.color(&ColorRef::scheme(*a), None).contrast(bg).total_cmp(&ctx.color(&ColorRef::scheme(*b), None).contrast(bg))
+                });
+                if let Some(slot) = best {
+                    link_color = ColorRef::scheme(slot);
+                }
+                let color = ctx.color(&link_color, None);
+                if color.a != 255 || color.contrast(bg) < 4.5 {
+                    let black = Rgba::BLACK;
+                    let white = Rgba::WHITE;
+                    link_color = ColorRef::rgb(if black.contrast(bg) >= white.contrast(bg) { black } else { white });
+                }
+            }
+            r.fill = Some(Fill::solid(link_color));
         }
         if run.underline.is_none() && !(from_def && para.def_props.underline.is_some()) {
             r.underline = Some("sng".into());
