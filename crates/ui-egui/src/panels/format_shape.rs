@@ -667,22 +667,35 @@ fn selected_run_props(app: &SlideApp) -> Option<RunProps> {
         }
     };
     let raw = run_props_for_format_target(body, range)?;
-    let mut effective = raw.clone();
-    effective.inherit(&paragraph.def_props);
-    if matches!(&shape.kind, ShapeKind::Table(_)) {
-        if let Some(level) = body.list_style.level(paragraph.level) {
-            effective.inherit(&level.run);
-        }
-    }
+    let mut effective = resolve_body_run_props(shape, body, paragraph, &raw);
     if let Some(ctx) = ctx {
         effective.inherit(&deckcraft_model::resolve::run(&ctx, shape, paragraph, &raw));
     }
     Some(effective)
 }
 
-fn run_props_for_format_target(body: &deckcraft_model::text::TextBody, range: ((usize, usize), (usize, usize))) -> Option<RunProps> {
+fn run_props_for_format_target(
+    body: &deckcraft_model::text::TextBody,
+    range: (deckcraft_model::edit::Pos, deckcraft_model::edit::Pos),
+) -> Option<RunProps> {
     let paragraph = body.paragraphs.get(range.0.0)?;
     Some(if range.0 == range.1 { paragraph.end_props.clone() } else { deckcraft_model::edit::props_at(body, (range.0.0, range.0.1 + 1)) })
+}
+
+fn resolve_body_run_props(
+    shape: &Shape,
+    body: &deckcraft_model::text::TextBody,
+    paragraph: &deckcraft_model::text::Paragraph,
+    raw: &RunProps,
+) -> RunProps {
+    let mut effective = raw.clone();
+    effective.inherit(&paragraph.def_props);
+    if matches!(&shape.kind, ShapeKind::Table(_))
+        && let Some(level) = body.list_style.level(paragraph.level)
+    {
+        effective.inherit(&level.run);
+    }
+    effective
 }
 
 fn committed_value_changed(value: f64, current: f64) -> bool {
@@ -730,10 +743,40 @@ mod selected_run_props_tests {
         paragraph.end_props.outline = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 7.0));
         body.paragraphs.push(paragraph);
 
-        let collapsed = run_props_for_format_target(&body, ((0, 2), (0, 2))).unwrap();
+        let collapsed = run_props_for_format_target(&body, ((0, 4), (0, 4))).unwrap();
         let selected = run_props_for_format_target(&body, ((0, 0), (0, 4))).unwrap();
         assert_eq!(collapsed.outline.and_then(|line| line.width), Some(7.0));
         assert_eq!(selected.outline.and_then(|line| line.width), Some(2.0));
+    }
+
+    #[test]
+    fn table_cell_style_is_read_below_run_and_paragraph_properties() {
+        let shape = Shape { kind: ShapeKind::Table(Default::default()), ..Default::default() };
+        let mut body = deckcraft_model::text::TextBody::default();
+        let mut paragraph = deckcraft_model::text::Paragraph::default();
+        paragraph.level = 1;
+        body.list_style.set(
+            1,
+            deckcraft_model::text::LevelStyle {
+                run: RunProps {
+                    outline: Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 3.0)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let inherited = resolve_body_run_props(&shape, &body, &paragraph, &RunProps::default());
+        assert_eq!(inherited.outline.and_then(|line| line.width), Some(3.0));
+
+        paragraph.def_props.outline = Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 4.0));
+        let paragraph_value = resolve_body_run_props(&shape, &body, &paragraph, &RunProps::default());
+        assert_eq!(paragraph_value.outline.and_then(|line| line.width), Some(4.0));
+        let explicit = RunProps {
+            outline: Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 5.0)),
+            ..Default::default()
+        };
+        let run_value = resolve_body_run_props(&shape, &body, &paragraph, &explicit);
+        assert_eq!(run_value.outline.and_then(|line| line.width), Some(5.0));
     }
 
     #[test]
