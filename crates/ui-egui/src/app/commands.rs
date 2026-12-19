@@ -210,6 +210,9 @@ impl SlideApp {
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
+                if self.session.read_only && p.get("rehearse").and_then(Value::as_bool).unwrap_or(false) {
+                    return Err(deckcraft_engine::READ_ONLY_REFUSED.into());
+                }
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                     self.start_custom_show(name, false);
                 } else {

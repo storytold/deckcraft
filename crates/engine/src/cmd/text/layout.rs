@@ -8,12 +8,19 @@ use super::{
 /// computes (#724), then grow/shrink an auto-sizing text box (Resize shape to fit text) to its
 /// text.
 pub fn fit_text_box(s: &mut Session, id: ShapeId) -> Result<()> {
+    if s.read_only {
+        return Err(crate::EngineError::Disabled("edit".into(), crate::READ_ONLY_REFUSED.into()));
+    }
     let selection = s.doc()?.selection.clone();
     fit_text_box_in(s, id, &selection)
 }
 
 /// Refit a shape using its own slide's layout context without changing the visible selection.
 pub(crate) fn fit_text_box_in(s: &mut Session, id: ShapeId, selection: &Selection) -> Result<()> {
+    // Resize release calls this outside Session::edit; fitting must obey the same host policy.
+    if s.read_only {
+        return Err(crate::EngineError::Disabled("edit".into(), crate::READ_ONLY_REFUSED.into()));
+    }
     fit_shrink_scale(s, id, selection)?;
     let st = s.doc()?;
     let Some(sh) = deckcraft_model::find_shape(crate::shapes_of(&st.doc, selection), id).cloned() else { return Ok(()) };

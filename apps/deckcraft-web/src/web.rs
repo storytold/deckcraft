@@ -122,6 +122,9 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
+                    // View-only with or without a host (#1898). Hosted output is refused;
+                    // without a host, exports remain user-side copies but editing/saving is refused.
+                    app.session.read_only = query_flag("readonly");
                     Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
                 }),
             )
@@ -343,6 +346,21 @@ mod wasm_smoke_tests {
             ("?embedded=1&embedded=false", true),
         ] {
             assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn readonly_flag_uses_the_existing_query_value_policy() {
+        for (search, expected) in [
+            ("", false),
+            ("?readonly", true),
+            ("?readonly=", true),
+            ("?readonly=0", false),
+            ("?readonly=false", false),
+            ("?readonly=1", true),
+            ("?readonly=false&readonly=1", false),
+        ] {
+            assert_eq!(super::query_flag_in(search, "readonly"), expected, "{search}");
         }
     }
 }

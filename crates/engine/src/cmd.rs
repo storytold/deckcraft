@@ -70,6 +70,30 @@ pub struct CommandInfo {
 }
 
 impl CommandSpec {
+    /// Read-only policy shared by execution and command availability.
+    pub fn blocked_by_read_only(&self, s: &Session) -> bool {
+        if !s.read_only {
+            return false;
+        }
+        // These undoable commands also have viewing-only paths. Their mutation paths still
+        // go through Session::edit; keep undo recording for writable reveals/master creation.
+        let viewing = match self.id {
+            "selection.select" => true,
+            "view.handoutMaster" => s.active().is_some_and(|d| d.doc.handout_master.is_some()),
+            "view.notesMaster" => s.active().is_some_and(|d| d.doc.notes_master.is_some()),
+            _ => false,
+        };
+        (self.undoable && !viewing) || crate::READ_ONLY_EXTRA.contains(&self.id)
+    }
+
+    /// Availability for viewers, including the session's read-only policy.
+    pub fn check_enabled(&self, s: &Session) -> std::result::Result<(), String> {
+        if self.blocked_by_read_only(s) {
+            return Err(crate::READ_ONLY_REFUSED.into());
+        }
+        (self.enabled)(s)
+    }
+
     /// Holds because `Session::execute` skips the selection check when `id` or `ids` is given.
     pub fn acts_on(&self) -> Option<String> {
         let keys = param_keys(self.params).unwrap_or_default();
@@ -93,7 +117,7 @@ impl CommandSpec {
     }
 
     pub fn info(&self, s: &Session) -> CommandInfo {
-        let e = (self.enabled)(s);
+        let e = self.check_enabled(s);
         CommandInfo {
             id: self.id,
             label: self.label,

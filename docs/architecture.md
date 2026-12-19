@@ -1,6 +1,6 @@
 # DeckCraft architecture
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-11 · **Change:** trivial (containers and the Opus decoder come from craft-libs; previous: minor, `ppt` crate for PowerPoint 97–2003 import; previous: minor, native chart payloads stored in bounded ZIP members; previous: minor, community PR wave 2026-10-14: 320 engine commands, 41 dialogs, the `metafile` crate, 1,641 tests; duplicated L2/L5/L6 rows and headers folded; previous: minor, transition frames) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (read-only session policy and safe viewing, #1898; previous: containers and the Opus decoder come from craft-libs; previous: minor, `ppt` crate for PowerPoint 97–2003 import; previous: minor, native chart payloads stored in bounded ZIP members; previous: minor, community PR wave 2026-10-14: 320 engine commands, 41 dialogs, the `metafile` crate, 1,641 tests; duplicated L2/L5/L6 rows and headers folded; previous: minor, transition frames) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 How DeckCraft is built today. The binding rules (layering, everything is a command, thin UI, never
 break wasm, never crash) are in [AGENTS.md](../AGENTS.md) §3–§5; this document describes what
@@ -45,6 +45,26 @@ channel (`deckcraft --control PORT`, [control-protocol.md](control-protocol.md))
 ([mcp.md](mcp.md)) all dispatch through `Session::execute`, so they behave identically.
 Programmatic calls never open dialogs. Pointer gestures go through `Session::pointer`, keys through
 `Session::key`.
+
+A host-controlled `Session::read_only` refuses undoable edits and non-undoable Undo, Redo,
+Save, Save As, Save as Template and Revert through `CommandSpec::blocked_by_read_only` and
+`check_enabled`, the policy shared by execution, listings, ribbon and Quick Access Toolbar eligibility.
+`Session::edit` and its target-aware connector-rerouting helper refuse direct tool and off-screen
+edits too. Text refitting guards both visible and explicit-slide targets because resize release
+may call it outside `edit`, including when a host enables read-only during a drag.
+Viewing, selection and navigation remain available; this flag is session-only. Mixed undoable
+commands permit visible Selection-pane picks and existing notes/handout master views, including an
+empty notes master, but cannot reveal hidden objects or create a missing master. Writable reveal
+and creation keep their undo history. Rehearse Timings refuses before starting in read-only mode;
+ordinary shows remain available. Browser startup uses the existing `readonly` query-flag helper
+(`0` and lowercase `false` disable it); without a host it still makes the session view-only.
+The status bar adds a separate translated Read-only label alongside the counter and preserves
+standing/transient messages.
+The installed file-service paths, including document-targeted Save As retries, apply the same session policy before Save/Save As serialization
+and before a hosted export or print renders output. Pending save answers cannot write or record
+a saved baseline after the host switches the session to read-only. Unhosted exports remain
+user-side copies, including outline exports whose captured document is used only to select
+the output line endings, never to record a saved presentation baseline.
 
 ## Rendering and the show
 
@@ -107,6 +127,7 @@ macOS, Windows, Linux, FreeBSD and web artifacts.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-19 | trivial | Read-only policy (#1898) keeps visible Selection-pane picks and existing notes/handout masters viewable, refuses hidden reveal/master creation and rehearsal, shares Quick Access Toolbar eligibility, and protects document-targeted Save As retries; text fitting, hosted output and late-save guards remain intact |
 | 2026-11-30 | minor | PR #1671 merge: center/decimal tab clamping and visible-segment wrapping retain absolute-edge coordinates, binary-search stop selection and first-line hanging-indent behavior |
 | 2026-11-12 | trivial | The `metafile` crate is gone: `render` reads EMF/WMF with craft-metafile from craft-libs |
 | 2026-11-12 | trivial | The `bitstream`, `h264`, `hevc`, `vp9` and `av1` crates are gone: `media` decodes video with craft-video from craft-libs |
