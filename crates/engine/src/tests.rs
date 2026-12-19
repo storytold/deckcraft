@@ -10153,6 +10153,35 @@ fn every_way_text_comes_into_a_smartart_node_shares_the_new_scale() {
     }
 }
 
+/// A colour set on a node's text moves no line: the graphic's scale stays as it is, also one a
+/// file saved that a fresh fit would not give. Text typed afterwards fits the graphic again.
+#[test]
+fn a_color_on_smartart_text_leaves_the_saved_scale() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let first = s.doc().unwrap().shape(ShapeId(gid)).unwrap().children().iter().find(|c| c.text.is_some()).unwrap().id;
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), ShapeId(gid)).unwrap();
+        for c in g.children_mut().unwrap() {
+            if let Some(t) = c.text.as_mut() {
+                t.body.autofit = Some(deckcraft_model::text::AutoFit::Shrink { font_scale: Some(0.5), line_reduction: 0.0 });
+            }
+        }
+    }
+    let saved = smartart_scales_deep(&s, ShapeId(gid));
+    s.select(|_, sel| (sel.shapes, sel.text) = (vec![first], None)).unwrap();
+    s.execute("format.color", &json!({"color": "#C00000"})).unwrap();
+    let run = s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].clone();
+    assert!(run.props.fill.is_some(), "the colour is on the text");
+    assert_eq!(smartart_scales_deep(&s, ShapeId(gid)), saved, "the saved scale stays");
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "b"})).unwrap();
+    assert_ne!(smartart_scales_deep(&s, ShapeId(gid)), saved, "typed text fits the graphic again");
+}
+
 /// The edit and the fit that follows it are one step: Undo puts back the text and every node's
 /// scale together. A second graphic and a text box on the slide are left exactly as they were.
 #[test]
