@@ -8744,6 +8744,150 @@ fn table_insert_and_delete_column_leave_other_widths_alone() {
 }
 
 #[test]
+fn chart_axis_title_sets_clears_and_draws() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    let draw = |s: &Session| {
+        let st = s.doc().unwrap();
+        deckcraft_render::render_slide(&st.doc, 0, &deckcraft_render::RenderOpts { scale: 0.5, ..Default::default() }).pixels
+    };
+    let before = draw(&s);
+    let r = s.execute("chart.axisTitle", &json!({"id": id, "axis": "category", "text": "Quarter"})).unwrap();
+    assert_eq!(r["axisTitles"], json!({"category": "Quarter", "value": null}), "{r}");
+    let with_category = draw(&s);
+    assert_ne!(before, with_category, "the category title is drawn");
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    let with = draw(&s);
+    assert_ne!(with_category, with, "the value title is drawn");
+    let st = s.doc().unwrap();
+    let sh = st.doc.slides[0].shapes.iter().find(|x| x.id.0 as u64 == id.as_u64().unwrap()).unwrap();
+    let deckcraft_model::ShapeKind::Chart(c) = &sh.kind else { panic!("chart") };
+    assert_eq!(c.axis_titles, (Some("Quarter".into()), Some("Revenue".into())));
+    let r = s.execute("chart.axisTitle", &json!({"id": id, "axis": "category", "text": null})).unwrap();
+    assert_eq!(r["axisTitles"], json!({"category": null, "value": "Revenue"}), "{r}");
+    assert!(s.execute("chart.axisTitle", &json!({"id": id, "axis": "depth", "text": "x"})).is_err());
+    assert!(s.execute("chart.axisTitle", &json!({"id": id, "axis": "value"})).is_err(), "text is required (null removes)");
+    // Named by `ids` with nothing selected, the answer names the chart it edited and its titles.
+    s.doc_mut().unwrap().selection.shapes.clear();
+    let r = s.execute("chart.axisTitle", &json!({"ids": [id], "axis": "category", "text": "Year"})).unwrap();
+    assert_eq!(r["ids"], json!([id]), "{r}");
+    assert_eq!(r["axisTitles"], json!({"category": "Year", "value": "Revenue"}), "{r}");
+    // Setting a title a chart already has keeps its imported XML.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        let sh = slide.shapes.iter_mut().find(|x| x.id.0 as u64 == id.as_u64().unwrap()).unwrap();
+        let deckcraft_model::ShapeKind::Chart(c) = &mut sh.kind else { panic!("chart") };
+        c.raw = Some(Default::default());
+    }
+    let has_raw = |s: &Session| {
+        let st = s.doc().unwrap();
+        let sh = st.doc.slides[0].shapes.iter().find(|x| x.id.0 as u64 == id.as_u64().unwrap()).unwrap();
+        let deckcraft_model::ShapeKind::Chart(c) = &sh.kind else { panic!("chart") };
+        c.raw.is_some()
+    };
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    assert!(has_raw(&s), "an unchanged title keeps the imported chart XML");
+    // ...and is no edit: nothing changed, no dirty document, the redo history stays.
+    let rev = s.doc().unwrap().revision;
+    let r = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    assert_eq!(r["changed"], 0, "{r}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Sales"})).unwrap();
+    assert!(!has_raw(&s), "a changed title rebuilds the chart");
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    // A chart without axes has no axis titles, as in PowerPoint; nothing changes.
+    let pie = s.execute("insert.chart", &json!({"type": "pie"})).unwrap()["id"].clone();
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": pie, "axis": "value", "text": "x"})).unwrap_err().to_string();
+    assert!(e.contains("axis titles are for"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    for kind in ["radar", "funnel", "waterfall", "treemap"] {
+        let c = s.execute("insert.chart", &json!({ "type": kind })).unwrap()["id"].clone();
+        assert!(s.execute("chart.axisTitle", &json!({"id": c, "axis": "category", "text": "x"})).is_err(), "{kind}");
+    }
+    // A missing id before the chart is skipped, in the answer too.
+    let r = s.execute("chart.axisTitle", &json!({"ids": [999_999, id], "axis": "category", "text": "Y"})).unwrap();
+    assert_eq!(r["ids"], json!([id]), "{r}");
+    assert_eq!(r["axisTitles"]["category"], "Y", "{r}");
+    // A target that is not a chart is refused with the chart, not skipped, whatever its order.
+    let tb = s.execute("insert.textBox", &json!({"text": "x"})).unwrap()["id"].clone();
+    let rev = s.doc().unwrap().revision;
+    for ids in [json!([id, tb]), json!([tb, id])] {
+        let e = s.execute("chart.axisTitle", &json!({"ids": ids, "axis": "category", "text": "Z"})).unwrap_err().to_string();
+        assert!(e.contains("not a chart"), "{e}");
+    }
+    let e = s.execute("chart.axisTitle", &json!({"ids": [tb], "axis": "category", "text": "Y"})).unwrap_err().to_string();
+    assert!(e.contains("not a chart"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+}
+
+/// The chart shape `id` on the first slide, for a test to change in place.
+fn chart_mut<'a>(s: &'a mut Session, id: &Value) -> &'a mut deckcraft_model::chart::Chart {
+    let st = s.doc_mut().unwrap();
+    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let sh = slide.shapes.iter_mut().find(|x| Some(u64::from(x.id.0)) == id.as_u64()).unwrap();
+    let deckcraft_model::ShapeKind::Chart(c) = &mut sh.kind else { panic!("chart") };
+    c
+}
+
+#[test]
+fn chart_axis_title_refuses_a_chart_kept_as_it_was_read() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    // What the .pptx reader leaves for a chart past the chart limits: no data, the part itself.
+    {
+        let c = chart_mut(&mut s, &id);
+        c.series.clear();
+        c.categories.clear();
+        c.raw = Some("<c:chartSpace/>".into());
+        c.verbatim = true;
+    }
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Sales"})).unwrap_err().to_string();
+    assert!(e.contains("too large"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    let c = chart_mut(&mut s, &id);
+    assert!(c.raw.is_some() && c.verbatim, "the part a save writes back is still there");
+    assert_eq!(c.axis_titles, (None, None));
+}
+
+#[test]
+fn chart_axis_title_refuses_a_surface_chart() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "surface"})).unwrap()["id"].clone();
+    chart_mut(&mut s, &id).raw = Some(Default::default());
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Depth"})).unwrap_err().to_string();
+    assert!(e.contains("axis titles are for") && !e.contains("surface"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    assert!(chart_mut(&mut s, &id).raw.is_some(), "the imported chart XML is kept");
+}
+
+#[test]
+fn chart_axis_title_refuses_an_empty_title() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": ""})).unwrap_err().to_string();
+    assert!(e.contains("null"), "the error names the way to remove a title: {e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    assert_eq!(chart_mut(&mut s, &id).axis_titles.1.as_deref(), Some("Revenue"));
+}
+
+#[test]
+fn chart_axis_title_answers_a_chart_named_twice_once() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    let r = s.execute("chart.axisTitle", &json!({"ids": [id, id], "axis": "value", "text": "Revenue"})).unwrap();
+    assert_eq!(r["ids"], json!([id]), "{r}");
+    assert_eq!(r["changed"], 1, "{r}");
+}
+
+#[test]
 fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
     use deckcraft_model::table::{MAX_CELLS, Row};
     let mut s = session();
