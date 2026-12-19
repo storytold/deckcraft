@@ -1875,17 +1875,22 @@ fn morph_group_signature_ignores_nested_presentation_formatting() {
     assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(5))));
 
     // Connector endpoints, child order and kind remain part of the group signature.
-    for change in ["endpoint", "order", "kind"] {
+    #[derive(Debug)]
+    enum Change {
+        Endpoint,
+        Order,
+        Kind,
+    }
+    for change in [Change::Endpoint, Change::Order, Change::Kind] {
         let mut changed = b.clone();
         if let ShapeKind::Group { children, .. } = &mut changed.shapes[0].kind {
             match change {
-                "endpoint" => children[1].kind = ShapeKind::Connector { start: Some((ShapeId(6), 1)), end: None },
-                "order" => children.swap(0, 2),
-                "kind" => children[2].kind = ShapeKind::Shape,
-                _ => unreachable!(),
+                Change::Endpoint => children[1].kind = ShapeKind::Connector { start: Some((ShapeId(6), 1)), end: None },
+                Change::Order => children.swap(0, 2),
+                Change::Kind => children[2].kind = ShapeKind::Shape,
             }
         }
-        assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(1), ShapeId(5))), "{change} stays significant");
+        assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(1), ShapeId(5))), "{change:?} stays significant");
     }
 
     let mut changed_number = b.clone();
