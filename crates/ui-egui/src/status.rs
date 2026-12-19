@@ -176,7 +176,7 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
     let pixels = f64::from(env.scale.0);
     // PLAN: assumed SlideApp::canvas_scale(&self) -> f32 (canvas-w6)
     let device = f64::from(app.canvas_scale()) * pixels;
-    // In the Slide Sorter the slider sets the thumbnail zoom (50%-300%), not the editing view zoom (#1753).
+    // In the Slide Sorter the slider and the percent field set the thumbnail zoom (50%-300%), not the editing view zoom (#1753).
     let sorter = app.ui.view == ViewMode::Sorter;
     let percent = if sorter { f64::from(app.ui.sorter_zoom) * 100.0 } else { scheme.percent(device) };
     let range = if sorter {
@@ -198,10 +198,18 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
         }
     }
     IconButton::command(Icon::ZoomIn.id(), "view.zoomIn").label(words.zoom_in.clone()).show(ui);
-    let field = ZoomField::new(words.zoom_level.clone(), (!sorter).then_some(app.canvas_view), document).show(ui);
-    if let Some(view) = field.view.landed().filter(|_| !sorter) {
-        app.canvas_view = *view;
-        app.ui.zoom = Some(view.zoom as f32);
+    let mut shown = app.canvas_view;
+    if sorter {
+        shown.zoom = scheme.device(percent) / pixels;
+    }
+    let field = ZoomField::new(words.zoom_level.clone(), Some(shown), document).show(ui);
+    if let Some(view) = field.view.landed() {
+        if sorter {
+            app.ui.sorter_zoom = (scheme.percent(view.zoom * pixels) / 100.0).clamp(0.5, 3.0) as f32;
+        } else {
+            app.canvas_view = *view;
+            app.ui.zoom = Some(view.zoom as f32);
+        }
     }
     if let Some(invalid) = field.invalid_zoom {
         app.set_status(invalid.message(env));

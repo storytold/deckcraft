@@ -190,10 +190,11 @@ fn zoom_commands_in_the_sorter_change_the_sorter_zoom() {
     assert_eq!(h.state().ui.zoom, before);
 }
 
-/// The Zoom dialog opens on the thumbnail zoom in the Slide Sorter (#1753).
+/// The Zoom dialog opens on the thumbnail zoom in the Slide Sorter, and OK sets it (#1753).
 #[test]
-fn zoom_dialog_in_the_sorter_opens_on_the_sorter_zoom() {
+fn zoom_dialog_in_the_sorter_sets_the_sorter_zoom() {
     let mut h = harness();
+    let before = h.state().ui.zoom;
     h.state_mut().ui.view = crate::ViewMode::Sorter;
     h.state_mut().ui.sorter_zoom = 2.0;
     h.state_mut().run("view.zoomDialog", json!({})).unwrap();
@@ -201,6 +202,16 @@ fn zoom_dialog_in_the_sorter_opens_on_the_sorter_zoom() {
     let inspected = crate::control::inspect(h.state(), &h.ctx);
     let dialog = inspected["dialogs"].as_array().unwrap().iter().find(|d| d["key"] == "zoom").unwrap();
     assert_eq!(dialog["fields"]["percent"].as_f64(), Some(200.0));
+    let ctx = h.ctx.clone();
+    for (method, params) in [
+        ("ui.dialog.set", json!({"dialog": "top", "field": "percent", "value": 150})),
+        ("ui.dialog.confirm", json!({"dialog": "top"})),
+    ] {
+        crate::dialogs::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
+    }
+    h.run_steps(3);
+    assert_eq!(h.state().ui.sorter_zoom, 1.5);
+    assert_eq!(h.state().ui.zoom, before);
 }
 
 /// #830: when the Format or Animation Painter is armed, the cursor shows the copy icon so the user can see the tool is
