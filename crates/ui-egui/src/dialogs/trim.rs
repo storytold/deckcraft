@@ -4,34 +4,37 @@ use craft::ui::runtime::env::{Label, Word};
 use craft::ui::sections::{DialogRole, FooterButton};
 use deckcraft_engine::DocState;
 use deckcraft_media::ClipParams;
-use deckcraft_model::ShapeKind;
+use deckcraft_model::{MediaClip, ShapeId, ShapeKind};
 use serde_json::json;
 
 use crate::FilePlace;
 use crate::media::{TrimPreviewFrame, TrimTarget};
 
-pub(super) fn target(st: Option<&DocState>) -> Option<TrimTarget> {
-    targets(st).into_iter().next()
+fn selected_clips(st: &DocState) -> impl Iterator<Item = (ShapeId, &MediaClip)> {
+    st.selected_shapes().into_iter().filter_map(|shape| {
+        let ShapeKind::Media(clip) = &shape.kind else { return None };
+        Some((shape.id, clip))
+    })
 }
 
 pub(super) fn targets(st: Option<&DocState>) -> Vec<TrimTarget> {
     let Some(st) = st else { return Vec::new() };
-    st.selected_shapes()
-        .into_iter()
-        .filter_map(|shape| {
-            let ShapeKind::Media(clip) = &shape.kind else { return None };
-            let place = FilePlace::capture(st);
-            if place == FilePlace::Unspecified {
-                return None;
-            }
-            let source = st.doc.media(clip.media).map(|item| item.data.clone());
-            Some(TrimTarget { document: st.uid, place, shape: shape.id, media: clip.media, source })
-        })
-        .collect()
+    let place = FilePlace::capture(st);
+    if place == FilePlace::Unspecified {
+        return Vec::new();
+    }
+    selected_clips(st).map(|(shape, clip)| TrimTarget::capture(st.uid, place, shape, clip, &st.doc)).collect()
 }
 
-fn same_targets(opened: &[TrimTarget], current: &[TrimTarget]) -> bool {
-    opened == current
+fn matching_targets(st: Option<&DocState>, opened: &[TrimTarget]) -> bool {
+    let Some(st) = st else { return opened.is_empty() };
+    let place = FilePlace::capture(st);
+    if place == FilePlace::Unspecified {
+        return opened.is_empty();
+    }
+    let mut current = selected_clips(st);
+    opened.iter().all(|target| current.next().is_some_and(|(shape, clip)| target.matches(st.uid, place, shape, clip, &st.doc)))
+        && current.next().is_none()
 }
 
 /// Seconds for start trim, end trim, fade in and fade out of the first selected media clip.
@@ -51,9 +54,9 @@ pub(super) fn trim_seed(st: Option<&deckcraft_engine::DocState>) -> [f64; 4] {
 pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_json::Value) -> HostedParamDialog {
     let st = app.session.active();
     let seed = trim_seed(st);
-    let shape = target(st).and_then(|target| st?.shape(target.shape));
-    let video = shape.is_some_and(|shape| matches!(&shape.kind, ShapeKind::Media(clip) if clip.video));
-    let can_preview = shape.is_some();
+    let first = st.filter(|st| FilePlace::capture(st) != FilePlace::Unspecified).and_then(|st| selected_clips(st).next());
+    let video = first.is_some_and(|(_, clip)| clip.video);
+    let can_preview = first.is_some();
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "trim", DialogFields::new(), move |fields| {
         let rows = [("start", "Start time (s):"), ("end", "End trim (s):"), ("fin", "Fade in (s):"), ("fout", "Fade out (s):")]
@@ -92,14 +95,17 @@ fn play_preview(app: &mut crate::SlideApp, target: TrimTarget, fields: &DialogFi
 }
 
 pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: &mut HostedParamDialog) {
-    let current = targets(app.session.active());
-    let selected = same_targets(&current, &app.dialogs.trim_targets).then(|| current.first().cloned()).flatten();
+    let valid = matching_targets(app.session.active(), &app.dialogs.trim_targets);
     match dialog.take_action().as_deref() {
         Some("playTrim") => {
-            let result = selected
-                .as_ref()
-                .ok_or_else(|| "Select the original clip before previewing.".to_owned())
-                .and_then(|target| play_preview(app, target.clone(), dialog.fields()));
+            let result = app
+                .dialogs
+                .trim_targets
+                .first()
+                .filter(|_| valid)
+                .cloned()
+                .ok_or_else(|| tl!("The selected media changed while Trim Media was open. Reopen Trim Media before previewing.").to_owned())
+                .and_then(|target| play_preview(app, target, dialog.fields()));
             dialog.set_notes(result.err().map(Label::from).into_iter().collect());
             ctx.request_repaint();
         }
@@ -109,7 +115,8 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
         }
         _ => {}
     }
-    match app.media.trim_preview_frame(ctx, selected.as_ref()) {
+    let selected = app.dialogs.trim_targets.first().filter(|_| valid);
+    match app.media.trim_preview_frame(ctx, selected) {
         Ok(TrimPreviewFrame::Video(frame)) => {
             dialog.set_preview(Some(frame.map_or(PreviewState::Pending(None), PreviewState::Ready)));
         }
@@ -126,8 +133,8 @@ pub(super) fn each_pass(app: &mut crate::SlideApp, ctx: &egui::Context, dialog: 
 
 /// Stores accepted seconds as rounded milliseconds for the selected media.
 pub(crate) fn finish(app: &mut crate::SlideApp, result: &ParamResult, _host: &mut craft::ui::dialog::DialogHost) -> Result<(), String> {
-    if !same_targets(&targets(app.session.active()), &app.dialogs.trim_targets) {
-        return Err("The selected media changed while Trim Media was open. Reopen Trim Media before applying.".into());
+    if !matching_targets(app.session.active(), &app.dialogs.trim_targets) {
+        return Err(tl!("The selected media changed while Trim Media was open. Reopen Trim Media before applying.").into());
     }
     let ms = |key| trim_ms(&result.fields, key);
     app.run("media.options", json!({"trimStart": ms("start"), "trimEnd": ms("end"), "fadeIn": ms("fin"), "fadeOut": ms("fout")})).map(|_| ())
@@ -143,12 +150,18 @@ mod trim_media_tests {
     use egui_kittest::kittest::Queryable;
     use serde_json::json;
 
-    use super::{same_targets, trim_seed};
+    use super::trim_seed;
     use crate::FilePlace;
     use crate::media::TrimTarget;
 
     fn target(shape: u32, media: u32, source: Arc<Vec<u8>>) -> TrimTarget {
-        TrimTarget { document: 1, place: FilePlace::Slide(SlideId(1)), shape: ShapeId(shape), media: MediaId(media), source: Some(source) }
+        TrimTarget {
+            document: 1,
+            place: FilePlace::Slide(SlideId(1)),
+            shape: ShapeId(shape),
+            clip: MediaClip { media: MediaId(media), ..Default::default() },
+            source: Some(source),
+        }
     }
 
     fn session_with_two_clips() -> (Session, ShapeId, ShapeId) {
@@ -302,8 +315,8 @@ mod trim_media_tests {
         let opened = vec![target(10, 1, source.clone())];
         let current = vec![target(11, 1, source.clone())];
 
-        assert!(!same_targets(&opened, &current));
-        assert!(same_targets(&opened, &[target(10, 1, source)]));
+        assert!(opened != current);
+        assert!(opened == [target(10, 1, source)]);
     }
 
     #[test]
@@ -331,7 +344,7 @@ mod trim_media_tests {
         let opened = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
         let current = vec![target(10, 1, Arc::new(vec![1, 2, 3]))];
 
-        assert!(!same_targets(&opened, &current));
+        assert!(opened != current);
     }
 
     #[test]
@@ -355,6 +368,47 @@ mod trim_media_tests {
         assert_eq!(first_clip.trim_start_ms, 100);
         assert_eq!(second_clip.trim_start_ms, 100);
         assert_eq!(state.history.undo.len(), before_history);
+    }
+
+    #[test]
+    fn trim_rejects_an_intervening_options_edit_on_the_same_clip() {
+        let (mut session, first, _) = session_with_two_clips();
+        let state = session.active_mut().unwrap();
+        let doc = Arc::make_mut(&mut state.doc);
+        let slide = Arc::make_mut(&mut doc.slides[0]);
+        let shape = slide.shapes.iter_mut().find(|shape| shape.id == first).unwrap();
+        let ShapeKind::Media(clip) = &mut shape.kind else { panic!("selected shape is media") };
+        clip.volume = 0.0;
+        clip.duration_ms = 10_000;
+        let mut harness = crate::test_harness::harness(session, crate::Services::default());
+
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.5}}));
+        harness.run_steps(2);
+        harness.get_by_label("Play Preview").click();
+        harness.run_steps(3);
+        assert!(harness.state().media.has_trim_preview_voice());
+
+        harness.state_mut().session.execute("media.options", &json!({"trimStart": 700})).unwrap();
+        let after_edit = harness.state().session.active().unwrap().history.undo.len();
+        harness.run_steps(3);
+        assert!(!harness.state().media.has_trim_preview_voice());
+        harness.get_by_label("Play Preview").click();
+        harness.run_steps(3);
+        assert!(!harness.state().media.has_trim_preview_voice());
+        assert!(harness.query_by_label("The selected media changed while Trim Media was open. Reopen Trim Media before previewing.").is_some());
+
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+        let state = harness.state().session.active().unwrap();
+        let ShapeKind::Media(clip) = &state.shape(first).unwrap().kind else { panic!("selected shape remains media") };
+        assert_eq!(clip.trim_start_ms, 700);
+        assert_eq!(state.history.undo.len(), after_edit);
+
+        dialog_control(&mut harness, "ui.dialog.open", json!({"id": "trim", "fields": {"start": 0.9}}));
+        dialog_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+        let state = harness.state().session.active().unwrap();
+        let ShapeKind::Media(clip) = &state.shape(first).unwrap().kind else { panic!("selected shape remains media") };
+        assert_eq!(clip.trim_start_ms, 900);
+        assert_eq!(state.history.undo.len(), after_edit + 1);
     }
 
     #[test]

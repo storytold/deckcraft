@@ -228,6 +228,7 @@ pub struct Player {
     pulls_seen: Option<(u64, f64)>,
     /// Consecutive output failures before the device delivers samples.
     failures: u32,
+    output_failure_count: u64,
     /// `pulls` when the current stream started: callbacks beyond it mean the device is running.
     pulls_at_start: u64,
 }
@@ -245,6 +246,7 @@ impl Player {
             pulls: Arc::new(AtomicU64::new(0)),
             pulls_seen: None,
             failures: 0,
+            output_failure_count: 0,
             pulls_at_start: 0,
         }
     }
@@ -256,6 +258,11 @@ impl Player {
     /// Whether the audio output is currently open and needs idle cleanup ticks.
     pub fn is_streaming(&self) -> bool {
         self.streaming
+    }
+
+    /// Counts failed output starts and active stream interruptions, including those followed by recovery.
+    pub fn output_failure_count(&self) -> u64 {
+        self.output_failure_count
     }
 
     fn with<R>(&self, f: impl FnOnce(&mut Mixer) -> R) -> R {
@@ -469,6 +476,7 @@ impl Player {
     }
 
     fn output_failed(&mut self, reason: &str) {
+        self.output_failure_count = self.output_failure_count.wrapping_add(1);
         self.failures = self.failures.saturating_add(1);
         if self.failures >= MAX_OUTPUT_FAILURES {
             log::warn!("audio output failed ({reason}); giving up on the device, media plays silently");

@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use deckcraft_media::{ClipParams, Frame, PlayState, VideoFeed, VoiceSpec};
-use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId};
+use deckcraft_model::{MediaClip, Presentation, ShapeId};
 use egui::load::SizedTexture;
 
-use super::MediaHost;
+use super::{MAX_VIDEO_FEEDS, MediaHost};
 use crate::FilePlace;
 
 // Ordinary voices use keys derived from u32 shape IDs.
@@ -23,34 +23,32 @@ pub(crate) struct TrimTarget {
     pub document: u64,
     pub place: FilePlace,
     pub shape: ShapeId,
-    pub media: MediaId,
+    pub(crate) clip: MediaClip,
     pub(crate) source: Option<Arc<Vec<u8>>>,
 }
 
 impl PartialEq for TrimTarget {
     fn eq(&self, other: &Self) -> bool {
-        self.document == other.document
-            && self.place == other.place
-            && self.shape == other.shape
-            && self.media == other.media
-            && match (&self.source, &other.source) {
-                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-                (None, None) => true,
-                _ => false,
-            }
+        self.matches_clip(other.document, other.place, other.shape, &other.clip, other.source.as_ref())
     }
 }
 
-impl Eq for TrimTarget {}
-
 impl TrimTarget {
+    pub(crate) fn capture(document: u64, place: FilePlace, shape: ShapeId, clip: &MediaClip, doc: &Presentation) -> Self {
+        Self { document, place, shape, clip: clip.clone(), source: doc.media(clip.media).map(|item| item.data.clone()) }
+    }
+
     pub(crate) fn matches(&self, document: u64, place: FilePlace, shape: ShapeId, clip: &MediaClip, doc: &Presentation) -> bool {
+        self.matches_clip(document, place, shape, clip, doc.media(clip.media).map(|item| &item.data))
+    }
+
+    fn matches_clip(&self, document: u64, place: FilePlace, shape: ShapeId, clip: &MediaClip, source: Option<&Arc<Vec<u8>>>) -> bool {
         self.document == document
             && self.place == place
             && self.shape == shape
-            && self.media == clip.media
-            && match (&self.source, doc.media(clip.media)) {
-                (Some(source), Some(item)) => Arc::ptr_eq(source, &item.data),
+            && &self.clip == clip
+            && match (&self.source, source) {
+                (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
                 (None, None) => true,
                 _ => false,
             }
@@ -60,6 +58,7 @@ impl TrimTarget {
 pub(super) struct TrimPreview {
     target: TrimTarget,
     video: Option<PreviewVideo>,
+    audio_output: Option<u64>,
     warning: Option<String>,
 }
 
@@ -100,7 +99,7 @@ impl MediaHost {
         let audio_decodable = info.as_ref().and_then(|info| info.audio.as_ref()).is_some_and(|audio| audio.decodable);
         let mut warning = None;
         let video = if clip.video {
-            let feed = self.reserve_video_slot(None, false).then(|| VideoFeed::new(Arc::clone(bytes))).transpose();
+            let feed = (self.live_video_feeds(None) < MAX_VIDEO_FEEDS).then(|| VideoFeed::new(Arc::clone(bytes))).transpose();
             match feed {
                 Ok(Some(mut feed)) => {
                     feed.seek(played_start);
@@ -154,7 +153,8 @@ impl MediaHost {
             }
             warning = Some("Video preview is running, but audio output failed to start.".to_owned());
         }
-        self.trim_preview = Some(TrimPreview { target, video, warning });
+        let audio_output = (audio && self.player.is_streaming()).then(|| self.player.output_failure_count());
+        self.trim_preview = Some(TrimPreview { target, video, audio_output, warning });
         Ok(())
     }
 
@@ -172,13 +172,11 @@ impl MediaHost {
         self.trim_preview.is_some() && self.player.status(PREVIEW_KEY).is_some_and(|status| status.state == PlayState::Ended)
     }
 
-    pub(super) fn release_trim_preview_video(&mut self) -> bool {
-        let Some(preview) = self.trim_preview.as_mut() else { return false };
-        if preview.video.take().is_none() {
-            return false;
-        }
+    pub(super) fn release_trim_preview_video(&mut self) -> Option<VideoFeed> {
+        let preview = self.trim_preview.as_mut()?;
+        let video = preview.video.take()?;
         preview.warning = Some("Video preview yielded its decoder to ordinary video playback.".to_owned());
-        true
+        Some(video.feed)
     }
 
     pub(crate) fn trim_preview_warning(&self) -> Option<&str> {
@@ -186,20 +184,32 @@ impl MediaHost {
     }
 
     pub(crate) fn trim_preview_frame(&mut self, ctx: &egui::Context, target: Option<&TrimTarget>) -> Result<TrimPreviewFrame, String> {
-        let valid = self.trim_preview.as_ref().is_some_and(|preview| target == Some(&preview.target));
-        let status = valid.then(|| self.player.status(PREVIEW_KEY)).flatten();
-        let Some(status) = status else {
+        let Some(preview) = self.trim_preview.as_mut().filter(|preview| target == Some(&preview.target)) else {
             self.stop_trim_preview();
             return Ok(TrimPreviewFrame::Inactive);
         };
-        if let Some(error) = status.error {
-            if self.trim_preview.as_ref().is_some_and(|preview| preview.video.is_none()) {
+        let Some(status) = self.player.status(PREVIEW_KEY) else {
+            self.stop_trim_preview();
+            return Ok(TrimPreviewFrame::Inactive);
+        };
+        let output_interrupted = preview.audio_output.take_if(|previous| *previous != self.player.output_failure_count()).is_some();
+        let failure = if output_interrupted {
+            Some((
+                tl!("Audio output stopped during the preview.").to_owned(),
+                tl!("Audio output stopped during the preview. Video can continue.").to_owned(),
+            ))
+        } else {
+            status.error.map(|error| {
+                let warning = format!("Video preview continues without audio because the track failed: {error}");
+                (error, warning)
+            })
+        };
+        if let Some((error, warning)) = failure {
+            if preview.video.is_none() {
                 self.stop_trim_preview();
                 return Err(error);
             }
-            if let Some(preview) = self.trim_preview.as_mut() {
-                preview.warning = Some(format!("Video preview continues without audio because the track failed: {error}"));
-            }
+            preview.warning = Some(warning);
         }
         if status.state == PlayState::Ended {
             self.stop_trim_preview();
@@ -227,7 +237,7 @@ impl MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::MAX_VIDEO_FEEDS;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn leaving_trim_preview_stops_only_the_preview_voice() {
@@ -242,10 +252,11 @@ mod tests {
                 document: 1,
                 place: FilePlace::Slide(deckcraft_model::SlideId(1)),
                 shape: ShapeId(u32::MAX),
-                media: MediaId(0),
+                clip: MediaClip::default(),
                 source: None,
             },
             video: None,
+            audio_output: None,
             warning: None,
         });
 
@@ -261,13 +272,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("clip.wav", "audio/wav", vec![1]).expect("media");
         let clip = MediaClip { media, duration_ms: 1000, volume: 0.0, ..Default::default() };
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(93_000),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(93_000), &clip, &doc);
         let state = deckcraft_engine::DocState::new(doc.clone(), None, "show cleanup".into());
         let mut session = deckcraft_engine::Session::new();
         session.add_document(state);
@@ -289,7 +294,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("clip.wav", "audio/wav", vec![0]).expect("fixture media");
         let clip = MediaClip { media, duration_ms: 1000, ..Default::default() };
-        let target = TrimTarget { document: 1, place: FilePlace::Slide(doc.slides[0].id), shape: ShapeId(10), media: MediaId(0), source: None };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(10), &clip, &doc);
         let result = host.start_trim_preview(target, &doc, &clip, ClipParams::from_ms(800, 400, 0, 0, 1.0), 0.0);
 
         assert!(result.is_err_and(|error| error.contains("trim must leave")));
@@ -303,7 +308,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("short.wav", "audio/wav", vec![0]).expect("media");
         let clip = MediaClip { media, duration_ms: 100, volume: 0.0, ..Default::default() };
-        let target = TrimTarget { document: 1, place: FilePlace::Slide(doc.slides[0].id), shape: ShapeId(10), media, source: None };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(10), &clip, &doc);
         let boundary = ClipParams::from_ms(5, 85, 0, 0, 0.0);
         assert_eq!(boundary.range(0.1), (0.0, 0.1), "the Player's range rounds this floating-point boundary back to the full clip");
         let rejected = host.start_trim_preview(target.clone(), &doc, &clip, boundary, 0.0);
@@ -329,13 +334,7 @@ mod tests {
             VoiceSpec { clip: ClipParams::default(), looping: false, duration: 5.0, audio: false },
             Some(0.0),
         );
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(10),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(10), &clip, &doc);
 
         host.start_trim_preview(target, &doc, &clip, ClipParams::from_ms(0, 0, 0, 0, 0.0), 10.0).expect("silent preview starts");
         host.player.tick(10.016);
@@ -358,13 +357,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("clip.mp4", "video/mp4", bytes).expect("media");
         let clip = MediaClip { media, video: true, duration_ms: 1000, volume: 0.0, ..Default::default() };
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(90_000),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(90_000), &clip, &doc);
 
         for preview_first in [false, true] {
             let mut host = MediaHost::new(None);
@@ -405,13 +398,7 @@ mod tests {
         let supported = doc.add_media("supported.mp4", "video/mp4", supported_bytes).expect("supported media");
         let unsupported = doc.add_media("unsupported.webm", "video/webm", unsupported_bytes).expect("unsupported media");
         let clip = MediaClip { media: supported, video: true, volume: 0.0, duration_ms: 1000, ..Default::default() };
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(94_000),
-            media: supported,
-            source: Some(doc.media(supported).expect("supported item").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(94_000), &clip, &doc);
         let mut host = MediaHost::new(None);
         host.set_document(Some(1));
         host.start_trim_preview(target, &doc, &clip, ClipParams::default(), 0.0).expect("preview gets the first decoder");
@@ -430,6 +417,42 @@ mod tests {
     }
 
     #[test]
+    fn decoder_start_failure_keeps_trim_preview_until_replacement_is_ready() {
+        let sample = include_bytes!("../../../media/tests/fixtures/clip-vp9.webm");
+        let mut doc = Presentation::default();
+        let media = doc.add_media("recording.webm", "video/webm", sample.to_vec()).unwrap();
+        let bytes = &doc.media(media).unwrap().data;
+        let headers = deckcraft_media::probe_headers(bytes).expect("known-good video headers");
+        assert!(headers.video.is_some_and(|video| video.decodable && video.frames > 0));
+        let clip = MediaClip { media, video: true, volume: 0.0, duration_ms: 1000, ..Default::default() };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(90_000), &clip, &doc);
+        let mut host = MediaHost::new(None);
+        host.set_document(Some(1));
+        host.start_trim_preview(target, &doc, &clip, ClipParams::from_ms(0, 0, 0, 0, 0.0), 0.0).unwrap();
+        for index in 0..MAX_VIDEO_FEEDS - 1 {
+            host.play(1, &doc, ShapeId(5000 + index as u32), &clip, None, super::super::Owner::Editor);
+        }
+
+        let ordinary = ShapeId(40_000);
+        let mut launch_attempted = false;
+        let failed = host.admit_video_feed(ordinary, |_| {
+            launch_attempted = true;
+            Err(deckcraft_media::MediaError::Corrupt("fixture could not start the decoder worker".into()))
+        });
+        assert!(launch_attempted, "ordinary video reached the opener with all slots in use");
+        assert!(failed.is_none());
+        assert!(host.trim_preview_has_video_feed());
+        assert!(host.trim_preview_warning().is_none());
+        assert_eq!(host.videos.values().filter(|video| video.feed.is_some()).count() + 1, MAX_VIDEO_FEEDS);
+
+        host.play(1, &doc, ordinary, &clip, None, super::super::Owner::Editor);
+        assert!(!host.trim_preview_has_video_feed());
+        assert_eq!(host.videos.values().filter(|video| video.feed.is_some()).count(), MAX_VIDEO_FEEDS);
+        let feed = host.videos.get_mut(&ordinary).and_then(|video| video.feed.as_mut()).expect("ordinary video owns the released slot");
+        assert!(feed.frame_at_blocking(0.0, Duration::from_secs(3)).is_some(), "the successor worker starts after the preview retires");
+    }
+
+    #[test]
     fn trim_preview_reclaims_an_ended_ordinary_decoder_before_denial() {
         let bytes = include_bytes!("../../../media/tests/fixtures/clip-h264.mp4").to_vec();
         let mut doc = Presentation::default();
@@ -442,14 +465,8 @@ mod tests {
         }
         host.tick_clock(0.02);
         assert_eq!(host.status(ShapeId(3000)).map(|status| status.state), Some(PlayState::Ended));
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(90_000),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
         let preview_clip = MediaClip { media, video: true, volume: 0.0, duration_ms: 1000, ..Default::default() };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(90_000), &preview_clip, &doc);
 
         host.start_trim_preview(target, &doc, &preview_clip, ClipParams::from_ms(0, 0, 0, 0, 0.0), 0.02).expect("reclaims the ended decoder");
 
@@ -472,13 +489,7 @@ mod tests {
         let mut doc = Presentation::default();
         let media = doc.add_media("clip.webm", "video/webm", bytes).expect("media");
         let clip = MediaClip { media, video: true, volume: 1.0, duration_ms: 1000, ..Default::default() };
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(91_000),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(91_000), &clip, &doc);
         let mut host = MediaHost::new(Some(Box::new(FakeOutput)));
 
         host.start_trim_preview(target, &doc, &clip, ClipParams::default(), 0.0).expect("audio preview remains available");
@@ -487,6 +498,69 @@ mod tests {
         assert!(!host.trim_preview_has_video_feed());
         assert!(host.trim_preview_warning().is_some_and(|warning| warning.contains("Playing audio only")));
         assert!(host.player.status(PREVIEW_KEY).is_some());
+    }
+
+    #[test]
+    fn trim_preview_handles_active_output_loss_without_stopping_ordinary_playback() {
+        struct DisconnectOutput(Arc<AtomicBool>);
+        impl deckcraft_media::AudioOut for DisconnectOutput {
+            fn start(&mut self, _fill: Box<dyn FnMut(&mut [f32], usize, u32) + Send>) -> Result<(), String> {
+                Ok(())
+            }
+            fn stop(&mut self) {}
+            fn failure(&mut self) -> Option<String> {
+                self.0.swap(false, Ordering::Relaxed).then(|| "fixture disconnected".into())
+            }
+        }
+
+        for (video, audible) in [(false, true), (true, true), (false, false), (true, false)] {
+            let disconnected = Arc::new(AtomicBool::new(false));
+            let mut host = MediaHost::new(Some(Box::new(DisconnectOutput(disconnected.clone()))));
+            let (name, mime, bytes): (_, _, &[u8]) = if video {
+                ("clip.mp4", "video/mp4", include_bytes!("../../../media/tests/fixtures/clip-h264.mp4"))
+            } else {
+                ("tone.ogg", "audio/ogg", include_bytes!("../../../media/tests/fixtures/tone.ogg"))
+            };
+            let mut doc = Presentation::default();
+            let media = doc.add_media(name, mime, bytes.to_vec()).unwrap();
+            let volume = if audible { 1.0 } else { 0.0 };
+            let clip = MediaClip { media, video, duration_ms: 1000, volume: f64::from(volume), ..Default::default() };
+            let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(10), &clip, &doc);
+            let trim = ClipParams { volume, ..Default::default() };
+            host.start_trim_preview(target.clone(), &doc, &clip, trim, 0.0).expect("preview starts with the output available");
+            assert!(host.player.is_streaming());
+
+            disconnected.store(true, Ordering::Relaxed);
+            host.tick_clock(0.01);
+            assert!(!host.player.is_streaming());
+
+            // An ordinary voice can reopen the device before the dialog observes the interruption.
+            let ordinary = 41;
+            let data = &doc.media(media).unwrap().data;
+            host.player.play(ordinary, Arc::as_ptr(data) as u64, data, VoiceSpec { clip: trim, audio: false, looping: false, duration: 1.0 }, None);
+            assert!(host.player.is_streaming());
+            let frame = host.trim_preview_frame(&egui::Context::default(), Some(&target));
+
+            match (video, audible) {
+                (false, true) => {
+                    assert!(frame.is_err_and(|error| error.contains("Audio output stopped")));
+                    assert!(host.player.status(PREVIEW_KEY).is_none());
+                }
+                (true, true) => {
+                    assert!(matches!(frame, Ok(TrimPreviewFrame::Video(_))));
+                    assert!(host.trim_preview_warning().is_some_and(|warning| warning.contains("Audio output stopped")));
+                }
+                (true, false) => {
+                    assert!(matches!(frame, Ok(TrimPreviewFrame::Video(_))));
+                    assert!(host.trim_preview_warning().is_none());
+                }
+                (false, false) => {
+                    assert!(matches!(frame, Ok(TrimPreviewFrame::Playing)));
+                    assert!(host.trim_preview_warning().is_none());
+                }
+            }
+            assert_eq!(host.player.status(ordinary).map(|status| status.state), Some(PlayState::Playing));
+        }
     }
 
     #[test]
@@ -504,13 +578,7 @@ mod tests {
         let bytes = include_bytes!("../../../media/tests/fixtures/tone.ogg").to_vec();
         let media = doc.add_media("tone.ogg", "audio/ogg", bytes).expect("media");
         let clip = MediaClip { media, volume: 1.0, duration_ms: 1000, ..Default::default() };
-        let target = TrimTarget {
-            document: 1,
-            place: FilePlace::Slide(doc.slides[0].id),
-            shape: ShapeId(92_000),
-            media,
-            source: Some(doc.media(media).expect("media").data.clone()),
-        };
+        let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(92_000), &clip, &doc);
 
         let result = host.start_trim_preview(target, &doc, &clip, ClipParams::default(), 0.0);
 
