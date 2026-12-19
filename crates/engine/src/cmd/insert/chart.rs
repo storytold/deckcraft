@@ -96,6 +96,8 @@ pub(super) fn chart_axis_title(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let text = match p.get("text") {
         Some(Value::Null) => None,
+        // An empty title would be saved and answered as a title while nothing is drawn.
+        Some(Value::String(t)) if t.is_empty() => return Err(bad(CMD, "`text` is empty: pass null to remove the title")),
         Some(Value::String(t)) => Some(t.clone()),
         _ => return Err(bad(CMD, "`text` is the title, or null to remove it")),
     };

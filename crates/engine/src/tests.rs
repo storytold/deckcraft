@@ -7421,6 +7421,18 @@ fn chart_axis_title_refuses_a_surface_chart() {
 }
 
 #[test]
+fn chart_axis_title_refuses_an_empty_title() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Revenue"})).unwrap();
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": ""})).unwrap_err().to_string();
+    assert!(e.contains("null"), "the error names the way to remove a title: {e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    assert_eq!(chart_mut(&mut s, &id).axis_titles.1.as_deref(), Some("Revenue"));
+}
+
+#[test]
 fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
     use deckcraft_model::table::{MAX_CELLS, Row};
     let mut s = session();
