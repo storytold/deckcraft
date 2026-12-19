@@ -20,6 +20,23 @@ fn saved_size(fields: &DialogFields, index: usize) -> Option<(f64, f64)> {
     (SLIDE_SIZE_RANGE.contains(&width) && SLIDE_SIZE_RANGE.contains(&height)).then_some((width, height))
 }
 
+fn select_initial_size(fields: &mut DialogFields, saved_count: usize) {
+    let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
+    let portrait = h > w;
+    follow_size(fields);
+    if fields.text("preset") != Some("custom") {
+        return;
+    }
+    let mut matching_saved = (0..saved_count).filter(|index| saved_size(fields, *index) == Some((w, h)));
+    let Some(index) = matching_saved.next() else {
+        return;
+    };
+    if matching_saved.next().is_none() {
+        fields.set("preset", format!("saved:{index}"));
+        fields.set("orient", if portrait { "portrait" } else { "landscape" });
+    }
+}
+
 fn follow_size(fields: &mut DialogFields) {
     let (Some(w), Some(h)) = (fields.number("w"), fields.number("h")) else { return };
     let portrait = h > w;
@@ -103,12 +120,12 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     let mut fields = DialogFields::new();
     fields.set("w", size.width);
     fields.set("h", size.height);
-    follow_size(&mut fields);
     let saved_presets = app.session.prefs.slide_size_presets.clone();
     for (index, (_, width, height)) in saved_presets.iter().enumerate() {
         fields.set(format!("savedPreset{index}Width"), *width);
         fields.set(format!("savedPreset{index}Height"), *height);
     }
+    select_initial_size(&mut fields, saved_presets.len());
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "slideSize", fields, move |fields| {
         let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
@@ -217,6 +234,63 @@ mod tests {
     fn stock_and_a5_presets_keep_the_expected_dimensions() {
         assert_eq!(preset_size("A5 Paper (148x210 mm)", false), Some((595.0, 420.0)));
         assert_eq!(preset_size("A5 Paper (148x210 mm)", true), Some((420.0, 595.0)));
+    }
+
+    #[test]
+    fn initial_selection_uses_a_unique_exact_saved_size() {
+        let mut fields = DialogFields::new();
+        fields.set("w", 500.0);
+        fields.set("h", 700.0);
+        fields.set("savedPreset0Width", 500.0);
+        fields.set("savedPreset0Height", 700.0);
+        select_initial_size(&mut fields, 1);
+        assert_eq!(fields.text("preset"), Some("saved:0"));
+    }
+
+    #[test]
+    fn initial_selection_keeps_custom_for_ambiguous_saved_sizes() {
+        let mut fields = DialogFields::new();
+        fields.set("w", 500.0);
+        fields.set("h", 700.0);
+        for index in 0..2 {
+            fields.set(format!("savedPreset{index}Width"), 500.0);
+            fields.set(format!("savedPreset{index}Height"), 700.0);
+        }
+        select_initial_size(&mut fields, 2);
+        assert_eq!(fields.text("preset"), Some("custom"));
+    }
+
+    #[test]
+    fn initial_selection_prefers_builtin_over_matching_saved_size() {
+        let mut fields = DialogFields::new();
+        fields.set("w", 960.0);
+        fields.set("h", 540.0);
+        fields.set("savedPreset0Width", 960.0);
+        fields.set("savedPreset0Height", 540.0);
+        select_initial_size(&mut fields, 1);
+        assert_eq!(fields.text("preset"), Some("Widescreen (16:9)"));
+    }
+
+    #[test]
+    fn initial_saved_selection_requires_exact_orientation() {
+        let mut fields = DialogFields::new();
+        fields.set("w", 700.0);
+        fields.set("h", 500.0);
+        fields.set("savedPreset0Width", 500.0);
+        fields.set("savedPreset0Height", 700.0);
+        select_initial_size(&mut fields, 1);
+        assert_eq!(fields.text("preset"), Some("custom"));
+    }
+
+    #[test]
+    fn initial_selection_keeps_custom_when_no_saved_size_matches() {
+        let mut fields = DialogFields::new();
+        fields.set("w", 500.0);
+        fields.set("h", 700.0);
+        fields.set("savedPreset0Width", 510.0);
+        fields.set("savedPreset0Height", 710.0);
+        select_initial_size(&mut fields, 1);
+        assert_eq!(fields.text("preset"), Some("custom"));
     }
 
     #[test]
