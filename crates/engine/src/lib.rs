@@ -382,6 +382,33 @@ pub struct Prefs {
     /// The unit the rulers, the Format pane and the size dialogs show (Preferences); the deck
     /// itself always stores points.
     pub units: deckcraft_geom::Unit,
+    /// User-named slide dimensions in points, saved in application preferences.
+    #[serde(default, deserialize_with = "deserialize_slide_size_presets")]
+    pub slide_size_presets: Vec<(String, f64, f64)>,
+}
+
+/// Returns the comparison key used for saved slide-size preset names.
+/// This applies Unicode lowercase mapping after trimming, without normalization or full case folding.
+pub fn slide_size_preset_key(name: &str) -> String {
+    name.trim().chars().flat_map(char::to_lowercase).collect()
+}
+
+fn deserialize_slide_size_presets<'de, D>(deserializer: D) -> std::result::Result<Vec<(String, f64, f64)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let Some(entries) = value.as_array() else { return Ok(Vec::new()) };
+    Ok(entries
+        .iter()
+        .filter_map(|entry| {
+            let fields = entry.as_array()?;
+            if fields.len() != 3 {
+                return None;
+            }
+            Some((fields[0].as_str()?.to_owned(), fields[1].as_f64()?, fields[2].as_f64()?))
+        })
+        .collect())
 }
 
 impl Default for Prefs {
@@ -406,6 +433,7 @@ impl Default for Prefs {
             undo_limit: 500,
             recovery_minutes: 1.0,
             units: deckcraft_geom::Unit::Inches,
+            slide_size_presets: Vec::new(),
         }
     }
 }
@@ -423,6 +451,27 @@ impl Prefs {
         self.duplicate_offset = within(self.duplicate_offset, -1000.0, 1000.0, d.duplicate_offset);
         self.undo_limit = self.undo_limit.min(MAX_UNDO_LIMIT);
         self.recovery_minutes = within(self.recovery_minutes, 0.1, 24.0 * 60.0, d.recovery_minutes);
+        let mut preset_names = std::collections::HashSet::new();
+        self.slide_size_presets = self
+            .slide_size_presets
+            .drain(..)
+            .filter_map(|(name, w, h)| {
+                let name = name.trim().to_owned();
+                if name.is_empty()
+                    || name.chars().count() > 40
+                    || name.chars().any(|c| c.is_control())
+                    || !crate::cmd::design::SLIDE_SIZE_RANGE.contains(&w)
+                    || !crate::cmd::design::SLIDE_SIZE_RANGE.contains(&h)
+                {
+                    return None;
+                }
+                if !preset_names.insert(slide_size_preset_key(&name)) {
+                    return None;
+                }
+                Some((name, w, h))
+            })
+            .take(100)
+            .collect();
         if self.author.chars().count() > 256 {
             self.author = self.author.chars().take(256).collect();
         }

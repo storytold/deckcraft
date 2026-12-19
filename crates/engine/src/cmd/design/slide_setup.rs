@@ -677,4 +677,24 @@ mod table_scale_tests {
             (t.cell(0, 0).and_then(|cell| cell.text.paragraphs.first()?.runs.first()?.props.size).unwrap_or_default() - 18.0 * factor).abs() < 1e-9
         );
     }
+
+    #[test]
+    fn legacy_five_space_size_query_keeps_the_original_b5_match() {
+        let mut session = Session::with_new();
+        session.execute("design.slideSize", &json!({"preset": "5 ", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(598.0, 448.5));
+    }
+
+    #[test]
+    fn a5_slide_size_preset_defaults_to_landscape_and_supports_portrait() {
+        let mut session = Session::with_new();
+        session.execute("design.slideSize", &json!({"preset": "a5", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(595.0, 420.0));
+
+        session.execute("design.slideSize", &json!({"preset": "a5", "orientation": "portrait", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(420.0, 595.0));
+    }
 }
