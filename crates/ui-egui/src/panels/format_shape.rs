@@ -222,9 +222,18 @@ fn dash_samples(ui: &mut Ui, current: &str) -> Option<String> {
         let mut row = Row::new().show(ui, |ui, _| {
             let mut picked = None;
             for (sample, (name, preset, _)) in DASH_ICONS.iter().zip(DASHES) {
-                if craft::ui::contract::clicked(
-                    &IconButton::new(IconSpec::glyph(sample)).label(Word::plain(crate::ribbon::dash_label(name))).id_salt(preset).show(ui),
-                ) {
+                // The catalog spells these as the Shape Outline menu does; untranslated, keep this pane's wording.
+                let key = match name {
+                    "Round dot" => "Round Dot",
+                    "Dash dot" => "Dash Dot",
+                    "Long dash" => "Long Dash",
+                    other => other,
+                };
+                let label = match crate::ribbon::dash_label(key) {
+                    translated if translated == key => name,
+                    translated => translated,
+                };
+                if craft::ui::contract::clicked(&IconButton::new(IconSpec::glyph(sample)).label(Word::plain(label)).id_salt(preset).show(ui)) {
                     picked = Some(preset.to_owned());
                 }
             }
@@ -247,7 +256,7 @@ fn radios(ui: &mut Ui, label: &'static str, current: &str, items: &[(&'static st
 }
 
 fn checkbox(ui: &mut Ui, label: &'static str, value: bool) -> Option<bool> {
-    Checkbox::new(Bind::given(value)).label(Word::plain(crate::i18n::t(label))).show(ui).events.committed().copied()
+    Checkbox::new(Bind::given(value)).label(Word::plain(label)).show(ui).events.committed().copied()
 }
 
 /// Renders the shape-format pane's fill, effects, size, text and picture controls.
