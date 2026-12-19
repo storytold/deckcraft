@@ -1,6 +1,6 @@
 //! Legacy PowerPoint 97–2003 import (`.ppt`, `.pot`, `.pps`), written from Microsoft's public
 //! Open Specifications: [MS-CFB] (the compound file container), [MS-PPT] (the presentation
-//! records) and [MS-ODRAW] (the shapes and pictures).
+//! records), [MS-ODRAW] (the shapes and pictures) and [MS-OLEPS] (the document property sets).
 //!
 //! [`import`] reads a presentation leniently into the DeckCraft model: unknown records are
 //! skipped, damaged ones are left out, and every size, count and depth is bounded. Saving goes
@@ -14,6 +14,7 @@ mod convert;
 mod doc;
 mod draw;
 mod geom;
+mod properties;
 mod record;
 mod text;
 
@@ -60,7 +61,9 @@ pub fn import_checked(bytes: &[u8]) -> Result<(Presentation, Vec<String>), PptEr
     // A damaged or missing picture stream costs the pictures, not the presentation.
     let pictures = file.read_root_stream("Pictures").unwrap_or_default();
     let d = doc::read(&current_user, &stream)?;
-    Ok((convert::convert(&d, &pictures), d.lost.clone()))
+    let mut p = convert::convert(&d, &pictures);
+    p.props = properties::read(&file);
+    Ok((p, d.lost.clone()))
 }
 
 #[cfg(test)]
