@@ -377,6 +377,7 @@ Detail in [localization-parity.md](localization-parity.md).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-19 | trivial | Existing artistic effects ignore RGB stored under fully transparent pixels. Blur, grayscale edge processing, cutout and large-picture downscaling use alpha-aware samples; floating-point premultiplication keeps faint edges from turning dark. Applying and removing effects still retains each original picture (#3078) |
 | 2026-12-06 | minor | Spanish interface (#2607); localization gap narrowed to two more beta languages |
 | 2026-11-13 | minor | French interface (#1492); localization gap narrowed to three more beta languages |
 | 2026-10-26 | trivial | The engine and UI soaks fail if resident memory grows by more than 256 MiB after warm-up (through `memory-stats`: Linux, Windows and macOS; only Linux runs in CI) |

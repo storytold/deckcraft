@@ -43,7 +43,35 @@ fn luma(p: &Rgba<u8>) -> f32 {
 }
 
 fn gray(img: &RgbaImage) -> GrayImage {
-    GrayImage::from_fn(img.width(), img.height(), |x, y| image::Luma([luma(img.get_pixel(x, y)).round().clamp(0.0, 255.0) as u8]))
+    GrayImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        image::Luma([if p[3] == 0 { 0 } else { luma(p).round().clamp(0.0, 255.0) as u8 }])
+    })
+}
+
+fn premultiplied(img: &RgbaImage) -> image::Rgba32FImage {
+    image::Rgba32FImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        let a = f32::from(p[3]) / 255.0;
+        Rgba([f32::from(p[0]) / 255.0 * a, f32::from(p[1]) / 255.0 * a, f32::from(p[2]) / 255.0 * a, a])
+    })
+}
+
+fn straight(img: &image::Rgba32FImage) -> RgbaImage {
+    RgbaImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        let color = |c: f32| if p[3] > 0.0 { (c / p[3] * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        Rgba([color(p[0]), color(p[1]), color(p[2]), (p[3] * 255.0).round().clamp(0.0, 255.0) as u8])
+    })
+}
+
+fn blur_visible(img: &RgbaImage, sigma: f32) -> RgbaImage {
+    if img.pixels().all(|p| p[3] == 255) {
+        return image::imageops::blur(img, sigma);
+    }
+    // Keep premultiplied colors in floating point until after division by alpha:
+    // byte rounding would turn a faint, saturated edge into a dark fringe.
+    straight(&image::imageops::blur(&premultiplied(img), sigma))
 }
 
 /// Sobel edge strength, 0–255.
@@ -64,9 +92,10 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
     let scale = ((w * w + h * h) as f32).sqrt() / 1000.0;
     let alpha = |x: u32, y: u32| img.get_pixel(x, y)[3];
     let out = match effect {
-        "artisticBlur" => image::imageops::blur(img, (6.0 * scale).max(1.0)),
+        "artisticBlur" => blur_visible(img, (6.0 * scale).max(1.0)),
         "artisticPencilGrayscale" | "artisticLineDrawing" | "artisticPhotocopy" => {
-            let soft = image::imageops::blur(&gray(img), (0.8 * scale).max(0.5));
+            let sigma = (0.8 * scale).max(0.5);
+            let soft = if img.pixels().all(|p| p[3] == 255) { image::imageops::blur(&gray(img), sigma) } else { gray(&blur_visible(img, sigma)) };
             let e = edges(&soft);
             RgbaImage::from_fn(w, h, |x, y| {
                 let ev = e.get_pixel(x, y)[0] as f32;
@@ -106,7 +135,7 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
             })
         }
         "artisticCutout" => {
-            let soft = image::imageops::blur(img, (1.5 * scale).max(0.5));
+            let soft = blur_visible(img, (1.5 * scale).max(0.5));
             RgbaImage::from_fn(w, h, |x, y| {
                 let p = soft.get_pixel(x, y);
                 let q = |v: u8| ((v as f32 / 255.0 * 3.0).round() / 3.0 * 255.0) as u8;
@@ -130,8 +159,20 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
 /// Decodes `data`, applies `effect` and encodes a PNG.
 fn process(effect: &str, data: &[u8]) -> Result<Vec<u8>> {
     let img = image::load_from_memory(data).map_err(|_| bad("picture.artisticEffect", "this picture's format can't be processed"))?;
-    let img = if img.width().max(img.height()) > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
-    let out = apply(effect, &img.to_rgba8()).ok_or_else(|| bad("picture.artisticEffect", "unknown effect"))?;
+    let side = img.width().max(img.height());
+    let img = if side > MAX_SIDE {
+        if img.color().has_alpha() {
+            let scale = f64::from(MAX_SIDE) / f64::from(side);
+            let width = (f64::from(img.width()) * scale).round().max(1.0) as u32;
+            let height = (f64::from(img.height()) * scale).round().max(1.0) as u32;
+            straight(&image::imageops::thumbnail(&premultiplied(&img.into_rgba8()), width, height))
+        } else {
+            img.thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()
+        }
+    } else {
+        img.into_rgba8()
+    };
+    let out = apply(effect, &img).ok_or_else(|| bad("picture.artisticEffect", "unknown effect"))?;
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(out)
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -199,4 +240,61 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"effect": effect}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EFFECTS, MAX_SIDE, apply, process};
+    use image::{Rgba, RgbaImage};
+
+    fn cutout(hidden: u8) -> RgbaImage {
+        RgbaImage::from_fn(48, 40, |x, y| {
+            if (x as i32 - 24).pow(2) + (y as i32 - 20).pow(2) < 144 { Rgba([220, 30, 20, 255]) } else { Rgba([hidden, hidden, hidden, 0]) }
+        })
+    }
+
+    fn assert_same_visible(a: &RgbaImage, b: &RgbaImage, effect: &str) {
+        assert_eq!(a.dimensions(), b.dimensions());
+        for (a, b) in a.pixels().zip(b.pixels()) {
+            assert_eq!(a[3], b[3], "{effect}: hidden color changed alpha");
+            if a[3] != 0 {
+                assert_eq!(a, b, "{effect}: hidden color changed a visible pixel");
+            }
+        }
+    }
+
+    #[test]
+    fn artistic_effects_ignore_color_under_clear_pixels() {
+        let dark = cutout(0);
+        let light = cutout(255);
+        for (effect, _) in EFFECTS {
+            assert_same_visible(&apply(effect, &dark).unwrap(), &apply(effect, &light).unwrap(), effect);
+        }
+    }
+
+    #[test]
+    fn blur_keeps_the_color_of_faint_pixels() {
+        let color = [220, 30, 20];
+        let mut img = RgbaImage::new(9, 9);
+        img.put_pixel(4, 4, Rgba([color[0], color[1], color[2], 8]));
+        let out = apply("artisticBlur", &img).unwrap();
+        assert!(out.get_pixel(4, 4)[3] > 0);
+        for p in out.pixels().filter(|p| p[3] != 0) {
+            for channel in 0..3 {
+                assert!(p[channel].abs_diff(color[channel]) <= 1, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn artistic_downscaling_ignores_color_under_clear_pixels() {
+        let render = |hidden| {
+            let img =
+                RgbaImage::from_fn(MAX_SIDE + 1, 2, |x, _| if x % 2 == 0 { Rgba([220, 30, 20, 255]) } else { Rgba([hidden, hidden, hidden, 0]) });
+            let mut bytes = Vec::new();
+            image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+            image::load_from_memory(&process("artisticFilmGrain", &bytes).unwrap()).unwrap().to_rgba8()
+        };
+        assert_same_visible(&render(0), &render(255), "downscaled film grain");
+    }
 }
