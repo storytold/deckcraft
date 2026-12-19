@@ -8,7 +8,7 @@ use deckcraft_model::{ColorRef, ColorTransform, Effects, Fill, Line, SchemeSlot,
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use super::text::{format_body, format_para, format_run, format_run_levels};
+use super::text::{format_body, format_para, format_run, format_run_levels, format_run_resolved};
 use super::{
     CommandSpec, always, bad, base64_decode, bool_or, bool_param, cmd, color_param, edit_shapes, f64_or, f64_param, has_doc, has_text,
     has_text_or_shapes, ids_param, ok, require_any, str_param,
@@ -37,7 +37,7 @@ use paragraph::{
     align, align_to, anchor, autofit, bullets, columns, direction, level, line_spacing, margins, numbering, paragraph, paragraph_dialog, rtl, wrap,
 };
 use ruler::{ruler, tabs};
-use text_effects::{case, text_outline, text_shadow, text_warp};
+use text_effects::{case, text_outline, text_outline_width, text_shadow, text_warp};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -135,7 +135,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_text_or_shapes,
             font_dialog
         ),
-        cmd!("format.textShadow", "Text Shadow", ["Home", "Font"], None, "{on?: bool}", has_text_or_shapes, text_shadow),
+        cmd!(
+            "format.textShadow",
+            "Text Shadow",
+            ["Home", "Font"],
+            None,
+            "{on?: bool} toggles the outer text shadow; {transparency: 0..1} adjusts an existing shadow's transparency without changing its colour",
+            has_text_or_shapes,
+            text_shadow
+        ),
         cmd!(
             "format.textOutline",
             "Text Outline",
@@ -144,6 +152,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{color?, width?: pt} (no color = none)",
             has_text_or_shapes,
             text_outline
+        ),
+        cmd!(
+            "format.textOutlineWidth",
+            "Text Outline Width",
+            ["Shape Format", "Decorative Text Styles"],
+            None,
+            "{width: 0.25..100 pt} changes the width of an existing text outline without changing its colour",
+            has_text_or_shapes,
+            text_outline_width
         ),
         cmd!(
             "format.textWarp",
@@ -409,6 +426,189 @@ mod tests {
         let state = s.execute("format.state", &json!({}))?;
         assert_eq!(state["align"], json!("ctr"), "paragraph state comes from the cell, not the table shape");
         assert_eq!(state["bold"], json!(true), "run state already read the cell");
+        Ok(())
+    }
+
+    #[test]
+    fn text_effect_controls_materialize_inherited_values_and_replace_all_alpha_transforms() -> crate::Result<()> {
+        let mut s = shape();
+        s.execute("format.textOutline", &json!({"color": "#336699"}))?;
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        {
+            let st = s.doc_mut()?;
+            let selection = st.selection.clone();
+            let doc = Arc::make_mut(&mut st.doc);
+            let shapes = crate::shapes_mut(doc, &selection).ok_or_else(|| crate::EngineError::Other("selected slide has no shapes".into()))?;
+            let sh = deckcraft_model::find_shape_mut(shapes, selection.shapes[0])
+                .ok_or_else(|| crate::EngineError::Other("selected shape disappeared".into()))?;
+            let para = sh
+                .text
+                .as_mut()
+                .and_then(|body| body.paragraphs.first_mut())
+                .ok_or_else(|| crate::EngineError::Other("shape has no text paragraph".into()))?;
+            para.def_props.outline = para.runs.first_mut().and_then(|run| run.props.outline.take());
+            para.def_props.shadow = para.runs.first_mut().and_then(|run| run.props.shadow.take());
+            if let Some(shadow) = para.def_props.shadow.as_mut() {
+                shadow.color.mods.extend([ColorTransform::AlphaMod(50_000), ColorTransform::LumMod(75_000), ColorTransform::AlphaOff(10_000)]);
+            }
+            para.runs[0].props.bold = Some(true);
+        }
+        s.execute("format.textOutlineWidth", &json!({"width": 5.25}))?;
+        s.execute("format.textShadow", &json!({"transparency": 0.0}))?;
+        let run = props(&s);
+        assert_eq!(run.outline.as_ref().and_then(|line| line.width), Some(5.25));
+        assert_eq!(run.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(1.0));
+        assert!(run.shadow.as_ref().is_some_and(|shadow| {
+            shadow.color.mods.iter().all(|m| !matches!(m, ColorTransform::Alpha(_) | ColorTransform::AlphaMod(_) | ColorTransform::AlphaOff(_)))
+        }));
+        assert!(run.shadow.as_ref().is_some_and(|shadow| shadow.color.mods.contains(&ColorTransform::LumMod(75_000))));
+        assert_eq!(run.bold, Some(true), "unrelated run properties survive materialization");
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_text_effect_formatting_handles_notes_without_a_shape() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("text.edit", &json!({"notes": true}))?;
+        s.execute("text.insert", &json!({"text": "Speaker note"}))?;
+        s.execute("text.selectAll", &json!({}))?;
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        s.execute("format.textShadow", &json!({"transparency": 0.35}))?;
+        let state = s.doc()?;
+        let note = state
+            .current_slide()
+            .and_then(|slide| slide.notes.paragraphs.first())
+            .and_then(|para| para.runs.first())
+            .ok_or_else(|| crate::EngineError::Other("note text was not retained".into()))?;
+        assert_eq!(note.text, "Speaker note");
+        assert_eq!(note.props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.65));
+        assert!(state.selection.text.as_ref().is_some_and(|selection| selection.notes));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_text_effect_formatting_materializes_an_empty_caret_body() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("text.edit", &json!({"notes": true}))?;
+        s.execute("format.textOutlineWidth", &json!({"width": 2.5}))?;
+        let state = s.doc()?;
+        let notes = &state.current_slide().ok_or_else(|| crate::EngineError::Other("slide is missing".into()))?.notes;
+        assert_eq!(notes.paragraphs.len(), 1);
+        assert!(notes.paragraphs[0].runs.is_empty());
+        assert!(state.selection.text.as_ref().is_some_and(|selection| selection.notes));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_text_effect_range_leaves_cross_paragraph_endpoint_untouched() -> crate::Result<()> {
+        let mut s = shape();
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        let id = s.doc()?.selection.shapes[0];
+        {
+            let st = s.doc_mut()?;
+            let selection = st.selection.clone();
+            let doc = Arc::make_mut(&mut st.doc);
+            let shapes = crate::shapes_mut(doc, &selection).ok_or_else(|| crate::EngineError::Other("selected slide has no shapes".into()))?;
+            let sh = deckcraft_model::find_shape_mut(shapes, id).ok_or_else(|| crate::EngineError::Other("selected shape disappeared".into()))?;
+            let body = sh.text.as_mut().ok_or_else(|| crate::EngineError::Other("shape text is missing".into()))?;
+            body.paragraphs.push(deckcraft_model::text::Paragraph::new("Next"));
+            let shadow = body.paragraphs[0].runs[0].props.shadow.clone().ok_or_else(|| crate::EngineError::Other("shadow is missing".into()))?;
+            body.paragraphs[1].end_props.shadow = Some(shadow);
+            if let Some(shadow) = body.paragraphs[1].end_props.shadow.as_mut() {
+                super::font::with_transparency(&mut shadow.color, 0.4);
+            }
+        }
+        s.execute("text.edit", &json!({"id": id, "at": [0, 0]}))?;
+        s.select(|_, selection| {
+            if let Some(text) = selection.text.as_mut() {
+                text.anchor = (0, 0);
+                text.caret = (1, 0);
+            }
+        })?;
+        s.execute("format.textShadow", &json!({"transparency": 0.2}))?;
+        let st = s.doc()?;
+        let body = st.shape(id).and_then(|shape| shape.text.as_ref()).ok_or_else(|| crate::EngineError::Other("shape text is missing".into()))?;
+        assert_eq!(body.paragraphs[0].runs[0].props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.8));
+        assert_eq!(body.paragraphs[0].end_props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.8));
+        assert!(body.paragraphs[1].runs[0].props.shadow.is_none(), "the paragraph beginning at the exclusive endpoint stays untouched");
+        assert_eq!(body.paragraphs[1].end_props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.6));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_text_effect_uses_table_cell_list_style() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.table", &json!({"rows": 1, "cols": 2, "rect": [100.0, 100.0, 200.0, 80.0], "data": [["Left", "Right"]]}))?["id"]
+            .clone();
+        s.execute("text.edit", &json!({"id": id, "cell": [0, 1]}))?;
+        s.execute("text.selectAll", &json!({}))?;
+        s.execute("format.textShadow", &json!({"on": true}))?;
+        let shape_id = s.doc()?.selection.shapes[0];
+        {
+            let st = s.doc_mut()?;
+            let selection = st.selection.clone();
+            let doc = Arc::make_mut(&mut st.doc);
+            let shapes = crate::shapes_mut(doc, &selection).ok_or_else(|| crate::EngineError::Other("selected slide has no table".into()))?;
+            let sh = deckcraft_model::find_shape_mut(shapes, shape_id).ok_or_else(|| crate::EngineError::Other("table disappeared".into()))?;
+            let deckcraft_model::ShapeKind::Table(table) = &mut sh.kind else {
+                return Err(crate::EngineError::Other("selection is not a table".into()));
+            };
+            let cell = &mut table.cell_mut(0, 1).ok_or_else(|| crate::EngineError::Other("selected cell disappeared".into()))?.text;
+            let shadow = cell.paragraphs[0].runs[0].props.shadow.take().ok_or_else(|| crate::EngineError::Other("shadow is missing".into()))?;
+            let mut level = cell.list_style.level(0).cloned().unwrap_or_default();
+            level.run.shadow = Some(shadow);
+            cell.list_style.set(0, level);
+        }
+        s.execute("format.textShadow", &json!({"transparency": 0.25}))?;
+        let st = s.doc()?;
+        let sh = st.shape(shape_id).ok_or_else(|| crate::EngineError::Other("table disappeared".into()))?;
+        let deckcraft_model::ShapeKind::Table(table) = &sh.kind else { return Err(crate::EngineError::Other("selection is not a table".into())) };
+        let run = table
+            .cell(0, 1)
+            .and_then(|cell| cell.text.paragraphs.first())
+            .and_then(|para| para.runs.first())
+            .ok_or_else(|| crate::EngineError::Other("cell text disappeared".into()))?;
+        assert_eq!(run.props.shadow.as_ref().map(|shadow| shadow.color.alpha()), Some(0.75));
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_text_effect_updates_selected_placeholder_list_level() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "Title", "body": "Body"}))?;
+        let (layout_index, placeholder_id) = {
+            let st = s.doc()?;
+            let layout = st.doc.masters[0]
+                .layouts
+                .iter()
+                .enumerate()
+                .find(|(_, layout)| layout.shapes.iter().any(|shape| shape.ph.is_some() && shape.text.is_some()))
+                .ok_or_else(|| crate::EngineError::Other("no text placeholder layout is available".into()))?;
+            let id = layout
+                .1
+                .shapes
+                .iter()
+                .find(|shape| shape.ph.is_some() && shape.text.is_some())
+                .map(|shape| shape.id)
+                .ok_or_else(|| crate::EngineError::Other("no text placeholder is available".into()))?;
+            (layout.0, id)
+        };
+        s.select(|_, selection| {
+            selection.target = crate::Target::Layout { master: 0, layout: layout_index };
+            selection.shapes = vec![placeholder_id];
+            selection.text = None;
+        })?;
+        s.execute("format.textOutline", &json!({"color": "#336699"}))?;
+        s.execute("format.textOutlineWidth", &json!({"width": 6.5}))?;
+        let st = s.doc()?;
+        let layout = &st.doc.masters[0].layouts[layout_index];
+        let placeholder = layout
+            .shapes
+            .iter()
+            .find(|shape| shape.id == placeholder_id)
+            .ok_or_else(|| crate::EngineError::Other("placeholder disappeared".into()))?;
+        let outline = placeholder.text.as_ref().and_then(|body| body.list_style.level(0)).and_then(|style| style.run.outline.as_ref());
+        assert_eq!(outline.and_then(|line| line.width), Some(6.5));
         Ok(())
     }
 
