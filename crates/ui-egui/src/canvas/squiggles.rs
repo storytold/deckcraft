@@ -91,6 +91,13 @@ type Mark = (Tag, usize, usize);
 type SlideKey = (usize, u64, usize, u64);
 type Underline = (Mark, Point, Point);
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ProofJob {
+    content: u64,
+    // A cancelled running job keeps its queue key until it returns.
+    grammar_epoch: Option<u64>,
+}
+
 #[derive(Default)]
 struct GrammarMarks {
     segments: Vec<(Point, Point)>,
@@ -108,7 +115,7 @@ pub struct Squiggles {
     jobs: Arc<dyn Jobs>,
     wake: Wake,
     options: QueueOptions,
-    queue: Option<JobQueue<u64, Vec<(usize, usize)>>>,
+    queue: Option<JobQueue<ProofJob, Vec<(usize, usize)>>>,
     cache: HashMap<u64, Vec<(usize, usize)>>,
     user: Option<u64>,
     /// Check on the UI thread even where threads exist; set before the first update or notes check.
@@ -117,6 +124,8 @@ pub struct Squiggles {
     lines: Vec<Underline>,
     // PLAN: plan error: removing Key must retain the document/revision/slide/dictionary identity of lines_for.
     lines_for: Option<SlideKey>,
+    grammar_scope: Option<SlideKey>,
+    grammar_epoch: u64,
     grammar_lines: Vec<Underline>,
     grammar_lines_for: Option<SlideKey>,
     /// Off (tests or the setting).
@@ -218,18 +227,38 @@ impl Squiggles {
         user
     }
 
+    /// Retire old grammar work before either pane can spend the shared inline budget.
+    pub(crate) fn sync_grammar_scope(&mut self, document: Option<&DocState>) {
+        let scope = document
+            .filter(|st| !self.disabled && st.selection.target == deckcraft_engine::Target::Slides)
+            .map(|st| (Arc::as_ptr(&st.doc) as usize, st.revision, st.selection.slide, deckcraft_engine::spell::user_generation()));
+        if self.grammar_scope == scope {
+            return;
+        }
+        self.grammar_scope = scope;
+        self.grammar_epoch = self.grammar_epoch.wrapping_add(1);
+        if let Some(queue) = &self.queue {
+            queue.reprioritize(|job, priority| job.grammar_epoch.is_none().then_some(priority));
+        }
+    }
+
     fn check(&mut self, paras: Vec<(Tag, Paragraph)>, lang: &str, kind: Check, budget: &mut InlineBudget) -> Option<Vec<Mark>> {
         let queue = self.queue.as_ref()?;
         while let Some(finished) = queue.try_recv() {
-            self.cache.insert(finished.key, finished.result);
+            self.cache.insert(finished.key.content, finished.result);
         }
+        let grammar_epoch = match kind {
+            Check::Spelling => None,
+            Check::Grammar => Some(self.grammar_epoch),
+        };
         let mut keys = Vec::with_capacity(paras.len());
         for (tag, p) in paras {
             let key = hash_of(&(kind, serde_json::to_string(&p.runs).unwrap_or_default(), lang));
             keys.push((tag, key));
-            if !self.cache.contains_key(&key) && !queue.contains(&key) {
+            let job = ProofJob { content: key, grammar_epoch };
+            if !self.cache.contains_key(&key) && !queue.contains(&job) {
                 let lang = lang.to_owned();
-                queue.submit(key, Priority::VISIBLE, move |_| match kind {
+                queue.submit(job, Priority::VISIBLE, move |_| match kind {
                     Check::Spelling => deckcraft_engine::spell::misspelt(&p, &lang, &[]).into_iter().map(|w| (w.start, w.end)).collect(),
                     Check::Grammar => grammar::ranges(&p, &lang),
                 });
@@ -243,7 +272,7 @@ impl Squiggles {
             }
         }
         while let Some(finished) = queue.try_recv() {
-            self.cache.insert(finished.key, finished.result);
+            self.cache.insert(finished.key.content, finished.result);
         }
         let mut ranges = vec![];
         // A shared paragraph key still has one tag per occurrence, in document order.
@@ -313,11 +342,9 @@ impl Squiggles {
     }
 
     fn grammar_marks(&mut self, st: &DocState, enabled: bool, budget: &mut InlineBudget) -> GrammarMarks {
-        if self.disabled || !enabled || st.selection.target != deckcraft_engine::Target::Slides {
-            return GrammarMarks::default();
-        }
-        let user = self.prepare();
-        let key = (Arc::as_ptr(&st.doc) as usize, st.revision, st.selection.slide, user);
+        self.sync_grammar_scope(enabled.then_some(st));
+        let Some(key) = self.grammar_scope else { return GrammarMarks::default() };
+        self.prepare();
         if self.grammar_lines_for != Some(key) {
             self.grammar_lines.clear();
             self.grammar_lines_for = None;
@@ -503,6 +530,8 @@ impl Squiggles {
             force_inline: false,
             lines: vec![],
             lines_for: None,
+            grammar_scope: None,
+            grammar_epoch: 0,
             grammar_lines: vec![],
             grammar_lines_for: None,
             disabled: false,
@@ -547,6 +576,44 @@ mod grammar_tests {
         let mut next = InlineBudget::new(f64::NEG_INFINITY);
         let marks = squiggles.check(paragraphs(), "en-US", Check::Grammar, &mut next).expect("both jobs finished over two passes");
         assert_eq!(marks.len(), 2);
+    }
+
+    #[test]
+    fn leaving_grammar_scope_cancels_only_obsolete_grammar_work() {
+        let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: "test" }).build();
+        let mut squiggles = Squiggles::new(host.jobs_shared().clone(), Wake::new(|| {}));
+        squiggles.force_inline = true;
+        squiggles.prepare();
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        session.execute("slide.go", &json!({"index": 0})).unwrap();
+        squiggles.sync_grammar_scope(session.active());
+
+        let spelling = super::ProofJob { content: 10, grammar_epoch: None };
+        let old_grammar = super::ProofJob { content: 20, grammar_epoch: Some(squiggles.grammar_epoch) };
+        let queue = squiggles.queue.as_ref().unwrap();
+        queue.submit(spelling, super::Priority::VISIBLE, |_| vec![(1, 2)]);
+        queue.submit(old_grammar, super::Priority::VISIBLE, |_| vec![(2, 3)]);
+        squiggles.sync_grammar_scope(session.active());
+        assert!(squiggles.queue.as_ref().unwrap().contains(&old_grammar));
+
+        session.execute("slide.go", &json!({"index": 1})).unwrap();
+        squiggles.sync_grammar_scope(session.active());
+        let new_grammar = super::ProofJob { content: old_grammar.content, grammar_epoch: Some(squiggles.grammar_epoch) };
+        let queue = squiggles.queue.as_ref().unwrap();
+        assert!(!queue.contains(&old_grammar));
+        assert!(queue.contains(&spelling));
+        assert!(old_grammar != new_grammar, "a previous running job cannot occupy the new slide's key");
+        queue.submit(new_grammar, super::Priority::VISIBLE, |_| vec![(3, 4)]);
+
+        squiggles.sync_grammar_scope(None);
+        let queue = squiggles.queue.as_ref().unwrap();
+        assert!(!queue.contains(&new_grammar));
+        assert_eq!(queue.run_inline(2), 1);
+        let result = queue.try_recv().expect("spelling still runs");
+        assert!(result.key == spelling);
+        assert_eq!(result.result, [(1, 2)]);
+        assert!(queue.try_recv().is_none());
     }
 
     #[test]
