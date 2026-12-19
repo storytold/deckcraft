@@ -3160,12 +3160,38 @@ fn save_refuses_to_overwrite_an_externally_changed_open_file() {
     let alias = dir.join(".").join("deck.deckcraft");
     let error = opened.execute("file.save", &json!({"path": alias.to_string_lossy()})).unwrap_err().to_string();
     assert!(error.contains("changed on disk"), "{error}");
+    let error = opened.execute("file.saveAs", &json!({"path": path_str})).unwrap_err().to_string();
+    assert!(error.contains("different name"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), external);
     assert!(opened.doc().unwrap().is_dirty());
     opened.execute("file.saveAs", &json!({"path": copy_str})).unwrap();
     assert!(!opened.doc().unwrap().is_dirty());
     assert!(copy.exists());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn save_of_a_moved_or_deleted_file_requires_an_explicit_new_destination() {
+    for moved in [false, true] {
+        let dir = std::env::temp_dir().join(format!("deckcraft-missing-save-{}-{moved}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("source.deckcraft");
+        let mut s = Session::with_new();
+        s.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("slide.new", &json!({})).unwrap();
+        if moved {
+            std::fs::rename(&path, dir.join("moved.deckcraft")).unwrap();
+        } else {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let error = s.execute("file.save", &json!({})).unwrap_err().to_string();
+        assert!(error.contains("moved or deleted") && error.contains("different name or location"), "{error}");
+        assert!(!path.exists());
+        assert!(s.doc().unwrap().is_dirty());
+        s.execute("file.saveAs", &json!({"path": dir.join("copy.deckcraft").to_string_lossy()})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 /// Saving outputs must not require public read authority over the independent write root.

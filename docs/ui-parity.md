@@ -1,5 +1,6 @@
 # UI parity with PowerPoint
 
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (save review fixes and explicit shared-service limitations, #2233; File parity score unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (document the residual external-write race while preserving normal Save, #2233; no behavior change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking picker capabilities, cancellation and cross-document Reuse Slides restoration, #2120 / #2040; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-10 · **Change:** trivial (File › Export › Change File Type and Save As export every slide as PNG or JPEG, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -78,23 +79,39 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Account | User information, sign-in, Office Background and Office Theme, product information, About | About: product information, project links, contributor/model credits and appearance (light/dark, `view.dark`). No Account entry |
 | Options | Opens the PowerPoint Options dialog | Opens Preferences |
 
-Native Save and presentation-format export compare the destination with the opened or last-saved
-baseline only when it matches the open presentation's path or recorded resolved identity. An export
-to a different existing file retains the normal explicit-overwrite behavior without a baseline check.
-For matching destinations, engine path writes use write authority for internal comparisons without
-returning output bytes through public reads; they compare again after writing the temporary sibling,
-immediately before rename. Native UI presentation Save performs one comparison before calling the
-file service's `Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends
-from that check through replacement; the engine's window extends from its final recheck through rename.
-**An external write within either window can still be overwritten.** Maintainers must accept this
-data-loss risk or require conditional replacement before merge. Normal in-place Save remains enabled.
-Document saves refresh their baseline after successful writes. Presentation exports refresh a live
-source document's baseline only when the destination matches its live identity; separate-path copies
-leave it unchanged. Deferred presentation exports retain their source path and baseline, so a
-separate-path copy can finish after the source closes without updating another document's baseline;
-snapshot saves still reject a closed source. If the source is still open at the same destination,
-the latest successful Save baseline supersedes the captured export baseline. After Save As moves
-the live document, each distinct destination retains its own baseline protection.
+Native Save and native exports of any suggested format compare the actual destination with the
+opened or last-saved baseline only when it matches the source presentation's path or recorded
+resolved identity. An export to a different existing file retains normal explicit-overwrite behavior
+without a baseline check. A moved or deleted matching destination is refused rather than recreated;
+the message directs the user to Save As with a different name or location. An external-change
+refusal also says to choose a different name, including when already using Save As.
+For matching destinations, engine and native UI comparisons use write authority without returning
+output bytes through public reads; independent automation read roots remain enforced.
+Engine path writes compare again after writing the temporary sibling, immediately before rename.
+Native UI Save and export perform **one comparison before the write**, then call
+`Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends from that
+check through replacement; the engine's window extends from its final recheck through rename.
+**An external write within either window can still be overwritten.** Neither comparison is atomic
+conditional replacement. Maintainers must accept this data-loss risk or require a shared/platform
+conditional-commit capability before merge. Normal in-place Save remains enabled.
+Document saves refresh their baseline after successful writes. Exports refresh a live source
+document's baseline only when the destination matches its live identity; separate-path copies
+leave it unchanged. Successful writes also refresh matching captured baselines in queued exports,
+so a later source closure or Save As does not misclassify DeckCraft's own write as an external edit.
+Deferred exports retain their source identity and can finish after the source closes without
+updating another document's baseline; snapshot saves still reject a closed source. Distinct
+captured and live destinations after Save As retain their own baseline protection.
+Recovery fingerprints use specified FNV-1a-64 over exact bytes, tagged `fnv1a64-v1` in metadata.
+Legacy untagged or unknown-algorithm recovery entries require Save As rather than interpreting
+an unstable old hash or trusting today's destination. This is change detection, not a cryptographic
+integrity guarantee.
+
+Engine baseline reads stream in fixed-size chunks. The pinned host `Files` API offers only a
+whole-file `read -> Vec<u8>`, with no streaming or compare-only operation. Native UI comparisons
+therefore still allocate the destination bytes on the calling thread. Replacing that read with
+direct native filesystem access would bypass installed virtual/custom transports, including
+ScriptedFiles. Eliminating this allocation requires a merged shared-service capability; no
+dependency on an unmerged implementation or native-path bypass is included.
 
 ## Panes and dialogs
 
@@ -234,6 +251,7 @@ consistency is open (#73, #56).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-19 | trivial | Save review fixes: write-authorized native comparisons, actual export destinations, actionable missing-file guidance, queued-export baseline refresh and versioned recovery hashes. Document one UI pre-write comparison, the wider residual race and the unresolved shared streaming/conditional-commit capabilities (#2233); scores unchanged. |
 | 2026-11-30 | trivial | Disclose the residual comparison/rename race for native presentation writes; preserve ordinary Save pending explicit maintainer acceptance (#2233). No behavior change. |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |

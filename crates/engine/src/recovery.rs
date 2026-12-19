@@ -158,6 +158,7 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
         write_atomic(&doc, &bytes)?;
         let m = json!({
             "path": d.path, "fileFingerprint": d.file_fingerprint,
+            "fileFingerprintAlgorithm": crate::io::FINGERPRINT_ALGORITHM,
             "fileResolvedPath": d.file_resolved_path,
             "title": d.title(), "saved": now_secs(), "owner": instance_id(),
         });
@@ -220,7 +221,11 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
         let Ok(mut d) = deckcraft_format::load(&bytes) else { continue };
         deckcraft_format::repair(&mut d);
         let path = meta.get("path").and_then(Value::as_str).map(str::to_string);
-        let file_fingerprint = meta.get("fileFingerprint").and_then(Value::as_u64);
+        // Legacy DefaultHasher values have no stable interpretation across builds. Never
+        // reinterpret them as FNV or establish a new baseline from today's destination.
+        let file_fingerprint = (meta.get("fileFingerprintAlgorithm").and_then(Value::as_str) == Some(crate::io::FINGERPRINT_ALGORITHM))
+            .then(|| meta.get("fileFingerprint").and_then(Value::as_u64))
+            .flatten();
         let file_resolved_path = meta.get("fileResolvedPath").and_then(Value::as_str).map(str::to_string);
         let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
         // Take the entry over (so another instance starting now leaves it alone), keeping its
@@ -232,8 +237,8 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
         if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
             log::warn!("recovery: {e}");
         }
-        // Old recovery entries have no baseline. Force Save As instead of trusting the file's
-        // current bytes, which may have changed before this recovery was opened.
+        // Missing, legacy or unknown recovery baselines require Save As instead of trusting the
+        // current file, which may have changed before recovery.
         let safe_path = path.filter(|_| file_fingerprint.is_some());
         let mut st = DocState::new(d, safe_path, format!("{title} (Recovered)"));
         st.file_fingerprint = file_fingerprint;
@@ -358,6 +363,40 @@ mod tests {
         assert!(recovered.doc().unwrap().path.is_none());
         assert_eq!(recovered.execute("file.save", &json!({})).unwrap()["needsPath"], true);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_preserves_stable_baselines_and_rejects_legacy_or_unknown_hashes() {
+        for algorithm in [Some(crate::io::FINGERPRINT_ALGORITHM), None, Some("future-hash")] {
+            let dir = temp(&format!("recovery-hash-{}", algorithm.unwrap_or("legacy")));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("original.deckcraft");
+            let mut before = Session::with_new();
+            before.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+            let original = std::fs::read(&path).unwrap();
+            before.execute("slide.new", &json!({})).unwrap();
+            save(&before, &dir).unwrap();
+            let (_, metadata) = files(&dir, before.doc().unwrap().uid);
+            let mut meta: Value = serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();
+            if let Some(algorithm) = algorithm {
+                meta["fileFingerprintAlgorithm"] = json!(algorithm);
+            } else {
+                meta.as_object_mut().unwrap().remove("fileFingerprintAlgorithm");
+            }
+            std::fs::write(&metadata, meta.to_string()).unwrap();
+            let mut recovered = Session::new();
+            open(&mut recovered, &dir).unwrap();
+            if algorithm == Some(crate::io::FINGERPRINT_ALGORITHM) {
+                recovered.execute("file.save", &json!({})).unwrap();
+                assert_eq!(deckcraft_format::load(&std::fs::read(&path).unwrap()).unwrap().slides.len(), 2);
+            } else {
+                assert!(recovered.doc().unwrap().path.is_none());
+                assert!(recovered.doc().unwrap().file_fingerprint.is_none());
+                assert_eq!(recovered.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+                assert_eq!(std::fs::read(&path).unwrap(), original);
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

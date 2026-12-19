@@ -683,10 +683,13 @@ where
 {
     let same = open_path.is_some_and(|open_path| crate::io::same_file_path(open_path, opened_resolved, path));
     if same {
-        let expected = expected
-            .ok_or_else(|| EngineError::Other(format!("{path}: the opened file has no saved baseline; use Save As to keep both versions")))?;
+        let expected = expected.ok_or_else(|| {
+            EngineError::Other(format!("{path}: the opened file has no saved baseline; save under a different name to keep both versions"))
+        })?;
         if !matches(path, expected).map_err(EngineError::Other)? {
-            return Err(EngineError::Other(format!("{path}: file changed on disk since it was opened or saved; use Save As to keep both versions")));
+            return Err(EngineError::Other(format!(
+                "{path}: file changed on disk since it was opened or saved; save under a different name to keep both versions"
+            )));
         }
     }
     Ok(same)

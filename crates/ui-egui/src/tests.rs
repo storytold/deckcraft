@@ -71,6 +71,134 @@ fn native_save_as_ticket_checks_the_original_document_before_replacing_its_file(
     assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
 }
 
+#[test]
+fn native_saves_use_write_authority_without_granting_public_reads() {
+    use craft::host::{Files, WriteIntent};
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    let dir = std::env::temp_dir().join(format!("deckcraft-ui-write-only-{}", std::process::id()));
+    let input = dir.join("input");
+    let output = dir.join("output");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let path = output.join("deck.deckcraft");
+    let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(ScriptedFiles::new().with_file(&path, original));
+    let mut h = files_harness(Session::new(), files.clone());
+    let app = h.state_mut();
+    app.host = app.host.clone().with_files(Arc::new(crate::confined_files::ConfinedFiles::new(files.clone())));
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    let roots = AutomationRoots::new(std::slice::from_ref(&input), &[output]).unwrap().unwrap();
+    file_access::confine(Some(&roots), || {
+        for _ in 0..2 {
+            app.session.execute("slide.new", &json!({})).unwrap();
+            assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Saved));
+            assert!(app.host.files().read(&path).is_err(), "comparison must not grant a public read");
+        }
+        assert!(app.host.files().write(&input.join("not-writable"), b"x", WriteIntent::Save).is_err());
+        files.write(&path, b"external version", WriteIntent::Save).unwrap();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let outcome = app.save_document(uid);
+        assert!(matches!(&outcome, crate::app::files::SaveOutcome::Failed(error) if error.contains("changed on disk")), "{outcome:?}");
+        assert_eq!(files.file(&path).unwrap(), b"external version");
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn native_missing_destination_refuses_save_with_relocation_guidance() {
+    let path = std::path::Path::new("missing-source.deckcraft");
+    let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+    let files = Arc::new(ScriptedFiles::new().with_file(path, original));
+    let mut h = files_harness(Session::new(), files);
+    let app = h.state_mut();
+    app.open_path(path.to_str().unwrap()).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    app.session.execute("slide.new", &json!({})).unwrap();
+    let missing = Arc::new(ScriptedFiles::new());
+    app.host = app.host.clone().with_files(missing.clone());
+    let outcome = app.save_document(uid);
+    assert!(
+        matches!(&outcome, crate::app::files::SaveOutcome::Failed(error)
+        if error.contains("moved or deleted") && error.contains("different name or location")),
+        "{outcome:?}"
+    );
+    assert!(missing.written().is_empty());
+    assert!(app.session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn native_pdf_export_checks_the_actual_open_destination_and_refreshes_its_baseline() {
+    use craft::host::{Files, WriteIntent};
+    for external_edit in [false, true] {
+        let path = std::path::Path::new("pdf-export-target.deckcraft");
+        let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
+        let files = Arc::new(ScriptedFiles::held().with_file(path, original));
+        let mut h = files_harness(Session::new(), files.clone());
+        let app = h.state_mut();
+        app.open_path(path.to_str().unwrap()).unwrap();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        app.export_as("pdf", json!({}));
+        let ticket = app.pending_files.last().unwrap().ticket;
+        let baseline = app.session.active().unwrap().file_fingerprint;
+        if external_edit {
+            files.write(path, b"external version", WriteIntent::Save).unwrap();
+        }
+        files.answer_to(ticket, Picked::Saved { path: path.into(), file_type: None });
+        app.take_file_answers();
+        if external_edit {
+            assert_eq!(files.file(path).unwrap(), b"external version");
+            assert_eq!(app.session.active().unwrap().file_fingerprint, baseline);
+            assert!(app.status.as_ref().unwrap().0.contains("different name"));
+        } else {
+            let exported = files.file(path).unwrap();
+            assert!(exported.starts_with(b"%PDF"));
+            assert_eq!(app.session.active().unwrap().file_fingerprint, Some(deckcraft_engine::io::fingerprint(&exported)));
+        }
+        assert!(app.session.active().unwrap().is_dirty(), "export does not mark the document saved");
+    }
+}
+
+#[test]
+fn pending_exports_remember_own_writes_after_save_as_and_source_closure() {
+    use craft::host::{Files, WriteIntent};
+    for move_after_save in [false, true] {
+        for external_edit in [false, true] {
+            let path = std::path::Path::new("queued-source.pptx");
+            let original = deckcraft_engine::cmd::file::save_bytes(&Session::with_new().doc().unwrap().doc, "pptx").unwrap();
+            let files = Arc::new(ScriptedFiles::held().with_file(path, original));
+            let mut h = files_harness(Session::new(), files.clone());
+            let app = h.state_mut();
+            app.open_path(path.to_str().unwrap()).unwrap();
+            let uid = app.session.active().unwrap().uid;
+            app.export_as("pptx", json!({}));
+            let export = app.pending_files.last().unwrap().ticket;
+            app.session.execute("slide.new", &json!({})).unwrap();
+            assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Saved));
+            if move_after_save {
+                app.save_as_dialog("pptx");
+                let save_as = app.pending_files.last().unwrap().ticket;
+                files.answer_to(save_as, Picked::Saved { path: "queued-moved.pptx".into(), file_type: None });
+                app.take_file_answers();
+            }
+            app.session.execute("file.close", &json!({})).unwrap();
+            if external_edit {
+                files.write(path, b"external version", WriteIntent::Save).unwrap();
+            }
+            files.answer_to(export, Picked::Saved { path: path.into(), file_type: None });
+            app.take_file_answers();
+            if external_edit {
+                assert_eq!(files.file(path).unwrap(), b"external version");
+                assert!(app.status.as_ref().unwrap().0.contains("changed on disk"));
+            } else {
+                let exported = files.file(path).unwrap();
+                assert_eq!(deckcraft_engine::cmd::file::loaded_file(path.to_str().unwrap(), &exported).unwrap().doc.slides.len(), 1);
+                assert!(app.status.as_ref().unwrap().0.starts_with("Saved"));
+            }
+        }
+    }
+}
+
 /// An export owns serialized bytes and source identity, not the lifetime of its source document.
 #[test]
 fn deferred_presentation_exports_finish_after_the_source_closes() {

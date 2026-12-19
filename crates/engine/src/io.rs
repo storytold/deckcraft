@@ -26,23 +26,36 @@ pub fn same_file_path(open_path: &str, opened_resolved: Option<&str>, save_path:
     opened_resolved.zip(resolved_path(save_path)).is_some_and(|(opened, target)| opened == target)
 }
 
-/// Fingerprint used only to compare a file with the bytes this process previously opened.
+/// Stable, non-cryptographic FNV-1a-64 over the exact file bytes, also persisted in recovery.
+/// This detects ordinary external edits; it is not an adversarial integrity guarantee.
 pub fn fingerprint(bytes: &[u8]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+    fingerprint_chunk(FINGERPRINT_OFFSET, bytes)
+}
+
+pub(crate) const FINGERPRINT_ALGORITHM: &str = "fnv1a64-v1";
+const FINGERPRINT_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+
+fn fingerprint_chunk(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Compare a saved baseline using write authority, without returning the destination's bytes.
 /// Public reads still require the independent automation read root.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn file_matches_baseline(path: &str, expected: u64) -> Result<bool, String> {
-    use std::hash::{Hash, Hasher};
+    // Hash chunks with the same specified algorithm as in-memory and recovered baselines.
     use std::io::Read;
 
     crate::file_access::check_write(path)?;
-    let err = |e: std::io::Error| format!("{path}: {e}");
+    let err = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::NotFound => {
+            format!("{path}: the file was moved or deleted since it was opened or saved; use Save As to choose a different name or location")
+        }
+        _ => format!("{path}: {e}"),
+    };
     let mut file = std::fs::File::open(path).map_err(err)?;
     let metadata = file.metadata().map_err(err)?;
     if !metadata.is_file() {
@@ -50,9 +63,7 @@ pub fn file_matches_baseline(path: &str, expected: u64) -> Result<bool, String> 
     }
     let len = metadata.len();
     check_read_size(path, len)?;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // Match the slice length prefix in `fingerprint` without allocating the file's bytes.
-    (len as usize).hash(&mut hasher);
+    let mut hash = FINGERPRINT_OFFSET;
     let mut buffer = [0; 8192];
     let mut read = 0;
     loop {
@@ -62,9 +73,9 @@ pub fn file_matches_baseline(path: &str, expected: u64) -> Result<bool, String> 
         }
         read += count as u64;
         check_read_size(path, read)?;
-        hasher.write(&buffer[..count]);
+        hash = fingerprint_chunk(hash, &buffer[..count]);
     }
-    Ok(read == len && hasher.finish() == expected)
+    Ok(read == len && hash == expected)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -139,7 +150,7 @@ pub fn write_file_if_unchanged(path: &str, bytes: &[u8], expected: Option<u64>) 
             Ok(true) => {}
             Ok(false) => {
                 let _ = std::fs::remove_file(&tmp);
-                return Err(format!("{path}: file changed on disk since it was opened or saved; use Save As to keep both versions"));
+                return Err(format!("{path}: file changed on disk since it was opened or saved; save under a different name to keep both versions"));
             }
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
@@ -289,6 +300,29 @@ mod tests {
             changed.push(1);
             assert!(!file_matches_baseline(path, fingerprint(&changed)).unwrap());
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Persisted baselines must not change with compiler, architecture, or chunk boundaries.
+    #[test]
+    fn fingerprint_uses_the_persisted_fnv1a64_format() {
+        for (bytes, expected) in [(b"".as_slice(), 0xcbf2_9ce4_8422_2325), (b"a", 0xaf63_dc4c_8601_ec8c), (b"foobar", 0x8594_4171_f739_67e8)] {
+            assert_eq!(fingerprint(bytes), expected);
+            let split = bytes.len() / 2;
+            assert_eq!(fingerprint_chunk(fingerprint(&bytes[..split]), &bytes[split..]), expected);
+        }
+    }
+
+    #[test]
+    fn missing_baseline_destination_explains_how_to_save_elsewhere() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-baseline-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("moved.deckcraft");
+        let error = file_matches_baseline(path.to_str().unwrap(), fingerprint(b"old")).unwrap_err();
+        assert!(error.contains("moved or deleted") && error.contains("different name or location"), "{error}");
+        assert!(write_file_if_unchanged(path.to_str().unwrap(), b"new", Some(fingerprint(b"old"))).is_err());
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "failed replacement cleans up its sibling");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

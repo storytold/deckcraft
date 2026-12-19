@@ -1124,17 +1124,24 @@ impl SlideApp {
                 SaveSource::Copy | SaveSource::Outline(_) => bytes,
             };
             let document_save = transfer.source.document_snapshot().is_some();
-            let protects_presentation =
-                document_save || matches!(format_for_path(name), "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf");
+            // Every native write can target the open file, regardless of its suggested format.
+            // Separate destinations are a no-op in check_save_destination_with.
             let uid = transfer.batch.borrow().uid;
-            let same_open_file = if protects_presentation {
+            let same_open_file = {
                 let check = |open_path: Option<&str>, resolved_path: Option<&str>, fingerprint| {
                     check_save_destination_with(open_path, resolved_path, fingerprint, &out.to_string_lossy(), |path, expected| {
-                        self.host
-                            .files()
-                            .read(Path::new(path))
-                            .map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
-                            .map_err(|e| e.to_string())
+                        deckcraft_engine::file_access::check_write_path(Path::new(path))?;
+                        // Keep the installed transport (including virtual files) authoritative.
+                        // Only the comparison result escapes this write-authorized read.
+                        deckcraft_engine::file_access::unconfined(|| {
+                            self.host.files().read(Path::new(path)).map(|bytes| deckcraft_engine::io::fingerprint(&bytes) == expected)
+                        })
+                        .map_err(|error| match error {
+                            craft::host::FileError::NotFound(_) => format!(
+                                "{path}: the file was moved or deleted since it was opened or saved; use Save As to choose a different name or location"
+                            ),
+                            other => other.to_string(),
+                        })
                     })
                     .map_err(|e| e.to_string())
                 };
@@ -1155,12 +1162,29 @@ impl SlideApp {
                     }
                     same_live_file
                 }
-            } else {
-                false
             };
             self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
             if document_save || same_open_file {
                 record_file_baseline(&mut self.session, uid, &out.to_string_lossy(), bytes).map_err(|e| e.to_string())?;
+            }
+            // Queued copies must also recognize our own writes after the source closes or
+            // moves to a new path. Match identities, not document ids: A's baseline stays at A.
+            let mut fingerprint = if document_save || same_open_file {
+                self.session.documents().iter().find(|d| d.uid == uid).and_then(|d| d.file_fingerprint)
+            } else {
+                None
+            };
+            for pending in &mut self.pending_files {
+                if let FileOperation::Save(pending) = &mut pending.operation
+                    && let Some(source) = &mut pending.export_source
+                    && source
+                        .path
+                        .as_deref()
+                        .is_some_and(|path| deckcraft_engine::io::same_file_path(path, source.resolved_path.as_deref(), &out.to_string_lossy()))
+                {
+                    source.fingerprint = Some(*fingerprint.get_or_insert_with(|| deckcraft_engine::io::fingerprint(bytes)));
+                    source.resolved_path = deckcraft_engine::io::resolved_path(&out.to_string_lossy());
+                }
             }
         }
         Ok(())
