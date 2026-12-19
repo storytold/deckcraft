@@ -559,12 +559,15 @@ fn dialog_size_for_graphics(s: &Session) -> Option<f64> {
     graphics.first().filter(|_| only).and_then(|gid| graphic_dialog_size(s, *gid))
 }
 
+/// The size the Font dialog opens with for the selection: the graphics' when only SmartArt graphics
+/// are selected (a graphic has no text of its own), else the first selected run's.
+fn dialog_size(s: &Session, run: &RunProps) -> f64 {
+    dialog_size_for_graphics(s).or(run.size).unwrap_or(18.0)
+}
+
 fn font_dialog_params(s: &Session) -> Value {
     let mut r = current_run(s);
-    // A selected SmartArt graphic has no text of its own: the dialog opens with the size its nodes show.
-    if let Some(z) = dialog_size_for_graphics(s) {
-        r.size = Some(z);
-    }
+    r.size = Some(dialog_size(s, &r));
     let family =
         s.doc().ok().and_then(|st| crate::cmd::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r))).unwrap_or_default();
     let baseline = r.baseline.unwrap_or(0.0);
@@ -602,17 +605,15 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     // A selected SmartArt graphic takes the size as format.size gives it: one size for all its
     // nodes, kept on the diagram, so regeneration draws it. The run formatting then goes on the
     // other selected shapes only, as format.size leaves the graphics out of that pass.
-    // The dialog sends the size it opened with when the user leaves Size alone: the size the
-    // graphic already shows is no new size, so an automatically sized graphic stays automatic.
-    // With several graphics selected it opened with the first one's size, which is no new size
-    // for any of them.
-    let opened = dialog_size_for_graphics(s);
-    let size = edits.size.map(|z| z.clamp(1.0, 4000.0)).filter(|z| opened.is_none_or(|o| (o - z).abs() >= 0.01));
+    // The dialog sends the size it opened with when the user leaves Size alone. That is no new
+    // size for any selected graphic, whatever it shows (the first graphic's size, or the first
+    // run's when other shapes are selected too), so an automatically sized graphic stays
+    // automatic. A size typed equal to the one the dialog opened with cannot be told from it.
+    let opened = dialog_size(s, &current_run(s));
+    let size = edits.size.map(|z| z.clamp(1.0, 4000.0)).filter(|z| (opened - z).abs() >= 0.01);
     let graphic = move |s: &mut Session, gid| match size {
-        Some(z) if graphic_dialog_size(s, gid).is_none_or(|shown| (shown - z).abs() >= 0.01) => {
-            crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog")
-        }
-        _ => Ok(()),
+        Some(z) => crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog"),
+        None => Ok(()),
     };
     if let Some(r) = on_graphics(s, graphic, |s| format_run(s, &|r| edits.write(r))) {
         return r;

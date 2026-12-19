@@ -9455,6 +9455,37 @@ fn the_font_dialog_leaves_two_automatic_smartart_graphics_automatic_when_its_siz
     assert_eq!((set(&s, a), set(&s, b)), (Some(opened + 2.0), Some(opened + 2.0)), "a changed size is set on both");
 }
 
+/// A graphic selected with a text box: the Font dialog opens with the text box's size, or the
+/// default when the graphic comes first, and sends it back when Size is left alone. That is no new
+/// size for the graphic, which stays automatic whichever shape was selected first (it used to be
+/// fixed at the size the dialog showed).
+#[test]
+fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_beside_another_shape() {
+    for graphic_first in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        let tb = s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 60], "text": "Beside"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+        s.execute("format.size", &json!({"size": 24})).unwrap();
+        let ids = if graphic_first { [gid, tb] } else { [tb, gid] };
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        let opened = match s.ui_requests.last() {
+            Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+            other => panic!("no font dialog: {other:?}"),
+        };
+        let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+        assert!((opened - shown).abs() >= 0.01, "the dialog opens with a size the graphic does not show: {opened} vs {shown}");
+        s.execute("format.fontDialog", &json!({"size": opened, "bold": true})).unwrap();
+        let set = |s: &Session| s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size;
+        assert_eq!(set(&s), None, "the unchanged size is not set on the graphic (graphic first: {graphic_first})");
+        let bold = s.doc().unwrap().shape(ShapeId(tb as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.bold;
+        assert_eq!(bold, Some(true), "the text box still takes the dialog's settings");
+        s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+        assert_eq!(set(&s), Some(opened + 2.0), "a changed size is set on the graphic");
+    }
+}
 /// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
 /// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
 #[test]
