@@ -62,6 +62,38 @@ pub(super) struct TrimPreview {
     warning: Option<String>,
 }
 
+/// Feedback can outlive the completed voice and decoder until Trim Media draws again.
+pub(super) struct FinishedPreviewFailure {
+    target: TrimTarget,
+    error: String,
+}
+
+enum PreviewFailure {
+    OutputInterrupted,
+    AudioDecode(String),
+}
+
+impl PreviewFailure {
+    fn message(self, video_continues: bool) -> String {
+        match self {
+            Self::OutputInterrupted if video_continues => tl!("Audio output stopped during the preview. Video can continue.").to_owned(),
+            Self::OutputInterrupted => tl!("Audio output stopped during the preview.").to_owned(),
+            Self::AudioDecode(error) if video_continues => format!("Video preview continues without audio because the track failed: {error}"),
+            Self::AudioDecode(error) => error,
+        }
+    }
+}
+
+impl TrimPreview {
+    fn take_failure(&mut self, output_failure_count: u64, track_error: Option<String>) -> Option<PreviewFailure> {
+        if self.audio_output.take_if(|previous| *previous != output_failure_count).is_some() {
+            Some(PreviewFailure::OutputInterrupted)
+        } else {
+            track_error.map(PreviewFailure::AudioDecode)
+        }
+    }
+}
+
 struct PreviewVideo {
     feed: VideoFeed,
     frame: Option<Arc<Frame>>,
@@ -159,6 +191,7 @@ impl MediaHost {
     }
 
     pub(crate) fn stop_trim_preview(&mut self) {
+        self.trim_preview_failure = None;
         if self.trim_preview.take().is_some() {
             self.player.stop(PREVIEW_KEY);
         }
@@ -168,8 +201,20 @@ impl MediaHost {
         self.trim_preview.as_ref().is_some_and(|preview| preview.video.is_some())
     }
 
-    pub(super) fn trim_preview_ended(&self) -> bool {
-        self.trim_preview.is_some() && self.player.status(PREVIEW_KEY).is_some_and(|status| status.state == PlayState::Ended)
+    pub(super) fn finish_ended_trim_preview(&mut self) {
+        if let Some(status) =
+            self.trim_preview.as_ref().and_then(|_| self.player.status(PREVIEW_KEY)).filter(|status| status.state == PlayState::Ended)
+        {
+            self.finish_trim_preview(status.error);
+        }
+    }
+
+    fn finish_trim_preview(&mut self, track_error: Option<String>) {
+        if let Some(mut preview) = self.trim_preview.take() {
+            let failure = preview.take_failure(self.player.output_failure_count(), track_error);
+            self.player.stop(PREVIEW_KEY);
+            self.trim_preview_failure = failure.map(|failure| FinishedPreviewFailure { target: preview.target, error: failure.message(false) });
+        }
     }
 
     pub(super) fn release_trim_preview_video(&mut self) -> Option<VideoFeed> {
@@ -184,6 +229,9 @@ impl MediaHost {
     }
 
     pub(crate) fn trim_preview_frame(&mut self, ctx: &egui::Context, target: Option<&TrimTarget>) -> Result<TrimPreviewFrame, String> {
+        if let Some(failure) = self.trim_preview_failure.take().filter(|failure| target == Some(&failure.target)) {
+            return Err(failure.error);
+        }
         let Some(preview) = self.trim_preview.as_mut().filter(|preview| target == Some(&preview.target)) else {
             self.stop_trim_preview();
             return Ok(TrimPreviewFrame::Inactive);
@@ -192,28 +240,16 @@ impl MediaHost {
             self.stop_trim_preview();
             return Ok(TrimPreviewFrame::Inactive);
         };
-        let output_interrupted = preview.audio_output.take_if(|previous| *previous != self.player.output_failure_count()).is_some();
-        let failure = if output_interrupted {
-            Some((
-                tl!("Audio output stopped during the preview.").to_owned(),
-                tl!("Audio output stopped during the preview. Video can continue.").to_owned(),
-            ))
-        } else {
-            status.error.map(|error| {
-                let warning = format!("Video preview continues without audio because the track failed: {error}");
-                (error, warning)
-            })
-        };
-        if let Some((error, warning)) = failure {
+        if status.state == PlayState::Ended {
+            self.finish_trim_preview(status.error);
+            return self.trim_preview_failure.take().map_or(Ok(TrimPreviewFrame::Inactive), |failure| Err(failure.error));
+        }
+        if let Some(failure) = preview.take_failure(self.player.output_failure_count(), status.error) {
             if preview.video.is_none() {
                 self.stop_trim_preview();
-                return Err(error);
+                return Err(failure.message(false));
             }
-            preview.warning = Some(warning);
-        }
-        if status.state == PlayState::Ended {
-            self.stop_trim_preview();
-            return Ok(TrimPreviewFrame::Inactive);
+            preview.warning = Some(failure.message(true));
         }
         ctx.request_repaint_after(Duration::from_millis(20));
         let Some(video) = self.trim_preview.as_mut().and_then(|preview| preview.video.as_mut()) else {
@@ -500,19 +536,19 @@ mod tests {
         assert!(host.player.status(PREVIEW_KEY).is_some());
     }
 
+    struct DisconnectOutput(Arc<AtomicBool>);
+    impl deckcraft_media::AudioOut for DisconnectOutput {
+        fn start(&mut self, _fill: Box<dyn FnMut(&mut [f32], usize, u32) + Send>) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&mut self) {}
+        fn failure(&mut self) -> Option<String> {
+            self.0.swap(false, Ordering::Relaxed).then(|| "fixture disconnected".into())
+        }
+    }
+
     #[test]
     fn trim_preview_handles_active_output_loss_without_stopping_ordinary_playback() {
-        struct DisconnectOutput(Arc<AtomicBool>);
-        impl deckcraft_media::AudioOut for DisconnectOutput {
-            fn start(&mut self, _fill: Box<dyn FnMut(&mut [f32], usize, u32) + Send>) -> Result<(), String> {
-                Ok(())
-            }
-            fn stop(&mut self) {}
-            fn failure(&mut self) -> Option<String> {
-                self.0.swap(false, Ordering::Relaxed).then(|| "fixture disconnected".into())
-            }
-        }
-
         for (video, audible) in [(false, true), (true, true), (false, false), (true, false)] {
             let disconnected = Arc::new(AtomicBool::new(false));
             let mut host = MediaHost::new(Some(Box::new(DisconnectOutput(disconnected.clone()))));
@@ -560,6 +596,58 @@ mod tests {
                 }
             }
             assert_eq!(host.player.status(ordinary).map(|status| status.state), Some(PlayState::Playing));
+        }
+    }
+
+    #[test]
+    fn completed_trim_preview_reports_output_failure_once_after_releasing_playback() {
+        for (video, audible, dismiss) in [(false, true, false), (true, true, false), (true, false, false), (true, true, true)] {
+            let disconnected = Arc::new(AtomicBool::new(false));
+            let mut host = MediaHost::new(Some(Box::new(DisconnectOutput(disconnected.clone()))));
+            let (name, mime, bytes): (_, _, &[u8]) = if video {
+                ("clip.mp4", "video/mp4", include_bytes!("../../../media/tests/fixtures/clip-h264.mp4"))
+            } else {
+                ("tone.ogg", "audio/ogg", include_bytes!("../../../media/tests/fixtures/tone.ogg"))
+            };
+            let mut doc = Presentation::default();
+            let media = doc.add_media(name, mime, bytes.to_vec()).unwrap();
+            let volume = if audible { 1.0 } else { 0.0 };
+            let clip = MediaClip { media, video, duration_ms: 100, volume: f64::from(volume), ..Default::default() };
+            let target = TrimTarget::capture(1, FilePlace::Slide(doc.slides[0].id), ShapeId(10), &clip, &doc);
+            let trim = ClipParams { volume, ..Default::default() };
+            host.start_trim_preview(target.clone(), &doc, &clip, trim, 0.0).expect("preview starts with the output available");
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while host.player.status(PREVIEW_KEY).is_some_and(|status| status.state == PlayState::Loading) {
+                assert!(std::time::Instant::now() < deadline, "fixture audio decoder started");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(host.player.status(PREVIEW_KEY).map(|status| status.state), Some(PlayState::Playing));
+            assert!(host.player.is_streaming());
+            assert_eq!(host.trim_preview_has_video_feed(), video);
+            host.player.seek(PREVIEW_KEY, 0.09);
+
+            let ordinary = 41;
+            let data = &doc.media(media).unwrap().data;
+            host.player.play(ordinary, Arc::as_ptr(data) as u64, data, VoiceSpec { clip: trim, audio: false, looping: false, duration: 1.0 }, None);
+            disconnected.store(true, Ordering::Relaxed);
+            host.tick_clock(0.02);
+            assert!(!host.player.is_streaming());
+            assert!(!host.has_trim_preview_voice(), "the silent clock finished the voice on the disconnect tick");
+            assert!(!host.trim_preview_has_video_feed());
+            assert_eq!(host.player.status(ordinary).map(|status| status.state), Some(PlayState::Playing));
+            assert!(!host.needs_clock_wake(), "pending feedback does not keep playback awake");
+
+            if dismiss {
+                host.stop_trim_preview();
+            }
+            let ctx = egui::Context::default();
+            let frame = host.trim_preview_frame(&ctx, Some(&target));
+            if audible && !dismiss {
+                assert_eq!(frame.err().as_deref(), Some("Audio output stopped during the preview."));
+            } else {
+                assert!(matches!(frame, Ok(TrimPreviewFrame::Inactive)));
+            }
+            assert!(matches!(host.trim_preview_frame(&ctx, Some(&target)), Ok(TrimPreviewFrame::Inactive)));
         }
     }
 

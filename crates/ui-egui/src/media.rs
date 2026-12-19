@@ -64,6 +64,7 @@ pub struct MediaHost {
     /// Plays started so far: each voice knows which one started it.
     plays: u64,
     trim_preview: Option<trim_preview::TrimPreview>,
+    trim_preview_failure: Option<trim_preview::FinishedPreviewFailure>,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -118,6 +119,7 @@ impl MediaHost {
             gifs: HashMap::new(),
             plays: 0,
             trim_preview: None,
+            trim_preview_failure: None,
         }
     }
 
@@ -144,6 +146,7 @@ impl MediaHost {
         self.owners.clear();
         self.videos.clear();
         self.trim_preview = None;
+        self.trim_preview_failure = None;
     }
 
     /// Length of `bytes` in seconds, remembered for this allocation. The map keeps the bytes, and
@@ -394,9 +397,7 @@ impl MediaHost {
     /// Run the media clocks and apply loop/rewind with monotonic seconds, even when hidden.
     pub fn tick_clock(&mut self, now: f64) {
         self.player.tick(now);
-        if self.trim_preview_ended() {
-            self.stop_trim_preview();
-        }
+        self.finish_ended_trim_preview();
         let mut ended = vec![];
         for (id, owned) in &self.owners {
             if let Some(st) = self.player.status(key(*id))
