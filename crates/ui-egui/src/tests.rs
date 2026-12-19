@@ -416,7 +416,17 @@ fn ctrl_word_keys_edit_text() {
     let mut session = Session::with_new();
     session.mac_keys = false;
     session.prefs.autocorrect = false;
-    let mut harness = crate::test_harness::harness(session, Services::default());
+    // Windows keys on a Windows window: on a Mac host the window's own key layer reads Ctrl as Cmd, whose Left goes to
+    // the line's start.
+    let mut harness = crate::test_harness::harness_with(
+        session,
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+        |platform| {
+            let shell = std::mem::take(&mut platform.install.shell_info);
+            platform.install.shell_info = shell.os(craft::host::target::Os::Windows);
+        },
+    );
     harness.run_steps(2);
     let title = harness.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
     harness.state_mut().session.execute("text.edit", &json!({"id": title})).unwrap();
