@@ -36,8 +36,6 @@ pub(crate) struct Style {
     pub(crate) size: f64,
     pub(crate) color: Rgba,
     pub(crate) alpha: f64,
-    pub(crate) fake_bold: bool,
-    pub(crate) fake_italic: bool,
     pub(crate) baseline: f64,
     pub(crate) spacing: f64,
     pub(crate) caps: Caps,
@@ -124,8 +122,6 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
     let bold = r.bold.unwrap_or(false);
     let italic = r.italic.unwrap_or(false);
     let face = FontDb::global().document_face(&family, style_name(bold, italic));
-    let fake_bold = bold && face.weight < 550.0;
-    let fake_italic = italic && !face.italic;
     let size = (r.size.unwrap_or(18.0) * scale).clamp(0.5, 4000.0);
     let (mut color, alpha, gradient) = match &r.fill {
         // The resolved colour carries the fill's transparency (`a:alpha`): it is applied once.
@@ -163,8 +159,6 @@ pub(crate) fn make_style(ctx: &Ctx, r: &RunProps, scale: f64, prompt: Option<Rgb
         size,
         color,
         alpha,
-        fake_bold,
-        fake_italic,
         baseline: r.baseline.unwrap_or(0.0),
         spacing: r.spacing.unwrap_or(0.0) * scale,
         caps: r.caps.unwrap_or(Caps::None),
@@ -191,12 +185,12 @@ pub(crate) fn face_chain(ctx: &Ctx, st: &Style, slot: FontSlot, script: Option<S
     let db = FontDb::global();
     let mut chain: Vec<Arc<FontFace>> = Vec::with_capacity(3);
     let mut push = |family: &str| {
-        // Only families that exist: `FontDb::face` would substitute the default face.
-        if db.has_family(family) {
-            let f = db.face(family, st.style_name);
-            if !chain.iter().any(|c| Arc::ptr_eq(c, &f)) {
-                chain.push(f);
-            }
+        // A missing East Asian or complex-script font: an installed face of its kind stands in,
+        // the face itself, so no other face of its family is loaded for it. Otherwise only
+        // families that exist: `FontDb::face` would substitute the default face.
+        let face = db.script_stand_in(family, st.style_name).or_else(|| db.has_family(family).then(|| db.face(family, st.style_name)));
+        if let Some(f) = face.filter(|f| !chain.iter().any(|c| Arc::ptr_eq(c, f))) {
+            chain.push(f);
         }
     };
     match slot {
