@@ -1972,4 +1972,34 @@ mod coverage_index_tests {
         ));
         assert!(index.paths_may_cover_with(1, [Some(path)], 'B', || true, |_| panic!("the post-clear cmap should remain cached")));
     }
+
+    #[test]
+    fn a_same_generation_clear_does_not_cache_a_stale_negative() {
+        let index = CoverageIndex::default();
+        let path = std::path::PathBuf::from("rescanned-font.ttf");
+
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(path.clone())],
+            'B',
+            || true,
+            |_| {
+                index.clear(|| true);
+                Some(ranges('A', 'A'))
+            },
+        ));
+
+        let loads = std::cell::Cell::new(0);
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(path.clone())],
+            'B',
+            || true,
+            |_| {
+                loads.set(loads.get() + 1);
+                Some(ranges('B', 'B'))
+            },
+        ));
+        assert_eq!(loads.get(), 1, "the stale negative must not satisfy the next lookup");
+    }
 }
