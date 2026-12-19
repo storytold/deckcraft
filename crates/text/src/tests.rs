@@ -913,11 +913,20 @@ fn a_word_does_not_break_after_a_slash_or_backslash() {
 }
 
 #[test]
-fn korean_wraps_between_words() {
+fn korean_wraps_between_syllables() {
+    // #2091: PowerPoint (Microsoft 365, read through its own `TextRange.Lines()`) breaks Hangul
+    // inside a word, "…대가" / "이다.", whatever latinLnBrk says, instead of moving the whole
+    // word down.
     let text = "한국어 안녕하세요 반갑습니다 감사합니다";
     let w = one_line("한국어 안녕하세요 반") + 0.5;
-    let lines = wrapped(text, w, |_| {});
-    assert_eq!(lines.iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["한국어 안녕하세요", "반갑습니다", "감사합니다"], "{lines:?}");
+    for latin in [None, Some(false), Some(true)] {
+        let lines = wrapped(text, w, |p| p.latin_line_break = latin);
+        assert_eq!(lines[0], "한국어 안녕하세요 반", "filled to the edge, not cut at the space: {lines:?}");
+        assert!(lines[1].starts_with("갑습니다"), "{lines:?}");
+    }
+    let text = "피해에 대한 대가이다.";
+    let lines = wrapped(text, one_line("피해에 대한 대가") + 0.5, |_| {});
+    assert_eq!(lines, ["피해에 대한 대가", "이다."], "{lines:?}");
     // Japanese and Chinese still break between characters.
     let lines = wrapped("日本語の文章は空白なしで続きます", one_line("日本語の文章") + 0.5, |_| {});
     assert_eq!(lines[0], "日本語の文章");
