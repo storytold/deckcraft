@@ -102,7 +102,10 @@ pub(super) fn chart_axis_title(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad(CMD, "`text` is the title, or null to remove it")),
     };
     // The charts edited: `ids`/`id` when given, else the selection, as the edit resolves them.
-    let ids: Vec<u32> = crate::cmd::targets(s, p)?.iter().map(|i| i.0).collect();
+    // A chart named twice is edited once, and answered once.
+    let mut ids: Vec<u32> = crate::cmd::targets(s, p)?.iter().map(|i| i.0).collect();
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(*id));
     // Only charts whose titles are drawn and saved: the classic charts with a category and a
     // value axis. Pie, doughnut and radar charts have none to title; the Office 2016 charts
     // (waterfall, funnel, histogram…) are drawn and saved without them so far. A surface chart

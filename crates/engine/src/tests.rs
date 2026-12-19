@@ -7433,6 +7433,15 @@ fn chart_axis_title_refuses_an_empty_title() {
 }
 
 #[test]
+fn chart_axis_title_answers_a_chart_named_twice_once() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    let r = s.execute("chart.axisTitle", &json!({"ids": [id, id], "axis": "value", "text": "Revenue"})).unwrap();
+    assert_eq!(r["ids"], json!([id]), "{r}");
+    assert_eq!(r["changed"], 1, "{r}");
+}
+
+#[test]
 fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
     use deckcraft_model::table::{MAX_CELLS, Row};
     let mut s = session();
