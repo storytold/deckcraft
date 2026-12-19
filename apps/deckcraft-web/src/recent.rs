@@ -159,11 +159,22 @@ fn is_canonical_list(list: &Array, rows: &[Snapshot]) -> bool {
     })
 }
 
-fn should_write(action: &Action, list: &Array, rows: &[Snapshot]) -> bool {
+fn is_unchanged(action: &Action, rows: &[Snapshot]) -> bool {
     match action {
-        Action::Touch(id) if rows.first().is_some_and(|row| row.entry.id.as_str() == id) => !is_canonical_list(list, rows),
-        _ => true,
+        Action::Touch(id) => rows.first().is_some_and(|row| row.entry.id.as_str() == id) || !rows.iter().any(|row| row.entry.id.as_str() == id),
+        Action::Open { id, promote: true } => match rows.iter().position(|row| row.entry.id.as_str() == id) {
+            None => true,
+            Some(0) => rows[0].entry.revision.is_some(),
+            Some(_) => false,
+        },
+        Action::Remove(id) => !rows.iter().any(|row| row.entry.id.as_str() == id),
+        Action::Discard { entry, .. } => entry.revision.is_none() || !rows.iter().any(|row| &row.entry == entry),
+        _ => false,
     }
+}
+
+fn should_write(action: &Action, list: &Array, rows: &[Snapshot], source_is_array: bool) -> bool {
+    !(is_unchanged(action, rows) && source_is_array && is_canonical_list(list, rows))
 }
 
 fn promoted_legacy_source(rows: &[Snapshot], id: &str) -> Option<BrowserRecent> {
@@ -243,14 +254,17 @@ fn read_list(
     action: Action,
     writes: bool,
 ) -> Result<Outcome, JsValue> {
-    let list = request.result()?.dyn_into::<Array>().unwrap_or_default();
+    let (list, source_is_array) = match request.result()?.dyn_into::<Array>() {
+        Ok(list) => (list, true),
+        Err(_) => (Array::new(), false),
+    };
     let mut rows = read_rows(&list);
     trim(&mut rows);
     let legacy_source = match &action {
         Action::Open { id, promote: true } => promoted_legacy_source(&rows, id),
         _ => None,
     };
-    let write_required = writes && should_write(&action, &list, &rows);
+    let write_required = writes && should_write(&action, &list, &rows, source_is_array);
     let open = action.apply(&mut rows);
     if write_required {
         let stored: Array = rows.iter().map(Snapshot::encode).collect();
@@ -627,7 +641,7 @@ mod tests {
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
-    fn canonical_top_touch_skips_put_but_reorders_and_repairs_still_write() {
+    fn canonical_no_ops_skip_put_but_reorders_and_repairs_still_write() {
         let first = Snapshot {
             entry: BrowserRecent { id: format!("{:032x}", 1), name: "First.deckcraft".into(), revision: Some("one".into()) },
             bytes: Uint8Array::from(&b"first"[..]),
@@ -641,8 +655,17 @@ mod tests {
         canonical.push(&second.encode());
         let rows = read_rows(&canonical);
         assert!(is_canonical_list(&canonical, &rows));
-        assert!(!should_write(&Action::Touch(first.entry.id.clone()), &canonical, &rows));
-        assert!(should_write(&Action::Touch(second.entry.id.clone()), &canonical, &rows));
+        assert!(!should_write(&Action::Touch(first.entry.id.clone()), &canonical, &rows, true));
+        assert!(!should_write(&Action::Touch("missing".into()), &canonical, &rows, true));
+        assert!(!should_write(&Action::Open { id: first.entry.id.clone(), promote: true }, &canonical, &rows, true));
+        assert!(!should_write(&Action::Open { id: "missing".into(), promote: true }, &canonical, &rows, true));
+        assert!(!should_write(&Action::Remove("missing".into()), &canonical, &rows, true));
+        let stale = BrowserRecent { revision: Some("stale".into()), ..first.entry.clone() };
+        assert!(should_write(&Action::Discard { entry: first.entry.clone(), report_save: false }, &canonical, &rows, true));
+        assert!(!should_write(&Action::Discard { entry: stale, report_save: false }, &canonical, &rows, true));
+        assert!(should_write(&Action::Touch(second.entry.id.clone()), &canonical, &rows, true));
+        let absent = Array::new();
+        assert!(should_write(&Action::Touch("missing".into()), &absent, &[], false), "absent values retain their prior canonicalization");
 
         let malformed = Array::new();
         let malformed_row = first.encode();
@@ -650,7 +673,7 @@ mod tests {
         malformed.push(&malformed_row);
         let malformed_rows = read_rows(&malformed);
         assert!(!is_canonical_list(&malformed, &malformed_rows));
-        assert!(should_write(&Action::Touch(first.entry.id.clone()), &malformed, &malformed_rows));
+        assert!(should_write(&Action::Touch(first.entry.id.clone()), &malformed, &malformed_rows, true));
 
         let oversized = Array::new();
         for index in 0..=RECENT_MAX {
@@ -663,7 +686,19 @@ mod tests {
         let bounded = read_rows(&oversized);
         assert_eq!(bounded.len(), RECENT_MAX);
         assert!(!is_canonical_list(&oversized, &bounded));
-        assert!(should_write(&Action::Touch(bounded[0].entry.id.clone()), &oversized, &bounded));
+        assert!(should_write(&Action::Touch(bounded[0].entry.id.clone()), &oversized, &bounded, true));
+
+        let legacy = Snapshot {
+            entry: BrowserRecent { id: format!("{:032x}", 3), name: "Legacy.deckcraft".into(), revision: None },
+            bytes: Uint8Array::from(&b"legacy"[..]),
+        };
+        let legacy_list = Array::new();
+        legacy_list.push(&legacy.encode());
+        let legacy_rows = read_rows(&legacy_list);
+        assert_eq!(legacy_rows.len(), 1);
+        assert_eq!(legacy_rows[0].entry.revision, None);
+        assert!(is_canonical_list(&legacy_list, &legacy_rows));
+        assert!(should_write(&Action::Open { id: legacy.entry.id.clone(), promote: true }, &legacy_list, &legacy_rows, true));
     }
 
     fn remember(id: &str, bytes: &[u8]) -> Action {
