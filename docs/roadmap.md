@@ -47,7 +47,7 @@ Beta means ~75% ready for real work and opening and saving PowerPoint's `.pptx` 
 | 3 | PPTX round-trip losses (#70, #74), `.potx`/`.ppsx`/`.pptm` content types, MicroType embedded-font subsets | 8–15 | File formats → 80% |
 | 4 | EMF/WMF and SVG pictures | 8–14 | File formats, Pictures |
 | 5 | Vector PDF, printing | 10–16 | File formats, Files |
-| 6 | Localization infrastructure + zh-Hans, es, fr, de, ja (with IME) | 27–46 | Localization 8 → ~40% |
+| 6 | Localization infrastructure + zh-Hans, es, ja (with IME); de and fr are offered | 25–44 | Localization 8 → ~40% |
 | 7 | Font weights (#69), image paste on Windows (#1414), Tab in text (#78) | 6–11 | Features |
 | 8 | Charts: data grid, elements | 6–10 | Features |
 | 10 | Presenter view on the right display, swap displays | 2–4 | Hardware, Slide show |
