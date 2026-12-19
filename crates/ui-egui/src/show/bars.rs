@@ -4,10 +4,12 @@ use craft::behavior::IconId;
 use craft::theme::Mode;
 use craft::ui::bars::{Bar, BarBackgroundPress, BarKind};
 use craft::ui::buttons::{Button, IconButton, ToggleButton};
-use craft::ui::contract::{Props as _, Show as _, ShowContainer as _, ThemeScope};
+use craft::ui::contract::{Outcome as _, Props as _, Show as _, ShowContainer as _, ThemeScope};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::runtime::env::{Env, Word};
+use craft::ui::runtime::focus;
+use craft::ui::runtime::pointer;
 use craft::ui::style::SurfaceKind;
 use deckcraft_model::Presentation;
 use egui::{Rect, Ui, UiBuilder, pos2, vec2};
@@ -20,7 +22,11 @@ pub(super) fn slide_room(room: Rect, reading: bool) -> Rect {
 }
 
 /// Shows command-bound audience controls and the document's Reading View slide count; `now` is the show's clock.
-pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now: f64) {
+pub(crate) fn show(ui: &mut Ui, show: &mut Show, doc: &Presentation, room: Rect, now: f64, fullscreen: bool) {
+    if !fullscreen || show.reading || show.grid {
+        show.control_hovered = false;
+        show.control_focused = false;
+    }
     if show.reading {
         let rect = Rect::from_min_max(pos2(room.min.x, slide_room(room, true).max.y), room.max);
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.reading.bar").max_rect(rect));
@@ -45,22 +51,47 @@ pub(crate) fn show(ui: &mut Ui, show: &Show, doc: &Presentation, room: Rect, now
                     Text::new(count.clone()).show(ui);
                 });
         });
-    } else if !show.grid && (show.pointer_awake(now) || show.zoom_arm) {
+    } else if !show.grid {
         let rect = Rect::from_min_size(pos2(room.min.x + 16.0, room.max.y - 50.0), vec2((room.width() - 32.0).clamp(32.0, 520.0), STRIP_HEIGHT));
+        if fullscreen {
+            // Reveal at the lower-left corner, and keep the bar open while its controls are hovered.
+            let corner = Rect::from_min_max(
+                pos2(room.min.x, (room.max.y - 50.0).max(room.min.y)),
+                pos2((rect.min.x + STRIP_HEIGHT).min(room.max.x), room.max.y),
+            );
+            let hovered =
+                pointer::frame(ui.ctx()).pos.is_some_and(|p| corner.contains(p) || ((show.controls_awake(now) || show.zoom_arm) && rect.contains(p)));
+            if hovered || show.control_hovered {
+                show.last_control_hover = now;
+            }
+            show.control_hovered = hovered;
+        }
+        let awake = if fullscreen { show.controls_awake(now) } else { show.pointer_awake(now) };
+        if !awake && !show.zoom_arm {
+            return;
+        }
         let mut child = ui.new_child(UiBuilder::new().id_salt("show.floating.bar").max_rect(rect));
+        let mut focused = false;
+        let ctx = child.ctx().clone();
+        // A toolbar command is a member of the show canvas's focus arena, so egui's own focus stays on the canvas.
+        let held = |id| focus::is_focused(&ctx, id);
         Bar::new(Word::plain("Slide show controls"), BarKind::Tool).over_picture().background_press(BarBackgroundPress::Absorb).show(
             &mut child,
             |ui, _| {
-                IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui);
-                IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui);
-                ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui);
-                ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui);
-                ToggleButton::command(ShowCommands::Black).label(Word::plain("Black")).show(ui);
-                ToggleButton::command(ShowCommands::White).label(Word::plain("White")).show(ui);
-                ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui);
-                ToggleButton::command(ShowCommands::Zoom).show(ui);
-                Button::command(ShowCommands::End).label(Word::plain("End")).show(ui);
+                focused |= held(IconButton::command(IconId::new("chevron_left"), ShowCommands::Previous).show(ui).response().id);
+                focused |= held(IconButton::command(IconId::new("chevron_right"), ShowCommands::Next).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Pen).icon(IconId::new("pencil")).icon_only().show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Laser).icon(IconId::new("target")).icon_only().show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Black).label(Word::plain("Black")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::White).label(Word::plain("White")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Grid).label(Word::plain("All")).show(ui).response().id);
+                focused |= held(ToggleButton::command(ShowCommands::Zoom).show(ui).response().id);
+                focused |= held(Button::command(ShowCommands::End).label(Word::plain("End")).show(ui).response().id);
             },
         );
+        if fullscreen && show.control_focused != focused {
+            show.control_focused = focused;
+            ui.ctx().request_repaint();
+        }
     }
 }
