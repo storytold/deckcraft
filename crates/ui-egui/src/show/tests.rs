@@ -532,7 +532,11 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
     use egui_kittest::kittest::Queryable;
 
     let (mut harness, id, second_id) = show_with_two_live_clips();
-    let volume = harness.query_by_label("Volume").expect("active clip exposes its volume slider without a pointer");
+    assert!(harness.query_by_label("Media controls").is_none(), "active media controls stay hidden while the pointer is idle");
+    harness.key_press(egui::Key::F6);
+    harness.run_steps(1);
+    let volume = harness.query_by_label("Volume").expect("F6 enters active clip media controls without a pointer");
+    assert!(volume.is_focused(), "F6 places real keyboard focus on the volume slider");
     assert!(harness.query_by_label("Mute").is_some());
 
     volume.focus();
@@ -562,6 +566,8 @@ fn next_media_pointer_click_selects_other_active_clip() {
     use egui_kittest::kittest::Queryable;
 
     let (mut harness, _, second_id) = show_with_two_live_clips();
+    harness.key_press(egui::Key::F6);
+    harness.run_steps(1);
     harness.get_by_label("Next media").click();
     harness.run_steps(1);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "pointer activation does not advance the slideshow");

@@ -451,6 +451,20 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         let hidden = super::media::current_hidden(show, doc, show.state.slide);
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
+        let active_ids: Vec<_> = bars
+            .iter()
+            .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
+            .map(|(id, _, _, _)| *id)
+            .collect();
+        let can_enter_by_keyboard = !show.laser
+            && !show.pen
+            && !show.zoomed
+            && !show.zoom_arm
+            && !show.ended
+            && show.blank.is_none()
+            && doc.show.show_media_controls
+            && !active_ids.is_empty();
+        let keyboard_entry = can_enter_by_keyboard && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F6));
         let pointer_target =
             if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) { media_bar_target(doc, show, view, at, height) } else { None };
         let pointer_would_release = show.media_controls_focused
@@ -472,7 +486,11 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             show.media_controls_clip = None;
             show.media_controls_rendered = None;
         }
-        let target = if show.laser {
+        let target = if keyboard_entry {
+            active_ids
+                .first()
+                .and_then(|id| bars.iter().find(|(candidate, _, _, _)| candidate == id).map(|(id, clip, _, rect)| (*id, clip.clone(), *rect)))
+        } else if show.laser {
             // Laser mode keeps only controls directly under an awake pointer. It must not
             // inherit keyboard focus or fall back to an idle active clip.
             pointer_target
@@ -493,20 +511,13 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         } else if pointer_awake && pointer.is_some() {
             pointer_target
         } else {
-            bars.iter()
-                .find(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
-                .map(|(id, clip, _, rect)| (*id, clip.clone(), *rect))
+            None
         };
-        let active_ids: Vec<_> = bars
-            .iter()
-            .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
-            .map(|(id, _, _, _)| *id)
-            .collect();
         if let Some((id, clip, rect)) = target {
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
-            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff, !show.laser);
+            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff, keyboard_entry, !show.laser);
             if next_media
                 && !show.laser
                 && let Some(next) = next_active_media(&active_ids, id)
@@ -561,6 +572,7 @@ fn media_bar(
     doc_uid: u64,
     target: MediaBarTarget<'_>,
     focus_handoff: bool,
+    keyboard_entry: bool,
     allow_keyboard_activation: bool,
 ) -> (bool, bool, Rect, Option<String>) {
     let MediaBarTarget { id, clip, rect, has_other_media } = target;
@@ -598,6 +610,9 @@ fn media_bar(
         .label(craft::ui::runtime::env::Word::plain("Volume"))
         .enabled(active)
         .show(&mut child);
+    if keyboard_entry {
+        volume.response.request_focus();
+    }
     if !mute_clicked && let Some(volume) = volume.events.value().copied() {
         app.media.set_volume(doc_uid, doc, id, volume);
     }
