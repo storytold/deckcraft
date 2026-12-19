@@ -203,10 +203,9 @@ fn zoom_dialog_in_the_sorter_sets_the_sorter_zoom() {
     let dialog = inspected["dialogs"].as_array().unwrap().iter().find(|d| d["key"] == "zoom").unwrap();
     assert_eq!(dialog["fields"]["percent"].as_f64(), Some(200.0));
     let ctx = h.ctx.clone();
-    for (method, params) in [
-        ("ui.dialog.set", json!({"dialog": "top", "field": "percent", "value": 150})),
-        ("ui.dialog.confirm", json!({"dialog": "top"})),
-    ] {
+    for (method, params) in
+        [("ui.dialog.set", json!({"dialog": "top", "field": "percent", "value": 150})), ("ui.dialog.confirm", json!({"dialog": "top"}))]
+    {
         crate::dialogs::control(h.state_mut(), &ctx, method, &params).unwrap().unwrap();
     }
     h.run_steps(3);

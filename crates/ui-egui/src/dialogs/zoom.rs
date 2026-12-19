@@ -50,10 +50,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
         );
         let rows = vec![
             Param::new("zoom", tl!("Zoom to"), ParamKind::radio(options, None)).on_change(zoom_changed),
-            Param::number("percent", tl!("Percent:"), 100.0, 1.0, 0)
-                .bounds(Some(low), Some(high))
-                .unit(UnitKind::Percent)
-                .on_change(percent_changed),
+            Param::number("percent", tl!("Percent:"), 100.0, 1.0, 0).bounds(Some(low), Some(high)).unit(UnitKind::Percent).on_change(percent_changed),
         ];
         ParamDialog::new("zoom", tl!("Zoom"), rows)
             .values(Bind::bound(fields))

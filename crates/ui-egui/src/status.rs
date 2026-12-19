@@ -179,11 +179,8 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
     // In the Slide Sorter the slider and the percent field set the thumbnail zoom (50%-300%), not the editing view zoom (#1753).
     let sorter = app.ui.view == ViewMode::Sorter;
     let percent = if sorter { f64::from(app.ui.sorter_zoom) * 100.0 } else { scheme.percent(device) };
-    let range = if sorter {
-        50.0..=300.0
-    } else {
-        scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device))
-    };
+    let range =
+        if sorter { 50.0..=300.0 } else { scheme.percent(scheme.min(document).min(device))..=scheme.percent(scheme.max_device().max(device)) };
     let slider = Slider::new(Bind::given(percent), range)
         .scale(SliderScale::Log)
         .label(words.zoom.clone())
