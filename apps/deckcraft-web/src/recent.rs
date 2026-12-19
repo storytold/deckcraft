@@ -454,6 +454,10 @@ impl BrowserRecents for Recents {
         state.entries.iter().filter(|entry| !state.hidden.contains(entry)).cloned().collect()
     }
 
+    fn save_budget(&self) -> usize {
+        MAX_BROWSER_RECENT_BYTES.saturating_sub(self.state.borrow().pending_bytes)
+    }
+
     fn remember(&self, name: &str, bytes: &[u8]) -> Option<BrowserRecent> {
         if !Self::can_enqueue(&self.state.borrow(), bytes.len()) {
             self.state.borrow_mut().remember_warning = true;
@@ -557,9 +561,9 @@ mod tests {
     use wasm_bindgen::JsCast;
 
     use super::{
-        Action, Array, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_HIDDEN_REVISIONS,
-        MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, promoted_legacy_source, random_id, read_rows,
-        transact,
+        Action, Array, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_BROWSER_RECENT_BYTES,
+        MAX_HIDDEN_REVISIONS, MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, promoted_legacy_source,
+        random_id, read_rows, transact,
     };
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -738,11 +742,13 @@ mod tests {
         fill_action_queue(&worker);
         let queued = worker.state.borrow().queue.len();
         let pending_bytes = worker.state.borrow().pending_bytes;
+        let budget = worker.save_budget();
 
         assert!(worker.remember("Over-budget.deckcraft", b"bytes").is_none());
 
         assert_eq!(worker.state.borrow().queue.len(), queued);
         assert_eq!(worker.state.borrow().pending_bytes, pending_bytes);
+        assert_eq!(worker.save_budget(), budget);
         assert!(worker.take_remember_warning());
         assert!(!worker.take_remember_warning());
         assert!(worker.take_save_warning().is_none());
@@ -753,9 +759,11 @@ mod tests {
         let worker = test_worker();
         let db = open_at_newer_version(&worker.database).await;
         assert!(worker.remember("Unavailable.deckcraft", b"bytes").is_some());
+        assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES - b"bytes".len());
 
         worker.clone().drain().await;
 
+        assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES);
         assert!(worker.take_remember_warning());
         assert!(!worker.take_remember_warning());
         assert!(worker.take_save_warning().is_none(), "Remember failures do not use save feedback");
@@ -767,10 +775,23 @@ mod tests {
     async fn browser_recent_successful_remember_does_not_warn() {
         let worker = test_worker();
         let entry = worker.remember("Saved.deckcraft", b"bytes").unwrap();
+        assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES - b"bytes".len());
+
+        // Model drain after pop and before its transaction settles. The charge stays live in flight.
+        let in_flight = worker.pop().unwrap();
+        worker.state.borrow_mut().in_flight_write = in_flight.pending_snapshot().cloned();
+        assert!(worker.state.borrow().queue.is_empty());
+        assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES - b"bytes".len());
+        {
+            let mut state = worker.state.borrow_mut();
+            state.in_flight_write = None;
+            state.queue.push_back(in_flight);
+        }
 
         worker.clone().drain().await;
 
         assert!(worker.entries().contains(&entry));
+        assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES);
         assert!(!worker.take_remember_warning());
         delete_test_database(&worker.database);
     }
