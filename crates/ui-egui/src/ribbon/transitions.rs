@@ -86,6 +86,8 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             };
             let output = Gallery::new("Transitions", &items, selected.as_ref())
                 .tiles(8, 4)
+                // As wide as the Animations tiles, so the transition names under them read whole.
+                .aspect(ThumbAspect::new(7, 5))
                 .caption(CaptionPlace::Below)
                 .more(GalleryMore::Body(&mut more))
                 .show(ui);
