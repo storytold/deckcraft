@@ -383,10 +383,12 @@ pub fn sane_numbers(p: &mut Presentation) {
     for slide in &mut p.slides {
         let mut fixed = (**slide).clone();
         sane_shapes(&mut fixed.shapes, 0);
+        fixed.placement = fixed.placement.map(deckcraft_model::spatial::Placement::sanitized);
         if fixed != **slide {
             *slide = Arc::new(fixed);
         }
     }
+    p.spatial = p.spatial.take().map(deckcraft_model::spatial::SpatialSettings::sanitized);
     // What text and shapes inherit: the deck's default text style, each master's title, body and
     // other styles, and the theme's effect styles that shape styles point at.
     sane_list_style(&mut p.default_text_style);
