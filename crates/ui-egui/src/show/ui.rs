@@ -447,7 +447,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         show.media_controls_clip = None;
         show.media_controls_rendered = None;
     }
-    if !show.pen && !show.laser {
+    if !show.pen {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         let hidden = super::media::current_hidden(show, doc, show.state.slide);
         let bars = slide_media_bars(view, doc, show.state.slide, height, &hidden);
@@ -472,7 +472,11 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             show.media_controls_clip = None;
             show.media_controls_rendered = None;
         }
-        let target = if show.media_controls_focused {
+        let target = if show.laser {
+            // Laser mode keeps only controls directly under an awake pointer. It must not
+            // inherit keyboard focus or fall back to an idle active clip.
+            if pointer_awake && pointer.is_some() { pointer_target } else { None }
+        } else if show.media_controls_focused {
             show.media_controls_clip
                 .and_then(|id| {
                     bars.iter()
@@ -510,6 +514,9 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             } else if focus_handoff {
                 show.media_controls_focused = true;
                 show.media_controls_clip = Some(id);
+            } else if show.laser {
+                show.media_controls_focused = false;
+                show.media_controls_clip = None;
             } else {
                 show.media_controls_focused = focused;
                 show.media_controls_clip = focused.then_some(id);
@@ -524,7 +531,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         }
     }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
-    for gif in gifs.into_iter().filter(|_| !show.pen) {
+    for gif in gifs.into_iter().filter(|_| !show.pen && !show.laser) {
         let x = gif.rect;
         let rect = Rect::from_two_pos(view.to_screen(Point::new(x.x, x.y)), view.to_screen(Point::new(x.x + x.w, x.y + x.h)));
         if !pointer_awake || !pointer.is_some_and(|p| rect.contains(p)) {

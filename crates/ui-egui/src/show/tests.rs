@@ -707,6 +707,48 @@ fn gif_button_is_hidden_while_pen_is_active() {
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the drawing press must not advance the show");
 }
 
+#[test]
+fn laser_keeps_pointer_targeted_media_controls_without_keyboard_or_idle_fallback() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, _) = show_with_two_live_clips();
+    let (doc, view) = {
+        let state = harness.state();
+        (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let bar =
+        slide_media_bars(view, &doc, 0, height, &[]).into_iter().find(|(clip_id, _, _, _)| *clip_id == id).expect("active video has a media bar").3;
+    let point = bar.center();
+
+    harness.state_mut().show.as_mut().unwrap().laser = true;
+    harness.hover_at(point);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_some(), "laser still exposes controls under the pointer");
+    assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "laser controls do not take keyboard focus");
+
+    harness.event(egui::Event::PointerGone);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_none(), "laser has no idle active-clip fallback");
+    assert!(!harness.state().show.as_ref().unwrap().media_controls_focused);
+    assert!(harness.state().media.is_playing(id), "hiding the bar leaves media playback alone");
+}
+
+#[test]
+fn gif_button_is_hidden_while_laser_is_active() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, id, button) = show_with_gif();
+    harness.state_mut().show.as_mut().unwrap().laser = true;
+    harness.hover_at(button);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Pause animated GIF").is_none(), "laser mode must not offer a clickable GIF control");
+    click_at(&mut harness, button);
+    harness.run_steps(2);
+    assert!(!harness.state().session.gif_paused.contains(&id), "the laser press must not pause the GIF");
+}
+
 /// Presenter keys navigate once, including when the Next button has focus.
 #[test]
 fn presenter_navigation_uses_its_own_keyboard_events() {
