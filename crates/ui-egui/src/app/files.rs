@@ -10,6 +10,18 @@ use deckcraft_model::Presentation;
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
 use crate::PendingFile;
 
+pub(crate) fn smaller_pdf_label() -> &'static str {
+    tl!("Smaller PDF (150 DPI)")
+}
+
+/// Keep the exporter default unless the user opted into a smaller raster.
+pub(crate) fn pdf_resolution(mut params: Value, smaller: bool) -> Value {
+    if smaller {
+        params["dpi"] = json!(150);
+    }
+    params
+}
+
 /// The operation retained until its picker answers.
 #[derive(Clone)]
 pub(crate) enum FileOperation {
@@ -464,14 +476,25 @@ impl SlideApp {
     }
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
+        let suggested = self.suggested_name(ext);
+        self.save_as_outcome_for(uid, ext, &suggested, instance)
+    }
+
+    /// Ask for a new file for the named document, even if another document is now active.
+    pub(crate) fn save_as_outcome_for(&mut self, uid: u64, format: &str, suggested: &str, instance: Option<Arc<()>>) -> SaveOutcome {
+        let Some(doc) = self.session.documents().iter().find(|doc| doc.uid == uid) else {
+            return SaveOutcome::Failed("the presentation is no longer open".into());
+        };
+        let snapshot = doc.doc.clone();
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
-        let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
-        let name = self.suggested_name(ext);
+        let ext = if is_presentation_save_format(format) { format } else { "deckcraft" };
+        let name = suggested.to_owned();
         let bytes = match save_bytes(&snapshot, ext) {
             Ok(bytes) => bytes,
             Err(e) => return self.file_failure(e.to_string()),
@@ -561,11 +584,16 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms } => {
+                UiRequest::Media { action, shape, ms, selection } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on the editor's slide, also while a show runs.
-                    if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
-                        self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
+                    // The command resolved `shape` on the editor's slide when it ran, also while a
+                    // show runs; a slide or selection change after it in the same batch doesn't
+                    // move it.
+                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) {
+                        self.media.request(uid, &doc, selection.slide, &action, (shape, ms), owner);
+                        if owner == media::Owner::Editor {
+                            self.note_editor_media(shape, &selection);
+                        }
                     }
                 }
             }
@@ -917,7 +945,7 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files
             .iter()
             .any(|p| matches!(&p.operation, FileOperation::Save(s) if s.source.document_snapshot().is_some() && s.batch.borrow().uid == uid))
@@ -1041,6 +1069,12 @@ impl SlideApp {
         };
         if transfer.source.document_snapshot().is_some() {
             self.save_settled(uid, outcome.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            match &outcome {
+                SaveOutcome::Failed(reason) => super::super::dialogs::save_failure::record(self, uid, reason.clone()),
+                SaveOutcome::Saved | SaveOutcome::Downloaded => super::super::dialogs::save_failure::clear(self, uid),
+                SaveOutcome::Cancelled | SaveOutcome::Pending => {}
+            }
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;

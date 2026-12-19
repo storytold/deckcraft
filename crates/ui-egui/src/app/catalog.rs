@@ -225,7 +225,7 @@ pub(crate) fn edit_command_of(id: &str) -> &str {
 }
 
 /// Availability shared by File-view entry commands and their controls.
-pub(super) fn file_view_available(app: &SlideApp, id: &str) -> bool {
+pub(crate) fn file_view_available(app: &SlideApp, id: &str) -> bool {
     !app.ui.hide_filetab || !matches!(id, "app.home" | "app.backstage")
 }
 

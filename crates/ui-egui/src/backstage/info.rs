@@ -1,8 +1,9 @@
 use super::{Backstage, Icon, Outcome, Page, SlideApp, Ui, Value, json};
-use crate::app::files::SaveOutcome;
+use crate::app::files::{SaveOutcome, pdf_resolution, smaller_pdf_label};
 use craft::behavior::ColumnWidth;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Arrangement, Button, Link};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
     Bind, BodyCx, Entry, FieldLayout, Gap, LabelGap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth,
 };
@@ -182,6 +183,9 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     Field::new(tl!("Save as type")).show(ui, |ui, _| {
         Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
     });
+    if bs.file_type == "pdf" {
+        pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
+    }
     let files = app.host.files();
     let download = files.browser_saves() && !files.saves_to_page();
     let hint = if files.saves_to_page() {
@@ -193,10 +197,10 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     };
     if Button::new(if download { "Download" } else { "Save" }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
         let format = bs.file_type;
-        let result = if matches!(format, "pptx" | "deckcraft") {
-            app.backstage_save_as(format, bs.instance.clone())
-        } else {
-            app.backstage_export_as(format, json!({}), bs.instance.clone())
+        let result = match format {
+            "pptx" | "deckcraft" => app.backstage_save_as(format, bs.instance.clone()),
+            "pdf" => app.backstage_export_as(format, pdf_resolution(json!({}), bs.smaller_pdf), bs.instance.clone()),
+            _ => app.backstage_export_as(format, json!({}), bs.instance.clone()),
         };
         match result {
             SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
@@ -207,6 +211,10 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     if let Some((_, _, detail)) = SAVE_TYPES.iter().find(|entry| entry.0 == bs.file_type) {
         Text::new(tl!(*detail)).shade(Shade::Muted).show(ui);
     }
+}
+
+pub(super) fn pdf_resolution_checkbox(ui: &mut Ui, smaller: &mut bool) {
+    Checkbox::new(Bind::bound(smaller)).label(smaller_pdf_label()).show(ui);
 }
 
 /// Product information, project links, credits and appearance preferences.

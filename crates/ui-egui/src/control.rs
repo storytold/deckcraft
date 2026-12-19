@@ -230,7 +230,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 p.get("edit").and_then(Value::as_bool).unwrap_or(false),
             );
             match s("path") {
-                Some(path) => match app.host.files().write(Path::new(path), &png, craft::host::WriteIntent::SaveAs) {
+                Some(path) => match write_capture(app, Path::new(path), &png) {
                     Ok(_) => ok(json!({"path": path, "width": w, "height": h})),
                     Err(e) => err(e),
                 },
@@ -485,11 +485,18 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
     app.session.active().map(|document| DocumentId::new(app.session.active_generation(), document.revision))
 }
 
+fn capture_intent(saves_to_page: bool) -> craft::host::WriteIntent {
+    // A page host treats SaveAs as adopting the presentation file. Captures are copies.
+    if saves_to_page { craft::host::WriteIntent::Save } else { craft::host::WriteIntent::SaveAs }
+}
+
+fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craft::host::FileError> {
+    app.host.files().write(path, bytes, capture_intent(app.host.files().saves_to_page()))
+}
+
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
-    channel.finish_captures(finished, &mut |path, bytes| {
-        app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
-    });
+    channel.finish_captures(finished, &mut |path, bytes| write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string()));
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {
@@ -548,6 +555,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     let (rehearse, preview, presenter) = (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?);
     if preview && (rehearse || presenter) {
         return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
+    }
+    if presenter && app.presenter_disabled {
+        return Err("presenter view is disabled by the host".into());
     }
     let reading = flag("reading")? || preview;
     let from = app.show_from(params)?;
@@ -874,6 +884,9 @@ fn set_state_hooks(app: &mut SlideApp, params: &Value) -> Result<(), String> {
         .transpose()?;
     let caret_blink = params.get("caretBlink").map(|value| value.as_bool().ok_or("`caretBlink` must be a boolean")).transpose()?;
     let backstage = params.get("backstage").map(backstage_edit).transpose()?;
+    if backstage.as_ref().is_some_and(|edit| edit.page.is_some()) && app.ui.hide_filetab {
+        return Err("the File tab is turned off in this window".into());
+    }
     if backstage.as_ref().is_some_and(|edit| edit.page.is_none()) && app.backstage.is_none() {
         return Err("the File tab is not open; pass `backstage.page`".into());
     }
@@ -959,6 +972,30 @@ mod tests {
         sender.send(request).map_err(|_| "control channel closed")?;
         harness.run_steps(2);
         Ok(reply.try_recv()?)
+    }
+
+    #[test]
+    fn hidden_file_view_refuses_state_requests_without_applying_other_edits() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.hide_filetab = true;
+        harness.run_steps(2);
+        let width = harness.state().ui.pane_width;
+        let reply = call(&mut harness, &sender, "ui.set", json!({"backstage": {"page": "open"}, "paneWidth": width + 50.0}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|message| message.contains("File tab")), "{reply}");
+        assert!(harness.state().backstage.is_none());
+        assert_eq!(harness.state().ui.pane_width, width, "a refused request must not partially apply");
+        harness.state_mut().ui.hide_filetab = false;
+        let reply = call(&mut harness, &sender, "ui.set", json!({"backstage": {"page": "open"}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(harness.state().backstage.as_ref().map(|backstage| backstage.page), Some(crate::backstage::Page::Open));
+        Ok(())
     }
 
     #[test]
@@ -1051,6 +1088,58 @@ mod tests {
             assert!(reply["error"].as_str().is_some_and(|error| !error.is_empty()), "{reply}");
         }
         assert!(harness.state().show.is_none(), "an invalid start never launches a show");
+        Ok(())
+    }
+
+    #[test]
+    fn show_start_rejects_disabled_presenter_without_starting_a_show() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({}))?;
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+        harness.state_mut().disable_presenter_view();
+
+        let reply = call(&mut harness, &sender, "show.start", json!({"presenter": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("presenter view is disabled")), "{reply}");
+        assert!(harness.state().show.is_none(), "a rejected presenter request does not start a show");
+
+        for params in [json!({}), json!({"presenter": false})] {
+            let reply = call(&mut harness, &sender, "show.start", params)?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            let show = harness.state().show.as_ref().expect("ordinary audience show started");
+            assert!(!show.presenter, "host-disabled playback remains an audience show");
+            harness.state_mut().show = None;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ui_set_keeps_the_presenter_preference_when_the_host_disables_presenter_view() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.presenter_view = true;
+        harness.state_mut().disable_presenter_view();
+
+        for on in [false, true] {
+            let reply = call(&mut harness, &sender, "ui.set", json!({"presenterView": on}))?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["result"]["presenterView"], on);
+            assert_eq!(harness.state().ui.presenter_view, on);
+        }
+
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.presenter", "params": {"on": true}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"], json!({"on": false, "window": false}));
+        assert!(harness.state().ui.presenter_view);
         Ok(())
     }
 
@@ -1329,3 +1418,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod capture_tests;

@@ -116,6 +116,9 @@ fn without_the_file_tab_nothing_opens_the_backstage() {
     h.run_steps(3);
     assert!(h.query_by_label("File").is_none());
     assert!(h.get_by_role_and_label(Role::Button, "Home").accesskit_node().is_disabled());
+    let status = h.state().status.clone();
+    assert!(!crate::ribbon::qat::run_index(h.state_mut(), 0), "the disabled Home slot must not dispatch its command");
+    assert_eq!(h.state().status, status, "an unavailable toolbar shortcut must not produce a refusal notice");
     h.key_press_modifiers(Modifiers::ALT, Key::F);
     h.run_steps(3);
     assert!(!h.state().backstage_open());
@@ -322,6 +325,73 @@ fn save_as_and_export_run_the_file_commands() {
     assert!(!h.state().session.active().unwrap().is_dirty());
     assert!(h.state().backstage.is_none());
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
+}
+
+/// A harness over a small deck whose one slide carries text, so a PDF export rasterizes it.
+fn pdf_harness(files: &Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
+    let mut session = Session::with_new();
+    session.execute("design.slideSize", &json!({"w": 144, "h": 72, "scale": "none"})).unwrap();
+    session.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    session.execute("insert.textBox", &json!({"rect": [12, 12, 100, 22], "text": "Small text"})).unwrap();
+    harness(session, files.clone())
+}
+
+fn tick_smaller_pdf(h: &mut Harness<'_, SlideApp>) {
+    h.get_by_role_and_label(Role::Group, "File view").get_by_role_and_label(Role::CheckBox, "Smaller PDF (150 DPI)").click();
+    h.run_steps(2);
+}
+
+fn saved_pdf_width(files: &ScriptedFiles) -> u32 {
+    let bytes = files.file(&saved_path(files, "pdf")).unwrap();
+    assert!(bytes.starts_with(b"%PDF"));
+    crate::test_harness::widest_pdf_image(&bytes).expect("the page is rasterized")
+}
+
+/// The 150 DPI raster is narrower than the 200 DPI default, in the ratio of the two resolutions.
+fn assert_smaller_raster(default: u32, smaller: u32) {
+    assert!(smaller < default, "the selected resolution is lower than the default");
+    assert_eq!(smaller * 4, default * 3, "150 DPI is three quarters of the default 200 DPI");
+}
+
+#[test]
+fn backstage_save_as_pdf_uses_the_selected_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Smaller PDF").is_none(), "the option is hidden for presentations");
+        select_option(&mut h, "Save as type", "PDF (*.pdf)");
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Save").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+        assert!(h.state().session.active().unwrap().path.is_none(), "export keeps the presentation's file association");
+    }
+    assert_smaller_raster(widths[0], widths[1]);
+}
+
+#[test]
+fn backstage_handouts_use_the_selected_pdf_resolution() {
+    let mut widths = Vec::new();
+    for smaller in [false, true] {
+        let files = Arc::new(ScriptedFiles::new().saving_suggested());
+        let mut h = pdf_harness(&files);
+        h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+        h.run_steps(3);
+        page_choice(&h, "Create Handouts").click();
+        h.run_steps(3);
+        if smaller {
+            tick_smaller_pdf(&mut h);
+        }
+        page_button(&h, "Create Handouts").click();
+        h.run_steps(3);
+        widths.push(saved_pdf_width(&files));
+    }
+    assert_smaller_raster(widths[0], widths[1]);
 }
 
 /// The bug this prevents: Save of an opened .pptm (Open XML bytes, so it keeps its path) wrote
