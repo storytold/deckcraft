@@ -2654,25 +2654,41 @@ fn paused_video_with_hide_stays_targetable() {
     let clip = crate::media::find_clip(&doc, id, Some(0)).unwrap();
     harness.state_mut().media.play(doc_uid, &doc, id, &clip, Some(2.0), crate::media::Owner::Show);
     harness.state_mut().media.pause(id);
-    harness.hover_at(pos2(size.x * 0.5, size.y * 0.5));
+    let center = pos2(size.x * 0.5, size.y * 0.5);
+    harness.hover_at(center);
     harness.run_steps(2);
 
     // Paused: video is not hidden, can be targeted and resumed.
     let show = harness.state().show.as_ref().unwrap();
     let hidden = show.frames.hidden(0).unwrap();
     assert!(!hidden.contains(&id));
-    let at = show.view.to_doc(pos2(size.x * 0.5, size.y * 0.5));
     assert!(
-        super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id),
+        super::media::media_hit(&doc, show, show.view.to_doc(center)).is_some_and(|(hit_id, _)| hit_id == id),
         "paused video must remain targetable to resume playback"
     );
     let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
     let bars = slide_media_bars(show.view, &doc, 0, height, hidden);
-    assert!(
-        bars.iter().any(|(bar_id, _, shape, _)| *bar_id == id && shape.contains(pos2(size.x * 0.5, size.y * 0.5))),
-        "paused grouped video keeps its playback bar in slide coordinates"
-    );
-    click_at(&mut harness, pos2(size.x * 0.5, size.y * 0.5));
+    let (_, _, video, _) = bars.iter().find(|(bar_id, ..)| *bar_id == id).expect("paused grouped video has a playback bar");
+    assert!(video.contains(center), "paused grouped video keeps its playback bar in slide coordinates");
+
+    // The media overlay can cover part of the video. Exercise the canvas video hit at an
+    // uncovered point while the playback controls remain visible.
+    let rendered = show.media_controls_rendered.as_ref().expect("hovering the paused video shows its playback controls");
+    assert_eq!(rendered.clip, id, "the rendered controls belong to the grouped video");
+    assert!(rendered.response_bounds.contains(center), "the video center {center:?} is inside the rendered overlay {:?}", rendered.response_bounds);
+    let clear_bottom = video.max.y.min(rendered.response_bounds.min.y);
+    assert!(clear_bottom > video.min.y, "the grouped video {video:?} has a clickable area above its controls {:?}", rendered.response_bounds);
+    let resume = pos2(video.center().x, (video.min.y + clear_bottom) * 0.5);
+    assert!(video.contains(resume), "the resume target is inside the grouped video");
+    harness.hover_at(resume);
+    harness.run_steps(1);
+    let show = harness.state().show.as_ref().unwrap();
+    let rendered = show.media_controls_rendered.as_ref().expect("the controls stay visible over the hovered video");
+    assert_eq!(rendered.clip, id);
+    assert!(!rendered.response_bounds.contains(resume), "the resume target is outside the rendered playback controls");
+    let at = show.view.to_doc(resume);
+    assert!(super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id), "the resume point hits the paused video");
+    click_at(&mut harness, resume);
     harness.run_steps(2);
     assert!(harness.state().media.is_playing(id), "clicking the paused grouped video resumes playback");
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "resume must not advance the slide");
