@@ -394,7 +394,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Columns",
             ["Home", "Paragraph"],
             None,
-            "{count?: 1-16, spacing?: pt between columns, ids?: [shape ids] (default: the selection)}; a key left out keeps the shape's value, and with neither the Columns dialog opens",
+            "{count?: 1-16, spacing?: pt between columns, ids?: [shape ids] (default: the selection)}; a key left out keeps the shape's value, and with neither the Columns dialog opens (with `ids` it is refused)",
             has_text_or_shapes,
             |s, p| on_named(s, p, "format.columns", |s| columns(s, p))
         ),
