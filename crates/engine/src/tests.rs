@@ -10276,6 +10276,69 @@ fn font_dialog_run_settings_on_a_selected_smartart_graphic_last() {
     }
 }
 
+fn opened_font_dialog(s: &mut Session) -> Value {
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params.clone(),
+        other => panic!("no font dialog: {other:?}"),
+    }
+}
+
+/// The Font dialog sends back every setting it shows. On a graphic only the ones the user changed
+/// are its text's: a new colour leaves a bold title bold and the fonts the theme's (every node used
+/// to be set to the dialog's not-bold, not-italic and one fixed family).
+#[test]
+fn the_font_dialog_changes_only_the_settings_touched_on_a_smartart_graphic() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        if imported {
+            mark_imported(&mut s, id);
+            // The file's drawing has bold text.
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            if let deckcraft_model::ShapeKind::Group { children, .. } =
+                &mut deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap().kind
+            {
+                for r in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|t| &mut t.paragraphs).flat_map(|p| &mut p.runs) {
+                    r.props.bold = Some(true);
+                }
+            }
+        }
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        let before = graphic_runs(&s, id);
+        let mut sent = opened_font_dialog(&mut s);
+        sent["color"] = json!("#00AA00");
+        s.execute("format.fontDialog", &sent).unwrap();
+        let d = smartart_diagram(&s, id);
+        assert!(d.text_color.is_some(), "the colour is set (imported={imported})");
+        assert_eq!((d.text_style, d.font_size), (None, None), "nothing else is (imported={imported})");
+        let after = graphic_runs(&s, id);
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!(
+                (&a.font, a.bold, a.italic, &a.underline, a.strike),
+                (&b.font, b.bold, b.italic, &b.underline, b.strike),
+                "imported={imported}"
+            );
+            assert_eq!((a.baseline, a.caps, a.spacing), (b.baseline, b.caps, b.spacing), "imported={imported}");
+        }
+        // A setting made through the dialog shows when it opens again, so it can be taken back.
+        let mut sent = opened_font_dialog(&mut s);
+        sent["bold"] = json!(true);
+        sent["italic"] = json!(true);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(true) && r.italic == Some(true)), "imported={imported}");
+        let mut sent = opened_font_dialog(&mut s);
+        assert_eq!((&sent["bold"], &sent["italic"]), (&json!(true), &json!(true)), "the dialog shows the graphic's settings");
+        sent["bold"] = json!(false);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(false) && r.italic == Some(true)), "imported={imported}");
+    }
+}
+
 /// Clear All Formatting on a selected graphic puts its text colour and size back to automatic, for a generated graphic
 /// and, in place, for an imported one.
 #[test]

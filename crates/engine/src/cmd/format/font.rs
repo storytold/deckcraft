@@ -587,9 +587,47 @@ fn dialog_size(s: &Session, run: &RunProps) -> f64 {
     dialog_size_for_graphics(s).or(run.size).unwrap_or(18.0)
 }
 
+/// The text look the Font dialog opens with when only SmartArt graphics are selected: the one set on the
+/// first graphic (a graphic has no text of its own to read it from).
+fn dialog_look_for_graphics(s: &Session) -> Option<RunProps> {
+    let graphics = crate::cmd::smartart::selected_graphics(s);
+    let st = s.doc().ok()?;
+    if st.selection.text.is_some() || st.selection.shapes.len() != graphics.len() {
+        return None;
+    }
+    st.shape(*graphics.first()?)?.diagram.as_ref()?.text_style.clone()
+}
+
+/// The settings of `look` that differ from `shown`, what the Font dialog opened with: the dialog sends every
+/// setting back, and one left as it was shown is not the user's.
+fn changed_look(look: RunProps, shown: &RunProps) -> RunProps {
+    let near = |a: Option<f64>, b: Option<f64>| matches!((a, b), (Some(a), Some(b)) if (a - b).abs() < 1e-6);
+    RunProps {
+        font: look.font.filter(|f| shown.font.as_ref() != Some(f)),
+        bold: look.bold.filter(|v| shown.bold != Some(*v)),
+        italic: look.italic.filter(|v| shown.italic != Some(*v)),
+        underline: look.underline.filter(|u| shown.underline.as_ref() != Some(u)),
+        strike: look.strike.filter(|v| shown.strike != Some(*v)),
+        baseline: look.baseline.filter(|v| !near(Some(*v), shown.baseline)),
+        caps: look.caps.filter(|v| shown.caps != Some(*v)),
+        spacing: look.spacing.filter(|v| !near(Some(*v), shown.spacing)),
+        ..Default::default()
+    }
+}
+
 fn font_dialog_params(s: &Session) -> Value {
     let mut r = current_run(s);
     r.size = Some(dialog_size(s, &r));
+    if let Some(look) = dialog_look_for_graphics(s) {
+        r.font = look.font.or(r.font);
+        r.bold = look.bold.or(r.bold);
+        r.italic = look.italic.or(r.italic);
+        r.underline = look.underline.or(r.underline);
+        r.strike = look.strike.or(r.strike);
+        r.baseline = look.baseline.or(r.baseline);
+        r.caps = look.caps.or(r.caps);
+        r.spacing = look.spacing.or(r.spacing);
+    }
     let family =
         s.doc().ok().and_then(|st| crate::cmd::text::ctx_for(&st.doc, &st.selection).map(|c| resolve::font_family(&c, &r))).unwrap_or_default();
     let baseline = r.baseline.unwrap_or(0.0);
@@ -632,7 +670,14 @@ pub(super) fn font_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     // automatic. A size typed equal to the one the dialog opened with cannot be told from it.
     let opened = dialog_size(s, &current_run(s));
     let size = edits.size.map(|z| z.clamp(1.0, 4000.0)).filter(|z| (opened - z).abs() >= 0.01);
-    let (color, look) = (edits.color.clone(), edits.look());
+    // The other settings come back as the dialog showed them too: only the ones the user changed are the
+    // graphic's, so a new colour does not also set every node to not bold and one fixed family.
+    let mut shown = font_dialog_params(s);
+    if let Some(o) = shown.as_object_mut() {
+        o.retain(|k, v| !matches!(k.as_str(), "color" | "size") && v.as_str() != Some(""));
+    }
+    let shown = font_edits(&shown).map(|e| e.look()).unwrap_or_default();
+    let (color, look) = (edits.color.clone(), changed_look(edits.look(), &shown));
     let graphic = move |s: &mut Session, gid| {
         if let Some(z) = size {
             crate::cmd::smartart::set_font_size(s, gid, Some(z), "format.fontDialog")?;
