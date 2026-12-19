@@ -3,6 +3,7 @@ name = "deckcraft-text"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft text layout: runs to shaped glyph lines with bullets, indents, spacing, alignment, anchoring, autofit and caret hit testing"
 
 [lints]

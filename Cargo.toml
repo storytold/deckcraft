@@ -9,7 +9,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 repository = "https://github.com/storytold/deckcraft"
-
+homepage = "https://getartcraft.com/apps/deckcraft"
 [workspace.dependencies]
 # OPC part-name primitives and package reader/writer.
 craft-opc = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "0.1.0" }

@@ -3,6 +3,7 @@ name = "deckcraft-anim"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft slide show timing: animation sequences, per-shape animation state over time, and transition frame layouts"
 
 [lints]
