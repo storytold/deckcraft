@@ -65,9 +65,9 @@ fn the_language_setting_is_auto_or_an_offered_code() {
         assert_eq!(UiState { language: bad.into(), ..Default::default() }.sanitized().language, AUTO, "{bad:?}");
     }
     assert_eq!(UiState { language: "EN".into(), ..Default::default() }.sanitized().language, "en");
-    // A code this build doesn't offer (German saved by a release, read by a build without the
+    // A code this build doesn't offer (saved by a release, read by a build without the
     // catalogs) is kept, and the interface follows the system meanwhile.
-    for kept in ["it", "PT-br", "zh_Hans"] {
+    for kept in ["it", "NL-be", "zh_Hans"] {
         let ui = UiState { language: kept.into(), ..Default::default() }.sanitized();
         assert_eq!(ui.language, kept.to_ascii_lowercase());
         assert_eq!(Lang::from_pref(&ui.language), Lang::EN);
@@ -358,4 +358,31 @@ fn a_long_field_label_is_not_clipped() {
     assert!(label.width() > 125.0 || label.height() > 25.0, "the label shows its whole text, wider or on two lines: {label:?}");
     let field = h.get_by_role_and_label(Role::TextInput, text).rect();
     assert!(field.width() > 150.0, "the field keeps its width: {field:?}");
+}
+
+#[test]
+fn switching_to_portuguese_brazil_translates_the_interface_and_back() {
+    use_fixture(
+        "pt-br",
+        "@id\tlanguage.name\tPortuguês (Brasil)\n\tHome\tPágina Inicial\n\tInsert\tInserir\n\tFile\tArquivo\n\tNew\\nSlide\tNovo\\nSlide\n\tNew Slide\tNovo Slide\n\tSlide {n} of {total}\tSlide {n} de {total}\n\t{name} options\tOpções de {name}\n",
+    );
+    let mut h = harness(Session::with_new(), Services::default());
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Insert");
+
+    h.state_mut().run("app.language", json!({"language": "pt-br"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Tab, "Insert").is_none());
+    h.get_by_role_and_label(Role::Tab, "Inserir").click();
+    h.run_steps(3);
+    assert_eq!(h.state().ui.tab, "Insert", "the tab id stays English");
+    h.get_by_role_and_label(Role::Button, "Opções de Novo Slide");
+    h.state_mut().run("view.tab", json!({"tab": "Home"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Novo Slide");
+    h.get_by_role_and_label(Role::Tab, "Arquivo");
+
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Tab, "Insert");
 }
