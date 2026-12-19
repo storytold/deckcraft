@@ -104,6 +104,63 @@ fn id_targeted_shape_commands_can_edit_an_offscreen_slide_without_changing_the_v
     assert_eq!(reopened.slides[0].notes.text(), "Notes remain explicitly indexed");
 }
 
+/// After the Format Painter has picked formatting up, clearing the selection does not
+/// block applying it by `ids` — with an explicit `slide`, or on the current slide (#3048).
+#[test]
+fn painter_apply_by_id_works_after_the_selection_is_cleared() {
+    let mut s = session();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    let target = s.execute("shape.insert", &json!({"preset": "rect", "rect": [180, 30, 80, 40], "text": "Target"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.fill", &json!({"ids": [source], "color": "#0000ff"})).unwrap();
+
+    s.execute("edit.select", &json!({"ids": [source]})).unwrap();
+    s.execute("format.painter", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+    // A refused apply (it names no target shapes) leaves the nonsticky painter armed for a retry.
+    assert!(s.execute("format.painterApply", &json!({"ids": []})).is_err());
+    s.execute("format.painterApply", &json!({"ids": [target], "slide": 0})).unwrap();
+    let shapes = &s.doc().unwrap().doc.slides[0].shapes;
+    assert_eq!(
+        deckcraft_model::find_shape(shapes, deckcraft_model::ShapeId(target as u32)).unwrap().fill,
+        deckcraft_model::find_shape(shapes, deckcraft_model::ShapeId(source as u32)).unwrap().fill
+    );
+    assert!(s.doc().unwrap().selection.shapes.is_empty(), "an apply by id does not change the selection");
+
+    // The same by-`ids` apply on the current slide (no `slide` param) also needs no selection.
+    let other = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 130, 80, 40], "text": "Other"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [source]})).unwrap();
+    s.execute("format.painter", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+    s.execute("format.painterApply", &json!({"ids": [other]})).unwrap();
+    let shapes = &s.doc().unwrap().doc.slides[0].shapes;
+    assert_eq!(
+        deckcraft_model::find_shape(shapes, deckcraft_model::ShapeId(other as u32)).unwrap().fill,
+        deckcraft_model::find_shape(shapes, deckcraft_model::ShapeId(source as u32)).unwrap().fill
+    );
+
+    // With nothing picked up, an apply by id still fails rather than painting nothing.
+    assert!(s.execute("format.painterApply", &json!({"ids": [target]})).is_err());
+}
+
+/// A pick retained only because an apply failed is aimed at its own presentation: switching
+/// presentations drops it, while a merely armed painter survives the switch.
+#[test]
+fn painter_retained_after_a_failed_apply_does_not_cross_presentations() {
+    let mut s = session();
+    let source = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "Source"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [source]})).unwrap();
+    s.execute("format.painter", &json!({})).unwrap();
+    s.execute("file.new", &Value::Null).unwrap();
+    assert!(s.painter.is_some(), "an armed painter survives a change of presentation");
+    s.set_active(0);
+    s.execute("edit.select", &json!({"ids": []})).unwrap();
+    assert!(s.execute("format.painterApply", &json!({"ids": []})).is_err());
+    assert!(s.painter.is_some() && s.painter_apply_failed, "the failed apply retains the pick for a retry");
+    s.set_active(1);
+    assert!(s.painter.is_none(), "the retained pick does not cross into another presentation");
+    assert!(!s.painter_apply_failed);
+}
+
 #[test]
 fn offscreen_placeholder_geometry_uses_its_slide_layout() {
     let mut s = session();

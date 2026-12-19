@@ -472,6 +472,30 @@ fn format_painter_applies_to_a_dragged_text_selection() {
     assert!(bold_at(&mut s, (1, 0)));
 }
 
+/// A failed explicit apply keeps the painter armed for a retry, but a canvas drag must not
+/// then consume that retained pick: the drag selects text without painting, and only an
+/// explicit `format.painterApply` applies it.
+#[test]
+fn failed_painter_apply_is_not_consumed_by_a_canvas_drag() {
+    use crate::tools::PointerKind::{Down, Drag, Up};
+    let (mut s, _) = painter_armed(false);
+    assert!(s.execute("format.painterApply", &json!({"ids": [999999]})).is_err(), "an apply to a nonexistent shape fails");
+    assert!(s.painter.is_some(), "the painter stays armed for a retry");
+    assert!(s.painter_apply_failed, "the retained pick is marked as retry-only");
+    assert!(!bold_at(&mut s, (1, 0)));
+    s.execute("text.move", &json!({"to": "start"})).unwrap();
+    pointer(&mut s, Down, 68.0, 90.0);
+    pointer(&mut s, Drag, 110.0, 90.0);
+    pointer(&mut s, Up, 110.0, 90.0);
+    assert!(s.doc().unwrap().selection.text.as_ref().is_some_and(|t| t.is_range()), "the drag still selects text");
+    assert!(!bold_at(&mut s, (1, 0)), "the canvas drag did not consume the retained pick");
+    assert!(s.painter.is_some(), "still armed for an explicit retry");
+    s.execute("format.painterApply", &json!({})).unwrap();
+    assert!(bold_at(&mut s, (1, 0)), "the explicit retry applies");
+    assert!(s.painter.is_none(), "the painter is used up");
+    assert!(!s.painter_apply_failed);
+}
+
 #[test]
 fn format_painter_applies_to_a_triple_clicked_paragraph() {
     use crate::tools::PointerKind::TripleClick;

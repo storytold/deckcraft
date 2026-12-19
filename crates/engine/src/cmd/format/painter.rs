@@ -22,6 +22,7 @@ pub(super) fn painter_enabled(s: &Session) -> std::result::Result<(), String> {
 pub(super) fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("on").and_then(Value::as_bool) == Some(false) {
         s.painter = None;
+        s.painter_apply_failed = false;
         return Ok(json!({"armed": false}));
     }
     has_text_or_shapes(s).map_err(|why| bad("format.painter", why))?;
@@ -41,6 +42,7 @@ pub(super) fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
         painted.run = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone());
     }
     s.painter = Some((painted, bool_or(p, "sticky", false)));
+    s.painter_apply_failed = false;
     Ok(json!({"armed": true}))
 }
 
@@ -88,9 +90,6 @@ pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
         crate::cmd::targets(s, p)?;
     }
     let Some((painted, sticky)) = s.painter.clone() else { return Err(bad("format.painterApply", "pick formatting with the Format Painter first")) };
-    if !sticky {
-        s.painter = None;
-    }
     let names_shapes = ids_param(p, "ids").is_some() || explicit_slide;
     if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && !names_shapes {
         if let Some(r) = painted.run.clone() {
@@ -108,12 +107,19 @@ pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             })?;
         }
+        if !sticky {
+            s.painter = None;
+        }
         return ok();
     }
-    edit_shapes(s, p, "format.painterApply", |sh| {
+    let applied = edit_shapes(s, p, "format.painterApply", |sh| {
         apply_painted(sh, &painted);
         Ok(())
-    })
+    });
+    if applied.is_ok() && !sticky {
+        s.painter = None;
+    }
+    applied
 }
 
 pub(super) fn state(s: &mut Session, _p: &Value) -> Result<Value> {
