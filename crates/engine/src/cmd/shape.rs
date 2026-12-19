@@ -681,3 +681,165 @@ mod tests {
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
     }
 }
+
+#[cfg(test)]
+mod home_chart_fill_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use deckcraft_model::{ColorRef, Fill, ShapeId};
+    use serde_json::json;
+
+    #[test]
+    fn home_shape_fill_formats_classic_chart_with_mixed_selection_and_round_trips() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let chart = ShapeId(s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let shape = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.execute("selection.select", &json!({"ids": [chart.0, shape.0]})).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        let expected = Fill::solid(ColorRef::rgb(deckcraft_model::Rgba::rgb(0x33, 0x66, 0x99)));
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()))
+        );
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(expected.clone()));
+
+        let bytes = deckcraft_pptx::export(&s.doc().unwrap().doc).unwrap();
+        let reopened = deckcraft_pptx::import(&bytes).unwrap();
+        let reopened_chart =
+            reopened.slides.iter().flat_map(|slide| &slide.shapes).find(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Chart(_))).unwrap();
+        assert!(matches!(&reopened_chart.kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone())));
+
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before, "reapplying the same fill is a no-op");
+        s.execute("shape.fill", &json!({"reset": true, "homeShapeFill": true})).unwrap();
+        assert!(matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, None);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()))
+        );
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(expected));
+    }
+
+    #[test]
+    fn home_shape_fill_skips_verbatim_and_chartex_but_keeps_mixed_slide_background() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let verbatim = ShapeId(s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let chartex = ShapeId(s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap() as u32);
+        let shape = ShapeId(s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.edit(|doc, _| {
+            for slide in &mut doc.slides {
+                for shape in std::sync::Arc::make_mut(slide).shapes.iter_mut() {
+                    if shape.id == verbatim || shape.id == chartex {
+                        shape.xfrm = None;
+                        if shape.id == verbatim
+                            && let deckcraft_model::ShapeKind::Chart(chart) = &mut shape.kind
+                        {
+                            chart.verbatim = true;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("selection.select", &json!({"ids": [verbatim.0, chartex.0, shape.0]})).unwrap();
+        let verbatim_before = serde_json::to_value(s.doc().unwrap().shape(verbatim).unwrap()).unwrap();
+        let chartex_before = serde_json::to_value(s.doc().unwrap().shape(chartex).unwrap()).unwrap();
+        s.execute("shape.fill", &json!({"ids": [verbatim.0, chartex.0, shape.0, u32::MAX], "color": "#336699", "homeShapeFill": true})).unwrap();
+        for id in [verbatim, chartex] {
+            assert!(matches!(&s.doc().unwrap().shape(id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        }
+        assert_eq!(serde_json::to_value(s.doc().unwrap().shape(verbatim).unwrap()).unwrap(), verbatim_before);
+        assert_eq!(serde_json::to_value(s.doc().unwrap().shape(chartex).unwrap()).unwrap(), chartex_before);
+        assert!(matches!(&s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Solid { .. })));
+        s.execute("shape.fill", &json!({"background": true, "homeShapeFill": true})).unwrap();
+        for id in [verbatim, chartex] {
+            assert!(matches!(&s.doc().unwrap().shape(id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        }
+        assert_eq!(s.doc().unwrap().shape(shape).unwrap().fill, Some(Fill::Background));
+    }
+
+    #[test]
+    fn home_shape_fill_rejects_unsupported_only_chart_before_any_edit() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let chart = ShapeId(s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.edit(|doc, _| {
+            let chart = doc.slides.iter_mut().flat_map(|slide| std::sync::Arc::make_mut(slide).shapes.iter_mut()).find(|sh| sh.id == chart).unwrap();
+            chart.xfrm = None;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("selection.select", &json!({"ids": [chart.0]})).unwrap();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        let selection_before = s.doc().unwrap().selection.clone();
+        let undo_before = s.active().unwrap().history.undo.len();
+
+        let error = s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap_err();
+        assert!(error.to_string().contains("Home Shape Fill is unavailable"), "{error}");
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
+        assert_eq!(s.doc().unwrap().selection, selection_before);
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn home_shape_fill_rejects_group_with_only_unsupported_charts_before_edit() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let a = s.execute("insert.chart", &json!({"type": "treemap"})).unwrap()["id"].as_u64().unwrap();
+        let b = s.execute("insert.chart", &json!({"type": "sunburst"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.select", &json!({"ids": [a, b]})).unwrap();
+        let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+        s.execute("selection.select", &json!({"ids": [group]})).unwrap();
+        let before = serde_json::to_value(&s.doc().unwrap().doc).unwrap();
+        let undo_before = s.active().unwrap().history.undo.len();
+
+        let error = s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap_err();
+        assert!(error.to_string().contains("Home Shape Fill is unavailable"), "{error}");
+        assert_eq!(serde_json::to_value(&s.doc().unwrap().doc).unwrap(), before);
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_before);
+    }
+
+    #[test]
+    fn home_shape_fill_reset_clears_imported_classic_chart_fill_after_round_trip() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.chart", &json!({"type": "column"})).unwrap();
+        s.execute("shape.fill", &json!({"color": "#336699", "homeShapeFill": true})).unwrap();
+        let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+        s.execute("file.openBytes", &json!({"name": "chart-fill.pptx", "data": saved["data"]})).unwrap();
+
+        let (chart_slide, chart_id) = s
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .enumerate()
+            .find_map(|(index, slide)| {
+                slide.shapes.iter().find_map(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)).then_some((index, shape.id)))
+            })
+            .expect("the imported presentation has the classic chart");
+        s.execute("slide.go", &json!({"index": chart_slide})).unwrap();
+        let expected = Fill::solid(ColorRef::rgb(deckcraft_model::Rgba::rgb(0x33, 0x66, 0x99)));
+        assert!(
+            matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()) && c.raw.is_some())
+        );
+
+        s.execute("selection.select", &json!({"ids": [chart_id.0]})).unwrap();
+        s.execute("shape.fill", &json!({"reset": true, "homeShapeFill": true})).unwrap();
+        assert!(matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
+        let reset = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+        s.execute("file.openBytes", &json!({"name": "chart-fill-reset.pptx", "data": reset["data"]})).unwrap();
+        let reopened_chart = s.doc().unwrap().doc.slides[chart_slide]
+            .shapes
+            .iter()
+            .find(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)))
+            .expect("the reset chart stays on its original slide");
+        assert!(matches!(&reopened_chart.kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none() && c.raw.is_some()));
+    }
+}
