@@ -9532,6 +9532,55 @@ fn the_font_dialog_leaves_two_automatic_smartart_graphics_automatic_when_its_siz
     assert_eq!((set(&s, a), set(&s, b)), (Some(opened + 2.0), Some(opened + 2.0)), "a changed size is set on both");
 }
 
+/// A graphic selected with a text box: the Font dialog opens with the text box's size, or the
+/// default when the graphic comes first, and sends it back when Size is left alone. That is no new
+/// size for the graphic, which stays automatic whichever shape was selected first (it used to be
+/// fixed at the size the dialog showed).
+#[test]
+fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_beside_another_shape() {
+    for graphic_first in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        let tb = s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 60], "text": "Beside"})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [tb]})).unwrap();
+        s.execute("format.size", &json!({"size": 24})).unwrap();
+        let ids = if graphic_first { [gid, tb] } else { [tb, gid] };
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        s.execute("format.fontDialog", &json!({})).unwrap();
+        let opened = match s.ui_requests.last() {
+            Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params["size"].as_f64().unwrap(),
+            other => panic!("no font dialog: {other:?}"),
+        };
+        let shown = crate::cmd::smartart::shown_size(&s, id).unwrap();
+        assert!((opened - shown).abs() >= 0.01, "the dialog opens with a size the graphic does not show: {opened} vs {shown}");
+        s.execute("format.fontDialog", &json!({"size": opened, "bold": true})).unwrap();
+        let set = |s: &Session| s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().font_size;
+        assert_eq!(set(&s), None, "the unchanged size is not set on the graphic (graphic first: {graphic_first})");
+        let bold = s.doc().unwrap().shape(ShapeId(tb as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.bold;
+        assert_eq!(bold, Some(true), "the text box still takes the dialog's settings");
+        s.execute("format.fontDialog", &json!({"size": opened + 2.0})).unwrap();
+        assert_eq!(set(&s), Some(opened + 2.0), "a changed size is set on the graphic");
+    }
+}
+
+/// `text.set` on a node is a text edit like typing: the other nodes take the one scale the new text
+/// needs (it used to fit the edited node alone, so the nodes showed different sizes).
+#[test]
+fn text_set_on_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
 /// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
 /// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
 #[test]
@@ -10225,6 +10274,114 @@ fn font_dialog_run_settings_on_a_selected_smartart_graphic_last() {
             check(&s);
         }
     }
+}
+
+fn opened_font_dialog(s: &mut Session) -> Value {
+    s.execute("format.fontDialog", &json!({})).unwrap();
+    match s.ui_requests.last() {
+        Some(crate::UiRequest::Dialog { id, params }) if id == "font" => params.clone(),
+        other => panic!("no font dialog: {other:?}"),
+    }
+}
+
+/// The Font dialog sends back every setting it shows. On a graphic only the ones the user changed
+/// are its text's: a new colour leaves a bold title bold and the fonts the theme's (every node used
+/// to be set to the dialog's not-bold, not-italic and one fixed family).
+#[test]
+fn the_font_dialog_changes_only_the_settings_touched_on_a_smartart_graphic() {
+    for imported in [false, true] {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+        let id = ShapeId(gid as u32);
+        if imported {
+            mark_imported(&mut s, id);
+            // The file's drawing has bold text.
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let sel = st.selection.clone();
+            if let deckcraft_model::ShapeKind::Group { children, .. } =
+                &mut deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap().kind
+            {
+                for r in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|t| &mut t.paragraphs).flat_map(|p| &mut p.runs) {
+                    r.props.bold = Some(true);
+                }
+            }
+        }
+        s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+        let before = graphic_runs(&s, id);
+        let mut sent = opened_font_dialog(&mut s);
+        sent["color"] = json!("#00AA00");
+        s.execute("format.fontDialog", &sent).unwrap();
+        let d = smartart_diagram(&s, id);
+        assert!(d.text_color.is_some(), "the colour is set (imported={imported})");
+        assert_eq!((d.text_style, d.font_size), (None, None), "nothing else is (imported={imported})");
+        let after = graphic_runs(&s, id);
+        assert_eq!(after.len(), before.len());
+        for (a, b) in after.iter().zip(&before) {
+            assert_eq!(
+                (&a.font, a.bold, a.italic, &a.underline, a.strike),
+                (&b.font, b.bold, b.italic, &b.underline, b.strike),
+                "imported={imported}"
+            );
+            assert_eq!((a.baseline, a.caps, a.spacing), (b.baseline, b.caps, b.spacing), "imported={imported}");
+        }
+        // A setting made through the dialog shows when it opens again, so it can be taken back.
+        let mut sent = opened_font_dialog(&mut s);
+        sent["bold"] = json!(true);
+        sent["italic"] = json!(true);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(true) && r.italic == Some(true)), "imported={imported}");
+        let mut sent = opened_font_dialog(&mut s);
+        assert_eq!((&sent["bold"], &sent["italic"]), (&json!(true), &json!(true)), "the dialog shows the graphic's settings");
+        sent["bold"] = json!(false);
+        s.execute("format.fontDialog", &sent).unwrap();
+        assert!(graphic_runs(&s, id).iter().all(|r| r.bold == Some(false) && r.italic == Some(true)), "imported={imported}");
+    }
+}
+
+/// Wider text from the Font dialog on an imported graphic is fitted again: the nodes share a new,
+/// smaller scale in the same edit (they used to keep the scale of the narrower text and overflow).
+#[test]
+fn font_dialog_spacing_on_an_imported_smartart_graphic_fits_the_text_again() {
+    let mut s = session();
+    let items = ["word ".repeat(60), "B".to_string(), "C".to_string()];
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    mark_imported(&mut s, id);
+    let before = smartart_scales_deep(&s, id);
+    assert!(before[0].unwrap() < 1.0, "the long text shrinks the graphic: {before:?}");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"spacing": 6.0})).unwrap();
+    let after = smartart_scales_deep(&s, id);
+    assert!(after.len() > 1 && after.iter().all(|x| *x == after[0]), "one shared scale: {after:?}");
+    assert!(after[0].unwrap() < before[0].unwrap(), "the wider text shrinks further: {after:?} (was {before:?})");
+}
+
+/// Font Color on a generated graphic colours its text where it is: colour does not move the layout,
+/// so the nodes keep their ids and the formatting typed into them (the graphic used to be laid out
+/// afresh from its plain text, which dropped a bold word).
+#[test]
+fn format_color_on_a_generated_smartart_graphic_keeps_formatting_typed_into_its_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let kids = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    let first = kids(&s).iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let ids: Vec<ShapeId> = kids(&s).iter().map(|c| c.id).collect();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    assert_eq!(kids(&s).iter().map(|c| c.id).collect::<Vec<_>>(), ids, "the nodes keep their ids");
+    let node = s.doc().unwrap().shape(first).unwrap().text.clone().unwrap();
+    assert!(node.paragraphs[0].runs.iter().all(|r| r.props.bold == Some(true)), "the bold typed into the node stays");
+    let green = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.1 == green), "every node's text is green");
+    assert!(smartart_diagram(&s, id).text_color.is_some(), "and the colour is the diagram's, for the next layout");
 }
 
 /// Clear All Formatting on a selected graphic puts its text colour and size back to automatic, for a generated graphic

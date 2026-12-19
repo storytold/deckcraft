@@ -441,6 +441,13 @@ fn restyle_imported(s: &mut Session, gid: ShapeId, cmd: &str, share: bool, note:
     if !s.doc()?.shape(gid).and_then(|g| g.diagram.as_ref()).is_some_and(|d| d.imported) {
         return Ok(false);
     }
+    restyle(s, gid, cmd, share, note, f)?;
+    Ok(true)
+}
+
+/// Apply `f` to the text of every shape of graphic `gid` where it is and record the change on the diagram with
+/// `note`, as one edit. For an imported graphic, and for a change that does not move a generated one's layout.
+fn restyle(s: &mut Session, gid: ShapeId, cmd: &str, share: bool, note: impl FnOnce(&mut Diagram), f: impl Fn(&mut Shape)) -> Result<()> {
     fn walk(v: &mut [Shape], f: &impl Fn(&mut Shape)) {
         for sh in v {
             f(sh);
@@ -463,8 +470,7 @@ fn restyle_imported(s: &mut Session, gid: ShapeId, cmd: &str, share: bool, note:
             share_in(doc, sel, gid);
         }
         Ok(())
-    })?;
-    Ok(true)
+    })
 }
 
 /// Shrink-on-overflow back on the text of a shape whose size a set size had fixed (`AutoFit::None`).
@@ -501,16 +507,12 @@ pub(crate) fn set_font_size(s: &mut Session, gid: ShapeId, size: Option<f64>, cm
     })
 }
 
-/// Colour every node's text of graphic `gid`.
+/// Colour every node's text of graphic `gid`. The colour does not move the layout, so a generated graphic is
+/// coloured where it is, like an imported one: its nodes keep their ids and the formatting typed into them. The
+/// colour is kept on the diagram for the next layout.
 pub(crate) fn set_text_color(s: &mut Session, gid: ShapeId, color: ColorRef, cmd: &str) -> Result<()> {
     let c = color.clone();
-    if restyle_imported(s, gid, cmd, false, |d| d.text_color = Some(c.clone()), |sh| set_color(sh, &color))? {
-        return Ok(());
-    }
-    edit_diagram(s, &json!({"id": gid.0}), cmd, |d| {
-        d.text_color = Some(color);
-        Ok(())
-    })
+    restyle(s, gid, cmd, false, |d| d.text_color = Some(c), |sh| set_color(sh, &color))
 }
 
 /// Back to the style's automatic text colour for every node of graphic `gid`. An imported graphic keeps its
@@ -543,7 +545,8 @@ pub(crate) fn set_text_props(s: &mut Session, gid: ShapeId, props: RunProps, cmd
         t.caps = o.caps.or(t.caps);
         t.spacing = o.spacing.or(t.spacing);
     }
-    if restyle_imported(s, gid, cmd, false, |d| merge(d, &props), |sh| set_props(sh, &props))? {
+    // Bold, a wider family or letter spacing changes what fits: the nodes take one fresh scale in the same edit.
+    if restyle_imported(s, gid, cmd, true, |d| merge(d, &props), |sh| set_props(sh, &props))? {
         return Ok(());
     }
     edit_diagram(s, &json!({"id": gid.0}), cmd, |d| {
