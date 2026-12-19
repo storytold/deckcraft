@@ -38,6 +38,7 @@ craft::ui::words! {
         zoom: plain = "Zoom";
         zoom_in: plain = "Zoom In";
         zoom_level: plain = "Zoom level";
+        sorter_zoom_range: template "status.sorterZoomRange" = "In the Slide Sorter a zoom between {low} and {high} is required. Closest value inserted.";
         fit: plain = "Fit slide to current window";
     }
 }
@@ -202,7 +203,15 @@ fn controls(app: &mut SlideApp, ui: &mut Ui, env: &Env, words: &StatusWords, doc
     let field = ZoomField::new(words.zoom_level.clone(), Some(shown), document).show(ui);
     if let Some(view) = field.view.landed() {
         if sorter {
-            app.ui.sorter_zoom = (scheme.percent(view.zoom * pixels) / 100.0).clamp(0.5, 3.0) as f32;
+            let typed = scheme.percent(view.zoom * pixels) / 100.0;
+            let applied = typed.clamp(0.5, 3.0);
+            app.ui.sorter_zoom = applied as f32;
+            // The field takes the editing range, so a value outside the sorter's own range says which range applies.
+            if (typed - applied).abs() > 1e-6 {
+                let format = env.format();
+                let (low, high) = (format.percent(0.5, 0), format.percent(3.0, 0));
+                app.set_status(words.sorter_zoom_range.fill(&[("low", low.as_str()), ("high", high.as_str())]));
+            }
         } else {
             app.canvas_view = *view;
             app.ui.zoom = Some(view.zoom as f32);
