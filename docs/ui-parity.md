@@ -1,6 +1,6 @@
 # UI parity with PowerPoint
 
-> **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking picker capabilities, cancellation and cross-document Reuse Slides restoration, #2120 / #2040; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** minor (native rich slide clipboard publication, metadata minimization and command entry points, #1372; nonblocking picker capabilities, cancellation and cross-document Reuse Slides restoration, #2120 / #2040; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-10 · **Change:** trivial (File › Export › Change File Type and Save As export every slide as PNG or JPEG, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-01 · **Change:** trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-26 · **Change:** trivial (dragging several selected slides moves them all; previous: trivial, Edit Points: Shift, Ctrl/Cmd or Alt/Option on a handle drag sets the point type; previous: trivial, scroll bars on the zoomed slide pane, #1157; previous: major, community PR wave 2026-10-14: 14 new dialogs (41 in all), Eyedropper, Export button, New Window, Grid Options, WordArt gallery and handles, Slide Sorter sections, Quick Access Toolbar, Format Background and Format Shape depth, rich-text clipboard; duplicated rows and headers folded; previous: minor, File tab / Backstage, #76) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -150,6 +150,33 @@ round trips introduce floating-point noise.
 | Slide Sorter sections: a bar per section, add, rename in place, collapse, drag the whole section (its slides move with it) | yes | yes |
 | Image paste from the clipboard | yes | macOS pastes a picture when the paste carries no text (TIFF), and rich text copies and pastes as HTML (bold, italic, underline). Windows image paste stays open (#1414) |
 | Font menu: every installed family with its faces | yes | families yes; only Regular/Bold/Italic faces (#69) |
+
+## Slide clipboard
+
+Where the installed host supports HTML clipboard content, slide Copy and Cut offer selected
+slides as a native package in HTML alongside their titles as plain text. Untitled slides use
+an invisible, nonempty text sentinel, normalized back to empty titles when pasted.
+Keyboard, ribbon, menu and context-menu commands publish the same formats. Paste reads the
+installed clipboard through the command pipeline, without a timed egui paste request or a
+painted-frame dependency. Automation can supply `edit.paste` with explicit `text` and `html`.
+
+The package contains the selected slides and their directly referenced media, including picture
+bullets, sounds and chart sidecars. Selected slides' own notes, comments and embedded content
+remain part of the copy: this is not a sanitizer for selected content. Unrelated presentation
+properties, retained custom XML/sensitivity/custom-property parts, presentation tags, sections,
+custom shows, raw presentation extensions and notes/handout masters are not exported.
+Only neutral layout-id shells accompany the slides; paste retains its existing destination-layout
+and theme behavior, without importing source masters, embedded-font mappings or table-style
+definitions.
+
+Payloads over 16 MiB of base64 stay in the copying session. Incoming packages use
+`load_clipboard_checked`: at most 8 MiB of manifest, 32 MiB of media/chart payloads combined and
+4,096 payload items, rejecting damaged or missing resources (including linked-only media) and
+falling back to text. Empty slide payloads cannot replace the local copy. Only media actually
+referenced by accepted slides is imported, even if a foreign archive contains additional media.
+Native file limits and linked-media recovery are unchanged. Rich slide transfer requires both
+clipboard HTML publication and reading in the installed host; text/PNG-only hosts cannot
+transfer the slide package.
 
 ## Keyboard shortcuts
 

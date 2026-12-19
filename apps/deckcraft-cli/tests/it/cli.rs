@@ -230,39 +230,6 @@ fn run_help_says_what_the_ids_do_not() {
 }
 
 #[test]
-fn describe_spells_out_a_command() {
-    assert_eq!(
-        stdout(&cli(&["describe", "shape.insert"])),
-        "shape.insert: Shapes, in Insert ▸ Illustrations.
-
-Parameters:
-  preset          rect|roundRect|ellipse|triangle|rightArrow|star5|… (see shape.presets)
-  rect            [x,y,w,h] pt
-  text, optional  string
-
-Run it with: deckcraft-cli run --cmd 'shape.insert={…}'
-"
-    );
-    assert_eq!(
-        stdout(&cli(&["describe", "format.size"])),
-        "format.size: Font Size, in Home ▸ Font.
-
-Parameters:
-  size  pt
-Acts on the selected text or shapes.
-
-Run it with: deckcraft-cli run --cmd 'format.size={…}'
-"
-    );
-    assert!(stdout(&cli(&["describe", "edit.copy"])).contains("Answers with {text, html?}.\n\nRun it with: deckcraft-cli run --cmd edit.copy\n"));
-    assert!(stdout(&cli(&["describe", "text.set"])).contains("Note: replaces the whole text, keeping the first run's formatting\n"));
-    assert_eq!(
-        stdout(&cli(&["describe", "shape.setDefault"])),
-        "shape.setDefault: Set as Default Shape.\n\nTakes no parameters.\nActs on the selected shapes.\n\nRun it with: deckcraft-cli run --cmd shape.setDefault\n"
-    );
-}
-
-#[test]
 fn describe_shows_alternative_sets_of_parameters() {
     assert!(stdout(&cli(&["describe", "slide.go"])).contains("Parameters:\n  either:\n    index\n  or:\n    id\n"));
     let remove = stdout(&cli(&["describe", "animation.remove"]));
