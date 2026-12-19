@@ -4,11 +4,14 @@
 //! JSON-RPC 2.0, hand-written (no async runtime). The server exposes DeckCraft as a set of MCP
 //! tools and resources and forwards everything to a [`Backend`]:
 //!
-//! - `agents::LiveBackend` (plain `deckcraft-cli mcp`) sends each call to the open window while the
-//!   ArtCraft Launcher's switch lets agents use DeckCraft, through the connection file the window
-//!   publishes (`agents::Window`), and otherwise to a [`Headless`] session.
+//! - `agents::LiveBackend` (plain `deckcraft-cli mcp`, which needs both automation roots) sends each
+//!   call to the open window while agents may use DeckCraft and the window's agent folders lie
+//!   inside the roots, through the connection file the window publishes (`agents::Window`), and
+//!   otherwise to a [`Headless`] session inside the roots.
+//! - `agents::ConnectedWindow` (`deckcraft-cli mcp --connect PORT`) sends each call to the window
+//!   that takes agents on that port, inside its agent folders (`agents::connect_window`).
 //! - `Remote` authenticates with a running desktop app's per-launch token through the framework's
-//!   JSON-lines control client (`deckcraft-cli mcp --connect`, deprecated). Start the app with
+//!   JSON-lines control client (`deckcraft-cli app`). Start the app with
 //!   `deckcraft --control 7979 --control-token-file PATH` and pass that file to the client with
 //!   `--control-token-file PATH` (see `docs/control-protocol.md`).
 //! - [`Headless`] hosts an in-process [`deckcraft_engine::Session`] and implements the

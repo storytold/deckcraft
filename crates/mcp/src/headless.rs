@@ -24,7 +24,7 @@ impl Default for Headless {
 pub const FOLDERS_METHOD: &str = "agent.folders";
 /// What a tool that needs the window says in a session without one.
 pub const NEEDS_WINDOW: &str = "it needs the open DeckCraft window: open DeckCraft with AI agents on (ArtCraft Launcher › Settings › AI agents) \
-and run `deckcraft-cli mcp` without --headless";
+and run `deckcraft-cli mcp` with its automation roots and without --headless, or `deckcraft-cli mcp --connect PORT`";
 
 /// The `agent_folders` answer of a headless session confined to `roots` (`None`: not confined):
 /// `read_folder` and `write_folder`, each a path or `null`. With more than one folder of a kind

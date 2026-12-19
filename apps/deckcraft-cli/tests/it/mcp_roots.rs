@@ -6,8 +6,12 @@ use std::process::{Command, Output, Stdio};
 
 use serde_json::Value;
 
+/// The binary, with a settings folder of its own (empty): no window of the machine's is found.
 fn bin() -> Command {
-    Command::new(crate::deckcraft_cli())
+    let settings = std::env::temp_dir().join(format!("dc-cli-settings-{}", std::process::id()));
+    let mut cmd = Command::new(crate::deckcraft_cli());
+    cmd.env("APPDATA", &settings).env("XDG_CONFIG_HOME", &settings);
+    cmd
 }
 
 fn run(args: &[&str]) -> Output {
@@ -74,16 +78,10 @@ fn mcp_automation_roots_confine_the_server() {
     assert!(text(&replies[3]).contains("outside the write root"), "{}", text(&replies[3]));
     assert!(!elsewhere.join("saved.deckcraft").exists());
 
-    // A root left out grants none of its access.
-    let save = [("new_presentation", serde_json::json!({})), calls[2].clone()];
-    let (_, _, replies) = mcp_session(&[&read_flag], &save);
-    assert_eq!(replies[1]["result"]["isError"], true);
-    assert!(text(&replies[1]).contains("write authority is absent"), "{}", text(&replies[1]));
-
-    // No flags: nothing is confined.
-    let (success, _, replies) = mcp_session(&[], &calls[1..2]);
-    assert!(success);
-    assert_eq!(replies[0]["result"]["isError"], false, "{}", replies[0]);
+    // A headless session keeps to the roots too.
+    let (success, stderr, replies) = mcp_session(&["--headless", &read_flag, "--automation-write-root", work_s], &calls[1..2]);
+    assert!(success, "{stderr}");
+    assert!(text(&replies[0]).contains("outside the read root"), "{}", text(&replies[0]));
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -139,15 +137,10 @@ fn mcp_automation_root_flags_are_checked_up_front() {
         let err = String::from_utf8_lossy(&o.stderr).into_owned();
         assert!(err.contains(needle), "{args:?}: {err}");
     };
-    // The flags confine the in-process server, so they cannot be combined with --connect.
-    fails(&["--connect", "7979", "--automation-read-root", dir], "--connect");
-    fails(&["--automation-write-root", dir, "--connect", "7979"], "--connect");
-    for flag in ["--automation-read-root", "--automation-write-root"] {
-        let mut full = vec!["mcp", flag, dir, flag];
-        full.push(dir);
-        let out = run(&full);
-        assert!(out.status.success(), "{flag}: {}", String::from_utf8_lossy(&out.stderr));
-    }
+    // Each flag may be given more than once.
+    let out =
+        run(&["mcp", "--automation-read-root", dir, "--automation-read-root", dir, "--automation-write-root", dir, "--automation-write-root", dir]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     fails(&["--automation-read-root"], "needs a folder");
     fails(&["--automation-write-root", "--sample"], "needs a folder");
     fails(&["--automation-read-root", missing.to_str().unwrap()], "cannot open the automation read root");
@@ -158,10 +151,11 @@ fn mcp_automation_root_flags_are_checked_up_front() {
     let _ = std::fs::remove_dir_all(base);
 }
 
-/// Plain `mcp` takes `--when-closed` for the open window only, and `--connect` still works for one
-/// release but says it is deprecated before it connects.
+/// Rule 18: plain `mcp` refuses to start without both roots, whatever the window's agent settings
+/// are; `--connect PORT` needs none of its own but refuses a port no window takes agents on, and
+/// says why. `--when-closed` is for plain `mcp`'s open window only.
 #[test]
-fn mcp_when_closed_and_the_deprecated_connect() {
+fn mcp_refuses_without_roots_and_connect_without_a_window() {
     let fails = |args: &[&str], why: &str| {
         let mut full = vec!["mcp"];
         full.extend_from_slice(args);
@@ -174,6 +168,18 @@ fn mcp_when_closed_and_the_deprecated_connect() {
     fails(&["--when-closed", "launch", "--headless"], "--when-closed is for the open window");
     fails(&["--when-closed=error", "--sample"], "--when-closed is for the open window");
     fails(&["--headless", "--connect", "7979"], "give one of them");
-    let err = fails(&["--connect", "127.0.0.1:1"], "--connect is deprecated");
-    assert!(err.contains("token") || err.contains("can't reach"), "{err}");
+
+    let dir = tmpdir("no-roots");
+    let dir = dir.to_str().unwrap();
+    let rootless: [&[&str]; 6] =
+        [&[], &["--headless"], &["--sample"], &["--when-closed", "launch"], &["--automation-read-root", dir], &["--automation-write-root", dir]];
+    for args in rootless {
+        let err = fails(args, "needs folders to keep to");
+        assert!(err.contains("--automation-read-root") && err.contains("--automation-write-root"), "{args:?}: {err}");
+    }
+
+    fails(&["--connect", "127.0.0.1:1"], "expected the port");
+    let err = fails(&["--connect", "7979"], "no DeckCraft window takes agents");
+    assert!(err.contains("--control"), "{err}");
+    fails(&["--connect", "7979", "--automation-read-root", dir, "--automation-write-root", dir], "no DeckCraft window takes agents");
 }
