@@ -637,7 +637,8 @@ mod tests {
         ];
 
         assert!(promoted_legacy_source(&snapshots, &id).is_none());
-        assert_eq!(promoted_legacy_source(&snapshots[1..], &id), Some(legacy));
+        let promoted = promoted_legacy_source(&snapshots[1..], &id);
+        assert!(promoted == Some(legacy), "the first matching legacy entry is eligible for promotion");
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
