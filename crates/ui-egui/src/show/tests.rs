@@ -622,11 +622,12 @@ fn media_control_focus_does_not_cross_show_slides() {
     assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(first_id), "F6 enters the first slide's active clip");
     assert!(harness.get_by_label("Volume").is_focused(), "the first slide receives real Volume focus");
 
-    harness.key_press(egui::Key::PageDown);
+    harness.key_press(egui::Key::N);
     harness.run_steps(2);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "keyboard navigation changes the slide while media is focused");
     assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "old-slide control focus is cleared at the slide boundary");
     assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, None, "the new slide does not inherit the old clip");
+    assert!(harness.query_by_label("Volume").is_none(), "inactive pointer does not expose the old slide's Volume control");
 
     harness.key_press(egui::Key::F6);
     harness.run_steps(1);
