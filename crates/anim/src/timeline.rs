@@ -458,6 +458,12 @@ impl Timeline {
         self.effects.is_empty()
     }
 
+    /// Are all of this slide's effects media commands (play, pause, stop)? They change no pixel of
+    /// the slide picture, so a show can keep its rendered slide while they run.
+    pub fn media_only(&self) -> bool {
+        !self.effects.is_empty() && self.effects.iter().all(|e| e.timing.class == AnimClass::Media)
+    }
+
     /// Paragraph indices of `shape` animated separately (by-paragraph builds).
     pub fn paragraph_targets(&self, shape: ShapeId) -> Vec<usize> {
         let mine = self.index.by_shape.get(&shape).map_or(&[][..], Vec::as_slice);
