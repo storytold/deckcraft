@@ -877,7 +877,8 @@ mod tests {
         worker.state.borrow_mut().active = true;
         worker.touch(&first.id);
         worker.clone().drain().await;
-        assert_eq!(worker.entries().iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), [first.id.as_str(), second.id.as_str()]);
+        let persisted = perform(&worker.database, Action::List).await.unwrap();
+        assert_eq!(persisted.entries.iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), [first.id.as_str(), second.id.as_str()]);
         delete_test_database(&worker.database);
     }
 
