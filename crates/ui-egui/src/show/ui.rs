@@ -468,8 +468,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .map(|(id, _, _, _)| *id)
             .collect();
         let focus_owner_changed = show.media_controls_focused
-            && (show.media_controls_rendered.as_ref().is_some_and(|rendered| rendered.doc_uid != doc_uid || rendered.slide != show.state.slide)
-                || show.media_controls_clip.is_none_or(|id| !active_ids.contains(&id)));
+            && show.media_controls_rendered.as_ref().is_some_and(|rendered| rendered.doc_uid != doc_uid || rendered.slide != show.state.slide);
         if focus_owner_changed {
             show.media_controls_focus_handoff = false;
             show.media_controls_focused = false;
@@ -541,7 +540,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             // Register before children so this no-focus surface owns empty stack gaps while their controls keep their hits.
             let _background_press = ui.interact(
                 interaction_bounds.intersect(ui.clip_rect()),
-                ui.id().with(("show.media.background", id.0)),
+                ui.id().with(("show.media.background", doc_uid, show.state.slide, id.0)),
                 egui::Sense::CLICK | egui::Sense::DRAG,
             );
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
