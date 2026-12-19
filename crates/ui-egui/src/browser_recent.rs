@@ -132,6 +132,7 @@ mod tests {
     #[derive(Default)]
     struct Storage {
         rows: Vec<(BrowserRecent, Vec<u8>)>,
+        remove_requests: Vec<String>,
         reject_writes: bool,
         limit: Option<usize>,
         warning: Option<BrowserRecentSaveWarning>,
@@ -222,7 +223,9 @@ mod tests {
         }
 
         fn remove(&self, id: &str) {
-            self.0.borrow_mut().rows.retain(|(entry, _)| entry.id != id);
+            let mut storage = self.0.borrow_mut();
+            storage.remove_requests.push(id.to_owned());
+            storage.rows.retain(|(entry, _)| entry.id != id);
         }
 
         fn clear(&self) {
@@ -571,15 +574,25 @@ mod tests {
     fn browser_recent_removes_one_copy_and_clears_the_rest() {
         let recents = MemoryRecents::default();
         let (mut h, _) = setup(&recents);
-        recents.remember("Keep.deckcraft", b"keep");
-        recents.remember("Remove.deckcraft", b"remove");
+        let keep = recents.remember("Keep.deckcraft", b"keep").unwrap();
+        let remove = recents.remember("Remove.deckcraft", b"remove").unwrap();
         h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
         h.run_steps(3);
-        h.get_by_role_and_label(Role::Button, "Remove Remove.deckcraft from Recent").click();
+        let button = h.get_by_role_and_label(Role::Button, "Remove Remove.deckcraft from Recent");
+        assert!(button.rect().is_positive() && h.ctx.content_rect().contains_rect(button.rect()), "Remove is visible: {:?}", button.rect());
+        button.click();
         h.run_steps(3);
-        assert_eq!(recents.entries()[0].name, "Keep.deckcraft");
-        assert_eq!(recents.entries().len(), 1);
-        h.get_by_role_and_label(Role::Button, "Clear Browser Recent").click();
+        {
+            let storage = recents.0.borrow();
+            assert_eq!(storage.remove_requests.as_slice(), std::slice::from_ref(&remove.id));
+            assert_eq!(storage.rows.len(), 1);
+            let (entry, bytes) = &storage.rows[0];
+            assert!(entry == &keep, "Remove keeps the exact other entry");
+            assert_eq!(bytes, b"keep");
+        }
+        let clear = h.get_by_role_and_label(Role::Button, "Clear Browser Recent");
+        assert!(clear.rect().is_positive() && h.ctx.content_rect().contains_rect(clear.rect()), "Clear is visible: {:?}", clear.rect());
+        clear.click();
         h.run_steps(3);
         assert!(recents.0.borrow().rows.is_empty());
     }

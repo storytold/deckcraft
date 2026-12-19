@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use craft::behavior::{Selection, keyed};
+use craft::behavior::{Flow, Selection, keyed};
 use craft::ui::buttons::{Button, ControlPlace, Link};
 use craft::ui::contract::{
     ActivateOn, Bind, BodyCx, CollectionEvent, LeastWidth, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -9,7 +9,7 @@ use craft::ui::contract::{
 use craft::ui::display::{Divider, Picture, PictureSize, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
-use craft::ui::runtime::env::with_env;
+use craft::ui::runtime::env::{Env, with_env};
 
 use craft::ui::sections::{HeaderStrength, Section};
 use craft::ui::shell::{RecentFile, RecentList, RecentRemove, StartAction};
@@ -330,14 +330,17 @@ pub(super) fn open_page(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, b
             {
                 recents.clear();
             }
-            // A search box keeps one width while its query changes, as production's does, not its text's.
-            Row::new().show(ui, |ui, _| {
-                Stack::new().least_width(LeastWidth::Palette).show(ui, |ui, _| {
-                    let _ = TextField::search(tl!("Search for a file"), Bind::bound(&mut bs.query))
-                        .placeholder(tl!("Search for a file"))
-                        .sizing(Sizing::FillWidth)
-                        .show(ui);
-                });
+            // Keep the search field at its usual width when there is room. On a narrow page it
+            // must fit the Recent column, so the rows' trailing Remove buttons stay in view.
+            let env = Env::of(ui);
+            let room = ui.available_rect_before_wrap();
+            let width = LeastWidth::Palette.points(&env.tokens).min(room.width());
+            let (search_room, _) = Flow::new(room, env.direction.is_rtl()).take_start(width);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(search_room), |ui| {
+                let _ = TextField::search(tl!("Search for a file"), Bind::bound(&mut bs.query))
+                    .placeholder(tl!("Search for a file"))
+                    .sizing(Sizing::FillWidth)
+                    .show(ui);
             });
             let files = recent_files(app, &bs.query);
             let shown = RecentList::new(&files)
