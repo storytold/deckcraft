@@ -1922,6 +1922,9 @@ fn morph_group_signature_treats_signed_zero_as_equal_without_rewriting_strings()
         let changed = Slide { shapes: vec![group(3, 4, 200.0, adjustment, "-0.0")], ..Default::default() };
         assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(1), ShapeId(3))), "{adjustment} stays distinct from signed zero");
     }
+    let negative = Slide { shapes: vec![group(3, 4, 200.0, -0.05, "-0.0")], ..Default::default() };
+    let positive = Slide { shapes: vec![group(5, 6, 400.0, 0.05, "-0.0")], ..Default::default() };
+    assert!(!morph_pairs(&negative, &positive).contains(&(ShapeId(3), ShapeId(5))));
     let changed_string = Slide { shapes: vec![group(3, 4, 200.0, 0.0, "0.0")], ..Default::default() };
     assert!(!morph_pairs(&a, &changed_string).contains(&(ShapeId(1), ShapeId(3))), "string payload is preserved");
 }

@@ -230,6 +230,13 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
 type EndpointKey = (bool, u32, u32);
 type AttachmentKey = (Option<EndpointKey>, Option<EndpointKey>);
 
+fn presentation_hash(shape: &Shape, attachments: &[AttachmentKey]) -> u64 {
+    let mut h = DefaultHasher::new();
+    shape_hash(shape).hash(&mut h);
+    attachments.hash(&mut h);
+    h.finish()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct PresentationSignature {
     hash: u64,
@@ -332,7 +339,8 @@ fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, exter
     }
     let mut normalized = shape.clone();
     normalize(&mut normalized, 0, &mut resolve_end, &mut attachments)?;
-    Some(PresentationSignature { hash: shape_hash(&normalized), shape: normalized, attachments })
+    let hash = presentation_hash(&normalized, &attachments);
+    Some(PresentationSignature { hash, shape: normalized, attachments })
 }
 
 fn connector(s: &Shape) -> bool {
