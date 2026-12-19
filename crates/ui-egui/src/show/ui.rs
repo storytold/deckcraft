@@ -45,6 +45,13 @@ struct MediaBarTarget<'a> {
     has_other_media: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MediaFocusIntent {
+    None,
+    EnterVolume,
+    NextHandoff,
+}
+
 pub(super) fn next_active_media(active_ids: &[deckcraft_model::ShapeId], current: deckcraft_model::ShapeId) -> Option<deckcraft_model::ShapeId> {
     let Some(index) = active_ids.iter().position(|id| *id == current) else {
         return active_ids.first().copied();
@@ -456,14 +463,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
             .map(|(id, _, _, _)| *id)
             .collect();
-        let can_enter_by_keyboard = !show.laser
-            && !show.pen
-            && !show.zoomed
-            && !show.zoom_arm
-            && !show.ended
-            && show.blank.is_none()
-            && doc.show.show_media_controls
-            && !active_ids.is_empty();
+        let can_enter_by_keyboard = !show.laser && !show.media_controls_focused && !active_ids.is_empty();
         let keyboard_entry = can_enter_by_keyboard && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F6));
         let pointer_target =
             if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) { media_bar_target(doc, show, view, at, height) } else { None };
@@ -517,7 +517,14 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
-            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_handoff, keyboard_entry, !show.laser);
+            let focus_intent = if keyboard_entry {
+                MediaFocusIntent::EnterVolume
+            } else if focus_handoff {
+                MediaFocusIntent::NextHandoff
+            } else {
+                MediaFocusIntent::None
+            };
+            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_intent, !show.laser);
             if next_media
                 && !show.laser
                 && let Some(next) = next_active_media(&active_ids, id)
@@ -571,8 +578,7 @@ fn media_bar(
     doc: &Presentation,
     doc_uid: u64,
     target: MediaBarTarget<'_>,
-    focus_handoff: bool,
-    keyboard_entry: bool,
+    focus_intent: MediaFocusIntent,
     allow_keyboard_activation: bool,
 ) -> (bool, bool, Rect, Option<String>) {
     let MediaBarTarget { id, clip, rect, has_other_media } = target;
@@ -608,16 +614,15 @@ fn media_bar(
     }
     let volume = craft::ui::value_drag::Slider::new(craft::ui::contract::Bind::given(volume), 0.0..=1.0)
         .label(craft::ui::runtime::env::Word::plain("Volume"))
-        .enabled(active)
-        .show(&mut child);
-    if keyboard_entry {
-        volume.response.request_focus();
-    }
+        .enabled(active);
+    let volume =
+        if focus_intent == MediaFocusIntent::EnterVolume { volume.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { volume }
+            .show(&mut child);
     if !mute_clicked && let Some(volume) = volume.events.value().copied() {
         app.media.set_volume(doc_uid, doc, id, volume);
     }
     let next = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain("Next media")).enabled(has_other_media);
-    let next = if focus_handoff { next.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { next };
+    let next = if focus_intent == MediaFocusIntent::NextHandoff { next.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { next };
     let next = next.show(&mut child);
     let next_clicked = craft::ui::contract::clicked(&next);
     // Craft tracks component focus while egui retains the slideshow canvas.

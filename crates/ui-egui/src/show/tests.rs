@@ -489,6 +489,22 @@ fn media_controls_hide_when_pointer_is_idle() {
     assert!(harness.state().media.is_playing(id), "the click reached the clip");
     let at = harness.state().media.status(id).map_or(0.0, |s| s.position);
     assert!(at < 5.0, "the click did not seek along the timeline, position {at}");
+
+    // A clip that is already playing also hides its controls after the pointer rests.
+    let (mut harness, id, _) = show_with_two_live_clips();
+    let (doc, view) = {
+        let state = harness.state();
+        (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let bar = slide_media_bars(view, &doc, 0, height, &[]).into_iter().find(|(clip_id, _, _, _)| *clip_id == id).expect("active media bar").3;
+    harness.hover_at(bar.center());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_some(), "a moving pointer reveals active clip controls");
+    harness.run_steps(12);
+    assert!(harness.state().media.is_playing(id), "the clip remains active while the pointer rests");
+    assert!(harness.query_by_label("Media controls").is_none(), "playing media controls hide after pointer idle");
 }
 
 fn show_with_two_live_clips() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, ShapeId) {
@@ -556,6 +572,9 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "activating Next media does not advance the slideshow");
     assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "keyboard reaches the other active clip");
     assert!(harness.state().show.as_ref().unwrap().media_controls_focused, "clip change retains keyboard focus");
+    harness.key_press(egui::Key::F6);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "F6 does not steal focus from an already selected clip");
     harness.key_press(egui::Key::Tab);
     harness.run_steps(1);
     assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "Tab leaves the selected media controls");
@@ -566,8 +585,16 @@ fn next_media_pointer_click_selects_other_active_clip() {
     use egui_kittest::kittest::Queryable;
 
     let (mut harness, _, second_id) = show_with_two_live_clips();
-    harness.key_press(egui::Key::F6);
-    harness.run_steps(1);
+    let (doc, view) = {
+        let state = harness.state();
+        (state.session.active().unwrap().doc.clone(), state.show.as_ref().unwrap().view)
+    };
+    let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
+    let height = media_bar_height(&harness.ctx, &env);
+    let first_bar = slide_media_bars(view, &doc, 0, height, &[]).into_iter().next().expect("active media bar").3;
+    harness.hover_at(first_bar.center());
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Media controls").is_some(), "pointer movement reveals media controls");
     harness.get_by_label("Next media").click();
     harness.run_steps(1);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "pointer activation does not advance the slideshow");
