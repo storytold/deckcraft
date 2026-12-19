@@ -14,6 +14,8 @@ mod automation_args;
 mod platform_dir;
 
 mod help;
+#[cfg(not(target_arch = "wasm32"))]
+mod slideshow;
 
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -93,6 +95,8 @@ fn main() -> ExitCode {
         Some("info") => report(info(rest)),
         Some("bench") => report(bench(rest)),
         Some("render") => report(render(rest)),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some("slideshow") => report(slideshow::serve(rest)),
         Some("render-transition") => report(render_transition(rest)),
         Some("convert") => report(convert(rest)),
         Some("run") => report(run(rest)),

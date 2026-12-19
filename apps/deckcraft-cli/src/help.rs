@@ -32,6 +32,14 @@ slide. Prints each image's path and size.
 
   deckcraft-cli render deck.deckcraft --slide 2 slide-3.png",
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    Subcommand {
+        name: "slideshow",
+        usage: "slideshow",
+        summary: "play presentations over a local binary frame stream",
+        details: "Reads JSON commands on stdin and sends JSON headers and raw RGBA frames on stdout.
+See docs/headless-slideshow.md for the protocol and examples.",
+    },
     Subcommand {
         name: "render-transition",
         usage: "render-transition FILE --slide N --t T[,T...] [--width PX] OUT.png",
