@@ -43,6 +43,7 @@ skrifa = { workspace = true }
 egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
 memory-stats = "1.2.0"
+zip = { workspace = true }
 
 [build-dependencies]
 serde_json = { workspace = true }

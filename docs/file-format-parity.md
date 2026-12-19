@@ -1,5 +1,6 @@
 # File-format parity with PowerPoint
 
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (PR #1962: writer-aware suffix completion, lossless native output paths, exclusive-copy fallback and numbered-output preflight; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-12-16 · **Last updated:** 2026-12-16 · **Change:** trivial (PR #1962: preserve extension-safe save completion across the current main integration; cover deferred tickets and corrected bare-name outline expectations; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (PR #1962: native Linux Save As / PDF export collision and fully typed retry evidence; documentation-only merge conflict resolution, no behavior or parity-score change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-09 · **Last updated:** 2026-11-09 · **Change:** minor (Save As and Export append the chosen extension to bare names and atomically refuse replacement of extension-adjusted destinations; parity scores unchanged; previous: trivial, a slide whose relationship is missing is reported in `lostSlides`; previous: minor (cell anchorCtr, vertOverflow/horzOverflow, compatLnSpc, normalizeH, thaiDist, table rtl, run altLang and reflection transforms round-trip; Reuse Slides brings referenced custom table styles; previous: minor (native chart payloads stored in bounded ZIP members; previous: major, community PR wave 2026-10-14: seven owned PPTX corpus files, embedded fonts, EMF/WMF clip regions, threaded comments (#70), chart trendlines and workbooks (#335), SmartArt written as a diagram, tags and custom XML kept, picture export DPI; duplicated rows and headers folded; previous: trivial, lines in scaled groups, #233))) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -35,37 +36,64 @@ PowerPoint opens and saves; Viewer = opens only).
 | MP4 / MOV video of the deck | export | n/a | no | Needs timeline render + H.264 encode | none |
 | Print | yes | n/a | no | PR #66 (browser) open | none |
 
-Desktop Save As and Export append the chosen extension when the picked name has no extension
-(#1929); an empty trailing extension (`Quarterly.`) becomes `Quarterly.pptx`, not `Quarterly..pptx`.
-Explicit suffixes stay unchanged: writable types retain their format, while unsupported
-types (including `.pptm` or a version suffix such as `.1`) are refused by the existing format
-validation instead of silently acquiring another suffix. If appending the extension finds an
-existing file, the status bar asks for the full name. For single-file outputs, the picker can
-then confirm replacement.
-Adjusted destinations use an atomic no-replace commit, including each numbered image output:
-another save creating the file after selection causes an error, not replacement. Filesystems
-without hard-link support refuse these adjusted saves safely. For numbered image exports, a
-fully typed name can replace numbered files without confirmation; use an empty directory for
-these exports. Engine path writes expose the same opt-in policy as `createNew: true`
-on `file.save`, `file.saveAs`, `file.saveTemplate` and `file.export`.
+Desktop Save As and Export complete names according to the chosen writer (#1929).
+The chosen suffix is recognized case-insensitively and normalized to lowercase; `.jpg` and
+`.jpeg` are equivalent and retain their lowercase spelling. Save As also accepts another
+writable presentation suffix (`.deckcraft`, `.pptx`, `.potx`, `.ppsx`) and re-encodes the captured
+snapshot for it. Otherwise the chosen suffix is appended after the full name: `Plan v2.1`
+becomes `Plan v2.1.pptx`, and a PDF export named `Report.pptx` becomes `Report.pptx.pdf`.
+An empty trailing extension (`Quarterly.`) becomes `Quarterly.pptx`, not `Quarterly..pptx`.
 
-The native shared picker returns names as typed so DeckCraft can retain the adjustment flag.
-The ticket completion normalizes the path before recording it or marking the snapshot saved,
-and extension-adjusted writes still use the engine's hard-link no-replace commit for every output.
-Browser-host saves retain their existing service-managed names and completion contract.
-On Unix, both create-only and replacement commits also attempt to sync the parent directory
-after committing the already-synced bytes. Directory syncing is best effort: a failure does not
-turn a successful commit into a reported save failure.
+This replaces the pinned shared picker's default extension policy, which already completed
+bare names and offered a native Replace prompt for completed-name collisions. The desktop
+picker now returns names as typed (`ExtensionPolicy::AS_TYPED`), so DeckCraft retains whether
+completion or case normalization changed a destination. When it did, existing outputs are
+refused with a request to type the full name, rather than opening another Replace prompt.
+Fully typed matching single-file names retain the picker's replacement contract.
+Save in place does not apply picker completion or rename an existing uppercase suffix.
+Browser saves retain their existing service-managed names and completion contract.
 
-The deferred native ticket follows the same rule: it saves the captured document, even if the
-user edits it or switches presentations before the answer arrives. A refused adjusted destination
-does not adopt that path or mark those edits saved. The regression covers a held Save As ticket,
-the original snapshot, collision refusal, a fully typed host-service retry, and a held PDF export
-whose destination appears while the picker is open.
-Outline exports choose line endings after extension completion: a bare `outline` becomes
-`outline.txt` with CRLF, while a deliberately typed `outline.md` retains LF. The outline regression
-checks the real adjusted output in an exclusively owned temporary directory, not the scripted
-host's unextended path.
+Adjusted outputs use create-only commits: another save creating a destination after preflight
+causes an error, never replacement. The writer stages and syncs bytes beside the destination,
+then hard-links them into place. On volumes without hard links it copies into an exclusively
+created file, syncing it and removing an incomplete copy on failure. The fallback preserves
+no-replacement, but readers can observe copying in progress; it is not an atomic rename or an
+all-or-nothing multi-file transaction. On Unix, parent-directory syncing after commit remains
+best effort. Engine path writes expose the same opt-in policy as `createNew: true` on
+`file.save`, `file.saveAs`, `file.saveTemplate` and `file.export`.
+
+Numbered image exports preflight the actual numbered destinations, not the unused unnumbered
+base, before writing anything. A late collision can still leave earlier outputs behind; its
+error reports how many outputs were saved. Fully typed numbered image exports can replace
+numbered files without confirmation; use an empty directory for them.
+
+Native output paths remain `PathBuf`/`OsString` through completion, numbering, automation-root
+checks and disk writes, preserving non-UTF-8 directory and filename bytes. The engine's saved
+document association still uses a UTF-8 string. A Save As to a non-UTF-8 path therefore writes
+the actual chosen file as a copy, explicitly reports that its location cannot be remembered,
+and leaves the existing association and dirty state unchanged rather than recording a lossy
+path. Exports have no document association and support those native paths directly.
+
+Deferred tickets save the captured snapshot even after edits or document switches. A refused
+adjusted destination does not adopt that path or mark edits saved. Desktop outline exports
+complete their chosen `.txt` suffix before writing CRLF: `outline.md` becomes `outline.md.txt`,
+not an LF outline under a mismatching suffix. Direct engine `.md` exports retain their separate
+Markdown/LF contract.
+
+### Save/output regression evidence (PR #1962, 2026-12-19)
+
+On Linux, 9 save-completion consumer regressions, all 33 backstage tests, the outline completion
+test, 7 engine I/O tests and the engine late-destination command test passed. They cover actual
+encoded PPTX/POTX/PDF/JPEG/PNG output, dotted names, alternate presentation formats, uppercase
+Save in place, lossless native paths, deferred snapshots, numbered preflight, late collisions,
+exclusive-copy failure cleanup and automation-root denial.
+
+An actual `deckcraft-cli` binary from this worktree saved and reopened a one-slide PPTX,
+saved a native deck, exported PNG and PDF, and refused a second create-only Save As while
+leaving the existing PPTX SHA-256 unchanged. Strict engine/UI Clippy and formatting passed.
+The required 14-crate WASM check also passed. No native Windows picker or physical FAT/exFAT
+volume was exercised in this run; the copy fallback was exercised directly by its regression.
+No new native-picker screenshot was taken; the older evidence below is historical.
 
 ### Native save-extension evidence (PR #1962, 2026-11-30)
 
@@ -93,7 +121,8 @@ imported media. The screenshot shows only DeckCraft's UI with its bundled open f
 The screenshot's provenance is recorded in [ATTRIBUTION.md](../ATTRIBUTION.md).
 This is Linux evidence, not Windows validation. No native Windows runtime, Windows VM or Wine
 was available; the Windows bare-name Save As/export and fully typed retry check remains unrun.
-The hard-link and fully typed numbered-image limitations above remain unchanged.
+The 2026-12-19 revision above removes the hard-link-only limitation; the fully typed
+numbered-image replacement limitation remains.
 
 ## Pictures and media inside decks
 
@@ -182,6 +211,7 @@ the round trip even though DeckCraft doesn't model it.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-19 | trivial | PR #1962: writer-aware completion for dotted names and format aliases, alternate-presentation re-encoding, lossless native writes, exclusive-copy fallback, numbered-output preflight and consumer/runtime regression evidence; scores unchanged |
 | 2026-11-30 | trivial | PR #1962: preserve both documentation histories when merging frozen main; add actual native Linux collision screenshot and Save As/PDF export retry evidence. No behavior or parity-score change; native Windows remains unverified |
 | 2026-11-20 | trivial | WMF scale and offset mapping records place sub-pictures in their part of the frame: craft-metafile pinned past craft-libs #1816 (#2069) |
 | 2026-11-09 | minor | PowerPoint 97–2003 `.ppt`/`.pot`/`.pps` open (import only): masters, layouts from title masters, slides, text and styles, shapes, pictures, notes. Saving asks for a new name |

@@ -111,7 +111,7 @@ fn downloaded(files: &ScriptedFiles) -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
+fn gui_outline_exports_complete_txt_suffixes_before_choosing_crlf() {
     fn two_slide_outline() -> Session {
         let mut session = Session::with_new();
         for (title, body) in [("First", "Overview"), ("Second", "Details\n\tExample")] {
@@ -122,7 +122,6 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     }
 
     let crlf = b"First\r\n\tOverview\r\nSecond\r\n\tDetails\r\n\t\tExample\r\n";
-    let lf = b"First\n\tOverview\nSecond\n\tDetails\n\t\tExample\n";
     let browser = Arc::new(ScriptedFiles::new().in_browser().saving_suggested());
     let mut h = files_harness(two_slide_outline(), browser.clone());
     assert!(h.state_mut().export_as("outline", json!({})));
@@ -135,19 +134,24 @@ fn gui_outline_exports_use_crlf_for_txt_and_keep_lf_for_other_names() {
     let mut cleanup = craft::platform::temp::TempFiles::default();
     let owned = cleanup.create("outline-extension-test", "owned.txt").unwrap();
     let bare = owned.parent().unwrap().join("outline");
-    let names = [std::path::PathBuf::from("outline.TXT"), std::path::PathBuf::from("outline.md"), bare.clone()];
+    let names = [bare.with_extension("TXT"), bare.with_extension("md"), bare.clone()];
     let desktop = Arc::new(ScriptedFiles::answering(names.iter().map(|path| Picked::Saved { path: path.clone(), file_type: None })));
     let mut h = files_harness(two_slide_outline(), desktop.clone());
     let original = h.state().session.active().unwrap().path.clone();
-    for (name, expected) in names.into_iter().zip([crlf.as_slice(), lf.as_slice(), crlf.as_slice()]) {
+    for name in names {
         let outcome = h.state_mut().backstage_export_as("outline", json!({}), Arc::new(()));
         assert!(matches!(outcome, crate::app::files::SaveOutcome::Saved));
-        if name == bare {
-            assert!(!bare.exists(), "a bare name is completed before choosing the outline encoding");
-            assert_eq!(std::fs::read(bare.with_extension("txt")).unwrap().as_slice(), expected);
+        let mut completed = name.clone();
+        if name.extension().is_some_and(|ext| ext == "TXT") {
+            completed.set_extension("txt");
         } else {
-            assert_eq!(desktop.file(&name).unwrap().as_slice(), expected);
+            completed.as_mut_os_string().push(".txt");
         }
+        // The first uppercase answer and the last bare answer normalize to the same file.
+        // Remove the completed output after observing it so each selection tests a free name.
+        assert_eq!(std::fs::read(&completed).unwrap().as_slice(), crlf);
+        assert!(!name.exists(), "the uncompleted picker answer was not written");
+        std::fs::remove_file(completed).unwrap();
     }
     let active = h.state().session.active().unwrap();
     assert_eq!(active.path, original);
@@ -2089,6 +2093,23 @@ fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_i
         started |= h.output().viewport_output.values().any(|v| v.commands.iter().any(|c| matches!(c, egui::ViewportCommand::StartDrag)));
     }
     assert!(!started, "the status bar does not start a window drag");
+}
+
+#[test]
+fn title_bar_appearance_button_names_current_state_and_switches() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
+    h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
 }
 
 /// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
