@@ -181,6 +181,7 @@ impl SlideApp {
             last_font_color: None,
             table_pen: json!({"width": 1.0}),
             session,
+            objects_marker: None,
             services: Services::default(),
             ui: saved.ui,
             squiggles,
