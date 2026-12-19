@@ -147,8 +147,25 @@ fn soft(img: &RgbaImage, sigma: f32) -> RgbaImage {
     })
 }
 
+/// Brightness blurred by `sigma` with clear pixels counting for nothing: the tone of the
+/// visible pixels around each one. Blurs (brightness × alpha, alpha) in floating point and
+/// divides, as [`soft`] does for colour.
+fn soft_gray(img: &RgbaImage, sigma: f32) -> GrayImage {
+    let pm = image::ImageBuffer::<image::LumaA<f32>, Vec<f32>>::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y);
+        let a = p[3] as f32 / 255.0;
+        image::LumaA([luma(p) / 255.0 * a, a])
+    });
+    let blurred = image::imageops::blur(&pm, sigma);
+    GrayImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = blurred.get_pixel(x, y);
+        image::Luma([if p[1] > 0.0 { byte(p[0] / p[1] * 255.0) } else { 0 }])
+    })
+}
+
 /// Brightness with clear pixels as dark, so the edge of a cut-out is the same whatever colour
-/// its clear pixels hide.
+/// its clear pixels hide. For finding edges only (a cut-out's outline is one); a tone comes
+/// from [`soft_gray`], where clear pixels count for nothing.
 fn gray_seen(img: &RgbaImage) -> GrayImage {
     GrayImage::from_fn(img.width(), img.height(), |x, y| {
         let p = img.get_pixel(x, y);
@@ -378,8 +395,10 @@ fn drawn(effect: &str, img: &RgbaImage, scale: f32) -> Option<RgbaImage> {
             RgbaImage::from_fn(w, h, |x, y| {
                 let s = sums[((y / cell) * cw + x / cell) as usize];
                 let n = s[3].max(1) as f32;
+                // A cell cut off by the right or bottom edge gets a whole, squashed bubble.
+                let (cx, cy) = (cell.min(w - x / cell * cell) as f32, cell.min(h - y / cell * cell) as f32);
                 let (u, v) = ((x % cell) as f32 + 0.5, (y % cell) as f32 + 0.5);
-                let (u, v) = (u / cell as f32 - 0.5, v / cell as f32 - 0.5);
+                let (u, v) = (u / cx - 0.5, v / cy - 0.5);
                 let d = (u * u + v * v).sqrt() * 2.0;
                 let shine = (1.0 - ((u + 0.18).powi(2) + (v + 0.18).powi(2)).sqrt() * 6.0).max(0.0);
                 let c = |i: usize| {
@@ -389,9 +408,11 @@ fn drawn(effect: &str, img: &RgbaImage, scale: f32) -> Option<RgbaImage> {
                 Rgba([c(0), c(1), c(2), img.get_pixel(x, y)[3]])
             })
         }
-        // Crisscross etching: grey hatching, denser where the picture is darker.
+        // Crisscross etching: grey hatching, denser where the picture is darker. Its tone is
+        // the brightness of the pixels there, with clear ones counting for nothing, so the edge
+        // of a cut-out isn't hatched darker than its middle.
         "artisticCrisscrossEtching" => {
-            let g = image::imageops::blur(&gray_seen(img), (0.8 * scale).max(0.5));
+            let g = soft_gray(img, (0.8 * scale).max(0.5));
             let step = ((5.0 * scale).round() as i64).max(4);
             RgbaImage::from_fn(w, h, |x, y| {
                 let l = g.get_pixel(x, y)[0];
@@ -405,8 +426,10 @@ fn drawn(effect: &str, img: &RgbaImage, scale: f32) -> Option<RgbaImage> {
             })
         }
         // Diffused glow: light areas bloom softly, with fine grain.
+        // As in the etching, clear pixels count for nothing, so light areas bloom up to a
+        // cut-out's edge.
         "artisticGlowDiffused" => {
-            let glow = image::imageops::blur(&gray_seen(img), (8.0 * scale).max(2.0));
+            let glow = soft_gray(img, (8.0 * scale).max(2.0));
             RgbaImage::from_fn(w, h, |x, y| {
                 let p = img.get_pixel(x, y);
                 let bloom = (glow.get_pixel(x, y)[0] as f32 / 255.0).powi(2) * 0.6;
@@ -610,6 +633,44 @@ mod tests {
         assert!(colours(&marker) < colours(&img) / 4, "{} from {}", colours(&marker), colours(&img));
         let strokes = apply("artisticPaintStrokes", &img).unwrap();
         assert!(detail(&strokes) < detail(&img), "{} from {}", detail(&strokes), detail(&img));
+    }
+
+    /// The opaque part of a cut-out gets the hatching and glow a picture of that colour
+    /// everywhere gets: the clear pixels beside it don't darken its tone (#3077).
+    #[test]
+    fn etching_and_glow_tone_ignores_clear_pixels_beside_a_cut_out() {
+        // Grey 140 is just over the etching's second hatch (130): darkened by the clear pixels
+        // beside it, every edge of the square would get that hatch.
+        let colour = Rgba([140, 140, 140, 255]);
+        let full = RgbaImage::from_pixel(60, 60, colour);
+        let cut_out = RgbaImage::from_fn(60, 60, |x, y| if (15..45).contains(&x) && (15..45).contains(&y) { colour } else { Rgba([0, 0, 0, 0]) });
+        let differ = |e: &str| {
+            let (a, b) = (apply(e, &full).unwrap(), apply(e, &cut_out).unwrap());
+            b.enumerate_pixels()
+                .filter(|(x, y, p)| p[3] > 0 && (0..3).any(|c| p[c].abs_diff(a.get_pixel(*x, *y)[c]) > 2))
+                .map(|(x, y, _)| (x, y))
+                .collect::<Vec<_>>()
+        };
+        let (etching, glow) = (differ("artisticCrisscrossEtching"), differ("artisticGlowDiffused"));
+        assert!(etching.is_empty() && glow.is_empty(), "etching differs at {etching:?}, glow at {glow:?}");
+    }
+
+    /// A picture smaller than one bubble, or the cut-off cells at its right and bottom edges,
+    /// gets a whole squashed bubble, not the dark gap around one.
+    #[test]
+    fn mosaic_bubbles_fill_cells_cut_off_by_the_edge() {
+        // Pictures this small have the smallest cell, 6 pixels: 13 by 13 ends in a cut-off
+        // column and row one pixel wide.
+        const CELL: u32 = 6;
+        for (w, h) in [(1, 1), (13, 13)] {
+            let img = RgbaImage::from_pixel(w, h, Rgba([120, 160, 200, 255]));
+            let out = apply("artisticMosiaicBubbles", &img).unwrap();
+            let middle = |x0: u32, x1: u32| x0 + (x1 - x0) / 2;
+            // The middle of the last (cut-off) cell in each direction.
+            let (x, y) = (middle(w / CELL * CELL, w), middle(h / CELL * CELL, h));
+            let (base, l) = (luma(img.get_pixel(0, 0)), luma(out.get_pixel(x, y)));
+            assert!(l > base * 0.9, "{w}x{h} at ({x}, {y}): {l} from {base}");
+        }
     }
 
     #[test]
