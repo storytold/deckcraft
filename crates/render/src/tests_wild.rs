@@ -773,18 +773,19 @@ fn a_tiles_first_copy_sits_on_the_point_its_alignment_names() {
     assert_eq!(paint::tile_origin(b, "nonsense", (20.0, 10.0), (f64::NAN, 1.0)), Point::new(0.0, 1.0));
 }
 
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = 0xFFFF_FFFFu32;
+    for b in data {
+        c ^= *b as u32;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+    }
+    !c
+}
+
 /// `png` with a pHYs chunk saying `dpi` inserted after its header.
 fn with_dpi(png: &[u8], dpi: f64) -> Vec<u8> {
-    fn crc32(data: &[u8]) -> u32 {
-        let mut c = 0xFFFF_FFFFu32;
-        for b in data {
-            c ^= *b as u32;
-            for _ in 0..8 {
-                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-            }
-        }
-        !c
-    }
     let ppm = (dpi / 0.0254).round() as u32;
     let mut chunk = b"pHYs".to_vec();
     chunk.extend_from_slice(&ppm.to_be_bytes());
@@ -808,6 +809,17 @@ fn picture_resolution_sizes_tiles() {
     // 8 × 4 px at 48 dpi is as big as 16 × 8 at 96.
     assert_eq!(images::natural_size(&p48), Some((16.0, 8.0)));
     assert_eq!(images::natural_size(&png), Some((8.0, 4.0)));
+    // Any number of text chunks may come before pHYs; its resolution still counts.
+    let mut texts = p48[..33].to_vec();
+    for n in 0..70 {
+        let mut chunk = b"tEXt".to_vec();
+        chunk.extend_from_slice(format!("Comment\0note {n}").as_bytes());
+        texts.extend_from_slice(&((chunk.len() - 4) as u32).to_be_bytes());
+        texts.extend_from_slice(&chunk);
+        texts.extend_from_slice(&crc32(&chunk).to_be_bytes());
+    }
+    texts.extend_from_slice(&p48[33..]);
+    assert_eq!(images::natural_size(&texts), images::natural_size(&p48));
     // JFIF density in dots per inch.
     let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 16];
     jpeg.extend_from_slice(b"JFIF\0\x01\x01\x01\x00\x48\x00\x48");
