@@ -91,9 +91,10 @@ impl DisplayOrder<usize> for AlbumRows<'_> {
 
 impl ItemSource<usize> for AlbumRows<'_> {}
 
+/// A choice row whose option names are English catalog keys; `label` is already translated by the caller.
 fn choice(key: &str, label: &str, default: &str, options: &[(&str, &str)]) -> Param {
     let options = options.iter().map(|(id, name)| ((*id).into(), Label::from(crate::i18n::t(name).to_string()))).collect();
-    Param::new(key, Label::from(crate::i18n::t(label).to_string()), ParamKind::choice(options, Some(default.into())))
+    Param::new(key, Label::from(label.to_string()), ParamKind::choice(options, Some(default.into())))
 }
 
 /// Opens an album draft with caller data carried by hidden form rows.
@@ -269,7 +270,15 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             ),
             Param::new("captions", tl!("Captions under pictures"), ParamKind::bool(false)),
             Param::new("grayscale", tl!("ALL pictures black and white"), ParamKind::bool(false)),
-            choice("theme", tl!("Album theme"), "DeckCraft", &ALBUM_THEMES.iter().map(|name| (*name, *name)).collect::<Vec<_>>()),
+            // Theme names are proper names shown and stored as written, so they skip the catalog.
+            Param::new(
+                "theme",
+                Label::from(tl!("Album theme").to_string()),
+                ParamKind::choice(
+                    ALBUM_THEMES.iter().map(|name| ((*name).into(), Label::from((*name).to_string()))).collect(),
+                    Some("DeckCraft".into()),
+                ),
+            ),
             Param::new("album", "Album", ParamKind::int(None, None, 0)).shown(false),
             Param::new("editing", "Editing an album", ParamKind::bool(false)).shown(false),
             Param::new("themeWas", "Opening theme", ParamKind::text("")).shown(false),

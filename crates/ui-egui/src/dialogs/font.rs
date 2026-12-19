@@ -61,7 +61,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 }
                 output.edit.response
             }),
-            Param::number("size", "Size", 18.0, 1.0, 2).unit(UnitKind::Points),
+            Param::number("size", tl!("Size"), 18.0, 1.0, 2).unit(UnitKind::Points),
             Param::new("bold", tl!("Bold"), ParamKind::bool(false)),
             Param::new("italic", tl!("Italic"), ParamKind::bool(false)),
         ];
@@ -89,7 +89,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
                 ParamKind::choice(options.iter().map(|(id, name)| ((*id).into(), crate::i18n::t(name).into())).collect(), Some("none".into())),
             ));
         }
-        rows.push(Param::new("color", "Color", ParamKind::text("")));
+        rows.push(Param::new("color", tl!("Color"), ParamKind::text("")));
         rows.push(Param::custom("spacing", tl!("Spacing"), |ui, fields, custom| {
             let presets = [
                 Entry::new(NumberPick::Number(-3.0), tl!("Very tight")),
