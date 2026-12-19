@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
+#[cfg(not(target_arch = "wasm32"))]
+use craft::font_catalog::FaceInfo;
 use craft::font_catalog::{Catalog, FontEnv, Limits, Os, Source};
 use kurbo::BezPath;
 use skrifa::instance::{Location, LocationRef, Size};
@@ -371,7 +373,7 @@ pub struct FontDb {
     #[cfg(not(target_arch = "wasm32"))]
     sys: Mutex<SysFallback>,
     #[cfg(not(target_arch = "wasm32"))]
-    coverage: Mutex<CoverageIndex>,
+    coverage: CoverageIndex,
     /// Serializes broad coverage searches so parallel misses do not repeat file loads.
     #[cfg(not(target_arch = "wasm32"))]
     loading: Mutex<()>,
@@ -394,10 +396,23 @@ struct SysFallback {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
 struct CoverageIndex {
-    generation: u64,
-    files: HashMap<std::path::PathBuf, Option<CodepointRanges>>,
+    state: Mutex<CoverageState>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct CoverageState {
+    epoch: Arc<u8>,
+    pruned_generation: Option<u64>,
+    files: HashMap<(u64, std::path::PathBuf), Option<Arc<CodepointRanges>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for CoverageIndex {
+    fn default() -> Self {
+        Self { state: Mutex::new(CoverageState::default()) }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -405,25 +420,84 @@ struct CodepointRanges(Box<[(u32, u32)]>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl CoverageIndex {
-    /// An unavailable or incomplete cmap is not evidence that the family lacks a glyph.
-    fn family_may_cover(&mut self, generation: u64, faces: &[craft::font_catalog::FaceInfo], family: &str, c: char) -> bool {
-        if self.generation != generation {
-            self.generation = generation;
-            self.files.clear();
+    fn clear(&self, is_current_generation: impl Fn() -> bool) {
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if is_current_generation() {
+            state.epoch = Arc::new(0);
+            state.files.clear();
         }
-        let cp = u32::from(c);
-        faces.iter().filter(|face| face.family.eq_ignore_ascii_case(family)).any(|face| {
-            let Some(path) = &face.path else { return true };
-            let ranges = match self.files.get(path) {
-                Some(ranges) => ranges,
-                None => self.files.entry(path.clone()).or_insert_with(|| coverage_ranges(path)),
-            };
-            ranges.as_ref().is_none_or(|ranges| {
-                let i = ranges.0.partition_point(|r| r.1 < cp);
-                ranges.0.get(i).is_some_and(|r| r.0 <= cp)
-            })
+    }
+
+    /// An unavailable or incomplete cmap is not evidence that the family lacks a glyph.
+    fn family_may_cover(&self, generation: u64, faces: &[FaceInfo], family: &str, c: char, is_current_generation: impl Fn() -> bool) -> bool {
+        self.paths_may_cover_with(
+            generation,
+            faces.iter().filter(|face| face.family.eq_ignore_ascii_case(family)).map(|face| face.path.clone()),
+            c,
+            is_current_generation,
+            coverage_ranges,
+        )
+    }
+
+    fn paths_may_cover_with(
+        &self,
+        generation: u64,
+        paths: impl IntoIterator<Item = Option<std::path::PathBuf>>,
+        c: char,
+        is_current_generation: impl Fn() -> bool,
+        load_ranges: impl Fn(&std::path::Path) -> Option<CodepointRanges>,
+    ) -> bool {
+        let is_current_generation = &is_current_generation;
+        let load_ranges = &load_ranges;
+        paths.into_iter().any(|path| {
+            let Some(path) = path else { return true };
+            self.path_may_cover(generation, &path, c, is_current_generation, load_ranges)
         })
     }
+
+    fn path_may_cover(
+        &self,
+        generation: u64,
+        path: &std::path::Path,
+        c: char,
+        is_current_generation: &impl Fn() -> bool,
+        load_ranges: &impl Fn(&std::path::Path) -> Option<CodepointRanges>,
+    ) -> bool {
+        let key = (generation, path.to_path_buf());
+        let started_epoch = {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if is_current_generation() && state.pruned_generation != Some(generation) {
+                state.files.retain(|(cached_generation, _), _| *cached_generation == generation);
+                state.pruned_generation = Some(generation);
+            }
+            if let Some(ranges) = state.files.get(&key) {
+                return ranges_may_cover(ranges, c);
+            }
+            state.epoch.clone()
+        };
+
+        let loaded = load_ranges(path).map(Arc::new);
+        let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if is_current_generation() && Arc::ptr_eq(&state.epoch, &started_epoch) {
+            let ranges = state.files.entry(key.clone()).or_insert(loaded).clone();
+            ranges_may_cover(&ranges, c)
+        } else if let Some(ranges) = state.files.get(&key) {
+            ranges_may_cover(ranges, c)
+        } else {
+            // The catalogue or cache was invalidated while the file was read. Unknown is safer
+            // than using a negative from work that began before that change.
+            true
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ranges_may_cover(ranges: &Option<Arc<CodepointRanges>>, c: char) -> bool {
+    ranges.as_ref().is_none_or(|ranges| {
+        let cp = u32::from(c);
+        let i = ranges.0.partition_point(|r| r.1 < cp);
+        ranges.0.get(i).is_some_and(|r| r.0 <= cp)
+    })
 }
 
 /// Read the SFNT directories and cmap tables, not the glyph/bitmap payload. A collection can
@@ -883,7 +957,7 @@ impl FontDb {
             #[cfg(not(target_arch = "wasm32"))]
             sys: Mutex::new(SysFallback { enabled: true, ..Default::default() }),
             #[cfg(not(target_arch = "wasm32"))]
-            coverage: Mutex::new(CoverageIndex::default()),
+            coverage: CoverageIndex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             loading: Mutex::new(()),
         }
@@ -1010,12 +1084,11 @@ impl FontDb {
 
     /// Invalidates derived family lookups and coverage misses after catalogue changes.
     pub fn invalidate_catalog(&self) {
-        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-            (self.catalog.generation(), std::collections::HashSet::new());
+        let generation = self.catalog.generation();
+        *self.loaded_families.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (generation, std::collections::HashSet::new());
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut coverage = self.coverage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            coverage.files.clear();
+            self.coverage.clear(|| self.catalog.generation() == generation);
             self.refresh_misses(true);
         }
     }
@@ -1327,7 +1400,7 @@ impl FontDb {
                 continue;
             }
             // A negative from a snapshot superseded during preflight is not safe to use.
-            let may_cover = self.coverage.lock().unwrap_or_else(std::sync::PoisonError::into_inner).family_may_cover(generation, &faces, fam, c);
+            let may_cover = self.coverage.family_may_cover(generation, &faces, fam, c, || self.catalog.generation() == generation);
             if !may_cover && self.catalog.generation() == generation {
                 continue;
             }
@@ -1816,5 +1889,117 @@ mod fallback_coverage_tests {
         let selected = db.fallback_for_filtered('B', u32::MAX, accept).unwrap();
         assert_eq!(selected.family, PREFERRED);
         assert!(!db.is_loaded(OTHER));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod coverage_index_tests {
+    use super::*;
+
+    fn ranges(start: char, end: char) -> CodepointRanges {
+        CodepointRanges(vec![(u32::from(start), u32::from(end))].into_boxed_slice())
+    }
+
+    #[test]
+    fn coverage_file_reads_run_without_the_index_lock() {
+        let index = CoverageIndex::default();
+        let first = std::path::PathBuf::from("first-font.ttf");
+        let second = std::path::PathBuf::from("second-font.ttf");
+
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(first.clone()), Some(second.clone())],
+            'A',
+            || true,
+            |path| {
+                assert!(index.state.try_lock().is_ok(), "coverage I/O must not hold the cache lock");
+                assert_eq!(path, first);
+                Some(ranges('A', 'A'))
+            }
+        ));
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(first.clone()), Some(second.clone())],
+            'B',
+            || true,
+            |path| {
+                assert_eq!(path, second);
+                Some(ranges('B', 'B'))
+            }
+        ));
+        assert!(index.paths_may_cover_with(1, [None, Some(second)], 'A', || true, |_| panic!("an unknown first path must short-circuit")));
+    }
+
+    #[test]
+    fn warm_hits_do_not_repeat_generation_pruning() {
+        let index = CoverageIndex::default();
+        let current = std::path::PathBuf::from("current-font.ttf");
+        let old = std::path::PathBuf::from("old-font.ttf");
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| Some(ranges('A', 'A'))));
+        index.state.lock().unwrap().files.insert((1, old.clone()), Some(Arc::new(ranges('A', 'A'))));
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| panic!("the warm cache should be used")));
+        assert!(index.state.lock().unwrap().files.contains_key(&(1, old.clone())));
+    }
+
+    #[test]
+    fn an_old_generation_read_cannot_evict_a_newer_record() {
+        let index = CoverageIndex::default();
+        let current = std::path::PathBuf::from("current-font.ttf");
+        let old = std::path::PathBuf::from("old-font.ttf");
+
+        assert!(index.paths_may_cover_with(2, [Some(current.clone())], 'A', || true, |_| Some(ranges('A', 'A'))));
+        assert!(index.paths_may_cover_with(1, [Some(old)], 'B', || false, |_| Some(ranges('A', 'A'))));
+        assert!(index.paths_may_cover_with(2, [Some(current)], 'A', || true, |_| panic!("the newer cache entry should remain")));
+    }
+
+    #[test]
+    fn a_same_generation_clear_keeps_the_reloaded_record() {
+        let index = CoverageIndex::default();
+        let path = std::path::PathBuf::from("rescanned-font.ttf");
+
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(path.clone())],
+            'B',
+            || true,
+            |_| {
+                index.clear(|| true);
+                assert!(index.paths_may_cover_with(1, [Some(path.clone())], 'B', || true, |_| Some(ranges('B', 'B'))));
+                Some(ranges('A', 'A'))
+            },
+        ));
+        assert!(index.paths_may_cover_with(1, [Some(path)], 'B', || true, |_| panic!("the post-clear cmap should remain cached")));
+    }
+
+    #[test]
+    fn a_same_generation_clear_does_not_cache_a_stale_negative() {
+        let index = CoverageIndex::default();
+        let path = std::path::PathBuf::from("rescanned-font.ttf");
+
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(path.clone())],
+            'B',
+            || true,
+            |_| {
+                index.clear(|| true);
+                Some(ranges('A', 'A'))
+            },
+        ));
+
+        let loads = std::cell::Cell::new(0);
+        assert!(index.paths_may_cover_with(
+            1,
+            [Some(path)],
+            'B',
+            || true,
+            |_| {
+                loads.set(loads.get() + 1);
+                Some(ranges('B', 'B'))
+            },
+        ));
+        assert_eq!(loads.get(), 1, "the stale negative must not satisfy the next lookup");
     }
 }
