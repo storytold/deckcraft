@@ -6,13 +6,12 @@
 
 use std::io::Cursor;
 
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, Decoder, DecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
 use symphonia::core::errors::Error as SymError;
-use symphonia::core::formats::{FormatOptions, Track};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, Track};
 use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 use crate::{Bytes, Container, MediaError, Result};
 
@@ -22,9 +21,13 @@ pub struct Pcm {
     pub rate: u32,
     pub channels: u16,
     pub samples: Vec<f32>,
+    /// The decode stopped at the sample limit ([`MAX_PCM_SAMPLES`]): `samples` hold only the start
+    /// of the audio and the rest was not decoded.
+    pub truncated: bool,
 }
 
-const MAX_PCM_SAMPLES: usize = 64 * 1024 * 1024;
+/// The most samples a decode keeps, so a long or hostile file can't exhaust memory.
+pub const MAX_PCM_SAMPLES: usize = 64 * 1024 * 1024;
 
 impl Pcm {
     /// Sample frames (samples per channel).
@@ -47,9 +50,10 @@ impl Pcm {
         (self.samples.iter().map(|s| s * s).sum::<f32>() / self.samples.len() as f32).sqrt()
     }
 
-    fn push_planar(planes: &[Vec<f32>], out: &mut Vec<f32>) {
+    /// Interleave `planes` onto `out`, keeping it within `cap` samples; true when frames did not fit.
+    fn push_planar(planes: &[Vec<f32>], out: &mut Vec<f32>, cap: usize) -> bool {
         let n = planes.iter().map(Vec::len).min().unwrap_or(0);
-        let remaining = MAX_PCM_SAMPLES.saturating_sub(out.len());
+        let remaining = cap.saturating_sub(out.len());
         let to_push = n.min(remaining / planes.len().max(1));
         out.reserve(to_push * planes.len());
         for i in 0..to_push {
@@ -57,6 +61,7 @@ impl Pcm {
                 out.push(p[i]);
             }
         }
+        to_push < n
     }
 }
 
@@ -101,8 +106,10 @@ fn decode_ogg_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
         let channels = dec.channels() as u16;
         let timing = craft_media::ogg::OpusTiming::of(stream, dec.pre_skip() as u32);
         let mut out = Vec::new();
+        let mut truncated = false;
         for i in 0..stream.packets.len() {
             if MAX_PCM_SAMPLES.saturating_sub(out.len()) < channels.max(1) as usize {
+                truncated = true;
                 break;
             }
             let Ok(p) = file.read_packet(src, s, i) else { continue };
@@ -110,17 +117,19 @@ fn decode_ogg_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
                 continue;
             }
             match dec.decode(Some(&p)) {
-                Ok(planes) => Pcm::push_planar(&planes, &mut out),
+                Ok(planes) => truncated |= Pcm::push_planar(&planes, &mut out, MAX_PCM_SAMPLES),
                 Err(e) => log::debug!("opus packet {i}: {e}"),
             }
         }
         // End trimming (RFC 7845 §4.5).
         // the timing saturates on a hostile granule, so this product must too
         let total = usize::try_from(timing.total).unwrap_or(0).saturating_mul(channels.max(1) as usize);
-        if total > 0 && total < out.len() {
+        if total > 0 && total <= out.len() {
             out.truncate(total);
+            // what did not fit lay past the end the stream declares
+            truncated = false;
         }
-        Ok(Pcm { rate: 48_000, channels, samples: out })
+        Ok(Pcm { rate: 48_000, channels, samples: out, truncated })
     })())
 }
 
@@ -138,8 +147,10 @@ fn decode_mkv_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
         let channels = dec.channels() as u16;
         let mut out = Vec::new();
         let n = file.tracks.get(ti).map(|t| t.samples.len()).unwrap_or(0);
+        let mut truncated = false;
         for i in 0..n {
             if MAX_PCM_SAMPLES.saturating_sub(out.len()) < channels.max(1) as usize {
+                truncated = true;
                 break;
             }
             let Ok(p) = file.read_sample(src, ti, i) else { continue };
@@ -147,11 +158,11 @@ fn decode_mkv_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
                 continue;
             }
             match dec.decode(Some(&p)) {
-                Ok(planes) => Pcm::push_planar(&planes, &mut out),
+                Ok(planes) => truncated |= Pcm::push_planar(&planes, &mut out, MAX_PCM_SAMPLES),
                 Err(e) => log::debug!("opus packet {i}: {e}"),
             }
         }
-        Ok(Pcm { rate: 48_000, channels, samples: out })
+        Ok(Pcm { rate: 48_000, channels, samples: out, truncated })
     })())
 }
 
@@ -177,46 +188,49 @@ fn decode_symphonia(bytes: &Bytes, ext: &str) -> Result<Pcm> {
 
 /// The track playback decodes, with its decoder: the first one a decoder can be made for (a
 /// video's audio track follows its video track). The duration probe measures the same track.
-fn playable_track(tracks: &[Track]) -> Option<(u32, Box<dyn Decoder>)> {
+fn playable_track(tracks: &[Track]) -> Option<(u32, Box<dyn AudioDecoder>)> {
     let codecs = symphonia::default::get_codecs();
-    tracks
-        .iter()
-        .filter(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .find_map(|t| codecs.make(&t.codec_params, &DecoderOptions::default()).ok().map(|d| (t.id, d)))
+    // Gapless trimming (symphonia 0.6 moved it from the format reader to the decoder).
+    let opts = AudioDecoderOptions::default().gapless(true);
+    tracks.iter().filter_map(|t| audio_params(t).map(|p| (t.id, p))).find_map(|(id, p)| codecs.make_audio_decoder(p, &opts).ok().map(|d| (id, d)))
+}
+
+/// A track's audio codec parameters, unless it isn't audio or its codec is unknown.
+fn audio_params(t: &Track) -> Option<&AudioCodecParameters> {
+    t.codec_params.as_ref()?.audio().filter(|p| p.codec != CODEC_ID_NULL_AUDIO)
+}
+
+/// Symphonia's format reader for `bytes`, guided by the extension `ext` (`"unknown"` for none).
+fn open_format(bytes: &Bytes, ext: &str) -> symphonia::core::errors::Result<Box<dyn FormatReader>> {
+    let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
+    let mut hint = Hint::new();
+    if ext != "unknown" {
+        hint.with_extension(ext);
+    }
+    symphonia::default::get_probe().probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
 }
 
 /// [`decode_symphonia`] stopping once `max_samples` samples have been decoded.
 fn decode_symphonia_capped(bytes: &Bytes, ext: &str, max_samples: usize) -> Result<Pcm> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    match ext {
-        "unknown" => {}
-        "mp4" => {
-            hint.with_extension("mp4");
-        }
-        e => {
-            hint.with_extension(e);
-        }
-    }
-    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).map_err(|e| match e {
+    let mut format = open_format(bytes, ext).map_err(|e| match e {
         SymError::Unsupported(_) => MediaError::Unsupported("this audio format".into()),
         other => sym_err(other),
     })?;
-    let mut format = probed.format;
     let (track_id, mut decoder) = playable_track(format.tracks()).ok_or(MediaError::Missing("audio track we can decode"))?;
     let mut out: Vec<f32> = Vec::new();
     let mut rate = 0;
     let mut channels = 0u16;
-    let mut buf: Option<SampleBuffer<f32>> = None;
+    let mut truncated = false;
+    let mut interleaved: Vec<f32> = Vec::new();
     // A damaged file can make the demuxer report the same error forever without moving on.
     let mut demux_errors = 0u32;
     loop {
         let packet = match format.next_packet() {
-            Ok(p) => {
+            Ok(Some(p)) => {
                 demux_errors = 0;
                 p
             }
+            Ok(None) => break,
             Err(SymError::IoError(_)) | Err(SymError::ResetRequired) => break,
             Err(SymError::DecodeError(e)) => {
                 log::debug!("audio demux: {e}");
@@ -233,36 +247,31 @@ fn decode_symphonia_capped(bytes: &Bytes, ext: &str, max_samples: usize) -> Resu
                 break;
             }
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         match decoder.decode(&packet) {
             Ok(decoded) => {
-                let spec = *decoded.spec();
-                let ch = spec.channels.count() as u16;
+                let spec = decoded.spec();
+                let ch = spec.channels().count() as u16;
                 if rate == 0 {
-                    rate = spec.rate;
+                    rate = spec.rate();
                     channels = ch;
                 }
                 if ch != channels || decoded.frames() == 0 {
                     continue;
                 }
-                let need = decoded.capacity() as u64;
-                if buf.as_ref().is_none_or(|b| (b.capacity() as u64) < need * ch as u64) {
-                    buf = Some(SampleBuffer::<f32>::new(need, spec));
+                decoded.copy_to_vec_interleaved(&mut interleaved);
+                // stop at the cap with whole frames, keeping what fits, like the Opus paths, and
+                // say the rest was not decoded
+                let room = max_samples.saturating_sub(out.len());
+                if interleaved.len() > room {
+                    let fit = room - room % (ch.max(1) as usize);
+                    out.extend_from_slice(interleaved.get(..fit).unwrap_or_default());
+                    truncated = true;
+                    break;
                 }
-                if let Some(b) = buf.as_mut() {
-                    b.copy_interleaved_ref(decoded);
-                    // stop at the cap with whole frames, keeping what fits, like the Opus paths
-                    let room = max_samples.saturating_sub(out.len());
-                    let s = b.samples();
-                    if s.len() > room {
-                        let fit = room - room % (ch.max(1) as usize);
-                        out.extend_from_slice(s.get(..fit).unwrap_or_default());
-                        break;
-                    }
-                    out.extend_from_slice(s);
-                }
+                out.extend_from_slice(&interleaved);
             }
             Err(SymError::DecodeError(e)) => log::debug!("audio decode: {e}"),
             Err(SymError::IoError(_)) => continue,
@@ -277,23 +286,19 @@ fn decode_symphonia_capped(bytes: &Bytes, ext: &str, max_samples: usize) -> Resu
     if rate == 0 {
         return Err(MediaError::Corrupt("no audio could be decoded".into()));
     }
-    Ok(Pcm { rate, channels: channels.max(1), samples: out })
+    if truncated {
+        log::warn!("audio: stopped decoding at {max_samples} samples; the rest of the clip was not decoded");
+    }
+    Ok(Pcm { rate, channels: channels.max(1), samples: out, truncated })
 }
 
 /// Sample rate, channels and frame count from symphonia's container probe (no decoding).
 pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str) -> Option<(String, u32, u16, Option<u64>)> {
-    let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
-    let mut hint = Hint::new();
-    if ext != "unknown" {
-        hint.with_extension(ext);
-    }
-    let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-    let probed = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).ok()?;
+    let format = open_format(bytes, ext).ok()?;
     let codecs = symphonia::default::get_codecs();
-    let t = probed.format.tracks().iter().find(|t| t.codec_params.codec != CODEC_TYPE_NULL)?;
-    let p = &t.codec_params;
-    let name = codecs.get_codec(p.codec).map(|d| d.short_name.to_string()).unwrap_or_else(|| "unknown".into());
-    Some((name, p.sample_rate.unwrap_or(0), p.channels.map(|c| c.count() as u16).unwrap_or(0), p.n_frames))
+    let (t, p) = format.tracks().iter().find_map(|t| audio_params(t).map(|p| (t, p)))?;
+    let name = codecs.get_audio_decoder(p.codec).map(|d| d.codec.info.short_name.to_string()).unwrap_or_else(|| "unknown".into());
+    Some((name, p.sample_rate.unwrap_or(0), p.channels.as_ref().map(|c| c.count() as u16).unwrap_or(0), t.num_frames))
 }
 
 /// Length in milliseconds of the track playback decodes, summed from its packet durations: the
@@ -301,25 +306,20 @@ pub(crate) fn probe_symphonia(bytes: &Bytes, ext: &str) -> Option<(String, u32, 
 /// pass [`crate::mp4guard::check`] first: the demuxer reads each sample whole at its `stsz` size.
 pub(crate) fn demux_duration_ms(bytes: &Bytes, ext: &str) -> Option<u64> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mss = MediaSourceStream::new(Box::new(Cursor::new(Shared(bytes.clone()))), MediaSourceStreamOptions::default());
-        let mut hint = Hint::new();
-        if ext != "unknown" {
-            hint.with_extension(ext);
-        }
-        let opts = FormatOptions { enable_gapless: true, ..Default::default() };
-        let mut format = symphonia::default::get_probe().format(&hint, mss, &opts, &MetadataOptions::default()).ok()?.format;
+        let mut format = open_format(bytes, ext).ok()?;
         let (id, _) = playable_track(format.tracks())?;
-        let tb = format.tracks().iter().find(|t| t.id == id)?.codec_params.time_base?;
+        let tb = format.tracks().iter().find(|t| t.id == id)?.time_base?;
         let mut ticks = 0u64;
         let mut errors = 0u32;
         loop {
             match format.next_packet() {
-                Ok(p) => {
+                Ok(Some(p)) => {
                     errors = 0;
-                    if p.track_id() == id {
-                        ticks = ticks.saturating_add(p.dur);
+                    if p.track_id == id {
+                        ticks = ticks.saturating_add(p.dur.get());
                     }
                 }
+                Ok(None) => break,
                 Err(SymError::DecodeError(_)) => {
                     errors += 1;
                     if errors > MAX_DEMUX_ERRORS {
@@ -332,8 +332,8 @@ pub(crate) fn demux_duration_ms(bytes: &Bytes, ext: &str) -> Option<u64> {
         if ticks == 0 {
             return None;
         }
-        let t = tb.calc_time(ticks);
-        Some(t.seconds.saturating_mul(1000).saturating_add((t.frac * 1000.0).round() as u64))
+        let t = tb.calc_duration(symphonia::core::units::Duration::new(ticks))?;
+        u64::try_from((t.as_nanos() + 500_000) / 1_000_000).ok()
     }))
     .ok()
     .flatten()
@@ -359,7 +359,7 @@ pub fn resample(pcm: &Pcm, rate: u32) -> Pcm {
             out.push(a + (b - a) * f);
         }
     }
-    Pcm { rate, channels: pcm.channels, samples: out }
+    Pcm { rate, channels: pcm.channels, samples: out, truncated: pcm.truncated }
 }
 
 #[cfg(test)]
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn resample_keeps_duration_and_shape() {
-        let pcm = Pcm { rate: 100, channels: 1, samples: (0..100).map(|i| i as f32 / 100.0).collect() };
+        let pcm = Pcm { rate: 100, channels: 1, samples: (0..100).map(|i| i as f32 / 100.0).collect(), truncated: false };
         let r = resample(&pcm, 200);
         assert_eq!(r.frames(), 200);
         assert!((r.duration() - 1.0).abs() < 1e-9);
@@ -386,22 +386,55 @@ mod tests {
         assert!(!capped.samples.is_empty() && capped.samples.len() <= 1001, "{}", capped.samples.len());
         assert_eq!(capped.samples.len() % capped.channels as usize, 0, "whole frames only");
         assert_eq!(capped.samples[..], full.samples[..capped.samples.len()], "the start is kept as decoded");
+        assert!(capped.truncated, "a capped decode says the rest was not decoded");
+        assert!(!full.truncated);
+    }
+
+    /// One sample over the cap is reported as truncated; a cap the whole clip fits in is not.
+    #[test]
+    fn decode_reports_truncation_just_over_the_cap() {
+        let b: Bytes = std::sync::Arc::new(std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/tone.aac")).unwrap_or_default());
+        let n = decode_symphonia_capped(&b, "aac", usize::MAX).unwrap().samples.len();
+        let fits = decode_symphonia_capped(&b, "aac", n).unwrap();
+        assert_eq!(fits.samples.len(), n);
+        assert!(!fits.truncated, "every sample fit under the cap");
+        let over = decode_symphonia_capped(&b, "aac", n - 1).unwrap();
+        assert!(over.truncated, "one sample did not fit");
+        assert!(over.samples.len() < n);
+    }
+
+    /// A packet that only partly fits under the cap keeps the frames that fit and reports the rest.
+    #[test]
+    fn push_planar_reports_frames_past_the_cap() {
+        let planes = vec![vec![0.5; 960], vec![-0.5; 960]];
+        let mut out = Vec::new();
+        assert!(!Pcm::push_planar(&planes, &mut out, 1920), "every frame fit");
+        assert_eq!(out.len(), 1920);
+        let mut out = Vec::new();
+        assert!(Pcm::push_planar(&planes, &mut out, 1024), "frames were dropped");
+        assert!(out.len() <= 1024 && out.len() % 2 == 0, "{}", out.len());
     }
 
     /// The duration is measured on the track playback decodes: the first one a decoder can be made
     /// for, not the first one with any codec.
     #[test]
     fn duration_and_playback_pick_the_same_track() {
-        use symphonia::core::audio::Channels;
-        use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_OPUS, CodecParameters};
-        let stereo = Channels::FRONT_LEFT | Channels::FRONT_RIGHT;
-        let mut opus = CodecParameters::new();
-        opus.for_codec(CODEC_TYPE_OPUS).with_sample_rate(48_000).with_channels(stereo);
-        let mut aac = CodecParameters::new();
-        aac.for_codec(CODEC_TYPE_AAC).with_sample_rate(44_100).with_channels(stereo);
-        let tracks = [Track::new(1, opus), Track::new(2, aac)];
+        use symphonia::core::audio::{Channels, Position};
+        use symphonia::core::codecs::CodecParameters;
+        use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
+        let stereo = Channels::Positioned(Position::FRONT_LEFT | Position::FRONT_RIGHT);
+        let mut opus = AudioCodecParameters::new();
+        opus.for_codec(CODEC_ID_OPUS).with_sample_rate(48_000).with_channels(stereo.clone());
+        let mut aac = AudioCodecParameters::new();
+        aac.for_codec(CODEC_ID_AAC).with_sample_rate(44_100).with_channels(stereo);
+        let track = |id, p| {
+            let mut t = Track::new(id);
+            t.with_codec_params(CodecParameters::Audio(p));
+            t
+        };
+        let tracks = [track(1, opus), track(2, aac)];
         // the first track has a codec but no decoder in this build (Symphonia has no Opus decoder)
-        assert_ne!(tracks[0].codec_params.codec, CODEC_TYPE_NULL);
+        assert!(audio_params(&tracks[0]).is_some());
         assert_eq!(playable_track(&tracks).map(|(id, _)| id), Some(2));
     }
 
