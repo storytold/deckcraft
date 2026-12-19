@@ -123,8 +123,10 @@ mod tests {
         let mut h = harness(Session::with_new(), Services::default());
         let title = h.state().session.doc()?.current_slide().unwrap().shapes[0].id.0;
         h.state_mut().session.execute("text.edit", &json!({"id": title}))?;
-        h.state_mut().session.execute("text.insert", &json!({"text": "سنة 2024 (Retrait) فقط"}))?;
+        h.state_mut().session.execute("text.insert", &json!({"text": "Retrait 2024 (سنة) فقط"}))?;
         h.run_steps(3);
+        let format = h.state_mut().session.execute("format.state", &json!({}))?;
+        assert!(format["rtl"].is_null());
 
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
