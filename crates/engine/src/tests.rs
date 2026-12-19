@@ -10455,6 +10455,51 @@ fn clear_formatting_on_an_imported_smartart_graphic_is_one_edit_that_keeps_autof
     }
 }
 
+/// A file may colour a node's text as a paragraph default or on a list level of the shape, with no colour on the
+/// runs. Automatic on the imported graphic clears those too, so the text shows the style's colour (it kept the file's).
+#[test]
+fn automatic_color_on_an_imported_smartart_graphic_clears_default_colours() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    mark_imported(&mut s, id);
+    let red = deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0xAA, 0, 0)));
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let g = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), id).unwrap();
+        let deckcraft_model::ShapeKind::Group { children, .. } = &mut g.kind else { panic!("group") };
+        for t in children.iter_mut().filter_map(|c| c.text.as_mut()) {
+            let level = deckcraft_model::text::LevelStyle {
+                run: deckcraft_model::RunProps { fill: Some(red.clone()), ..Default::default() },
+                ..Default::default()
+            };
+            t.list_style.set(0, level);
+            for p in &mut t.paragraphs {
+                p.def_props.fill = Some(red.clone());
+                p.end_props.fill = None;
+                p.runs.iter_mut().for_each(|r| r.props.fill = None);
+            }
+        }
+    }
+    let shown = |s: &Session| -> Vec<Option<deckcraft_model::Fill>> {
+        let st = s.doc().unwrap();
+        let ctx = crate::cmd::text::ctx_for(&st.doc, &st.selection).unwrap();
+        let mut out = vec![];
+        deckcraft_model::walk(std::slice::from_ref(st.shape(id).unwrap()), &mut |sh, _| {
+            for p in sh.text.iter().flat_map(|t| &t.paragraphs) {
+                out.extend(p.runs.iter().map(|r| deckcraft_model::resolve::run(&ctx, sh, p, &r.props).fill));
+            }
+        });
+        out
+    };
+    assert!(!shown(&s).is_empty() && shown(&s).iter().all(|f| *f == Some(red.clone())), "the text shows the file's default colour");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert!(shown(&s).iter().all(|f| *f != Some(red.clone())), "Automatic clears it: {:?}", shown(&s));
+}
+
 /// `format.color` with `color: null` is Automatic on a selected graphic (generated or imported); without a graphic it
 /// is refused like a missing colour.
 #[test]
