@@ -338,7 +338,6 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let selection = crate::cmd::target_selection(s, &target, "text.set")?;
     let cell = p.get("cell").and_then(Value::as_array).and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
     let inherited = inherited_aligns_in(s, id, &selection);
-    let was = if slide.is_some() { None } else { crate::cmd::smartart::scale_before_edit(s, id) };
     edit_shapes(s, &target, "text.set", |sh| {
         let target = match (&mut sh.kind, cell) {
             (ShapeKind::Table(t), Some((r, c))) => t.cell_mut(r, c).map(|x| &mut x.text),
@@ -377,8 +376,6 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         fit_text_box_in(s, id, &selection)?;
     } else {
         fit_text_box(s, id)?;
-        // A node of a SmartArt graphic: the nodes share one scale, as after typing.
-        crate::cmd::smartart::share_after_text_edit(s, id, was)?;
     }
     ok()
 }

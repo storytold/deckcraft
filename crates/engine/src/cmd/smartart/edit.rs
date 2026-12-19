@@ -24,40 +24,137 @@ fn diagram_group(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
     None
 }
 
-/// Before text in shape `id` changes: the scale generation gives the text its graphic has now, for
-/// [`share_after_text_edit`] to tell the sizes generation gave from the ones the user set. `None` where
-/// `id` is not in a generated, automatically sized graphic.
-pub(crate) fn scale_before_edit(s: &Session, id: ShapeId) -> Option<f64> {
-    let st = s.doc().ok()?;
-    let g = current_shapes(&st.doc, &st.selection).and_then(|l| diagram_group(l, id))?;
+/// Whether shape `id` is a SmartArt graphic of `shapes` or inside one: its text is fitted with the
+/// graphic's, at one scale for every node.
+pub(crate) fn in_graphic(shapes: &[Shape], id: ShapeId) -> bool {
+    diagram_group(shapes, id).is_some()
+}
+
+/// The scale generation gives the text graphic `g` has now. `None` where `g` is not a generated,
+/// automatically sized graphic.
+fn generated_scale_of(g: &Shape) -> Option<f64> {
     let mut d = g.diagram.clone().filter(|d| !d.imported && d.font_size.is_none())?;
     let ShapeKind::Group { children, child } = &g.kind else { return None };
     sync_text(&mut d, children);
     Some(super::paint::generated_scale(&d, *child))
 }
 
-/// [`share_after_text_edit`] where no text changed (the graphic's box did, or its text shrinks again).
-pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
-    let was = scale_before_edit(s, id);
-    share_after_text_edit(s, id, was)
+/// Every SmartArt graphic under `shapes`, those inside ordinary groups too.
+fn each_graphic<'a>(shapes: &'a [Shape], depth: usize, f: &mut impl FnMut(&'a Shape)) {
+    for sh in shapes {
+        if let ShapeKind::Group { children, .. } = &sh.kind {
+            if sh.diagram.is_some() {
+                f(sh);
+            } else if depth < 64 {
+                each_graphic(children, depth + 1, f);
+            }
+        }
+    }
 }
 
-/// After text in a node changed: fit the graphic's text afresh at one shared scale, so the nodes
-/// that were not edited do not keep a scale from the old text (PowerPoint sizes them alike).
-/// `was` is what [`scale_before_edit`] gave before the change.
-pub(crate) fn share_after_text_edit(s: &mut Session, id: ShapeId, was: Option<f64>) -> Result<()> {
-    // Look before cloning: most text edits are not in a graphic.
-    let st = s.doc()?;
-    let Some(gid) = current_shapes(&st.doc, &st.selection).and_then(|l| diagram_group(l, id)).map(|g| g.id) else { return Ok(()) };
+/// Whether graphic `now` is graphic `was` with some of its text changed: the same shapes (a
+/// regenerated graphic has new ones, already sized by generation), and a text body that differs.
+fn text_changed(was: &Shape, now: &Shape) -> bool {
+    fn texts<'a>(shapes: &'a [Shape], depth: usize, out: &mut Vec<(ShapeId, Option<&'a TextBody>)>) {
+        for sh in shapes {
+            out.push((sh.id, sh.text.as_ref()));
+            if depth < 64 {
+                texts(sh.children(), depth + 1, out);
+            }
+        }
+    }
+    let (mut a, mut b) = (vec![], vec![]);
+    texts(was.children(), 0, &mut a);
+    texts(now.children(), 0, &mut b);
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0) && a.iter().zip(&b).any(|(x, y)| x.1 != y.1)
+}
+
+/// After any edit of a presentation: every SmartArt graphic whose text the edit changed is fitted
+/// again ([`refit_graphic`]), on whichever slide, master or layout it is. `old` is the presentation
+/// before the edit; a graphic is compared with its own earlier state, and what generation gave its
+/// text then tells the sizes generation made from the ones the user set. Every way text changes
+/// comes through here (typing, deleting, pasting, AutoCorrect, replacing, `text.set`), so none
+/// leaves a graphic at the sizes of its old text.
+pub(crate) fn refit_edited(old: &Presentation, new: &mut Presentation) {
+    use crate::{Selection, Target};
+    let mut work: Vec<(Selection, ShapeId, Option<f64>)> = vec![];
+    let mut tree = |sel: Selection, was: &[Shape], now: &[Shape]| {
+        each_graphic(now, 0, &mut |g| {
+            let mut before = None;
+            each_graphic(was, 0, &mut |b| {
+                if b.id == g.id {
+                    before = Some(b);
+                }
+            });
+            if let Some(before) = before
+                && text_changed(before, g)
+            {
+                work.push((sel.clone(), g.id, generated_scale_of(before)));
+            }
+        });
+    };
+    // Each slide, master and layout against its own earlier state, found by id: indices shift when
+    // one is moved, inserted or deleted, and shape ids repeat across slides.
+    for (i, slide) in new.slides.iter().enumerate() {
+        if let Some(before) = old.slides.iter().find(|s| s.id == slide.id)
+            && !std::sync::Arc::ptr_eq(before, slide)
+        {
+            tree(Selection { slide: i, ..Default::default() }, &before.shapes, &slide.shapes);
+        }
+    }
+    for (m, master) in new.masters.iter().enumerate() {
+        let Some(before) = old.masters.iter().find(|x| x.id == master.id).filter(|b| !std::sync::Arc::ptr_eq(b, master)) else { continue };
+        tree(Selection { target: Target::Master { master: m }, ..Default::default() }, &before.shapes, &master.shapes);
+        for (l, layout) in master.layouts.iter().enumerate() {
+            if let Some(was) = before.layouts.iter().find(|x| x.id == layout.id) {
+                tree(Selection { target: Target::Layout { master: m, layout: l }, ..Default::default() }, &was.shapes, &layout.shapes);
+            }
+        }
+    }
+    for target in [Target::NotesMaster, Target::Handout] {
+        if let (Some(before), Some(after)) = (crate::page_master(old, target), crate::page_master(new, target))
+            && !std::sync::Arc::ptr_eq(before, after)
+        {
+            tree(Selection { target, ..Default::default() }, &before.shapes, &after.shapes);
+        }
+    }
+    for (sel, gid, was) in work {
+        refit_graphic(new, &sel, gid, was);
+    }
+}
+
+/// Fit the graphic shape `id` is (or is inside) again where no text changed: its box did, or its
+/// text shrinks again.
+pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
+    let sel = s.doc()?.selection.clone();
+    share_after_edit_in(s, id, &sel)
+}
+
+/// [`share_after_edit`] on the shape tree `sel` names, which need not be the one shown.
+pub(crate) fn share_after_edit_in(s: &mut Session, id: ShapeId, sel: &crate::Selection) -> Result<()> {
+    // Look before cloning: most shapes are not in a graphic.
     let st = s.doc_mut()?;
+    let Some(g) = diagram_group(crate::shapes_of(&st.doc, sel), id) else { return Ok(()) };
+    let (gid, was) = (g.id, generated_scale_of(g));
     let mut d = (*st.doc).clone();
-    let sel = st.selection.clone();
-    let Some(list) = crate::shapes_mut(&mut d, &sel) else { return Ok(()) };
+    if refit_graphic(&mut d, sel, gid, was) {
+        st.doc = std::sync::Arc::new(d);
+        st.revision += 1;
+    }
+    Ok(())
+}
+
+/// Fit the text of graphic `gid`, in the shape tree `sel` names, afresh at one shared scale, so the
+/// nodes that were not edited do not keep a scale from the old text (PowerPoint sizes them alike).
+/// `was` is the scale generation gave the text the graphic had before the change (`None`: it was
+/// not a generated, automatically sized graphic). Whether the graphic was found.
+fn refit_graphic(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId, was: Option<f64>) -> bool {
+    let list = crate::shapes_of(d, sel);
     let space = super::paint::child_space(list, gid);
     let Some((ShapeKind::Group { children, child }, Some(_), diagram)) =
         deckcraft_model::find_shape(list, gid).map(|g| (g.kind.clone(), g.xfrm, g.diagram.clone()))
     else {
-        return Ok(());
+        return false;
     };
     let mut kids = children;
     // A generated graphic sized automatically takes the sizes a fresh layout gives the new text, so
@@ -78,18 +175,17 @@ pub(crate) fn share_after_text_edit(s: &mut Session, id: ShapeId, was: Option<f6
             (*font_scale, *line_reduction) = (Some(1.0), 0.0);
         }
     });
-    let Some(ctx) = crate::cmd::text::ctx_for(&d, &sel) else { return Ok(()) };
-    super::paint::share_shrink(&ctx, &mut kids, space);
-    drop(ctx);
-    if let Some(list) = crate::shapes_mut(&mut d, &sel)
+    if let Some(ctx) = crate::cmd::text::ctx_for(d, sel) {
+        super::paint::share_shrink(&ctx, &mut kids, space);
+    }
+    if let Some(list) = crate::shapes_mut(d, sel)
         && let Some(g) = deckcraft_model::find_shape_mut(list, gid)
         && let ShapeKind::Group { children, .. } = &mut g.kind
     {
         *children = kids;
-        st.doc = std::sync::Arc::new(d);
-        st.revision += 1;
+        return true;
     }
-    Ok(())
+    false
 }
 
 /// The size a graphic's text shows: for a generated graphic the one set for every node (regeneration
