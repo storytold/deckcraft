@@ -25,25 +25,145 @@ fn diagram_group(shapes: &[Shape], id: ShapeId) -> Option<&Shape> {
     None
 }
 
-/// After text in a node changed: fit the graphic's text afresh at one shared scale, so the nodes
-/// that were not edited do not keep a scale from the old text (PowerPoint sizes them alike).
+/// Whether shape `id` is a SmartArt graphic of `shapes` or inside one: its text is fitted with the
+/// graphic's, at one scale for every node.
+pub(crate) fn in_graphic(shapes: &[Shape], id: ShapeId) -> bool {
+    diagram_group(shapes, id).is_some()
+}
+
+/// Every SmartArt graphic under `shapes`, those inside ordinary groups too.
+fn each_graphic<'a>(shapes: &'a [Shape], depth: usize, f: &mut impl FnMut(&'a Shape)) {
+    for sh in shapes {
+        if let ShapeKind::Group { children, .. } = &sh.kind {
+            if sh.diagram.is_some() {
+                f(sh);
+            } else if depth < 64 {
+                each_graphic(children, depth + 1, f);
+            }
+        }
+    }
+}
+
+/// Whether text `a` and text `b` fit their box alike: the same but for what only paints the
+/// glyphs (colour, outline, highlight, effects) or names them (links, language). A change of
+/// those alone moves no line, so it leaves a graphic's scale as it is, one the file saved too.
+fn fits_alike(a: &TextBody, b: &TextBody) -> bool {
+    fn plain(t: &TextBody) -> TextBody {
+        fn unpainted(p: &mut deckcraft_model::RunProps) {
+            (p.fill, p.outline, p.highlight, p.underline_color) = (None, None, None, None);
+            (p.shadow, p.inner_shadow, p.glow, p.reflection, p.soft_edge) = (None, None, None, None, None);
+            (p.link, p.hover, p.lang, p.alt_lang, p.no_proof) = (None, None, None, None, None);
+        }
+        let mut t = t.clone();
+        for p in &mut t.paragraphs {
+            p.runs.iter_mut().for_each(|r| unpainted(&mut r.props));
+            unpainted(&mut p.end_props);
+        }
+        t
+    }
+    a == b || plain(a) == plain(b)
+}
+
+/// Whether graphic `now` is graphic `was` with some of its text changed: the same shapes (a
+/// regenerated graphic has new ones, already fitted by generation), and a text that no longer fits
+/// as it did ([`fits_alike`]).
+fn text_changed(was: &Shape, now: &Shape) -> bool {
+    fn texts<'a>(shapes: &'a [Shape], depth: usize, out: &mut Vec<(ShapeId, Option<&'a TextBody>)>) {
+        for sh in shapes {
+            out.push((sh.id, sh.text.as_ref()));
+            if depth < 64 {
+                texts(sh.children(), depth + 1, out);
+            }
+        }
+    }
+    let (mut a, mut b) = (vec![], vec![]);
+    texts(was.children(), 0, &mut a);
+    texts(now.children(), 0, &mut b);
+    let alike = |x: Option<&TextBody>, y: Option<&TextBody>| match (x, y) {
+        (Some(x), Some(y)) => fits_alike(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0) && a.iter().zip(&b).any(|(x, y)| !alike(x.1, y.1))
+}
+
+/// After any edit of a presentation: every SmartArt graphic whose text the edit changed is fitted
+/// again ([`refit_graphic`]), on whichever slide, master or layout it is. `old` is the presentation
+/// before the edit; a graphic is compared with its own earlier state. Every way text changes comes
+/// through here (typing, deleting, pasting, AutoCorrect, replacing, `text.set`), so none leaves a
+/// graphic at the scale of its old text.
+pub(crate) fn refit_edited(old: &Presentation, new: &mut Presentation) {
+    use crate::{Selection, Target};
+    let mut work: Vec<(Selection, ShapeId)> = vec![];
+    let mut tree = |sel: Selection, was: &[Shape], now: &[Shape]| {
+        each_graphic(now, 0, &mut |g| {
+            let mut before = None;
+            each_graphic(was, 0, &mut |b| {
+                if b.id == g.id {
+                    before = Some(b);
+                }
+            });
+            if before.is_some_and(|before| text_changed(before, g)) {
+                work.push((sel.clone(), g.id));
+            }
+        });
+    };
+    // Each slide, master and layout against its own earlier state, found by id: indices shift when
+    // one is moved, inserted or deleted, and shape ids repeat across slides.
+    for (i, slide) in new.slides.iter().enumerate() {
+        if let Some(before) = old.slides.iter().find(|s| s.id == slide.id)
+            && !std::sync::Arc::ptr_eq(before, slide)
+        {
+            tree(Selection { slide: i, ..Default::default() }, &before.shapes, &slide.shapes);
+        }
+    }
+    for (m, master) in new.masters.iter().enumerate() {
+        let Some(before) = old.masters.iter().find(|x| x.id == master.id).filter(|b| !std::sync::Arc::ptr_eq(b, master)) else { continue };
+        tree(Selection { target: Target::Master { master: m }, ..Default::default() }, &before.shapes, &master.shapes);
+        for (l, layout) in master.layouts.iter().enumerate() {
+            if let Some(was) = before.layouts.iter().find(|x| x.id == layout.id) {
+                tree(Selection { target: Target::Layout { master: m, layout: l }, ..Default::default() }, &was.shapes, &layout.shapes);
+            }
+        }
+    }
+    for target in [Target::NotesMaster, Target::Handout] {
+        if let (Some(before), Some(after)) = (crate::page_master(old, target), crate::page_master(new, target))
+            && !std::sync::Arc::ptr_eq(before, after)
+        {
+            tree(Selection { target, ..Default::default() }, &before.shapes, &after.shapes);
+        }
+    }
+    for (sel, gid) in work {
+        refit_graphic(new, &sel, gid);
+    }
+}
+
+/// Fit the graphic shape `id` is (or is inside) again where no text changed: its box did, or its
+/// text shrinks again.
+#[cfg(test)]
 pub(crate) fn share_after_edit(s: &mut Session, id: ShapeId) -> Result<()> {
-    // Look before cloning: most text edits are not in a graphic.
-    let st = s.doc()?;
-    let Some(gid) = current_shapes(&st.doc, &st.selection).and_then(|l| diagram_group(l, id)).map(|g| g.id) else { return Ok(()) };
+    let sel = s.doc()?.selection.clone();
+    share_after_edit_in(s, id, &sel)
+}
+
+/// [`share_after_edit`] on the shape tree `sel` names, which need not be the one shown.
+pub(crate) fn share_after_edit_in(s: &mut Session, id: ShapeId, sel: &crate::Selection) -> Result<()> {
+    // Look before cloning: most shapes are not in a graphic.
     let st = s.doc_mut()?;
+    let Some(gid) = diagram_group(crate::shapes_of(&st.doc, sel), id).map(|g| g.id) else { return Ok(()) };
     let mut d = (*st.doc).clone();
-    let sel = st.selection.clone();
-    if share_in(&mut d, &sel, gid) {
+    if refit_graphic(&mut d, sel, gid) {
         st.doc = std::sync::Arc::new(d);
         st.revision += 1;
     }
     Ok(())
 }
 
-/// [`share_after_edit`] on the document `d` itself; whether the graphic's shapes were replaced.
-fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool {
-    let Some(list) = crate::shapes_mut(d, sel) else { return false };
+/// Fit the text of graphic `gid`, in the shape tree `sel` names, afresh at one shared scale, so the
+/// nodes that were not edited do not keep a scale from the old text (PowerPoint sizes them alike).
+/// Whether the graphic was found.
+fn refit_graphic(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool {
+    let list = crate::shapes_of(d, sel);
     let space = super::paint::child_space(list, gid);
     let Some(ShapeKind::Group { children, .. }) = deckcraft_model::find_shape(list, gid).filter(|g| g.xfrm.is_some()).map(|g| g.kind.clone()) else {
         return false;
@@ -57,9 +177,9 @@ fn share_in(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId) -> bool 
             (*font_scale, *line_reduction) = (Some(1.0), 0.0);
         }
     });
-    let Some(ctx) = crate::cmd::text::ctx_for(d, sel) else { return false };
-    super::paint::share_shrink(&ctx, &mut kids, space);
-    drop(ctx);
+    if let Some(ctx) = crate::cmd::text::ctx_for(d, sel) {
+        super::paint::share_shrink(&ctx, &mut kids, space);
+    }
     if let Some(list) = crate::shapes_mut(d, sel)
         && let Some(g) = deckcraft_model::find_shape_mut(list, gid)
         && let ShapeKind::Group { children, .. } = &mut g.kind
@@ -467,7 +587,7 @@ fn restyle(s: &mut Session, gid: ShapeId, cmd: &str, share: bool, note: impl FnO
         }
         // The nodes share one scale again, in the same edit.
         if share {
-            share_in(doc, sel, gid);
+            refit_graphic(doc, sel, gid);
         }
         Ok(())
     })
