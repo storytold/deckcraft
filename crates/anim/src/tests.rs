@@ -1841,3 +1841,87 @@ fn morph_group_layout_preserves_ordered_connector_attachments() {
     }
     assert!(!morph_pairs(&a, &changed_payload).contains(&(ShapeId(10), ShapeId(30))));
 }
+
+#[test]
+fn morph_group_signature_ignores_nested_presentation_formatting() {
+    use deckcraft_model::{Line, ShapeKind};
+
+    let group = |root, child, link, table, x, formatted| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
+        kind: ShapeKind::Group {
+            children: vec![
+                Shape { id: ShapeId(child), ..shape(child, "Box") },
+                Shape {
+                    id: ShapeId(link),
+                    kind: ShapeKind::Connector { start: Some((ShapeId(child), 0)), end: None },
+                    line: formatted.then_some(Line { width: Some(6.0), ..Default::default() }),
+                    ..Default::default()
+                },
+                Shape {
+                    id: ShapeId(table),
+                    kind: ShapeKind::Table(Default::default()),
+                    line: formatted.then_some(Line { width: Some(6.0), ..Default::default() }),
+                    ..Default::default()
+                },
+            ],
+            child: Default::default(),
+        },
+        ..Default::default()
+    };
+    let a = Slide { shapes: vec![group(1, 2, 3, 4, 0.0, false)], ..Default::default() };
+    let b = Slide { shapes: vec![group(5, 6, 7, 8, 200.0, true)], ..Default::default() };
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(5))));
+
+    // Connector endpoints, child order and kind remain part of the group signature.
+    for change in ["endpoint", "order", "kind"] {
+        let mut changed = b.clone();
+        if let ShapeKind::Group { children, .. } = &mut changed.shapes[0].kind {
+            match change {
+                "endpoint" => children[1].kind = ShapeKind::Connector { start: Some((ShapeId(6), 1)), end: None },
+                "order" => children.swap(0, 2),
+                "kind" => children[2].kind = ShapeKind::Shape,
+                _ => unreachable!(),
+            }
+        }
+        assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(1), ShapeId(5))), "{change} stays significant");
+    }
+
+    let mut changed_number = b.clone();
+    if let ShapeKind::Group { children, .. } = &mut changed_number.shapes[0].kind {
+        children[0].geom = deckcraft_model::Geom::Preset { name: "rect".into(), adj: vec![0.05] };
+    }
+    assert!(!morph_pairs(&a, &changed_number).contains(&(ShapeId(1), ShapeId(5))), "meaningful geometry values stay significant");
+}
+
+#[test]
+fn morph_group_signature_treats_signed_zero_as_equal_without_rewriting_strings() {
+    use deckcraft_model::ShapeKind;
+
+    let group = |root, child, x, adjustment, description: &str| Shape {
+        id: ShapeId(root),
+        name: "Group 1".into(),
+        xfrm: Some(Xfrm::new(x, 0.0, 100.0, 80.0)),
+        kind: ShapeKind::Group {
+            children: vec![Shape {
+                id: ShapeId(child),
+                geom: deckcraft_model::Geom::Preset { name: "rect".into(), adj: vec![adjustment] },
+                descr: description.into(),
+                ..shape(child, "Box")
+            }],
+            child: Default::default(),
+        },
+        ..Default::default()
+    };
+    let a = Slide { shapes: vec![group(1, 2, 0.0, -0.0, "-0.0")], ..Default::default() };
+    let b = Slide { shapes: vec![group(3, 4, 200.0, 0.0, "-0.0")], ..Default::default() };
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(3))));
+
+    for adjustment in [-0.05, 0.05] {
+        let changed = Slide { shapes: vec![group(3, 4, 200.0, adjustment, "-0.0")], ..Default::default() };
+        assert!(!morph_pairs(&a, &changed).contains(&(ShapeId(1), ShapeId(3))), "{adjustment} stays distinct from signed zero");
+    }
+    let changed_string = Slide { shapes: vec![group(3, 4, 200.0, 0.0, "0.0")], ..Default::default() };
+    assert!(!morph_pairs(&a, &changed_string).contains(&(ShapeId(1), ShapeId(3))), "string payload is preserved");
+}

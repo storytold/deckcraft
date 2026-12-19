@@ -153,7 +153,7 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     // group can reference them regardless of slide order. Newly paired groups never become
     // external targets here, preventing cycles and order-dependent group matching.
     for groups in [false, true] {
-        let mut presentation: HashMap<(String, String), VecDeque<usize>> = HashMap::new();
+        let mut presentation: HashMap<(String, u64), Vec<(PresentationSignature, VecDeque<usize>)>> = HashMap::new();
         for (j, shape) in b.shapes.iter().enumerate() {
             if !used_b[j]
                 && !shape.name.is_empty()
@@ -161,7 +161,12 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 && matches!(shape.kind, ShapeKind::Group { .. }) == groups
                 && let Some(signature) = presentation_signature(shape, &counts_b, &external_b)
             {
-                presentation.entry((shape.name.clone(), signature)).or_default().push_back(j);
+                let bucket = presentation.entry((shape.name.clone(), signature.hash)).or_default();
+                if let Some((_, queue)) = bucket.iter_mut().find(|(candidate, _)| candidate == &signature) {
+                    queue.push_back(j);
+                } else {
+                    bucket.push((signature, VecDeque::from([j])));
+                }
             }
         }
         for (i, shape) in a.shapes.iter().enumerate() {
@@ -169,7 +174,8 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
                 continue;
             }
             let Some(signature) = presentation_signature(shape, &counts_a, &external_a) else { continue };
-            let Some(queue) = presentation.get_mut(&(shape.name.clone(), signature)) else { continue };
+            let Some(bucket) = presentation.get_mut(&(shape.name.clone(), signature.hash)) else { continue };
+            let Some((_, queue)) = bucket.iter_mut().find(|(candidate, _)| candidate == &signature) else { continue };
             if let Some(j) = first_plain(queue, &used_b) {
                 used_a[i] = true;
                 used_b[j] = true;
@@ -224,8 +230,15 @@ pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
 type EndpointKey = (bool, u32, u32);
 type AttachmentKey = (Option<EndpointKey>, Option<EndpointKey>);
 
+#[derive(Clone, Debug, PartialEq)]
+struct PresentationSignature {
+    hash: u64,
+    shape: Shape,
+    attachments: Vec<AttachmentKey>,
+}
+
 /// Identity for presentation-only changes. Keep payloads and child order in the key.
-fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, external: &HashMap<ShapeId, ShapeId>) -> Option<String> {
+fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, external: &HashMap<ShapeId, ShapeId>) -> Option<PresentationSignature> {
     // Traversal positions identify corresponding children after duplication. Reject duplicate
     // ids, including collisions elsewhere on the slide, before resolving any reference.
     let mut internal = HashMap::new();
@@ -261,8 +274,8 @@ fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, exter
         if depth > 64 {
             return None;
         }
-        // Connector payload stays intact apart from references, compared separately with
-        // ordered sites and explicit internal/external identities. Free ends stay free.
+        // Connector endpoints are compared separately with ordered sites and explicit
+        // internal/external identities. Presentation formatting is normalized below.
         if let ShapeKind::Connector { start, end } = &mut shape.kind {
             if depth == 0 {
                 return None;
@@ -273,6 +286,10 @@ fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, exter
             shape.id = ShapeId(0);
             shape.name.clear();
             shape.xfrm = None;
+            shape.fill = None;
+            shape.line = None;
+            shape.effects = None;
+            shape.style = None;
             return Some(());
         }
         if !matches!(shape.kind, ShapeKind::Shape | ShapeKind::Picture { .. } | ShapeKind::Group { .. }) {
@@ -282,6 +299,10 @@ fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, exter
             shape.id = ShapeId(0);
             shape.name.clear();
             shape.xfrm = None;
+            shape.fill = None;
+            shape.line = None;
+            shape.effects = None;
+            shape.style = None;
             return Some(());
         }
         shape.id = ShapeId(0);
@@ -311,7 +332,7 @@ fn presentation_signature(shape: &Shape, counts: &HashMap<ShapeId, usize>, exter
     }
     let mut normalized = shape.clone();
     normalize(&mut normalized, 0, &mut resolve_end, &mut attachments)?;
-    Some(format!("{normalized:?}:{attachments:?}"))
+    Some(PresentationSignature { hash: shape_hash(&normalized), shape: normalized, attachments })
 }
 
 fn connector(s: &Shape) -> bool {
