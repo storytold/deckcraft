@@ -491,6 +491,12 @@ impl BrowserRecents for Recents {
         }
         if self.enqueue(Action::Open { id: id.into(), promote: true }) {
             self.state.borrow_mut().open_pending = true;
+        } else {
+            let mut state = self.state.borrow_mut();
+            if state.open.is_none() {
+                state.open = Some(BrowserRecentOpen::Unavailable);
+            }
+            self.egui.request_repaint();
         }
     }
 
@@ -874,6 +880,41 @@ mod tests {
             matches!(worker.take_open(), Some(BrowserRecentOpen::Found { entry, bytes }) if entry.id == id && entry.revision.is_some() && bytes == b"legacy bytes")
         );
         assert!(worker.entries().iter().any(|entry| entry.id == id && entry.revision.is_some()));
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn full_queue_open_refusal_is_consumable_and_accepted_open_is_not_clobbered() {
+        let worker = test_worker();
+        let saved = worker.remember("Saved.deckcraft", b"saved bytes").unwrap();
+        worker.clone().drain().await;
+        let entries_before = worker.entries();
+        fill_action_queue(&worker);
+        let queued_before = worker.state.borrow().queue.len();
+        let pending_bytes_before = worker.state.borrow().pending_bytes;
+
+        worker.open(&saved.id);
+
+        assert_eq!(worker.state.borrow().queue.len(), queued_before);
+        assert_eq!(worker.state.borrow().pending_bytes, pending_bytes_before);
+        assert!(!worker.state.borrow().open_pending);
+        assert!(worker.entries() == entries_before);
+        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Unavailable)));
+        assert!(worker.take_open().is_none(), "a refused click yields one consumable result");
+        let unchanged = perform(&worker.database, Action::Open { id: saved.id.clone(), promote: false }).await.unwrap();
+        assert!(matches!(unchanged.open, Some(BrowserRecentOpen::Found { entry, bytes }) if entry == saved && bytes == b"saved bytes"));
+
+        worker.clone().drain().await;
+        worker.state.borrow_mut().active = true;
+        worker.open(&saved.id);
+        let accepted_queue_len = worker.state.borrow().queue.len();
+        worker.open(&saved.id);
+        assert_eq!(worker.state.borrow().queue.len(), accepted_queue_len, "a second click does not enqueue another Open");
+        worker.clone().drain().await;
+        worker.open(&saved.id);
+        assert_eq!(worker.state.borrow().queue.len(), 0, "a completed but unconsumed Open remains the current result");
+        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Found { entry, bytes }) if entry.id == saved.id && bytes == b"saved bytes"));
+        assert!(worker.take_open().is_none());
         delete_test_database(&worker.database);
     }
 
