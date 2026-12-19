@@ -9,7 +9,6 @@ struct MoveDrag {
     origs: Vec<(ShapeId, Xfrm)>,
     moved: bool,
     duplicate: bool,
-    enter_text: Option<(ShapeId, Point)>,
 }
 
 /// Samples one ink or freeform gesture keeps; later pointer moves extend it no further.
@@ -24,15 +23,8 @@ impl Session {
         }
         let Some(drag) = self.tool.drag.clone() else { return Ok(Value::Null) };
         match drag {
-            Drag::Guide { index } => {
-                let vertical = self.active().and_then(|d| d.doc.guides.get(index)).is_some_and(|g| g.vertical);
-                let pos = if vertical { p.x } else { p.y };
-                // Guides move in whole points unless snapping is off, as in PowerPoint.
-                let pos = if self.prefs.snap_to_grid && !mods.alt { pos.round() } else { pos };
-                self.tool.guide_drag = Some((index, pos));
-            }
-            Drag::Move { ids, start, origs, moved, duplicate, enter_text } => {
-                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate, enter_text }, p, mods, tol);
+            Drag::Move { ids, start, origs, moved, duplicate, .. } => {
+                return self.drag_move(MoveDrag { ids, start, origs, moved, duplicate }, p, mods, tol);
             }
             Drag::Resize { id, orig, ids, handle, origs, start } => {
                 let keep_aspect = mods.shift || self.is_picture(id);
@@ -217,7 +209,7 @@ impl Session {
     }
 
     fn drag_move(&mut self, drag: MoveDrag, p: Point, mods: Mods, tol: f64) -> Result<Value> {
-        let MoveDrag { ids, start, origs, moved, duplicate, enter_text } = drag;
+        let MoveDrag { ids, start, origs, moved, duplicate } = drag;
         let mut d = p - start;
         if !moved && (d.hypot() < tol.max(1.0) || origs.is_empty()) {
             return Ok(Value::Null);
@@ -270,7 +262,7 @@ impl Session {
             Ok(())
         })?;
         self.tool.drag =
-            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: enter_text.filter(|_| false) });
+            Some(Drag::Move { ids: ids_now, start, origs: origs2, moved: true, duplicate: false, enter_text: None, deselect_on_click: None });
         Ok(Value::Null)
     }
 

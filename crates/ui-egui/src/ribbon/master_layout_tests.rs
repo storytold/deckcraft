@@ -10,25 +10,18 @@ use serde_json::json;
 
 use crate::{Services, SlideApp};
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+fn harness(session: Session) -> Harness<'static, SlideApp> {
+    let mut h = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Slide Master".into();
     h.run_steps(3);
     h
 }
 
-fn app_on_blank() -> (SlideApp, usize) {
+fn app_on_blank() -> (Session, usize) {
     let mut session = Session::with_new();
     let blank = session.doc().unwrap().doc.masters[0].layouts.iter().position(|l| l.name == "Blank").unwrap();
     session.execute("view.slideMaster", &json!({"master": 0, "layout": blank})).unwrap();
-    let mut app = SlideApp::new(session, Services::default());
-    app.ui.tab = "Slide Master".into();
-    (app, blank)
+    (session, blank)
 }
 
 fn click_check(h: &mut Harness<'_, SlideApp>, label: &str) {

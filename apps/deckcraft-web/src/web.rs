@@ -1,13 +1,21 @@
-//! The browser shell: web `Services`, drag-and-drop, and the eframe web runner.
+//! The browser shell: platform services, the embedding page, and the eframe web runner.
 
-use deckcraft_engine::Session;
-use deckcraft_ui_egui::{Inbox, InboxEvent, InboxFile, Services, SlideApp};
+use std::sync::Arc;
+
+use craft::automation::control::ControlChannel;
+use craft::host::target::ShellInfo;
+use craft::host::{AppInfo, Host, Wake};
+use craft::platform::browser_files::BrowserFiles;
+use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
+use craft::settings::Location;
+use craft::ui::runtime::InstallSpec;
+use craft::ui::runtime::env::SystemReader;
+use craft::web_host::{Mode, link::role_token};
+use craft::window::policy::Frame;
+use craft::window::system::SystemWindows;
+use deckcraft_ui_egui::{Platform, SlideApp};
 use wasm_bindgen::JsCast as _;
 
-const PRESENTATION_EXTS: &[&str] = &["deckcraft", "pptx", "potx", "ppsx", "ppt", "pot", "pps", "txt", "md"];
-const PICTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff"];
-const AUDIO_EXTS: &[&str] = &["wav", "mp3", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff"];
-const VIDEO_EXTS: &[&str] = &["mp4", "m4v", "mov", "webm"];
 const CANVAS_ID: &str = "deckcraft_canvas";
 const LOADING_ID: &str = "deckcraft_loading";
 
@@ -15,6 +23,7 @@ const LOADING_ID: &str = "deckcraft_loading";
 /// build the sample or blank deck, and replace the loading element when launch finishes.
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
+    craft::font_catalog::app::start(craft::font_catalog::app::AppFonts { store_poll: None, ..Default::default() });
     wasm_bindgen_futures::spawn_local(async {
         let Some(document) = web_sys::window().and_then(|w| w.document()) else {
             log::error!("no document");
@@ -28,12 +37,16 @@ pub fn start() {
         // opens presentations in it and stores what it saves (`host`); `data-host="page"` on the
         // canvas opts a page in that runs DeckCraft in its own document. The presenter popup is
         // never the framed page.
-        let hosted = crate::presenter::token().is_none();
+        let hash = web_sys::window().and_then(|window| window.location().hash().ok()).unwrap_or_default();
+        let hosted = role_token(&hash).is_none();
         let bridge = if hosted { crate::host::Bridge::detect(&canvas) } else { None };
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
+        let presenter_disabled =
+            bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
+        let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
             && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -48,20 +61,47 @@ pub fn start() {
                     if let Some(rs) = &cc.wgpu_render_state {
                         log::info!("deckcraft-web {}: wgpu backend {:?}", env!("CARGO_PKG_VERSION"), rs.adapter.get_info().backend);
                     }
-                    deckcraft_ui_egui::install_ime_pass_hooks(&cc.egui_ctx);
-                    // The presenter popup draws DeckCraft's presenter view only, with no framework component, so
-                    // it runs without the framework runtime.
-                    if let Some(token) = crate::presenter::token() {
-                        let presenter = crate::presenter::Popup::new(token, cc.egui_ctx.clone()).map_err(std::io::Error::other)?;
+                    let shell_info = ShellInfo::default();
+                    let repaint = cc.egui_ctx.clone();
+                    let install = InstallSpec::new(shell_info, Arc::new(SystemWindows))
+                        .system(SystemReader::start(move || repaint.request_repaint()))
+                        .app_id(deckcraft_ui_egui::os_window::app_id());
+                    if role_token(&hash).is_some() {
+                        let presenter = crate::presenter::PopupApp::new(&cc.egui_ctx, install).map_err(std::io::Error::other)?;
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
-                    deckcraft_ui_egui::framework::install_headless(&cc.egui_ctx);
-                    let inbox: Inbox = Inbox::default();
-                    let mut services = services(inbox.clone(), cc.egui_ctx.clone());
+                    let wake = cc.egui_ctx.clone();
+                    let files = BrowserFiles::new(move || wake.request_repaint());
+                    let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
+                    let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
+                        .files(Arc::new(files))
+                        .i18n(deckcraft_ui_egui::i18n::host_i18n())
+                        .build();
+                    let wake = cc.egui_ctx.clone();
+                    let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
+                    let platform = Platform {
+                        install,
+                        host,
+                        settings: Location::Memory,
+                        intake: Some(intake),
+                        audio_out: None,
+                        control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
+                        frame: Frame::Native,
+                        at_exit: None,
+                    };
                     if let Some(bridge) = &app_bridge {
-                        bridge.connect(&mut services, cc.egui_ctx.clone());
+                        bridge.listen(cc.egui_ctx.clone());
                     }
-                    let mut app = SlideApp::new(Session::new(), services);
+                    let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
+                    app.services.presenter = if presenter_disabled {
+                        app.disable_presenter_view();
+                        None
+                    } else {
+                        crate::presenter::opener(&cc.egui_ctx)
+                    };
+                    if hide_about_community_link {
+                        app.hide_about_community_link();
+                    }
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -82,8 +122,7 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    crate::api::install(&mut app, cc.egui_ctx.clone());
-                    Ok(Box::new(WebShell { app, inbox, bridge: app_bridge }))
+                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
                 }),
             )
             .await;
@@ -97,7 +136,20 @@ pub fn start() {
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
                 Ok(()) => el.remove(),
-                Err(e) => el.set_inner_html(&format!("<p>DeckCraft failed to start: {e:?}</p><p>A browser with WebGPU or WebGL2 is required.</p>")),
+                Err(e) => {
+                    el.set_text_content(None);
+                    for text in [format!("DeckCraft failed to start: {e:?}"), "A browser with WebGPU or WebGL2 is required.".to_owned()] {
+                        match document.create_element("p") {
+                            Ok(paragraph) => {
+                                paragraph.set_text_content(Some(&text));
+                                if let Err(error) = el.append_child(&paragraph) {
+                                    log::error!("couldn't display startup failure: {error:?}");
+                                }
+                            }
+                            Err(error) => log::error!("couldn't display startup failure: {error:?}"),
+                        }
+                    }
+                }
             }
         }
     });
@@ -117,13 +169,25 @@ fn query_has(key: &str) -> bool {
     web_sys::UrlSearchParams::new_with_str(&query()).is_ok_and(|q| q.has(key))
 }
 
-/// Wraps the app to read dropped files asynchronously (browsers can't read them synchronously)
-/// and feed them through the inbox.
+/// PdfCraft-compatible flag: present values are enabled except exact `0` and lowercase `false`.
+fn query_flag(key: &str) -> bool {
+    query_flag_in(&query(), key)
+}
+
+fn query_flag_in(search: &str, key: &str) -> bool {
+    web_sys::UrlSearchParams::new_with_str(search).is_ok_and(|q| {
+        let first_value = q.has(key).then(|| q.get(key)).flatten();
+        crate::query_flag::first_value_enables(first_value.as_deref())
+    })
+}
+
+/// Opens the embedding page's files before app logic and reports dirtiness afterwards.
 struct WebShell {
     app: SlideApp,
-    inbox: Inbox,
     /// The parent page that keeps the files (`?host=parent`).
     bridge: Option<crate::host::Bridge>,
+    /// Feeds the files dropped on the canvas into the app's intake once the browser has read them.
+    drops: IntakeSender,
 }
 
 impl eframe::App for WebShell {
@@ -134,7 +198,6 @@ impl eframe::App for WebShell {
             bridge.open_files(&mut self.app);
         }
         self.app.logic(ctx);
-        self.app.close_path(ctx);
         if let Some(bridge) = &self.bridge {
             bridge.report_dirty(&self.app);
         }
@@ -145,32 +208,30 @@ impl eframe::App for WebShell {
         }
     }
 
-    /// Consume browser drops with fresh input, capture the identity before the asynchronous read,
-    /// and deliver the id, name, and bytes through the inbox.
+    /// Delegate only this pass's input to the app's framework hooks. Browsers read dropped files
+    /// only asynchronously: this pass's drops are taken here and reach the app's intake, in drop
+    /// order, once read. A file that cannot be read arrives without bytes, which the app reports.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        // Browsers cannot read dropped files synchronously. Consume this pass's drops here, with
-        // fresh input, and capture the document/slide before the asynchronous read finishes.
-        for f in std::mem::take(&mut raw.dropped_files) {
-            let id = self.app.begin_external_file("drop");
-            let inbox = self.inbox.clone();
-            let ctx = ctx.clone();
+        let dropped = std::mem::take(&mut raw.dropped_files);
+        if !dropped.is_empty() {
+            let drops = self.drops.clone();
             wasm_bindgen_futures::spawn_local(async move {
-                let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped".into());
-                match f.bytes_async().await {
-                    Ok(bytes) => {
-                        push_inbox(&inbox, InboxEvent::File(InboxFile { id, name, bytes }));
-                        ctx.request_repaint();
-                    }
-                    Err(e) => {
-                        log::error!("couldn't read dropped file {name}: {e}");
-                        push_inbox(&inbox, InboxEvent::Cancelled { id });
-                        ctx.request_repaint();
-                    }
+                let mut files = Vec::with_capacity(dropped.len());
+                for file in dropped {
+                    let name = file.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+                    let bytes = match file.bytes_async().await {
+                        Ok(bytes) => Some(bytes.into()),
+                        Err(error) => {
+                            log::error!("couldn't read dropped file {name}: {error}");
+                            None
+                        }
+                    };
+                    files.push(DroppedFile { path: None, name, bytes });
                 }
+                drops.dropped(files);
             });
         }
         self.app.raw_input_hook(ctx, raw);
-        self.app.before_input(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -178,90 +239,110 @@ impl eframe::App for WebShell {
     }
 }
 
-/// Web services: no file paths, so `pick_open`/`pick_save`/`read` stay `None` and the UI falls
-/// back to `open_async` (browser picker → inbox) and `download`.
-fn services(inbox: Inbox, ctx: egui::Context) -> Services {
-    let open_inbox = inbox.clone();
-    let presenter = match crate::presenter::BrowserHost::new(ctx.clone()) {
-        Ok(host) => Some(Box::new(host) as Box<dyn deckcraft_ui_egui::presenter::Host>),
-        Err(error) => {
-            log::error!("Presenter window: {error}");
-            None
+#[cfg(test)]
+mod wasm_smoke_tests {
+    use deckcraft_engine::Session;
+
+    wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
+
+    /// Remove the test's installed global even when a check returns an error.
+    struct InstalledApi;
+
+    impl Drop for InstalledApi {
+        fn drop(&mut self) {
+            let _ = js_sys::Reflect::delete_property(&js_sys::global(), &wasm_bindgen::JsValue::from_str("deckcraft"));
         }
-    };
-    Services {
-        presenter,
-        open_async: Some(Box::new(move |purpose: &str, request: u64| {
-            let inbox = open_inbox.clone();
-            let ctx = ctx.clone();
-            let dialog = match purpose {
-                "picture" => rfd::AsyncFileDialog::new().add_filter("Pictures", PICTURE_EXTS),
-                "audio" => rfd::AsyncFileDialog::new().add_filter("Audio", AUDIO_EXTS),
-                "video" => rfd::AsyncFileDialog::new().add_filter("Video", VIDEO_EXTS),
-                _ => rfd::AsyncFileDialog::new().add_filter("Presentations", PRESENTATION_EXTS),
-            };
-            wasm_bindgen_futures::spawn_local(async move {
-                let Some(file) = dialog.pick_file().await else {
-                    push_inbox(&inbox, InboxEvent::Cancelled { id: request });
-                    ctx.request_repaint();
-                    return;
-                };
-                let bytes = file.read().await;
-                push_inbox(&inbox, InboxEvent::File(InboxFile { id: request, name: file.file_name(), bytes }));
-                ctx.request_repaint();
-            });
-        })),
-        write: Some(Box::new(|name: &str, bytes: &[u8]| download(name, bytes))),
-        download: Some(Box::new(|name: &str, bytes: &[u8]| {
-            if let Err(e) = download(name, bytes) {
-                log::error!("download of {name} failed: {e}");
-            }
-        })),
-        inbox: Some(inbox),
-        ..Default::default()
     }
-}
 
-fn push_inbox(inbox: &Inbox, event: InboxEvent) {
-    inbox.lock().unwrap_or_else(|e| e.into_inner()).push(event);
-}
+    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen_futures::JsFuture;
 
-/// Trigger a browser download of `bytes` named after the last component of `path`.
-fn download(path: &str, bytes: &[u8]) -> Result<(), String> {
-    let js = |e: wasm_bindgen::JsValue| format!("{e:?}");
-    let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "deckcraft".into());
-    let window = web_sys::window().ok_or("no window")?;
-    let document = window.document().ok_or("no document")?;
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes));
-    let opts = web_sys::BlobPropertyBag::new();
-    opts.set_type(mime_for(&name));
-    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &opts).map_err(js)?;
-    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(js)?;
-    let a: web_sys::HtmlAnchorElement = document.create_element("a").map_err(js)?.dyn_into().map_err(|_| "not an anchor")?;
-    a.set_href(&url);
-    a.set_download(&name);
-    a.style().set_property("display", "none").map_err(js)?;
-    let body = document.body().ok_or("no body")?;
-    body.append_child(&a).map_err(js)?;
-    a.click();
-    a.remove();
-    // Revoke after the click has been dispatched; the download keeps its own reference.
-    let revoke = wasm_bindgen::closure::Closure::once_into_js(move || {
-        web_sys::Url::revoke_object_url(&url).ok();
-    });
-    window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 10_000).map_err(js)?;
-    Ok(())
-}
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let requests = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
+        let mut session = Session::new();
 
-fn mime_for(name: &str) -> &'static str {
-    match name.rsplit('.').next().map(str::to_ascii_lowercase).as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("pdf") => "application/pdf",
-        Some("gif") => "image/gif",
-        Some("txt") => "text/plain",
-        Some("pptx") => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-        Some("deckcraft") => "application/zip",
-        _ => "application/octet-stream",
+        for (command, params, succeeds) in [
+            ("file.new", serde_json::json!({}), true),
+            ("font.add", serde_json::json!({"data": "AAAA"}), false),
+            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
+            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
+        ] {
+            let params_js = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
+            // The exported function schedules its request in a microtask. Check the real
+            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
+                return Err(JsValue::from_str("unexpected browser control request"));
+            }
+            let queued_command =
+                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
+            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
+            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
+            let reply = result_reply(result);
+            let expected = reply.get("result").cloned();
+            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
+            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
+                return Err(JsValue::from_str("unexpected command outcome"));
+            }
+            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            match (JsFuture::from(promise).await, succeeds) {
+                (Ok(value), true) => {
+                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
+                    if actual != expected {
+                        return Err(JsValue::from_str("browser resolved with a different result"));
+                    }
+                }
+                (Err(value), false) => {
+                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
+                    if message != error {
+                        return Err(JsValue::from_str("browser rejected with a different error"));
+                    }
+                }
+                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
+            }
+        }
+        if channel.next_request().is_some() {
+            return Err(JsValue::from_str("unexpected extra browser request"));
+        }
+        Ok(())
+    }
+
+    // Run in a real browser. Malformed commands must reject without stopping the
+    // session, and a later valid command must still resolve.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let result = exercise_browser_commands().await;
+        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn embedded_flag_matches_pdfcraft_query_semantics() {
+        for (search, expected) in [
+            ("", false),
+            ("?other=1", false),
+            ("?embedded", true),
+            ("?embedded=", true),
+            ("?embedded=0", false),
+            ("?embedded=false", false),
+            ("?embedded=1", true),
+            ("?embedded=FALSE", true),
+            ("?Embedded", false),
+            ("?embedded=false&embedded=1", false),
+            ("?embedded=1&embedded=false", true),
+        ] {
+            assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
     }
 }

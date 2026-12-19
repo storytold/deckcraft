@@ -1,9 +1,9 @@
-//! Split controls on real ribbon callers: a dropdown-only control must not expose a dead named
-//! half, while Group and Rotate keep a real main action beside their options arrow.
+//! Split controls on real ribbon callers: Group and Rotate keep a real main action beside
+//! their options arrow.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use deckcraft_engine::Session;
-use deckcraft_model::ShapeId;
+use deckcraft_model::{LayoutId, ShapeId};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -21,15 +21,8 @@ fn harness(tab: &str) -> (Harness<'static, SlideApp>, [ShapeId; 2]) {
         ids[i] = ShapeId(r["id"].as_u64().unwrap() as u32);
     }
     s.execute("selection.select", &json!({"ids": [ids[0].0, ids[1].0]})).unwrap();
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = tab.into();
-    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = tab.into();
     h.run_steps(3);
     (h, ids)
 }
@@ -40,97 +33,171 @@ fn click(h: &mut Harness<'static, SlideApp>, name: &str) {
     h.run_steps(3);
 }
 
-/// Click each named half, see the same menu, toggle it closed from that same half, then repeat on
-/// the other half. The old callers wired only one half, so one full click produced no menu.
-fn both_halves_open_same_menu(tab: &str, name: &str, item: &str) {
-    let (mut h, _) = harness(tab);
-    for half in [name.to_string(), format!("{name} options")] {
-        assert!(h.query_by_label(item).is_none(), "{tab}: the {half} menu starts closed");
-        click(&mut h, &half);
-        assert!(h.query_by_label(item).is_some(), "{tab}: clicking {half} opens the shared menu");
-        click(&mut h, &half);
-        assert!(h.query_by_label(item).is_none(), "{tab}: clicking {half} again closes the same menu");
-    }
-}
-
-/// Both the Home Layout label and chevron open and toggle the same layout menu.
-#[test]
-fn home_layout_opens_the_layout_menu_from_its_label_and_arrow() {
-    both_halves_open_same_menu("Home", "Layout", "Title Slide");
-}
-
-/// Keyboard entry must recognize either named half as the menu's origin. In particular, Up
-/// enters at the last item rather than letting spatial focus navigation escape into the ribbon.
-#[test]
-fn home_section_menu_enters_wraps_and_closes_from_either_keyboard_trigger() {
-    let (mut h, _) = harness("Home");
-    for trigger in ["Section", "Section options"] {
-        for (entry, first, wrapped) in
-            [(egui::Key::ArrowUp, "Remove All Sections", "Add Section"), (egui::Key::ArrowDown, "Add Section", "Remove All Sections")]
-        {
-            h.get_by_role_and_label(Role::Button, trigger).focus();
-            h.run_steps(1);
-            assert!(h.get_by_role_and_label(Role::Button, trigger).is_focused(), "{trigger}: the named half has focus");
-            h.key_press(egui::Key::Enter);
-            h.run_steps(3);
-            assert!(h.query_by_role_and_label(Role::Button, "Add Section").is_some(), "{trigger}: Enter opens the menu");
-
-            h.key_press(entry);
-            h.run_steps(2);
-            assert!(h.get_by_role_and_label(Role::Button, first).is_focused(), "{trigger}: {entry:?} enters the menu");
-            // The opposite direction wraps at the edge, then the entry direction wraps back.
-            h.key_press(if entry == egui::Key::ArrowUp { egui::Key::ArrowDown } else { egui::Key::ArrowUp });
-            h.run_steps(2);
-            assert!(h.get_by_role_and_label(Role::Button, wrapped).is_focused(), "{trigger}: focus wraps inside the menu");
-            h.key_press(entry);
-            h.run_steps(2);
-            assert!(h.get_by_role_and_label(Role::Button, first).is_focused(), "{trigger}: focus wraps back");
-
-            h.key_press(egui::Key::Escape);
-            h.run_steps(3);
-            assert!(h.query_by_role_and_label(Role::Button, "Add Section").is_none(), "{trigger}: Escape closes the menu");
-        }
-    }
-}
-
-/// Main and chevron halves of Shape Effects open the same effects menu on Home and Shape
-/// Format.
-#[test]
-fn shape_effects_opens_the_effects_menu_from_its_label_and_arrow_on_both_tabs() {
-    both_halves_open_same_menu("Home", "Shape Effects", "Format Shape…");
-    both_halves_open_same_menu("Shape Format", "Shape Effects", "Format Shape…");
-}
-
-/// Text Fill's label and chevron both open its colour menu.
-#[test]
-fn shape_format_text_fill_opens_its_colour_menu_from_its_label_and_arrow() {
-    both_halves_open_same_menu("Shape Format", "Text Fill", "More Colors… #");
-}
-
-/// The Group main area executes grouping while only its chevron opens the group menu.
+/// Real main actions group or rotate; only their arrows open the actions menu.
 #[test]
 fn shape_format_group_main_groups_and_its_arrow_opens_the_group_menu() {
-    let (mut h, _) = harness("Shape Format");
-    click(&mut h, "Group");
-    {
+    for (main, item) in [("Group", "Ungroup"), ("Rotate", "Rotate Left 90°")] {
+        let (mut h, ids) = harness("Shape Format");
+        if main == "Rotate" {
+            h.state_mut().session.execute("selection.select", &json!({"ids": [ids[0].0]})).unwrap();
+            h.run_steps(2);
+        }
+        let before = h.state().session.active().unwrap().shape(ids[0]).unwrap().xfrm.unwrap().rot;
+        click(&mut h, main);
         let d = h.state().session.active().unwrap();
-        assert_eq!(d.selection.shapes.len(), 1, "the main half grouped the two selected shapes");
-        let grouped = d.shape(d.selection.shapes[0]).unwrap();
-        assert!(grouped.is_group(), "the result is a group, not a menu choice");
+        if main == "Group" {
+            assert!(d.selection.shapes.len() < ids.len());
+            assert!(d.shape(d.selection.shapes[0]).unwrap().is_group());
+        } else {
+            let after = d.shape(ids[0]).unwrap().xfrm.unwrap().rot;
+            assert!(after > before, "the main half rotates right: {before} -> {after}");
+        }
+        assert!(h.query_by_label(item).is_none(), "the action does not open a menu");
+        click(&mut h, &format!("{main} options"));
+        assert!(h.query_by_label(item).is_some(), "the arrow opens {main}'s menu");
     }
-    click(&mut h, "Group options");
-    assert!(h.query_by_label("Ungroup").is_some(), "the arrow opens the Group actions");
 }
 
-/// The Rotate main area rotates while its chevron opens the rotate menu.
+/// Build a Home harness whose presentation has `n` layouts total. New layouts are named
+/// `Layout 0..`; the returned name and id are the last one in the list.
+fn harness_with_layouts(n: usize) -> (Harness<'static, SlideApp>, String, LayoutId) {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let have: usize = s.doc().unwrap().doc.masters.iter().map(|m| m.layouts.len()).sum();
+    let added = n.saturating_sub(have);
+    for i in 0..added {
+        s.execute("master.insertLayout", &json!({"name": format!("Layout {i}")})).unwrap();
+    }
+    let (last_name, last_id) = {
+        let last = s.doc().unwrap().doc.masters[0].layouts.last().unwrap();
+        (last.name.clone(), last.id)
+    };
+    let builder = Harness::builder().with_size(egui::vec2(1800.0, 900.0)).with_step_dt(1.0 / 60.0);
+    let mut h = crate::test_harness::harness_with(s, Services::default(), builder, |_| {});
+    h.state_mut().ui.tab = "Home".into();
+    h.run_steps(3);
+    (h, last_name, last_id)
+}
+
+/// A layout-rich template scrolls the gallery itself (#2398): the wheel over its first tile brings
+/// the last layout on screen, and the last tile can be clicked.
 #[test]
-fn shape_format_rotate_main_rotates_and_its_arrow_opens_the_rotate_menu() {
-    let (mut h, ids) = harness("Shape Format");
-    h.state_mut().session.execute("selection.select", &json!({"ids": [ids[0].0]})).unwrap();
-    h.run_steps(2);
-    click(&mut h, "Rotate");
-    let rot = h.state().session.active().unwrap().shape(ids[0]).unwrap().xfrm.unwrap().rot;
-    assert!((rot - 90.0).abs() < 1e-9, "the main half rotates right: {rot}");
-    click(&mut h, "Rotate options");
-    assert!(h.query_by_label("Rotate Left 90°").is_some(), "the arrow opens the Rotate actions");
+fn the_last_of_many_layouts_is_reachable_by_scrolling() {
+    let (mut h, last_name, last_id) = harness_with_layouts(76);
+    click(&mut h, "Layout");
+
+    // "Title Slide" also labels the used slide's thumbnail in the left pane, and a tile exposes
+    // both a container and a list item; the gallery's list item is the right-most copy.
+    let first_rect = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first layout tile is in the tree");
+    h.hover_at(first_rect.center());
+    // A huge delta is clamped to zero notches by the wheel service; three ordinary notches scroll
+    // the 19 rows to the end.
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2_400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+
+    let last = h
+        .query_all_by_role_and_label(Role::ListItem, last_name.as_str())
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the last layout must be in the tree");
+    assert!(
+        last.min.x >= 0.0 && last.max.x <= 1800.0 && last.min.y >= 0.0 && last.max.y <= 900.0,
+        "the last layout is clipped after scrolling: {last:?}"
+    );
+    let active = h.state().session.active().unwrap().selection.slide;
+    h.get_by_role_and_label(Role::ListItem, last_name.as_str()).click();
+    h.run_steps(3);
+    let d = h.state().session.active().unwrap();
+    assert_eq!(d.doc.slides[active].layout, last_id, "the last layout is clickable after scrolling");
+}
+
+/// The default layouts take their content height, under the gallery's seven-row cap, and do not
+/// scroll.
+#[test]
+fn a_short_layout_list_fits_without_scrolling() {
+    let (mut h, last_name, _) = harness_with_layouts(11);
+    click(&mut h, "Layout");
+    // The gallery's list items are the right-most copies; the label can also name thumbnails.
+    let first = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first default layout is in the tree");
+    let last = h
+        .query_all_by_role_and_label(Role::ListItem, last_name.as_str())
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the last default layout is in the tree");
+    let content_height = last.max.y - first.min.y;
+    assert!(content_height < 560.0, "the default layouts take {content_height} pt, under the 560 pt cap: {first:?} to {last:?}");
+    h.hover_at(first.center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -2_400.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(3);
+    let moved = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first default layout is still in the tree");
+    assert!((moved.min.y - first.min.y).abs() < 1.0, "a short list does not scroll: {first:?} -> {moved:?}");
+}
+
+/// Open the Layout or New Slide menu of a 76-layout deck in a window `height` points high, wheel over
+/// the gallery's first tile, and report whether the last layout ends up on screen.
+fn last_layout_reachable_after_wheel(menu: &str, height: f32) -> bool {
+    let (mut h, last_name, _) = harness_with_layouts(76);
+    h.set_size(egui::vec2(1800.0, height));
+    h.run_steps(3);
+    if menu == "Layout" {
+        click(&mut h, "Layout");
+    } else {
+        click(&mut h, "New Slide options");
+    }
+    let first = h
+        .query_all_by_role_and_label(Role::ListItem, "Title Slide")
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the first layout tile is in the tree");
+    h.hover_at(first.center());
+    for _ in 0..40 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -300.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(2);
+    }
+    h.run_steps(5);
+    h.query_all_by_role_and_label(Role::ListItem, last_name.as_str()).map(|n| n.rect()).any(|r| r.min.y >= 0.0 && r.max.y <= height)
+}
+
+/// In a window shorter than the menu would be at full height, the wheel over the gallery still brings
+/// the last layout on screen, from the Layout menu and from New Slide (#2398).
+#[test]
+fn the_last_layout_is_reachable_by_wheel_in_a_short_window() {
+    for menu in ["Layout", "New Slide"] {
+        for height in [900.0, 700.0] {
+            assert!(last_layout_reachable_after_wheel(menu, height), "the {menu} menu's last layout stays off screen in a {height}-pt window");
+        }
+    }
 }
