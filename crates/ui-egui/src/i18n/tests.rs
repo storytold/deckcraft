@@ -121,9 +121,9 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French, Spanish and Slovak are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
     let mut expected = vec!["en", "de"];
-    for code in ["fr", "es"] {
+    for code in ["fr", "es", "sk"] {
         if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
             expected.push(code);
         }
@@ -206,6 +206,12 @@ fn embedded_catalogs_parse_cleanly() {
     assert!(problems.is_empty(), "{problems:?}");
     let rows = i18n.check_all();
     assert!(rows.is_empty(), "{rows:#?}");
+    let sk = Lang::from_code("sk").expect("Slovak catalog");
+    assert_eq!(sk.name(), "Slovenčina");
+    for tag in ["sk-SK", "sk_SK.UTF-8"] {
+        assert_eq!(lang_from_tag(tag).map(Lang::code), Some("sk"));
+    }
+    assert_eq!(tr(sk, "Save"), "Uložiť");
     for (code, ..) in CRAFT_I18N {
         if !LANGUAGES.contains(code) {
             assert!(Lang::from_code(code).is_none(), "{code} is embedded but not offered");
