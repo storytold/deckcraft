@@ -39,8 +39,8 @@ pub(super) fn text_shadow(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn text_outline(s: &mut Session, p: &Value) -> Result<Value> {
     let c = color_param(p, "color");
     let width = p.get("width").map(|_| f64_or(p, "width", 0.75));
-    format_run(s, &move |r| {
-        let current_width = r.outline.as_ref().and_then(|line| line.width).unwrap_or(0.75);
+    format_run_resolved(s, &move |r, effective| {
+        let current_width = effective.outline.as_ref().and_then(|line| line.width).unwrap_or(0.75);
         r.outline = c.clone().map(|color| Line::solid(color, width.unwrap_or(current_width)));
     })
 }

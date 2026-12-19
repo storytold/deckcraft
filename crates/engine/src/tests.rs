@@ -4009,6 +4009,30 @@ fn text_outline_width_and_shadow_transparency_preserve_their_other_properties() 
 }
 
 #[test]
+fn color_only_text_outline_keeps_inherited_width_and_clear_removes_explicit_outline() {
+    use deckcraft_model::{ColorRef, Line};
+
+    let mut s = session();
+    let created = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "Hello"})).unwrap();
+    let id = deckcraft_model::ShapeId(created["id"].as_u64().unwrap() as u32);
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[st.selection.slide]);
+        let shape = deckcraft_model::find_shape_mut(&mut slide.shapes, id).unwrap();
+        shape.text.as_mut().unwrap().paragraphs[0].def_props.outline = Some(Line::solid(ColorRef::rgb(deckcraft_model::Rgba::BLACK), 3.0));
+    }
+    let run_outline = |s: &Session| s.doc().unwrap().shape(id).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.outline.clone();
+
+    s.execute("format.textOutline", &json!({"color": "#336699"})).unwrap();
+    assert_eq!(run_outline(&s).and_then(|line| line.width), Some(3.0));
+    s.execute("format.textOutline", &json!({"color": "#AA2244"})).unwrap();
+    assert_eq!(run_outline(&s).and_then(|line| line.width), Some(3.0));
+    s.execute("format.textOutline", &json!({})).unwrap();
+    assert!(run_outline(&s).is_none(), "clearing keeps the existing explicit-property behavior");
+}
+
+#[test]
 fn edit_points_turns_a_preset_into_a_freeform_and_moves_adds_deletes() {
     use deckcraft_model::Geom;
     let mut s = Session::with_new();
