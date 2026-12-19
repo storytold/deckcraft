@@ -80,7 +80,24 @@ impl eframe::App for App {
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
-        embed::before_ui(ui.ctx(), frame);
+        {
+            embed::before_ui(ui.ctx(), frame);
+            if self.app.display_origins.is_none()
+                && let Some(window) = frame.winit_window()
+            {
+                let window = std::sync::Arc::downgrade(window);
+                self.app.display_origins = Some(Box::new(move || {
+                    let Some(window) = window.upgrade() else { return Vec::new() };
+                    window
+                        .available_monitors()
+                        .map(|monitor| {
+                            let pos = monitor.position();
+                            [pos.x, pos.y]
+                        })
+                        .collect()
+                }));
+            }
+        }
         self.app.ui(ui);
         self.panels.pump(Some(frame));
     }

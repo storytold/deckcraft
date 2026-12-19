@@ -58,7 +58,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
             PresenterStart::Forced => true,
-            PresenterStart::Setting => crate::app::second_display(&ctx),
+            PresenterStart::Setting => crate::app::second_display(app, &ctx),
         };
     }
     begin_show(&mut show, &doc, now);
