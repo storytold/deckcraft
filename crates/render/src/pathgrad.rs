@@ -63,17 +63,17 @@ pub(crate) fn fit_raster(edges: usize, pw: u32, ph: u32) -> (u32, u32) {
 /// focus rect `focus` (fractions inset from left, top, right, bottom), `outline` being the
 /// shape's flattened polygon(s) for `shape`.
 pub fn position(kind: &str, bounds: Rect, focus: [f64; 4], outline: &[Vec<Point>], p: Point) -> f64 {
-    position_in_tile(kind, bounds, bounds, focus, outline, p)
+    position_in_tile(kind, bounds, focus, outline, p)
 }
 
-/// [`position`] with the `rect` ramp ending on the edges of `tile` instead of `bounds`; the focus
-/// rect is still measured in `bounds`.
-fn position_in_tile(kind: &str, bounds: Rect, tile: Rect, focus: [f64; 4], outline: &[Vec<Point>], p: Point) -> f64 {
+/// [`position`] with the ramp, the focus rect and the outline laid out in `tile`
+/// (`a:fillToRect` insets from `a:tileRect`, ECMA-376 20.1.8.31).
+fn position_in_tile(kind: &str, tile: Rect, focus: [f64; 4], outline: &[Vec<Point>], p: Point) -> f64 {
     let f = Rect::new(
-        bounds.x0 + bounds.width() * focus[0].clamp(0.0, 1.0),
-        bounds.y0 + bounds.height() * focus[1].clamp(0.0, 1.0),
-        bounds.x1 - bounds.width() * focus[2].clamp(0.0, 1.0),
-        bounds.y1 - bounds.height() * focus[3].clamp(0.0, 1.0),
+        tile.x0 + tile.width() * focus[0].clamp(0.0, 1.0),
+        tile.y0 + tile.height() * focus[1].clamp(0.0, 1.0),
+        tile.x1 - tile.width() * focus[2].clamp(0.0, 1.0),
+        tile.y1 - tile.height() * focus[3].clamp(0.0, 1.0),
     );
     let f = if f.x0 <= f.x1 && f.y0 <= f.y1 { f } else { Rect::from_center_size(f.center(), (0.0, 0.0)) };
     match kind {
@@ -389,7 +389,7 @@ pub(crate) fn fill_tiled_flipped(
     for j in 0..ph {
         for i in 0..pw {
             let p = Point::new(sample.x0 + (i as f64 + 0.5) / pw as f64 * sample.width(), sample.y0 + (j as f64 + 0.5) / ph as f64 * sample.height());
-            let t = if untiled { position(kind, bounds, focus, &outline, p) } else { position_in_tile(kind, bounds, tile, focus, &outline, p) };
+            let t = if untiled { position(kind, bounds, focus, &outline, p) } else { position_in_tile(kind, tile, focus, &outline, p) };
             let c = lut.get((t * 255.0).round().clamp(0.0, 255.0) as usize).copied().unwrap_or(Rgba::BLACK);
             let ca = (c.a as f64 * a).round().clamp(0.0, 255.0);
             let mul = |v: u8| (v as f64 * ca / 255.0).round().clamp(0.0, 255.0) as u8;
@@ -554,15 +554,64 @@ mod tests {
     }
 
     #[test]
-    fn an_off_centre_tile_keeps_the_focus_in_the_shape_box() {
-        // The tile is the right half of the shape. A centred focus rect sits at the shape's centre,
-        // on the tile's left edge, and the ramp ends on the tile's right edge.
+    fn an_off_centre_tile_centres_the_focus_in_the_tile() {
+        // The tile is the right half of the shape. `a:fillToRect` is relative to `a:tileRect`, so a
+        // centred focus sits at the tile's centre and the ramp runs to both tile edges alike.
+        let tile = Rect::new(200.0, 0.0, 400.0, 200.0);
+        let at = |x: f64| position_in_tile("rect", tile, CENTRE, &[], Point::new(x, 100.0));
+        assert_eq!(at(300.0), 0.0, "the focus is at the tile's centre");
+        assert!((at(350.0) - 0.5).abs() < 1e-9, "half way to the right edge: {}", at(350.0));
+        assert!((at(250.0) - 0.5).abs() < 1e-9, "and half way to the left edge: {}", at(250.0));
+        assert_eq!(at(400.0), 1.0);
+        assert_eq!(at(200.0), 1.0);
+    }
+
+    #[test]
+    fn a_tile_reaching_past_the_shape_keeps_the_corner_preset() {
+        // PowerPoint's corner preset: focus on the far corner, tile one box up and left. The focus
+        // edge is shared by the shape and the tile, so the two readings agree here - this pins
+        // where the preset's focus lands, not the change itself.
+        let tile = Rect::new(-400.0, -200.0, 400.0, 200.0);
+        let at = |p: Point| position_in_tile("rect", tile, [1.0, 1.0, 0.0, 0.0], &[], p);
+        assert_eq!(at(Point::new(400.0, 200.0)), 0.0, "the focus is the tile's far corner, which the preset puts on the shape's corner");
+        let (mid, far) = (at(Point::new(200.0, 100.0)), at(Point::new(0.0, 0.0)));
+        assert!((mid - 0.25).abs() < 1e-9, "a quarter across the tile: {mid}");
+        assert!((far - 0.5).abs() < 1e-9, "half across it: {far}");
+    }
+
+    #[test]
+    fn an_inverted_focus_collapses_to_the_tiles_centre() {
+        // l + r > 1 is inverted: the rect collapses to its centre, now the tile's.
+        let tile = Rect::new(200.0, 0.0, 400.0, 200.0);
+        let at = |p: Point| position_in_tile("rect", tile, [0.6, 0.6, 0.6, 0.6], &[], p);
+        assert_eq!(at(tile.center()), 0.0, "the collapse point is the tile's centre");
+        let (dx, dy) = (at(Point::new(350.0, 100.0)), at(Point::new(250.0, 100.0)));
+        assert!((dx - dy).abs() < 1e-9 && dx > 0.0, "and it grows out from there both ways: {dx} {dy}");
+    }
+
+    #[test]
+    fn a_shape_gradient_focus_follows_its_tile() {
+        // The ellipse's outline is scaled into the tile in the real pass; the focus must be scaled
+        // with it, or the ramp starts at the tile's left edge instead of its centre.
         let b = Rect::new(0.0, 0.0, 400.0, 200.0);
         let tile = Rect::new(200.0, 0.0, 400.0, 200.0);
-        let at = |x: f64| position_in_tile("rect", b, tile, CENTRE, &[], Point::new(x, 100.0));
-        assert_eq!(at(200.0), 0.0, "the focus is at the shape's centre");
-        assert!((at(300.0) - 0.5).abs() < 1e-9, "half way to the tile's right edge: {}", at(300.0));
-        assert_eq!(at(400.0), 1.0, "the ramp ends on the tile's right edge");
+        let ellipse: Vec<Vec<Point>> = polygons(&kurbo::Ellipse::from_rect(b).to_path(0.01))
+            .into_iter()
+            .map(|poly| {
+                poly.into_iter()
+                    .map(|q| Point::new(tile.x0 + (q.x - b.x0) * tile.width() / b.width(), tile.y0 + (q.y - b.y0) * tile.height() / b.height()))
+                    .collect()
+            })
+            .collect();
+        let at = |p: Point| position_in_tile("shape", tile, CENTRE, &ellipse, p);
+        assert_eq!(at(Point::new(300.0, 100.0)), 0.0, "the focus is the tile's centre");
+        let mid = at(Point::new(350.0, 100.0));
+        assert!(mid > 0.4 && mid < 0.6, "half way to the outline: {mid}");
+        assert!(at(Point::new(400.0, 100.0)) > 0.95, "the outline is the tile's edge: {}", at(Point::new(400.0, 100.0)));
+        // Off-axis, the tile-scaled outline gives ~0.83 while the shape-space ellipse would give 1.0
+        // (the point lies on it): this is what catches an outline left unscaled.
+        let corner = at(Point::new(320.0, 180.0));
+        assert!(corner < 0.95, "counted against the tile-scaled outline: {corner}");
     }
 
     #[test]
@@ -574,7 +623,8 @@ mod tests {
         let (w, k) = (800u16, 2.0);
         let stops = [(0.0, Rgba::WHITE), (0.5, Rgba::WHITE), (0.5, Rgba::BLACK), (1.0, Rgba::BLACK)];
         let mut ctx = RenderContext::new(w, 400);
-        fill_tiled(&mut ctx, "rect", [0.0, 0.0, 1.0, 1.0], &stops, b, tile, &b.to_path(0.1), Affine::scale(k), 1.0);
+        // The focus is in the tile: a vertical line at x = 0 puts the 0.5 stop back at x = 200.
+        fill_tiled(&mut ctx, "rect", [0.75, 0.0, 0.25, 0.0], &stops, b, tile, &b.to_path(0.1), Affine::scale(k), 1.0);
         ctx.flush();
         let mut px = vec![0u8; usize::from(w) * 400 * 4];
         ctx.render(vello_cpu::PixmapMut::new(w, 400, &mut px).unwrap(), &mut vello_cpu::Resources::new());

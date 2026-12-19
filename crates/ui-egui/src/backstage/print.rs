@@ -1,6 +1,7 @@
 use super::files::in_places;
-use super::info::{SAVE_TYPES, task_row};
+use super::info::{SAVE_TYPES, pdf_resolution_checkbox, task_row};
 use super::{Backstage, ExportTask, Icon, PrintScope, SlideApp, Ui, Value, json};
+use crate::app::files::pdf_resolution;
 use crate::thumb_source::{DeckThumbs, ThumbKey, paint, thumbnails};
 use craft::behavior::{ColumnWidth, Selection, SelectionChange, keyed};
 use craft::ui::buttons::{Arrangement, Button, Link};
@@ -339,8 +340,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Text::new(format!("• {}", tl!("Opens on any device with a PDF viewer"))).show(ui);
                 Text::new(format!("• {}", tl!("The presentation keeps its own file"))).show(ui);
                 Checkbox::new(Bind::bound(&mut bs.pdf_hidden)).label(tl!("Include hidden slides")).show(ui);
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new("Create PDF").icon(Icon::File.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"includeHidden": bs.pdf_hidden}));
+                    app.export_as("pdf", pdf_resolution(json!({"includeHidden": bs.pdf_hidden}), bs.smaller_pdf));
                 }
             }
             ExportTask::Handouts => {
@@ -360,8 +362,9 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 Field::new(tl!("Slides per page")).show(ui, |ui, _| {
                     Select::new(tl!("Slides per page"), Bind::bound(&mut bs.handouts_per_page), &entries).show(ui);
                 });
+                pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
                 if Button::new(tl!("Create Handouts")).icon(Icon::Notes.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {
-                    app.export_as("pdf", json!({"layout": "handouts", "perPage": bs.handouts_per_page}));
+                    app.export_as("pdf", pdf_resolution(json!({"layout": "handouts", "perPage": bs.handouts_per_page}), bs.smaller_pdf));
                 }
             }
             ExportTask::FileType => {
