@@ -9549,6 +9549,37 @@ fn text_typed_into_an_emptied_smartart_node_has_the_size_a_fresh_layout_gives() 
     assert_eq!(sizes(&s), full, "the size comes back with the word gone");
 }
 
+/// AutoCorrect replaces a word after the keystroke that ends it. The graphic is fitted to the
+/// corrected text: a long word replaced by a short one gives the size back (the fit used to run
+/// only before the replacement, and no later keystroke brought the size back).
+#[test]
+fn autocorrect_in_a_smartart_node_refits_the_graphic() {
+    let mut s = session();
+    s.prefs.ac_entries.push((SMARTART_LONG_WORD.to_string(), "ok".to_string()));
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let first = smartart_first_node(&s, id);
+    let full = sizes(&s);
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": SMARTART_LONG_WORD})).unwrap();
+    let shrunk = sizes(&s);
+    assert!(shrunk[0] < full[0], "the long word shrinks the graphic: {shrunk:?} (was {full:?})");
+    s.execute("text.insert", &json!({"text": " "})).unwrap();
+    let text = s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().text();
+    assert_eq!(text.to_lowercase(), "ok ", "AutoCorrect replaced the word");
+    assert_eq!(sizes(&s), full, "the size comes back with the word replaced");
+    // Undo takes the correction back first: the word as typed, at the sizes it had.
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().text().contains(SMARTART_LONG_WORD));
+    assert_eq!(sizes(&s), shrunk, "the uncorrected word has the shrunk sizes again");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(sizes(&s), full);
+    s.execute("text.insert", &json!({"text": "d"})).unwrap();
+    assert_eq!(sizes(&s), full, "and stays with the next keystroke");
+}
+
 /// The run sizes of the first graphic on slide `slide`, and that graphic.
 fn smartart_on_slide(s: &Session, slide: usize) -> (Vec<Option<f64>>, deckcraft_model::Shape) {
     let g = s.doc().unwrap().doc.slides[slide].shapes.iter().find(|x| x.diagram.is_some()).unwrap().clone();
@@ -9570,6 +9601,141 @@ fn smartart_shrunk_by_a_long_word() -> (Session, Vec<Option<f64>>, ShapeId) {
     (s, full, first)
 }
 
+/// However the long word leaves a node, the graphic is fitted to the text that is left: every
+/// change of text passes the one place that refits, also on a slide that is not shown (each of
+/// these but typing used to leave the nodes at the sizes of the old text, or did on another slide).
+#[test]
+fn every_way_a_long_word_leaves_a_smartart_node_brings_the_size_back() {
+    type Way = (&'static str, fn(&mut Session, ShapeId));
+    fn select_all(s: &mut Session, first: ShapeId) {
+        s.execute("text.edit", &json!({"id": first.0})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+    }
+    let ways: [Way; 11] = [
+        ("typing over it", |s, first| {
+            select_all(s, first);
+            s.execute("text.insert", &json!({"text": "A"})).unwrap();
+        }),
+        ("deleting it", |s, first| {
+            select_all(s, first);
+            s.execute("text.delete", &json!({})).unwrap();
+        }),
+        ("cutting it", |s, first| {
+            select_all(s, first);
+            s.execute("edit.cut", &json!({})).unwrap();
+        }),
+        ("pasting over it", |s, first| {
+            select_all(s, first);
+            s.execute("edit.paste", &json!({"text": "A"})).unwrap();
+        }),
+        ("a symbol in its place", |s, first| {
+            select_all(s, first);
+            s.execute("insert.symbol", &json!({"text": "§"})).unwrap();
+        }),
+        ("an input method's text in its place", |s, first| {
+            select_all(s, first);
+            s.execute("text.compose", &json!({"text": "A"})).unwrap();
+            s.execute("text.commit", &json!({"text": "A"})).unwrap();
+        }),
+        ("a host's text replacement", |s, first| {
+            select_all(s, first);
+            s.replace_text_range(0..SMARTART_LONG_WORD.chars().count(), "A", crate::TextReplaceKind::Typed).unwrap();
+        }),
+        ("Replace, from another slide", |s, _| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            let r = s.execute("text.replace", &json!({"text": SMARTART_LONG_WORD, "with": "A"})).unwrap();
+            assert_eq!(r["replaced"], 1);
+        }),
+        ("a spelling change", |s, first| {
+            s.execute("review.spellingChange", &json!({"shape": first.0, "word": SMARTART_LONG_WORD, "to": "A"})).unwrap();
+        }),
+        ("text.set", |s, first| {
+            s.execute("text.set", &json!({"id": first.0, "text": "A"})).unwrap();
+        }),
+        ("text.set naming the slide, from another slide", |s, first| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            s.execute("text.set", &json!({"id": first.0, "slide": 0, "text": "A"})).unwrap();
+        }),
+    ];
+    for (way, run) in ways {
+        let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+        run(&mut s, first);
+        let (sizes, g) = smartart_on_slide(&s, 0);
+        let text = g.children().iter().find(|c| c.id == first).unwrap().text.as_ref().unwrap().text();
+        assert!(!text.contains(SMARTART_LONG_WORD), "{way}: the long word is gone: {text:?}");
+        // The emptied node has no run left; the others are back at the size they had.
+        assert!(!sizes.is_empty() && sizes.iter().all(|z| *z == full[0]), "{way}: the size comes back: {sizes:?} (was {full:?})");
+    }
+}
+
+/// The edit and the refit that follows it are one step: Undo puts back the text and every node's
+/// size together, and Redo brings both again.
+#[test]
+fn undo_takes_a_smartart_text_edit_and_its_refit_back_together() {
+    let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+    let shrunk = smartart_on_slide(&s, 0);
+    s.execute("edit.undo", &json!({})).unwrap();
+    let (sizes, g) = smartart_on_slide(&s, 0);
+    assert_eq!(sizes, full, "one Undo gives every node its size back");
+    assert_eq!(g.children().iter().find(|c| c.id == first).unwrap().text.as_ref().unwrap().text(), "A", "with the text");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).1, shrunk.1, "Redo brings the edit and its sizes back as they were");
+    // Typing is one step for the keystroke and the sizes it changed, too.
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).0, full);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).0, shrunk.0, "one Undo of the keystroke takes the grown sizes back");
+}
+
+/// An edit in one graphic leaves everything else on the slide exactly as it was: a second graphic
+/// (also one whose sizes a refit would change) and a text box; and typing in the text box leaves
+/// both graphics alone.
+#[test]
+fn a_smartart_refit_touches_only_the_graphic_that_was_edited() {
+    let (mut s, _, first) = smartart_shrunk_by_a_long_word();
+    let other = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["D", "E"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let other_node = smartart_first_node(&s, ShapeId(other));
+    // Left as an edit outside the engine would leave it: sizes a refit of this graphic would replace.
+    {
+        let st = s.doc_mut().unwrap();
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        let sel = st.selection.clone();
+        let sh = deckcraft_model::find_shape_mut(crate::shapes_mut(doc, &sel).unwrap(), other_node).unwrap();
+        sh.text.as_mut().unwrap().paragraphs[0].runs[0].text = SMARTART_LONG_WORD.repeat(2);
+    }
+    let boxed = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 40], "text": "Plain"})).unwrap()["id"].as_u64().unwrap() as u32;
+    s.execute("text.exit", &json!({})).unwrap_or_default();
+    let shape = |s: &Session, id: u32| s.doc().unwrap().shape(ShapeId(id)).unwrap().clone();
+    let (other_before, box_before) = (shape(&s, other), shape(&s, boxed));
+    s.execute("text.set", &json!({"id": first.0, "text": "A"})).unwrap();
+    assert_eq!(shape(&s, other), other_before, "the graphic that was not edited is as it was");
+    assert_eq!(shape(&s, boxed), box_before, "and so is the text box");
+    let first_before = smartart_on_slide(&s, 0).1;
+    s.execute("text.edit", &json!({"id": boxed})).unwrap();
+    s.execute("text.insert", &json!({"text": SMARTART_LONG_WORD})).unwrap();
+    assert_eq!(shape(&s, other), other_before, "typing in a text box leaves the graphics alone");
+    assert_eq!(smartart_on_slide(&s, 0).1, first_before);
+}
+
+/// A command that leaves the text as it is changes nothing in the graphic: no size, margin or
+/// saved scale moves, whatever state the nodes are in.
+#[test]
+fn a_smartart_edit_that_changes_no_text_changes_nothing() {
+    let (mut s, _, first) = smartart_shrunk_by_a_long_word();
+    let before = smartart_on_slide(&s, 0).1;
+    s.execute("text.set", &json!({"id": first.0, "text": SMARTART_LONG_WORD})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).1, before, "the same text set again");
+    s.execute("text.replace", &json!({"text": "not in the deck", "with": "x"})).unwrap_err();
+    assert_eq!(smartart_on_slide(&s, 0).1, before, "a Replace that finds nothing");
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.move", &json!({"to": "end"})).unwrap_or_default();
+    assert_eq!(smartart_on_slide(&s, 0).1, before, "moving the caret");
+}
+
 /// A size set for the whole graphic is not automatic: text edits leave every node at it, the long
 /// word as much as its removal.
 #[test]
@@ -9583,6 +9749,42 @@ fn a_smartart_graphic_with_a_set_size_is_not_refitted() {
         let sizes = smartart_on_slide(&s, 0).0;
         assert!(sizes.iter().all(|z| *z == Some(30.0)), "{text:?}: every node keeps the set size: {sizes:?}");
     }
+}
+
+/// A graphic inside an ordinary group, and its copy on a duplicated slide: each is refitted when
+/// its own text changes, and the original is exactly as it was after the copy is edited.
+#[test]
+fn a_smartart_graphic_in_a_group_or_on_a_duplicated_slide_is_refitted_on_its_own() {
+    let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+    let gid = smartart_on_slide(&s, 0).1.id.0;
+    let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [5, 5, 30, 30]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("arrange.group", &json!({"ids": [gid, rect]})).unwrap();
+    let grouped = |s: &Session, slide: usize| {
+        let mut found = None;
+        deckcraft_model::walk(&s.doc().unwrap().doc.slides[slide].shapes, &mut |sh, _| {
+            if sh.diagram.is_some() {
+                found = Some(sh.clone());
+            }
+        });
+        found.unwrap()
+    };
+    let sizes = |g: &deckcraft_model::Shape| -> Vec<Option<f64>> {
+        g.children()
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .flat_map(|t| t.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.props.size)))
+            .collect()
+    };
+    assert!(s.doc().unwrap().doc.slides[0].shapes.iter().all(|x| x.diagram.is_none()), "the graphic is inside the group");
+    s.execute("slide.duplicate", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.slides.len(), 2);
+    let original = grouped(&s, 0);
+    let copy_first = grouped(&s, 1).children().iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.set", &json!({"id": copy_first.0, "slide": 1, "text": "A"})).unwrap();
+    assert_eq!(sizes(&grouped(&s, 1)), full, "the copy in its group gets its size back");
+    assert_eq!(grouped(&s, 0), original, "the original on the other slide is as it was");
+    s.execute("text.set", &json!({"id": first.0, "slide": 0, "text": "A"})).unwrap();
+    assert_eq!(sizes(&grouped(&s, 0)), full, "and gets its size back when its own word goes");
 }
 
 /// A node of several paragraphs: the long word typed into one bullet shrinks them all, a margin set
@@ -9620,6 +9822,24 @@ fn a_smartart_edit_in_one_paragraph_keeps_a_margin_set_on_another() {
     assert_eq!(two.runs[0].props.size, made.runs[0].props.size);
     assert_eq!((two.props.margin_left, two.props.indent), (Some(set), made.props.indent));
     assert_eq!((one.props.margin_left, one.props.indent), (made.props.margin_left, made.props.indent));
+}
+
+/// Enter in a node gives its shape a paragraph the outline has no node for: the sizes are left as
+/// they are while it is there. With the paragraphs joined again the graphic is fitted as before.
+#[test]
+fn a_smartart_node_split_and_joined_again_is_refitted_afterwards() {
+    let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+    let shrunk = smartart_on_slide(&s, 0).0;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.select", &json!({"anchor": [0, 5]})).unwrap();
+    s.execute("text.insert", &json!({"text": "\n"})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs.len(), 2);
+    s.execute("text.delete", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().shape(first).unwrap().text.as_ref().unwrap().paragraphs.len(), 1, "joined again");
+    assert_eq!(smartart_on_slide(&s, 0).0[1..], shrunk[1..], "the other nodes kept their sizes meanwhile");
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("text.insert", &json!({"text": "A"})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).0, full, "the size comes back with the word gone");
 }
 
 /// Every node of a graphic emptied, one after the other: nothing is left to measure, and the text

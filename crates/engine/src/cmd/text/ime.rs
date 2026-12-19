@@ -211,6 +211,15 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
         Some(c) => {
             let (start, len, props) = (c.start, c.len, c.props.clone());
             edit_text(s, |body, t| {
+                // The preedit may have been sized again since it was put down (a SmartArt graphic
+                // fits its text after every change): the new one takes the size it has now, not
+                // the one the replaced text had.
+                let mut props = props;
+                if len > 0
+                    && let Some(p) = &mut props
+                {
+                    p.size = ed::props_at(body, (start.0, start.1 + len)).size;
+                }
                 ed::delete(body, start, (start.0, start.1 + len));
                 let e = ed::insert(body, start, &text, props);
                 t.anchor = e;
