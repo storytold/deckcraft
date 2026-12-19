@@ -60,7 +60,7 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         ("view.guides", app.ui.guides),
         ("view.notes", app.ui.notes),
         ("view.grayscale", app.ui.grayscale),
-        ("view.dark", app.ui.brightness == Brightness::Dark),
+        ("view.dark", app.shown_brightness == Brightness::Dark),
         ("view.newWindow", app.doc_window.is_some()),
     ] {
         checked(states, id.into(), on);

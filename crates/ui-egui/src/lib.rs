@@ -143,6 +143,8 @@ struct InputTarget {
 
 /// Presentation sessions and the transient state of their window.
 pub struct SlideApp {
+    /// The brightness the interface shows now: the user's choice, else the desktop's, else light. Set each frame.
+    pub(crate) shown_brightness: Brightness,
     /// Shared services also installed on the window context.
     pub(crate) host: craft::host::Host,
     control: Option<craft::automation::control::ControlChannel>,

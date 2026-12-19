@@ -4,6 +4,7 @@ use super::files::SaveOutcome;
 use super::updates_ui;
 use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, media, qat};
 use crate::i18n;
+use crate::state::theme_choice;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
 
@@ -204,8 +205,12 @@ impl SlideApp {
             }
             "view.collapseRibbon" => self.ui.ribbon_collapsed = !self.ui.ribbon_collapsed,
             "view.dark" => {
-                let on = self.flag(p, self.ui.brightness == crate::Brightness::Dark);
-                self.ui.brightness = if on { crate::Brightness::Dark } else { crate::Brightness::Light };
+                let on = self.flag(p, self.shown_brightness == crate::Brightness::Dark);
+                self.ui.brightness = Some(if on { crate::Brightness::Dark } else { crate::Brightness::Light });
+            }
+            "view.theme" => {
+                let value = p.get("value").and_then(Value::as_str).ok_or("expected `value`: system, light or dark")?;
+                self.ui.brightness = theme_choice(value).ok_or_else(|| format!("unknown theme `{value}`; use system, light or dark"))?;
             }
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),

@@ -139,6 +139,7 @@ impl SlideApp {
         // PLAN: assumed OpeningJobs::new(Arc<dyn Jobs>, Wake) -> OpeningJobs (shell-w3)
         let opening_jobs = crate::opening::OpeningJobs::new(host.jobs_shared().clone(), wake);
         let mut app = Self {
+            shown_brightness: crate::Brightness::Light,
             host,
             control,
             control_roots: None,
@@ -392,9 +393,12 @@ impl SlideApp {
             // PLAN: plan error: InterfaceScale::apply is absent; runtime::frame::set_input applies this root Scale.
             let mut root = self.root.clone().scale(Scale::new(self.ui.ui_scale));
             root.mode = match self.ui.brightness {
-                crate::Brightness::Light => craft::theme::ModeChoice::Light,
-                crate::Brightness::Dark => craft::theme::ModeChoice::Dark,
+                Some(crate::Brightness::Light) => craft::theme::ModeChoice::Light,
+                Some(crate::Brightness::Dark) => craft::theme::ModeChoice::Dark,
+                None => craft::theme::ModeChoice::System,
             };
+            self.shown_brightness =
+                if root.resolved(ctx).mode == craft::theme::Mode::Dark { crate::Brightness::Dark } else { crate::Brightness::Light };
             root.values.set(craft::ui::primitives::FlagMark::Wave);
             root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
             let mut input = FrameInput::new(root).commands(commands);
