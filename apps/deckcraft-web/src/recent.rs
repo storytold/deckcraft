@@ -1021,8 +1021,8 @@ mod tests {
             optimistic.push(worker.remember(&format!("queued-{index}"), b"queued").unwrap());
         }
         let in_flight = worker.pop().unwrap().pending_snapshot().unwrap().clone();
-        worker.state.borrow_mut().in_flight_write = Some(in_flight.clone());
-        optimistic.push(in_flight);
+        assert!(optimistic.contains(&in_flight), "the popped revision is already tracked");
+        worker.state.borrow_mut().in_flight_write = Some(in_flight);
         optimistic.push(worker.remember("queued-after-pop", b"queued").unwrap());
         assert_eq!(worker.state.borrow().queue.len(), MAX_PENDING_ACTIONS);
 
@@ -1031,7 +1031,12 @@ mod tests {
         }
 
         assert_eq!(stored.len() + optimistic.len(), MAX_HIDDEN_REVISIONS);
-        assert_eq!(worker.state.borrow().deferred_save_discards.len(), RECENT_MAX);
+        {
+            let state = worker.state.borrow();
+            assert_eq!(state.hidden.len(), MAX_HIDDEN_REVISIONS);
+            assert!(stored.iter().chain(&optimistic).all(|entry| state.hidden.contains(entry)), "every retained revision is hidden");
+            assert_eq!(state.deferred_save_discards.len(), RECENT_MAX);
+        }
         assert!(worker.entries().is_empty(), "a stored row remains hidden while its discard is deferred or refused");
         assert!(matches!(worker.take_save_warning(), Some(BrowserRecentSaveWarning::OlderCopyMayRemain)));
         delete_test_database(&worker.database);
