@@ -103,7 +103,8 @@ pub(super) fn chart_axis_title(s: &mut Session, p: &Value) -> Result<Value> {
     let ids: Vec<u32> = crate::cmd::targets(s, p)?.iter().map(|i| i.0).collect();
     // Only charts whose titles are drawn and saved: the classic charts with a category and a
     // value axis. Pie, doughnut and radar charts have none to title; the Office 2016 charts
-    // (waterfall, funnel, histogram…) are drawn and saved without them so far.
+    // (waterfall, funnel, histogram…) are drawn and saved without them so far. A surface chart
+    // has axes, but a rebuilt one is saved as an area chart, so it is not edited here either.
     let mut todo = Vec::new();
     let mut found = false;
     for id in &ids {
@@ -112,8 +113,10 @@ pub(super) fn chart_axis_title(s: &mut Session, p: &Value) -> Result<Value> {
         // other targets would be edited.
         let ShapeKind::Chart(c) = &sh.kind else { return Err(bad(CMD, "not a chart")) };
         found = true;
-        if c.kind.is_chartex() || matches!(c.kind, ChartType::Pie | ChartType::Doughnut | ChartType::Radar | ChartType::FilledRadar) {
-            return Err(bad(CMD, "axis titles are for column, bar, line, area, scatter, bubble, stock, surface and combo charts"));
+        if c.kind.is_chartex()
+            || matches!(c.kind, ChartType::Pie | ChartType::Doughnut | ChartType::Radar | ChartType::FilledRadar | ChartType::Surface)
+        {
+            return Err(bad(CMD, "axis titles are for column, bar, line, area, scatter, bubble, stock and combo charts"));
         }
         // A chart too large to model is saved as the part it was read from, which a title in the
         // model never reaches; rebuilding it instead would save it with no data.

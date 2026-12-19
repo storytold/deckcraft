@@ -7409,6 +7409,18 @@ fn chart_axis_title_refuses_a_chart_kept_as_it_was_read() {
 }
 
 #[test]
+fn chart_axis_title_refuses_a_surface_chart() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "surface"})).unwrap()["id"].clone();
+    chart_mut(&mut s, &id).raw = Some(Default::default());
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Depth"})).unwrap_err().to_string();
+    assert!(e.contains("axis titles are for") && !e.contains("surface"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    assert!(chart_mut(&mut s, &id).raw.is_some(), "the imported chart XML is kept");
+}
+
+#[test]
 fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
     use deckcraft_model::table::{MAX_CELLS, Row};
     let mut s = session();
