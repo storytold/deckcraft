@@ -412,6 +412,23 @@ mod tests {
     }
 
     #[test]
+    fn failed_browser_recent_open_preserves_the_stored_copy() {
+        let recents = MemoryRecents::default();
+        let invalid_bytes = b"not a presentation".to_vec();
+        let entry = recents.remember("Broken.deckcraft", &invalid_bytes).unwrap();
+        let (mut h, _) = setup(&recents);
+        let initial_documents = h.state().session.documents().len();
+
+        assert!(!h.state_mut().open_browser_recent(&entry.id));
+        h.run_steps(3);
+
+        assert_eq!(h.state().session.documents().len(), initial_documents);
+        let stored = recents.0.borrow();
+        assert_eq!(stored.rows.len(), 1);
+        assert_eq!(stored.rows[0], (entry, invalid_bytes));
+    }
+
+    #[test]
     fn rejected_browser_recent_storage_leaves_open_and_download_available() {
         let recents = MemoryRecents::default();
         recents.0.borrow_mut().reject_writes = true;

@@ -832,8 +832,6 @@ impl SlideApp {
                 if let Some(uid) = self.open_browser_presentation(&entry.name, &bytes) {
                     self.bind_browser_recent(uid, entry);
                     self.close_backstage();
-                } else if let Some(recents) = &self.browser_recents {
-                    recents.discard(entry);
                 }
             }
             BrowserRecentOpen::Unavailable => self.notify(crate::tl!("The browser copy could not be opened.")),
