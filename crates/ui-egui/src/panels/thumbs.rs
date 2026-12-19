@@ -8,7 +8,7 @@ use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _,
 };
 use craft::ui::display::Divider;
-use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
+use craft::ui::list::{List, ListRow, ThumbAspect, ThumbPoints, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
 use craft::ui::runtime::env::{Env, Label};
@@ -317,7 +317,12 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let words = cx.words::<ThumbWords>();
     let store = thumb_source::thumbnails(ui.ctx());
     let pictures = DeckThumbs::new(doc.clone(), app.ui.grayscale);
-    let aspect = ThumbAspect::from_ratio((doc.slide_size.width / doc.slide_size.height) as f32);
+    let ratio = (doc.slide_size.width / doc.slide_size.height) as f32;
+    let aspect = ThumbAspect::from_ratio(ratio);
+    // Leave room for the tree disclosure, indentation and thumbnail frame at narrow pane widths.
+    let ratio = if ratio.is_finite() && ratio > 0.0 { ratio } else { 1.0 };
+    let points = (((ui.available_width() - 64.0).max(0.0) / ratio) + 8.0).floor() as u16;
+    let size = ThumbSize::Custom(ThumbPoints::new(points));
     let mut rows = Vec::new();
     for (mi, master) in doc.masters.iter().enumerate() {
         rows.push(((mi, None), words.master.fill(&[("name", &master.name)])));
@@ -343,9 +348,11 @@ fn master_list(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
             } else {
                 words.master.fill(&[("name", &doc.masters[master].name)])
             };
-            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumb_aspect(ThumbSize::Large, aspect, move |cx, rect| {
-                thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures)
-            })
+            ListRow::new(name.clone()).tooltip(name).depth(usize::from(layout.is_some())).thumbnails_only().thumb_aspect(
+                size,
+                aspect,
+                move |cx, rect| thumb_source::paint(cx, rect, ThumbKey::Layout { master, layout }, store, pictures),
+            )
         });
     for event in out.events {
         let pick = match event {
@@ -412,6 +419,46 @@ mod tests {
 
     fn view(h: &Harness<'_, Framed>) -> Rect {
         h.get_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).rect()
+    }
+
+    /// Master thumbnails retain their accessible names and hierarchy while fitting the resized pane.
+    #[test]
+    fn master_pane_thumbnails_keep_names_and_select_layouts() -> Result<(), String> {
+        let mut session = slides(2)?;
+        session.execute("view.slideMaster", &json!({"master": 0})).map_err(|error| error.to_string())?;
+        let mut h = editor(session, 900.0);
+        let master = &deck(&h)?.doc.masters[0];
+        let master_name = ThumbWords::english().master.fill(&[("name", &master.name)]).to_string();
+        let layout_name = master.layouts.first().ok_or("the master has a layout")?.name.clone();
+        let master_rect = h.get_by_role_and_label(Role::TreeItem, &master_name).rect();
+        let layout_rect = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        fn paints_name(shape: &egui::Shape, name: &str, row: Rect) -> bool {
+            match shape {
+                egui::Shape::Text(text) => text.galley.job.text == name && row.contains(text.pos),
+                egui::Shape::Vec(shapes) => shapes.iter().any(|shape| paints_name(shape, name, row)),
+                _ => false,
+            }
+        }
+        for (name, row) in [(&master_name, master_rect), (&layout_name, layout_rect)] {
+            assert!(!h.output().shapes.iter().any(|shape| paints_name(&shape.shape, name, row)), "the row does not paint its name");
+        }
+        assert!(master_rect.height() > 60.0 && layout_rect.height() > 60.0, "both rows show large thumbnails");
+        assert!(layout_rect.top() > master_rect.top(), "the layout remains under its master");
+        h.get_by_role_and_label(Role::TreeItem, &layout_name).click();
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        h.state_mut().ui.thumbs_width = 120.0;
+        h.run_steps(5);
+        let narrow = h.get_by_role_and_label(Role::TreeItem, &layout_name).rect();
+        assert!(narrow.height() < layout_rect.height(), "the thumbnail shrinks with the pane");
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        h.key_press(Key::ArrowUp);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Master { master: 0 });
+        h.key_press(Key::ArrowDown);
+        h.run_steps(3);
+        assert_eq!(deck(&h)?.selection.target, Target::Layout { master: 0, layout: 0 });
+        Ok(())
     }
 
     fn scroll_to_first_thumbnail(h: &mut Harness<'_, Framed>) {
