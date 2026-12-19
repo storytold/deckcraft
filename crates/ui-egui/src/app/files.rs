@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use craft::host::{PickId, PickRequest, Picked, WriteIntent};
-use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes, writable_format_for_path};
+use deckcraft_engine::cmd::file::{WRITABLE_EXTENSIONS, format_for_path, mark_saved_snapshot, save_bytes};
 use deckcraft_model::Presentation;
 
 use super::{FilePlace, FilePurpose, FileTarget, LocatedPlace, RECENT_MAX, SlideApp, Target, UiRequest, Value, ViewMode, json, media};
@@ -53,6 +53,8 @@ pub(crate) struct SaveTransfer {
     source: SaveSource,
     files: Vec<(String, Vec<u8>)>,
     write_on_answer: bool,
+    /// Only picker answers need completion; Save in place retains its existing native name.
+    complete_extension: bool,
     save_as: bool,
     batch: Rc<RefCell<SaveBatch>>,
 }
@@ -60,7 +62,6 @@ pub(crate) struct SaveTransfer {
 #[derive(Clone)]
 enum SaveSource {
     Document(Arc<Presentation>),
-    Outline(Arc<Presentation>),
     Copy,
 }
 
@@ -68,7 +69,7 @@ impl SaveSource {
     fn document_snapshot(&self) -> Option<&Arc<Presentation>> {
         match self {
             Self::Document(snapshot) => Some(snapshot),
-            Self::Outline(_) | Self::Copy => None,
+            Self::Copy => None,
         }
     }
 }
@@ -139,6 +140,62 @@ fn is_presentation_name(lower: &str) -> bool {
         || lower.ends_with(".ppt")
         || lower.ends_with(".pot")
         || lower.ends_with(".pps")
+}
+
+/// Complete a native picker answer according to this transfer's writer, not any arbitrary dot.
+/// Save As also accepts another writable presentation suffix and re-encodes the snapshot.
+fn with_save_extension(mut path: PathBuf, ext: &str, document: bool) -> PathBuf {
+    let suffix = path.extension().and_then(|suffix| suffix.to_str());
+    let supported = suffix.filter(|suffix| {
+        suffix.eq_ignore_ascii_case(ext)
+            || (matches!(ext, "jpg" | "jpeg") && (suffix.eq_ignore_ascii_case("jpg") || suffix.eq_ignore_ascii_case("jpeg")))
+            || (document && is_presentation_save_format(&suffix.to_ascii_lowercase()))
+    });
+    if let Some(suffix) = supported {
+        let normalized = suffix.to_ascii_lowercase();
+        if suffix != normalized {
+            path.set_extension(normalized);
+        }
+    } else if suffix == Some("") {
+        path.set_extension(ext);
+    } else {
+        let mut name = path.into_os_string();
+        name.push(".");
+        name.push(ext);
+        path = PathBuf::from(name);
+    }
+    path
+}
+
+/// Keep adjustment provenance until commit: a picker did not approve replacing the completed name.
+fn save_path(picked: PathBuf, ext: &str, document: bool) -> (PathBuf, bool) {
+    let path = with_save_extension(picked.clone(), ext, document);
+    let adjusted = path != picked;
+    (path, adjusted)
+}
+
+fn refuse_existing_output(path: &Path) -> Result<(), String> {
+    // Include dangling symlinks: they are existing directory entries too.
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Err(format!(
+            "{} already exists. Type the full name, with its extension, to replace it.",
+            path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// One naming function for preflight and commit; preserve non-UTF-8 stems and directories.
+fn saved_output_path(path: &Path, name: &str, index: usize, multiple: bool) -> PathBuf {
+    if !multiple {
+        return path.to_path_buf();
+    }
+    let mut numbered = path.file_stem().unwrap_or_default().to_os_string();
+    numbered.push((index + 1).to_string());
+    numbered.push(".");
+    numbered.push(path.extension().or_else(|| Path::new(name).extension()).unwrap_or_default());
+    path.with_file_name(numbered)
 }
 
 /// File → Open keeps the requested operation: a presentation opens, an outline becomes slides.
@@ -284,8 +341,7 @@ impl SlideApp {
                 }
             }
         };
-        let source = if format == "txt" { SaveSource::Outline(doc) } else { SaveSource::Copy };
-        self.submit_save(uid, source, files, &suggested, false, instance)
+        self.submit_save(uid, SaveSource::Copy, files, &suggested, false, instance)
     }
 
     /// File › Print: DeckCraft prints through a PDF. On the desktop the PDF (with the Print page's
@@ -917,6 +973,7 @@ impl SlideApp {
                 source: SaveSource::Document(snapshot),
                 files: vec![(name, bytes)],
                 write_on_answer: true,
+                complete_extension: false,
                 save_as: false,
                 batch: batch.clone(),
             };
@@ -992,6 +1049,7 @@ impl SlideApp {
                         source: source.clone(),
                         files: vec![(name, Vec::new())],
                         write_on_answer: false,
+                        complete_extension: false,
                         save_as,
                         batch: batch.clone(),
                     }),
@@ -1017,7 +1075,14 @@ impl SlideApp {
             self.pending_files.push(PendingFile {
                 ticket,
                 target,
-                operation: FileOperation::Save(SaveTransfer { source, files, write_on_answer: true, save_as, batch: batch.clone() }),
+                operation: FileOperation::Save(SaveTransfer {
+                    source,
+                    files,
+                    write_on_answer: true,
+                    complete_extension: true,
+                    save_as,
+                    batch: batch.clone(),
+                }),
             });
             tickets.push(ticket);
         }
@@ -1040,19 +1105,39 @@ impl SlideApp {
         let records = picked.records_file();
         let outcome = match picked {
             Picked::Saved { path, .. } => {
-                let result = self.write_saved_files(&transfer, &path).and_then(|()| {
-                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
-                        mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_string_lossy().to_string()))
-                            .map_err(|e| e.to_string())?;
-                        let path = path.to_string_lossy().to_string();
-                        self.ui.recent.retain(|p| p != &path);
-                        self.ui.recent.insert(0, path);
-                        self.ui.recent.truncate(RECENT_MAX);
+                let destination = if transfer.complete_extension {
+                    let ext = Path::new(name).extension().and_then(|ext| ext.to_str()).unwrap_or("deckcraft");
+                    Ok(save_path(path, ext, transfer.source.document_snapshot().is_some()))
+                } else {
+                    Ok((path, false))
+                };
+                let result = destination.and_then(|(path, create_new)| {
+                    if create_new {
+                        for (index, (name, _)) in transfer.files.iter().enumerate() {
+                            refuse_existing_output(&saved_output_path(&path, name, index, transfer.files.len() > 1))?;
+                        }
                     }
-                    Ok(())
+                    self.write_saved_files(&transfer, &path, create_new)?;
+                    if records && let Some(snapshot) = transfer.source.document_snapshot() {
+                        // The session's legacy String path cannot represent every native path.
+                        // Never record a lossy name and redirect a subsequent Save to another file.
+                        if let Some(path) = path.to_str() {
+                            mark_saved_snapshot(&mut self.session, uid, snapshot.clone(), Some(path.to_owned())).map_err(|e| e.to_string())?;
+                            self.ui.recent.retain(|p| p != path);
+                            self.ui.recent.insert(0, path.to_owned());
+                            self.ui.recent.truncate(RECENT_MAX);
+                        }
+                        else {
+                            return Err(format!(
+                                "A copy was saved at {}, but this presentation cannot remember a non-UTF-8 path. Choose a UTF-8 name to update its saved location.",
+                                path.display()
+                            ));
+                        }
+                    }
+                    Ok(path)
                 });
                 match result {
-                    Ok(()) => {
+                    Ok(path) => {
                         self.set_status(format!("Saved {}", path.display()));
                         SaveOutcome::Saved
                     }
@@ -1094,24 +1179,18 @@ impl SlideApp {
         }
     }
 
-    fn write_saved_files(&self, transfer: &SaveTransfer, path: &Path) -> Result<(), String> {
+    fn write_saved_files(&self, transfer: &SaveTransfer, path: &Path, create_new: bool) -> Result<(), String> {
         if !transfer.write_on_answer {
             return Ok(());
         }
         let intent = if transfer.save_as { WriteIntent::SaveAs } else { WriteIntent::Save };
         let multiple = transfer.files.len() > 1;
         for (index, (name, bytes)) in transfer.files.iter().enumerate() {
-            let out = if multiple {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let ext = path.extension().or_else(|| Path::new(name).extension()).unwrap_or_default().to_string_lossy();
-                path.with_file_name(image_file_name(&stem, &ext, index, false))
-            } else {
-                path.to_path_buf()
-            };
+            let out = saved_output_path(path, name, index, multiple);
             let encoded;
             let bytes = match &transfer.source {
                 SaveSource::Document(snapshot) => {
-                    let format = presentation_save_format(&out.to_string_lossy()).ok_or_else(|| {
+                    let format = presentation_save_format(&out).ok_or_else(|| {
                         let allowed = WRITABLE_EXTENSIONS.iter().copied().filter(|format| is_presentation_save_format(format)).collect::<Vec<_>>();
                         format!(
                             "DeckCraft can't save the file type of {} as a presentation. Choose .{} or use Export to make a copy.",
@@ -1127,14 +1206,16 @@ impl SlideApp {
                         &encoded
                     }
                 }
-                // Only a .txt outline needs CRLF. Keep LF when the desktop picker gives it another name.
-                SaveSource::Outline(snapshot) if format_for_path(&out.to_string_lossy()) != "txt" => {
-                    encoded = save_bytes(snapshot, "outline").map_err(|e| e.to_string())?;
-                    &encoded
-                }
-                SaveSource::Copy | SaveSource::Outline(_) => bytes,
+                SaveSource::Copy => bytes,
             };
-            self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            if create_new {
+                // Native paths and automation confinement stay lossless; the writer falls back
+                // to exclusive creation on volumes that cannot hard-link the staged bytes.
+                deckcraft_engine::io::write_file_new(&out, bytes)
+                    .map_err(|error| format!("{error} ({} of {} outputs saved)", index, transfer.files.len()))?;
+            } else {
+                self.host.files().write(&out, bytes, intent).map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
@@ -1144,8 +1225,14 @@ fn is_presentation_save_format(format: &str) -> bool {
     matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
 }
 
-fn presentation_save_format(path: &str) -> Option<&'static str> {
-    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
+fn presentation_save_format(path: impl AsRef<Path>) -> Option<&'static str> {
+    match path.as_ref().extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "deckcraft" => Some("deckcraft"),
+        "pptx" => Some("pptx"),
+        "potx" => Some("potx"),
+        "ppsx" => Some("ppsx"),
+        _ => None,
+    }
 }
 
 /// The name and format for Save, plus the original filename when it needs a separate destination.
@@ -1172,4 +1259,303 @@ pub(crate) fn save_target(doc: &deckcraft_engine::DocState) -> (String, &'static
 
 fn image_file_name(stem: &str, ext: &str, index: usize, single: bool) -> String {
     if single { format!("{stem}.{ext}") } else { format!("{stem}{}.{ext}", index + 1) }
+}
+#[cfg(test)]
+mod save_extension_tests {
+    use super::*;
+
+    #[test]
+    fn suffix_completion_matches_the_selected_writer() {
+        let p = |s: &str| with_save_extension(s.into(), "pptx", true);
+        assert_eq!(p("/tmp/Quarterly"), Path::new("/tmp/Quarterly.pptx"));
+        assert_eq!(p("/tmp/Quarterly.PPTX"), Path::new("/tmp/Quarterly.pptx"));
+        assert_eq!(p("/tmp/Quarterly.DECKCRAFT"), Path::new("/tmp/Quarterly.deckcraft"));
+        assert_eq!(p("/tmp/Plan v2.1"), Path::new("/tmp/Plan v2.1.pptx"));
+        assert_eq!(p("/tmp/Quarterly."), Path::new("/tmp/Quarterly.pptx"));
+        assert_eq!(p("/tmp/Quarterly.txt"), Path::new("/tmp/Quarterly.txt.pptx"));
+        assert_eq!(p("/tmp/Quarterly.md"), Path::new("/tmp/Quarterly.md.pptx"));
+        assert_eq!(with_save_extension("/tmp/Slide.JPEG".into(), "jpg", false), Path::new("/tmp/Slide.jpeg"));
+        assert_eq!(with_save_extension("/tmp/Report.pptx".into(), "pdf", false), Path::new("/tmp/Report.pptx.pdf"));
+    }
+
+    /// Adding the extension must not land on a file the dialog never asked about: that save is
+    /// refused. A path typed in full (the dialog prompted for it) or one that is free goes through.
+    #[test]
+    fn an_added_extension_never_overwrites_an_existing_file_unasked() {
+        use super::save_path;
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-path-test", "owned.pdf").unwrap();
+        let dir = owned.parent().unwrap();
+        let full = dir.join("Quarterly.pptx");
+        std::fs::write(&full, b"old").unwrap();
+        let bare = dir.join("Quarterly");
+        let (completed, adjusted) = save_path(bare, "pptx", true);
+        assert!(adjusted);
+        let e = refuse_existing_output(&completed).unwrap_err();
+        assert!(e.starts_with("Quarterly.pptx already exists"), "{e}");
+        assert_eq!(std::fs::read(&full).unwrap(), b"old", "untouched");
+        assert_eq!(save_path(full.clone(), "pptx", true), (full.clone(), false), "typed in full: the dialog confirmed it");
+        assert_eq!(save_path(dir.join("Fresh"), "pptx", true), (dir.join("Fresh.pptx"), true));
+    }
+
+    #[test]
+    fn two_adjusted_selections_cannot_replace_each_others_save() {
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-race-test", "owned.pdf").unwrap();
+        let bare = owned.parent().unwrap().join("Quarterly");
+        let (first, first_new) = super::save_path(bare.clone(), "pptx", true);
+        let (second, second_new) = super::save_path(bare, "pptx", true);
+        assert!(first_new && second_new);
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("file.saveAs", &serde_json::json!({"path": first, "createNew": first_new})).unwrap();
+        let bytes = std::fs::read(&first).unwrap();
+        session.execute("file.properties", &serde_json::json!({"title": "Changed"})).unwrap();
+        assert!(session.execute("file.saveAs", &serde_json::json!({"path": second, "createNew": second_new})).is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), bytes);
+        assert!(session.active().unwrap().is_dirty(), "the refused second save remains unsaved");
+    }
+
+    /// Delayed native tickets retain the captured document and the adjusted-path write policy.
+    #[test]
+    fn deferred_save_and_export_keep_extension_safety_and_the_captured_snapshot() {
+        use super::*;
+        use craft::host::ScriptedFiles;
+
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("deferred-save-extension-test", "owned.txt").unwrap();
+        let dir = owned.parent().unwrap();
+        let bare = dir.join("Quarterly");
+        let full = bare.with_extension("pptx");
+        let files = Arc::new(ScriptedFiles::held());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder(),
+            move |platform| platform.host = platform.host.clone().with_files(installed),
+        );
+        let app = h.state_mut();
+        app.run("slide.new", json!({})).unwrap();
+        let uid = app.session.active().unwrap().uid;
+        let snapshot = app.session.active().unwrap().doc.clone();
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        app.run("slide.new", json!({})).unwrap();
+        let edited = app.session.active().unwrap().doc.clone();
+        app.run("file.new", json!({})).unwrap();
+        let viewing = app.session.active().unwrap().uid;
+        files.answer_to(ticket, Picked::Saved { path: bare.clone(), file_type: None });
+        app.take_file_answers();
+        app.take_file_answers();
+        assert!(!bare.exists());
+        assert_eq!(app.session.active().unwrap().uid, viewing);
+        let original = app.session.documents().iter().find(|doc| doc.uid == uid).unwrap();
+        assert_eq!(original.path.as_deref(), full.to_str());
+        assert!(original.is_dirty());
+        assert!(Arc::ptr_eq(&original.doc, &edited));
+        assert!(Arc::ptr_eq(&original.saved_doc, &snapshot));
+        let bytes = std::fs::read(&full).unwrap();
+        let loaded = deckcraft_engine::cmd::file::loaded_file(full.to_str().unwrap(), &bytes).unwrap();
+        assert_eq!(loaded.doc.slides.len(), snapshot.slides.len());
+
+        let index = app.session.documents().iter().position(|doc| doc.uid == uid).unwrap();
+        app.session.set_active(index);
+        let collision_bare = dir.join("Existing");
+        let collision_full = collision_bare.with_extension("pptx");
+        std::fs::write(&collision_full, b"existing presentation").unwrap();
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        files.answer_to(ticket, Picked::Saved { path: collision_bare, file_type: None });
+        app.take_file_answers();
+        assert_eq!(std::fs::read(&full).unwrap(), bytes);
+        assert_eq!(std::fs::read(&collision_full).unwrap(), b"existing presentation");
+        assert_eq!(app.session.active().unwrap().path.as_deref(), full.to_str(), "a refusal never adopts the other path");
+        assert!(Arc::ptr_eq(&app.session.active().unwrap().saved_doc, &snapshot));
+        assert!(app.status.as_ref().is_some_and(|(message, _)| message.contains("already exists")));
+        assert!(app.session.active().unwrap().is_dirty());
+
+        // A fully typed retry uses the installed host's replacement contract.
+        app.save_as_dialog("pptx");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        files.answer_to(ticket, Picked::Saved { path: collision_full.clone(), file_type: None });
+        app.take_file_answers();
+        assert!(files.file(&collision_full).is_some());
+        assert_eq!(app.session.active().unwrap().path.as_deref(), collision_full.to_str());
+        assert!(!app.session.active().unwrap().is_dirty());
+
+        app.run("slide.new", json!({})).unwrap();
+        assert!(!app.export_as("pdf", json!({})), "the held export is pending");
+        let ticket = app.pending_files.last().unwrap().ticket;
+        let pdf = bare.with_extension("pdf");
+        std::fs::write(&pdf, b"another export completed while the picker was open").unwrap();
+        files.answer_to(ticket, Picked::Saved { path: bare, file_type: None });
+        app.take_file_answers();
+        assert_eq!(std::fs::read(&pdf).unwrap(), b"another export completed while the picker was open");
+        assert_eq!(app.session.active().unwrap().path.as_deref(), collision_full.to_str());
+        assert!(app.session.active().unwrap().is_dirty());
+    }
+
+    #[test]
+    fn adjusted_native_exports_refuse_a_late_collision_for_each_output() {
+        use super::*;
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-export-race-test", "owned.pdf").unwrap();
+        let dir = owned.parent().unwrap();
+        let bare = dir.join("Quarterly");
+        let (path, adjusted) = save_path(bare, "png", false);
+        assert!(adjusted);
+        let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let app = h.state_mut();
+        let transfer = SaveTransfer {
+            source: SaveSource::Copy,
+            files: vec![("Slide1.png".into(), b"first image".to_vec()), ("Slide2.png".into(), b"second image".to_vec())],
+            write_on_answer: true,
+            complete_extension: true,
+            save_as: false,
+            batch: Rc::new(RefCell::new(SaveBatch {
+                uid: app.session.active().unwrap().uid,
+                remaining: 1,
+                outcome: SaveOutcome::Saved,
+                instance: None,
+                deferred: false,
+            })),
+        };
+        let second = dir.join("Quarterly2.png");
+        std::fs::write(&second, b"concurrent export").unwrap();
+        assert!(app.write_saved_files(&transfer, Path::new(&path), adjusted).is_err());
+        assert_eq!(std::fs::read(&second).unwrap(), b"concurrent export");
+        assert_eq!(std::fs::read(dir.join("Quarterly1.png")).unwrap(), b"first image");
+    }
+
+    /// Exercise ticket completion and real encoders rather than just the suffix helper.
+    #[test]
+    fn native_answers_match_the_writer_and_reencode_alternate_presentations() {
+        use craft::host::ScriptedFiles;
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-consumer", "owned.txt").unwrap();
+        let dir = owned.parent().unwrap();
+        let files = Arc::new(ScriptedFiles::answering([
+            Picked::Saved { path: dir.join("Plan v2.1"), file_type: None },
+            Picked::Saved { path: dir.join("Report.pptx"), file_type: None },
+            Picked::Saved { path: dir.join("Template.POTX"), file_type: None },
+            Picked::Saved { path: dir.join("Photo.JPEG"), file_type: None },
+        ]));
+        let installed = files.clone();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("design.slideSize", &json!({"w": 72, "h": 36, "scale": "none"})).unwrap();
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.clone().with_files(installed)
+        });
+        let app = h.state_mut();
+        app.save_as_dialog("pptx");
+        let bytes = std::fs::read(dir.join("Plan v2.1.pptx")).unwrap();
+        assert!(deckcraft_engine::cmd::file::loaded_file("Plan.pptx", &bytes).is_ok());
+        assert!(app.export_as("pdf", json!({})));
+        assert!(std::fs::read(dir.join("Report.pptx.pdf")).unwrap().starts_with(b"%PDF"));
+        app.save_as_dialog("pptx");
+        let bytes = std::fs::read(dir.join("Template.potx")).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut types = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("[Content_Types].xml").unwrap(), &mut types).unwrap();
+        assert!(types.contains("presentationml.template.main+xml"));
+        assert!(app.export_as("jpg", json!({"scale": 1})));
+        assert!(deckcraft_render::decode_image(&std::fs::read(dir.join("Photo.jpeg")).unwrap()).is_some());
+    }
+
+    #[test]
+    fn numbered_native_export_preflights_only_the_paths_it_writes() {
+        use craft::host::ScriptedFiles;
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-numbered-consumer", "owned.txt").unwrap();
+        let dir = owned.parent().unwrap();
+        std::fs::write(dir.join("Quarterly.png"), b"unused base").unwrap();
+        std::fs::write(dir.join("Quarterly2.png"), b"existing second slide").unwrap();
+        let files = Arc::new(ScriptedFiles::answering((0..2).map(|_| Picked::Saved { path: dir.join("Quarterly"), file_type: None })));
+        let installed = files.clone();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("design.slideSize", &json!({"w": 72, "h": 36, "scale": "none"})).unwrap();
+        session.execute("slide.new", &json!({})).unwrap();
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.clone().with_files(installed)
+        });
+        let app = h.state_mut();
+        assert!(!app.export_as("pngAll", json!({"scale": 1})));
+        assert!(app.status.as_ref().unwrap().0.contains("Quarterly2.png already exists"));
+        assert!(!dir.join("Quarterly1.png").exists(), "known collisions produce no partial export");
+        assert_eq!(std::fs::read(dir.join("Quarterly2.png")).unwrap(), b"existing second slide");
+        std::fs::remove_file(dir.join("Quarterly2.png")).unwrap();
+        assert!(app.export_as("pngAll", json!({"scale": 1})), "unused base must not block export");
+        for index in 1..=2 {
+            assert!(deckcraft_render::decode_image(&std::fs::read(dir.join(format!("Quarterly{index}.png"))).unwrap()).is_some());
+        }
+        assert_eq!(std::fs::read(dir.join("Quarterly.png")).unwrap(), b"unused base");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_exports_keep_non_utf8_directories_stems_and_numbered_outputs() {
+        use craft::host::ScriptedFiles;
+        use std::os::unix::ffi::OsStringExt;
+        let mut cleanup = craft::platform::temp::TempFiles::default();
+        let owned = cleanup.create("save-nonutf8-consumer", "owned.txt").unwrap();
+        let dir = owned.parent().unwrap().join(std::ffi::OsString::from_vec(b"folder-\xff".to_vec()));
+        std::fs::create_dir(&dir).unwrap();
+        let bare = dir.join(std::ffi::OsString::from_vec(b"Report-\xfe.2".to_vec()));
+        let files = Arc::new(ScriptedFiles::answering([
+            Picked::Saved { path: bare.clone(), file_type: None },
+            Picked::Saved { path: bare.clone(), file_type: None },
+            Picked::Saved { path: bare.with_extension("pdf"), file_type: None },
+            Picked::Saved { path: bare.clone(), file_type: None },
+        ]));
+        let installed = files.clone();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("design.slideSize", &json!({"w": 72, "h": 36, "scale": "none"})).unwrap();
+        let mut h = crate::test_harness::harness_with(session, crate::Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.clone().with_files(installed)
+        });
+        let app = h.state_mut();
+        assert!(app.export_as("pdf", json!({})));
+        let (pdf, _) = save_path(bare.clone(), "pdf", false);
+        assert!(std::fs::read(pdf).unwrap().starts_with(b"%PDF"));
+        app.run("slide.new", json!({})).unwrap();
+        assert!(app.export_as("pngAll", json!({"scale": 1})));
+        let (png, _) = save_path(bare.clone(), "png", false);
+        for index in 0..2 {
+            assert!(std::fs::read(saved_output_path(&png, "Slide.png", index, true)).unwrap().starts_with(b"\x89PNG"));
+        }
+        assert!(app.export_as("pdf", json!({})));
+        assert!(files.file(&bare.with_extension("pdf")).unwrap().starts_with(b"%PDF"), "fully typed paths reach the host without lossy conversion");
+        app.save_as_dialog("pptx");
+        let (pptx, _) = save_path(bare.clone(), "pptx", true);
+        assert!(std::fs::read(pptx).unwrap().starts_with(b"PK"));
+        assert!(app.session.active().unwrap().path.is_none());
+        assert!(app.session.active().unwrap().is_dirty());
+        assert!(app.status.as_ref().unwrap().0.contains("A copy was saved"));
+        assert!(!PathBuf::from(bare.to_string_lossy().into_owned()).exists());
+    }
+
+    #[test]
+    fn save_in_place_retains_an_existing_uppercase_native_name() {
+        use craft::host::ScriptedFiles;
+        let original = save_bytes(&deckcraft_engine::Session::with_new().active().unwrap().doc, "pptx").unwrap();
+        let files = Arc::new(ScriptedFiles::new().with_file("Existing.PPTX", original.clone()));
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder(),
+            move |platform| platform.host = platform.host.clone().with_files(installed),
+        );
+        let app = h.state_mut();
+        app.open_path("Existing.PPTX").unwrap();
+        app.run("slide.new", json!({})).unwrap();
+        app.save();
+        let bytes = files.file(Path::new("Existing.PPTX")).unwrap();
+        assert_ne!(bytes, original);
+        assert!(deckcraft_engine::cmd::file::loaded_file("Existing.PPTX", &bytes).is_ok());
+        assert!(files.file(Path::new("Existing.pptx")).is_none());
+        assert_eq!(app.session.active().unwrap().path.as_deref(), Some("Existing.PPTX"));
+        assert!(!app.session.active().unwrap().is_dirty());
+        assert!(files.requests().is_empty(), "Save in place does not invoke picker completion");
+    }
 }

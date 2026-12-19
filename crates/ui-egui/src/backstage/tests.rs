@@ -287,6 +287,44 @@ fn save_as_and_export_run_the_file_commands() {
     assert_eq!(files.requests().len(), picks, "saving in place asks for no path");
 }
 
+/// #1929: on Windows a name typed over the suggested one comes back without an extension, and
+/// the presentation was then written under the bare name. Save As and Export add the chosen one.
+#[test]
+fn save_as_and_export_add_the_extension_the_dialog_dropped() {
+    let dir = temp_dir("saveas-noext");
+    let title = Session::with_new().active().unwrap().title();
+    let bare = dir.join(&title);
+    let files = Arc::new(ScriptedFiles::answering((0..3).map(|_| Picked::Saved { path: bare.clone(), file_type: None })));
+    let mut h = harness(Session::with_new(), files);
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    let pptx = dir.join(format!("{title}.pptx"));
+    assert!(pptx.is_file(), "the .pptx the dialog dropped is added back");
+    assert!(!dir.join(&title).exists(), "nothing is written under the bare name");
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some(pptx.to_string_lossy().as_ref()));
+
+    h.state_mut().run("app.backstage", json!({"page": "export"})).unwrap();
+    h.run_steps(3);
+    page_button(&h, "Create PDF").click();
+    h.run_steps(3);
+    assert!(std::fs::read(dir.join(format!("{title}.pdf"))).unwrap().starts_with(b"%PDF"), "exports get theirs too");
+
+    // The bare name again, now that `<title>.pptx` exists: the dialog only confirmed the bare
+    // name, so the existing file is kept and the status bar says why.
+    h.state_mut().run("slide.new", json!({})).unwrap();
+    let before = std::fs::read(&pptx).unwrap();
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    page_button(&h, "Save").click();
+    h.run_steps(3);
+    assert_eq!(std::fs::read(&pptx).unwrap(), before, "not overwritten without the dialog's replace prompt");
+    assert!(h.state().status.as_ref().is_some_and(|s| s.0.contains("already exists")), "{:?}", h.state().status);
+    assert!(h.state().session.active().unwrap().is_dirty(), "a refused write does not mark the document saved");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A harness over a small deck whose one slide carries text, so a PDF export rasterizes it.
 fn pdf_harness(files: &Arc<ScriptedFiles>) -> Harness<'static, SlideApp> {
     let mut session = Session::with_new();
@@ -391,30 +429,46 @@ fn save_of_native_bytes_under_an_unsupported_name_suggests_a_native_copy() {
     use deckcraft_engine::cmd::file::{OpenedFileFormat, loaded_file, save_bytes};
 
     let original = save_bytes(&Session::with_new().doc().unwrap().doc, "deckcraft").unwrap();
-    let backup = Path::new("Cedar.bak");
-    let copy = Path::new("Cedar.deckcraft");
-    let pptx = Path::new("Explicit.pptx");
+    let dir = temp_dir("save-native-backup");
+    let backup_path = dir.join("Cedar.bak");
+    let copy_path = dir.join("Cedar.deckcraft");
+    let pptx_path = dir.join("Explicit.pptx");
+    let backup = backup_path.as_path();
+    let copy = copy_path.as_path();
+    let pptx = pptx_path.as_path();
     let saved = |path: &Path| Picked::Saved { path: path.to_path_buf(), file_type: None };
     let files = Arc::new(ScriptedFiles::answering([Picked::Cancelled, saved(backup), saved(copy), saved(pptx)]).with_file(backup, original.clone()));
     let mut h = harness(Session::new(), files.clone());
-    h.state_mut().open_path("Cedar.bak").unwrap();
+    h.state_mut().open_path(backup.to_str().unwrap()).unwrap();
     h.state_mut().run("slide.new", json!({})).unwrap();
     let slides = h.state().session.active().unwrap().doc.slides.len();
 
-    // Cancel and then try the original unsupported name. Neither answer saves the edited document.
-    for _ in 0..2 {
-        h.state_mut().save();
-        let doc = h.state().session.active().unwrap();
-        assert_eq!(doc.path.as_deref(), backup.to_str());
-        assert!(doc.is_dirty());
-        assert!(files.written().is_empty());
-        assert_eq!(files.file(backup).as_ref(), Some(&original));
-    }
+    // Cancellation keeps the original association and edits.
+    h.state_mut().save();
+    let doc = h.state().session.active().unwrap();
+    assert_eq!(doc.path.as_deref(), backup.to_str());
+    assert!(doc.is_dirty());
+    assert!(files.written().is_empty());
+    assert_eq!(files.file(backup).as_ref(), Some(&original));
+
+    // Choosing the unsupported backup suffix completes a separate native name, never the backup.
+    h.state_mut().save();
+    let completed = dir.join("Cedar.bak.deckcraft");
+    let completed_bytes = std::fs::read(&completed).unwrap();
+    assert_eq!(loaded_file("copy.deckcraft", &completed_bytes).unwrap().format, Some(OpenedFileFormat::DeckCraft));
+    assert_eq!(h.state().session.active().unwrap().path.as_deref(), completed.to_str());
+    assert!(!h.state().session.active().unwrap().is_dirty());
+    assert_eq!(files.file(backup).as_ref(), Some(&original));
+
+    h.state_mut().open_path(backup.to_str().unwrap()).unwrap();
+    h.state_mut().run("slide.new", json!({})).unwrap();
 
     h.state_mut().save();
     let requests = files.requests();
     assert_eq!(requests.len(), 3);
-    assert!(requests.iter().all(|r| r.kind == PickKind::Save && r.save_as && r.file_name.as_deref() == copy.to_str()));
+    assert!(
+        requests.iter().all(|r| r.kind == PickKind::Save && r.save_as && r.file_name.as_deref() == copy.file_name().and_then(|name| name.to_str()))
+    );
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.path.as_deref(), copy.to_str());
     assert!(!doc.is_dirty());
@@ -423,36 +477,44 @@ fn save_of_native_bytes_under_an_unsupported_name_suggests_a_native_copy() {
     assert_eq!(reopened.doc.slides.len(), slides);
 
     // An explicit Save As from the original backup still honors the chosen presentation format.
-    h.state_mut().open_path("Cedar.bak").unwrap();
+    h.state_mut().open_path(backup.to_str().unwrap()).unwrap();
     h.state_mut().run("slide.new", json!({})).unwrap();
     h.state_mut().save_as_dialog("pptx");
     let opened_pptx = loaded_file("Explicit.pptx", &files.file(pptx).unwrap()).unwrap();
     assert_eq!(opened_pptx.format, Some(OpenedFileFormat::OpenXml));
     assert_eq!(opened_pptx.doc.slides.len(), slides);
     assert_eq!(files.file(backup), Some(original));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn save_as_to_an_unwritable_extension_is_refused() {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: PathBuf::from("other.pptm"), file_type: None }]));
+fn save_as_completes_an_unwritable_suffix_without_writing_that_type() {
+    let dir = temp_dir("saveas-unsupported-suffix");
+    let picked = dir.join("other.pptm");
+    let completed = dir.join("other.pptm.deckcraft");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: picked.clone(), file_type: None }]));
     let mut h = harness(Session::with_new(), files.clone());
     h.state_mut().run("slide.new", json!({})).unwrap();
-    let before = h.state().session.active().unwrap().path.clone();
 
     h.state_mut().save_as_dialog("deckcraft");
 
-    assert!(files.file(Path::new("other.pptm")).is_none(), "nothing is written under a type DeckCraft can't write");
-    assert!(files.written().is_empty());
-    let status = h.state().status.as_ref().map(|(msg, _)| msg.clone()).unwrap_or_default();
-    assert!(status.contains("file type"), "the status says why: {status}");
+    assert!(!picked.exists(), "nothing is written under a type DeckCraft can't write");
+    let bytes = std::fs::read(&completed).unwrap();
+    assert!(deckcraft_engine::cmd::file::loaded_file("copy.deckcraft", &bytes).is_ok());
     let doc = h.state().session.active().unwrap();
-    assert!(doc.is_dirty());
-    assert_eq!(doc.path, before);
+    assert!(!doc.is_dirty());
+    assert_eq!(doc.path.as_deref(), completed.to_str());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
-fn presentation_save_as_refuses_export_suffixes_but_can_export_a_copy() {
-    let answers = ["existing.pdf", "existing.txt", "copy.pdf", "saved.potx"].map(|path| Picked::Saved { path: path.into(), file_type: None });
+fn presentation_save_as_protects_completed_destinations_and_can_export_a_copy() {
+    let dir = temp_dir("saveas-completed-collisions");
+    for name in ["existing.pdf.deckcraft", "existing.txt.deckcraft"] {
+        std::fs::write(dir.join(name), b"existing completed destination").unwrap();
+    }
+    let answers = [dir.join("existing.pdf"), dir.join("existing.txt"), "copy.pdf".into(), "saved.potx".into()]
+        .map(|path| Picked::Saved { path, file_type: None });
     let original_pdf = b"old PDF".to_vec();
     let original_txt = b"old outline".to_vec();
     let files =
@@ -467,6 +529,7 @@ fn presentation_save_as_refuses_export_suffixes_but_can_export_a_copy() {
         let doc = h.state().session.active().unwrap();
         assert_eq!(doc.path.as_deref(), Some("original.deckcraft"));
         assert!(doc.is_dirty());
+        assert_eq!(std::fs::read(dir.join(format!("{name}.deckcraft"))).unwrap(), b"existing completed destination");
     }
     assert!(files.written().is_empty());
 
@@ -484,13 +547,17 @@ fn presentation_save_as_refuses_export_suffixes_but_can_export_a_copy() {
     let mut reopened = Session::new();
     reopened.execute("file.openBytes", &json!({"name": "saved.potx", "data": deckcraft_engine::cmd::base64_encode(&bytes)})).unwrap();
     assert_eq!(reopened.doc().unwrap().doc.slides.len(), doc.doc.slides.len());
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn saving_on_close_to_an_outline_keeps_the_dirty_presentation_open() {
+    let dir = temp_dir("close-completed-collision");
+    let completed = dir.join("discarded.txt.pptx");
+    std::fs::write(&completed, b"existing completed destination").unwrap();
     let old_outline = b"old outline".to_vec();
     let files = Arc::new(
-        ScriptedFiles::answering([Picked::Saved { path: "discarded.txt".into(), file_type: None }]).with_file("previous.txt", old_outline.clone()),
+        ScriptedFiles::answering([Picked::Saved { path: dir.join("discarded.txt"), file_type: None }]).with_file("previous.txt", old_outline.clone()),
     );
     let mut session = Session::with_new();
     session.doc_mut().unwrap().path = Some("previous.txt".into());
@@ -509,6 +576,8 @@ fn saving_on_close_to_an_outline_keeps_the_dirty_presentation_open() {
     let doc = h.state().session.active().unwrap();
     assert_eq!(doc.path.as_deref(), Some("previous.txt"));
     assert!(doc.is_dirty());
+    assert_eq!(std::fs::read(completed).unwrap(), b"existing completed destination");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
