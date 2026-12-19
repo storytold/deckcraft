@@ -152,7 +152,15 @@ impl Package {
             return (!self.skipped.contains(&norm(&rp))).then(Rels::default);
         }
         let doc = self.xml(&rp)?;
-        doc.root.is("Relationships").then(|| rels_of(&doc, part))
+        if !doc.root.is("Relationships")
+            || doc.root.children_named("Relationship").any(|r| {
+                let (Some(id), Some(ty), Some(target)) = (r.attr("Id"), r.attr("Type"), r.attr("Target")) else { return true };
+                !safe_rel(id, ty, target)
+            })
+        {
+            return None;
+        }
+        Some(rels_of(&doc, part))
     }
     /// Content types: (extension defaults, part overrides).
     pub fn content_type(&self, part: &str) -> Option<String> {
@@ -285,12 +293,12 @@ pub fn safe_rel(id: &str, ty: &str, target: &str) -> bool {
 
 /// The part an internal relationship of `part` reaches, when an unmodelled object may carry it
 /// along (#1993): a path that stays inside the package and lands in one of the folders embedded
-/// objects keep their parts in. It is relative to `part`'s folder, or to the package root after
-/// one leading `/` (a package-absolute target, as ECMA-376 Part 2 allows). `None` for an empty
-/// target, one with a scheme, query, fragment, backslash or empty segment such as `//` (before or
-/// after percent-decoding), one climbing above the package root, a relationships part, and
-/// anything else: the object then falls back to its preview.
-pub fn kept_target(part: &str, raw: &str) -> Option<String> {
+/// objects keep their parts in. Direct opaque references may also keep an unmodelled chart.
+/// It is relative to `part`'s folder, or to the package root after one leading `/`.
+/// Raw schemes, queries and fragments are refused; percent-escaped punctuation names a literal
+/// part character. Separators, control characters, empty segments, traversal above the root and
+/// relationships parts are refused, including their percent-escaped forms.
+pub fn kept_target(part: &str, raw: &str, direct: bool) -> Option<String> {
     let plain = |s: &str| !s.is_empty() && !s.starts_with('/') && !s.chars().any(|c| c.is_control() || matches!(c, ':' | '\\' | '#' | '?'));
     let (absolute, rest) = match raw.strip_prefix('/') {
         Some(rest) => (true, rest),
@@ -300,7 +308,11 @@ pub fn kept_target(part: &str, raw: &str) -> Option<String> {
         return None;
     }
     let decoded = percent_decode(rest);
-    if !plain(&decoded) {
+    if decoded.is_empty()
+        || decoded.starts_with('/')
+        || decoded.chars().any(|c| c.is_control() || c == '\\')
+        || decoded.bytes().filter(|&b| b == b'/').count() != rest.bytes().filter(|&b| b == b'/').count()
+    {
         return None;
     }
     let base = if absolute { String::new() } else { dir_of(part) };
@@ -318,7 +330,9 @@ pub fn kept_target(part: &str, raw: &str) -> Option<String> {
     let name = segs.join("/");
     let n = norm(&name);
     let mut it = n.split('/');
-    let kept_area = it.next() == Some("ppt") && matches!(it.next(), Some("embeddings" | "media" | "diagrams" | "drawings")) && it.next().is_some();
+    let kept_area = it.next() == Some("ppt")
+        && it.next().is_some_and(|folder| matches!(folder, "embeddings" | "media" | "diagrams" | "drawings") || direct && folder == "charts")
+        && it.next().is_some();
     (kept_area && !n.split('/').any(|s| s == "_rels")).then_some(name)
 }
 
@@ -533,6 +547,38 @@ mod tests {
     fn resolve_percent_decode_requires_two_hex_digits() {
         assert_eq!(resolve("ppt/slides", "../media/a%+5b.png"), "ppt/media/a%+5b.png");
         assert_eq!(resolve("ppt/slides", "../media/a%20b.png"), "ppt/media/a b.png");
+    }
+
+    #[test]
+    fn kept_targets_distinguish_escaped_names_from_uri_syntax() {
+        for direct in [false, true] {
+            for (raw, name) in [
+                ("../embeddings/a%23b.bin", "ppt/embeddings/a#b.bin"),
+                ("../embeddings/a%3fb.bin", "ppt/embeddings/a?b.bin"),
+                ("/ppt/media/a%3Ab.png", "ppt/media/a:b.png"),
+                ("../embeddings/a%2523b.bin", "ppt/embeddings/a%23b.bin"),
+            ] {
+                assert_eq!(kept_target("ppt/slides/slide1.xml", raw, direct).as_deref(), Some(name));
+            }
+            for raw in [
+                "../embeddings/a#b.bin",
+                "../embeddings/a?b.bin",
+                "../embeddings/a:b.bin",
+                "https://example.com/a.bin",
+                "//host/ppt/media/a.png",
+                "../embeddings/a%2fb.bin",
+                "../embeddings/a%5cb.bin",
+                "../embeddings/a%00b.bin",
+                "%2e%2e/%2e%2e/%2e%2e/ppt/embeddings/a.bin",
+                "/%2e%2e/ppt/embeddings/a.bin",
+                "/ppt/embeddings/%5frels/a.bin.rels",
+                "/ppt/slides/slide1.xml",
+            ] {
+                assert!(kept_target("ppt/slides/slide1.xml", raw, direct).is_none(), "{raw}");
+            }
+        }
+        assert_eq!(kept_target("ppt/slides/slide1.xml", "../charts/chart1.xml", true).as_deref(), Some("ppt/charts/chart1.xml"));
+        assert!(kept_target("ppt/embeddings/a.bin", "../charts/chart1.xml", false).is_none(), "nested folder policy stays narrow");
     }
 
     fn zip_of(entries: &[(&str, usize)]) -> Vec<u8> {

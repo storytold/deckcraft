@@ -2,7 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
-> **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-16 · **Change:** trivial (PPTX: SmartArt and OLE objects kept as XML keep the relationships of their parts and their external links on save, #1993; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (corrected unsupported-object preservation documentation; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-14 · **Change:** trivial (a slide the show advances to again plays its animations again, #2090; slide-list entries with missing relationships are reported as lost slides and open as repaired copies; the Opus decoder and the Ogg, MP4 and Matroska demuxers come from craft-libs; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-03 · **Change:** trivial (progress log: web `?host=parent` bridge opens and saves through a same-origin framing page; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
@@ -155,9 +155,7 @@ app's JSON control channel (`deckcraft --control PORT`).
 
 | Date | What landed |
 |---|---|
-| 2026-12-10 | Retained object graphs (#1993): ancestor relationships are checked again after descending, so a child that fills the 1,024-relationship limit cannot exceed it as recursion unwinds. Over-limit graphs still save the preview. Current-main integration remains blocked on the shared craft-pptx prerequisite (craft-libs#4445), not delivered by this branch-only correction. |
-| 2026-12-06 | Reuse Slides: shared relationship-owning SmartArt/OLE parts get one owner copy per import; ordinary media mappings still upgrade to separate owner copies. Media sharing checks OPC content type as well as bytes and external link, preserving a retained child's type when equal bytes already exist under another type (#1993). Current-main migration still requires the shared craft-pptx prerequisite (craft-libs#4445). |
-| 2026-11-16 | PPTX: a SmartArt or OLE object DeckCraft keeps as XML is no longer saved as its preview when its parts have relationships of their own or it links outside the file. The parts those relationships reach (with cycles and depth, part, relationship and byte limits, all checked before any part is copied) are kept under new names with their content types, and external targets stay links that are never fetched. Missing targets and targets outside the package or the object folders still fall back to the preview. Reuse Slides, paste and accepting a compared slide give such parts their own media items (#1993) |
+| 2026-12-19 | Documentation: opaque SmartArt/OLE preservation covers simple direct parts, not related-part graphs or external object links in the shipped shared codec. Removed premature preservation release claims; parity scores unchanged. |
 | 2026-11-14 | Slide show: a slide the show advances to again (click, →, Space, automatic advance or a loop) starts over, so its animations play again, as in PowerPoint. Back and links still show it as it was left (#2090) |
 | 2026-11-11 | Media: the Opus decoder and the Ogg, MP4/MOV and Matroska demuxers are craft-audio and craft-media from craft-libs; DeckCraft's own copies and re-export crates are removed |
 | 2026-11-07 | PPTX slide-list entries with missing relationships are reported in lostSlides instead of silently omitted. The engine opens the partial deck as a repaired copy with no original save path. Slide lists over 10,000 entries are explicitly refused before a partial load; exactly 10,000 remain supported. Synthetic 13-slide regression; does not establish the cause of #1910's field report. |

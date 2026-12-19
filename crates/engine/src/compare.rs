@@ -490,9 +490,15 @@ pub fn accept(doc: &mut Presentation, rev: &Presentation, change: &Change) -> cr
         ChangeKind::Changed => {
             let Some(b) = change.revised.and_then(|r| rev.slides.get(r)).cloned() else { return Ok(None) };
             let Some(id) = doc.slides.get(change.slide).map(|s| s.id) else { return Ok(None) };
+            let replaced: HashSet<MediaId> =
+                doc.slides.get(change.slide).map(|s| crate::media_refs::slide_media(s).into_iter().collect()).unwrap_or_default();
             let sl = adopt(doc, rev, &b, Some(id))?;
             let Some(slot) = doc.slides.get_mut(change.slide) else { return Ok(None) };
             *slot = Arc::new(sl);
+            // Owner copies cannot share another object's relationships. Once replacement succeeds,
+            // discard only the old slide's now-unused media, not unrelated pre-existing items.
+            let used: HashSet<MediaId> = crate::media_refs::presentation_media(doc).into_iter().collect();
+            doc.media.retain(|m| !replaced.contains(&m.id) || used.contains(&m.id));
             Ok(Some(change.slide))
         }
         ChangeKind::Inserted => {
@@ -691,6 +697,66 @@ mod tests {
         assert_eq!(froms.len(), 2);
         assert_ne!(froms[0], froms[1], "each object keeps its own part");
         assert!(froms.iter().all(|&m| doc.media(m).unwrap().data.as_slice() == b"same"));
+    }
+
+    /// Repeated replacements do not leave the old relationship owner (or its targets) orphaned.
+    /// Copies still referenced by another slide or a master must survive.
+    #[test]
+    fn repeated_acceptance_prunes_only_replaced_unreferenced_media() {
+        use deckcraft_model::{MediaId, MediaItem, PartRel, PartRelTarget, Shape, ShapeKind, defaults};
+        use std::sync::Arc;
+
+        let item = |id, bytes: &[u8]| MediaItem {
+            id: MediaId(id),
+            name: "part.bin".into(),
+            content_type: "application/octet-stream".into(),
+            data: Arc::new(bytes.to_vec()),
+            link: None,
+        };
+        let mut doc = defaults::new_presentation(None);
+        doc.media.extend([item(9001, b"owner"), item(9002, b"target"), item(9003, b"unrelated orphan")]);
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+            kind: ShapeKind::Opaque {
+                xml: String::new(),
+                preview: None,
+                label: "Object".into(),
+                parts: vec![("rId1".into(), "oleObject".into(), MediaId(9001))],
+                part_rels: vec![PartRel {
+                    from: MediaId(9001),
+                    id: "rId2".into(),
+                    rel_type: "package".into(),
+                    target: PartRelTarget::Part(MediaId(9002)),
+                }],
+            },
+            ..Default::default()
+        }];
+        let mut rev = doc.clone();
+        let change = super::Change { kind: super::ChangeKind::Changed, slide: 0, number: 1, only_in: None, revised: Some(0), details: vec![] };
+        // Other slide/master references protect both old graph members, even when incoming
+        // owner bytes are equal and must get a separate item.
+        doc.slides.push(doc.slides[0].clone());
+        Arc::make_mut(&mut doc.masters[0]).shapes = doc.slides[0].shapes.clone();
+        let original_count = doc.media.len();
+        for n in 0..3 {
+            rev.media.iter_mut().find(|m| m.id == MediaId(9002)).unwrap().data = Arc::new(vec![n]);
+            super::accept(&mut doc, &rev, &change).unwrap();
+            assert!(doc.media(MediaId(9001)).is_some(), "the other slide/master still owns it");
+            assert!(doc.media(MediaId(9002)).is_some(), "the other slide/master still uses the target");
+            assert!(doc.media(MediaId(9003)).is_some(), "unrelated orphan media is not swept");
+            assert_eq!(doc.media.len(), original_count + 2, "only the current accepted graph is added");
+        }
+        // Once those other references disappear, the replaced graph alone continues to occupy
+        // two slots, rather than accumulating a new owner and target on every acceptance.
+        doc.slides.truncate(1);
+        Arc::make_mut(&mut doc.masters[0]).shapes.clear();
+        for n in 3..6 {
+            rev.media.iter_mut().find(|m| m.id == MediaId(9002)).unwrap().data = Arc::new(vec![n]);
+            super::accept(&mut doc, &rev, &change).unwrap();
+            assert_eq!(doc.media.len(), original_count + 2);
+            let ShapeKind::Opaque { part_rels, .. } = &doc.slides[0].shapes[0].kind else { panic!("object") };
+            let PartRelTarget::Part(target) = part_rels[0].target else { panic!("part") };
+            assert_eq!(doc.media(target).unwrap().data.as_slice(), &[n]);
+        }
     }
 
     /// #1993 review: a revised part with the same id and bytes as one in the open deck, but other

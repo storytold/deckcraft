@@ -498,7 +498,7 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
         }
         // Checked as the parts those reach are (see `walk`): a direct target that couldn't be
         // carried along safely keeps the fallback too.
-        let Some(target) = crate::opc::kept_target(&part.name, &rel.target_raw) else {
+        let Some(target) = crate::opc::kept_target(&part.name, &rel.target_raw, true) else {
             log::warn!("pptx: relationship {} of {} points outside what an object may keep", rel.id, part.name);
             ok = false;
             break;
@@ -643,6 +643,11 @@ fn keep_parts(imp: &mut Imp, planned: Vec<(String, String, String, Keep)>) -> Op
 /// lost and the part's ids left dangling), or a graph past the depth, part, relationship or
 /// retained-byte limits the chart sidecars use too.
 fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize> {
+    let pkg = imp.pkg;
+    if pkg.get(part).is_none_or(|bytes| bytes.is_empty()) {
+        log::warn!("pptx: object graph reaches a missing or empty part {part}");
+        return None;
+    }
     let key = crate::opc::norm(part);
     if let Some(&i) = g.seen.get(&key) {
         return Some(i);
@@ -654,7 +659,6 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
     let i = g.parts.len();
     g.seen.insert(key.clone(), i);
     g.parts.push(part.to_string());
-    let pkg = imp.pkg;
     let Some(rels) =
         imp.part_rels.entry(key).or_insert_with(|| pkg.rels_checked(part).filter(|r| r.items.len() <= MAX_OBJECT_RELS).map(Arc::new)).clone()
     else {
@@ -682,7 +686,7 @@ fn walk(imp: &mut Imp, part: &str, g: &mut Graph, depth: usize) -> Option<usize>
         let reach = if r.external {
             Reach::External(r.target_raw.clone())
         } else {
-            let Some(name) = crate::opc::kept_target(part, &r.target_raw) else {
+            let Some(name) = crate::opc::kept_target(part, &r.target_raw, false) else {
                 log::warn!("pptx: relationship {} of {part} points outside what an object may keep", r.id);
                 return None;
             };
@@ -1198,6 +1202,22 @@ mod tests {
         let mut imp = crate::read::test_imp(&pkg);
         assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none());
         assert!(matches!(imp.part_rels.get("ppt/embeddings/a.bin"), Some(None)), "only the refusal is cached");
+    }
+
+    #[test]
+    fn empty_direct_and_nested_parts_are_refused_before_copying() {
+        for direct in [false, true] {
+            let pkg = package(&[
+                ("ppt/embeddings/a.bin", if direct { vec![] } else { b"owner".to_vec() }),
+                ("ppt/embeddings/_rels/a.bin.rels", rels(&[("rId1", "package", "empty.bin", false)])),
+                ("ppt/embeddings/empty.bin", vec![]),
+            ]);
+            let mut imp = crate::read::test_imp(&pkg);
+            assert!(keep_parts(&mut imp, ole("ppt/embeddings/a.bin")).is_none());
+            assert_eq!(imp.next, 0, "validation does not allocate media ids");
+            assert!(imp.media.is_empty(), "no graph member was copied");
+            assert_eq!(imp.kept_sidecar_bytes, 0);
+        }
     }
 }
 

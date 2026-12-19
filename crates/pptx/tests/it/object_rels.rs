@@ -432,3 +432,100 @@ fn nested_relationships_cannot_exceed_the_object_limit_when_unwinding() {
         }
     }
 }
+
+/// Direct opaque targets keep chart fallbacks and literal escaped punctuation without widening
+/// the nested graph's folders or treating raw URI syntax as a part name.
+#[test]
+fn direct_chart_and_escaped_part_names_round_trip() {
+    for (target, name) in [
+        ("../charts/fallback.xml", "ppt/charts/fallback.xml"),
+        ("../embeddings/a%23b.bin", "ppt/embeddings/a#b.bin"),
+        ("../embeddings/a%3fb.bin", "ppt/embeddings/a?b.bin"),
+        ("/ppt/embeddings/a%3Ab.bin", "ppt/embeddings/a:b.bin"),
+    ] {
+        let parts = vec![(name.to_string(), OLE.to_vec()), ("ppt/media/icon.png".to_string(), png([10, 200, 30]))];
+        let slide_rels = [rel("rIdOle", "oleObject", target), rel("rIdIcon", "image", "../media/icon.png")].concat();
+        let types = [ct(name, OLE_CT), ct("ppt/media/icon.png", "image/png")].concat();
+        let first = round(&deck(&parts, &ole_frame(3, "Package", "rIdOle", "p:embed"), &slide_rels, &types));
+        for bytes in [first.clone(), round(&first)] {
+            let pkg = Pkg::new(&bytes);
+            let rid = pkg.ole_rid("Package").expect("the direct part is retained");
+            let (_, part, _) = pkg.rel(SLIDE, &rid);
+            assert_eq!(pkg.get(&part), OLE, "{target}");
+        }
+    }
+    // Exercise the actual unparseable-chart -> opaque path, not just an OLE reference.
+    let chart = b"<invalid-chart".to_vec();
+    let frame = r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="3" name="Chart 3"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rIdChart"/></a:graphicData></a:graphic></p:graphicFrame>"#;
+    let first = round(&deck(
+        &[("ppt/charts/chart1.xml".into(), chart.clone())],
+        frame,
+        &rel("rIdChart", "chart", "../charts/chart1.xml"),
+        &ct("ppt/charts/chart1.xml", "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"),
+    ));
+    for bytes in [first.clone(), round(&first)] {
+        let pkg = Pkg::new(&bytes);
+        let slide = pkg.xml(SLIDE);
+        let rid = slide.root.find("chart").expect("the unmodelled chart survives").attr("r:id").unwrap();
+        let (_, part, _) = pkg.rel(SLIDE, rid);
+        assert_eq!(pkg.get(&part), chart);
+    }
+}
+
+/// Empty members and incomplete relationships refuse the entire graph before media is copied;
+/// saving writes the preview, without orphaned object bytes or dangling object relationships.
+#[test]
+fn empty_parts_and_incomplete_relationships_fall_back_transactionally() {
+    let mut cases = vec![(
+        vec![rel("rIdGood", "package", "package2.bin"), rel("rIdEmpty", "package", "empty.bin")],
+        vec![("ppt/embeddings/empty.bin".into(), vec![])],
+    )];
+    for malformed in [
+        r#"<Relationship Type="package" Target="package2.bin"/>"#,
+        r#"<Relationship Id="rIdBad" Target="package2.bin"/>"#,
+        r#"<Relationship Id="rIdBad" Type="package"/>"#,
+        r#"<Relationship Id="" Type="package" Target="package2.bin"/>"#,
+        r#"<Relationship Id="rIdBad" Type="" Target="package2.bin"/>"#,
+        r#"<Relationship Id="rIdBad" Type="package" Target=""/>"#,
+    ] {
+        cases.push((vec![rel("rIdGood", "package", "package2.bin"), malformed.into()], vec![]));
+    }
+    for (relationships, extra) in cases {
+        let p = deckcraft_pptx::import(&ole_deck(&relationships, extra)).expect("import");
+        let object = p.slides[0].shapes.iter().find(|s| s.name == "Object 3").expect("object");
+        let ShapeKind::Opaque { parts, part_rels, .. } = &object.kind else { panic!("object") };
+        assert!(parts.is_empty() && part_rels.is_empty());
+        assert!(!p.media.iter().any(|m| m.data.as_slice() == OLE || m.data.as_slice() == PACKAGE), "no graph member was copied");
+        let pkg = Pkg::new(&deckcraft_pptx::export(&p).expect("export"));
+        assert!(pkg.ole_rid("Package").is_none());
+        assert_eq!(pkg.picture_bytes("Object 3"), Some(png([10, 200, 30])));
+        assert!(!pkg.0.values().any(|d| d == OLE || d == PACKAGE), "no orphan object parts were written");
+        let relationships = pkg.xml("ppt/slides/_rels/slide1.xml.rels");
+        assert!(!relationships.root.children_named("Relationship").any(|r| r.attr("Type") == Some(format!("{RT}/package").as_str())));
+    }
+}
+
+/// Public API smoke: imported retained graphs survive repeated compare replacements and two
+/// package saves without growing the destination's media list.
+#[test]
+fn compared_object_replacements_remain_bounded_and_round_trip() {
+    use deckcraft_engine::compare::{ChangeKind, accept, diff};
+    use std::sync::Arc;
+
+    let source = ole_deck(
+        &[rel("rId1", "image", "../media/icon2.png"), external("rId2", "hyperlink", BUDGET), rel("rId3", "package", "package2.bin")],
+        vec![],
+    );
+    let mut doc = deckcraft_pptx::import(&source).expect("import");
+    let mut revised = doc.clone();
+    let count = doc.media.len();
+    for n in 0..6 {
+        Arc::make_mut(&mut revised.slides[0]).notes = deckcraft_model::text::TextBody::from_text(&format!("Revision {n}"));
+        let change = diff(&doc, &revised, false).into_iter().find(|c| c.kind == ChangeKind::Changed).expect("changed slide");
+        assert_eq!(accept(&mut doc, &revised, &change).expect("accept"), Some(0));
+        assert_eq!(doc.media.len(), count, "replacing the owner graph does not leak old copies");
+        let saved = deckcraft_pptx::export(&doc).expect("export");
+        check_objects(&saved);
+        check_objects(&round(&saved));
+    }
+}
