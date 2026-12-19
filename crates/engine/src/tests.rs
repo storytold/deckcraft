@@ -10357,6 +10357,33 @@ fn font_dialog_spacing_on_an_imported_smartart_graphic_fits_the_text_again() {
     assert!(after[0].unwrap() < before[0].unwrap(), "the wider text shrinks further: {after:?} (was {before:?})");
 }
 
+/// Font Color on a generated graphic colours its text where it is: colour does not move the layout,
+/// so the nodes keep their ids and the formatting typed into them (the graphic used to be laid out
+/// afresh from its plain text, which dropped a bold word).
+#[test]
+fn format_color_on_a_generated_smartart_graphic_keeps_formatting_typed_into_its_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let kids = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    let first = kids(&s).iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let ids: Vec<ShapeId> = kids(&s).iter().map(|c| c.id).collect();
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    assert_eq!(kids(&s).iter().map(|c| c.id).collect::<Vec<_>>(), ids, "the nodes keep their ids");
+    let node = s.doc().unwrap().shape(first).unwrap().text.clone().unwrap();
+    assert!(node.paragraphs[0].runs.iter().all(|r| r.props.bold == Some(true)), "the bold typed into the node stays");
+    let green = Some(deckcraft_model::Fill::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::rgb(0, 0xAA, 0))));
+    assert!(smartart_runs(&s, gid).iter().all(|r| r.1 == green), "every node's text is green");
+    assert!(smartart_diagram(&s, id).text_color.is_some(), "and the colour is the diagram's, for the next layout");
+}
+
 /// Clear All Formatting on a selected graphic puts its text colour and size back to automatic, for a generated graphic
 /// and, in place, for an imported one.
 #[test]
