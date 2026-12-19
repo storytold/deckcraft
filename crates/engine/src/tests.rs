@@ -9857,6 +9857,67 @@ fn a_smartart_graphic_with_every_node_emptied_is_refitted_when_text_returns() {
     assert_eq!(smartart_on_slide(&s, 0).0, [full[0]], "the typed text has the full size");
 }
 
+/// Text with no size of its own in a node (pasted from a text box, or its formatting cleared) is
+/// not text the user sized: the graphic is still refitted, and that text takes the size a fresh
+/// layout gives its node (an unset size used to count as one the user set, and kept every node at
+/// the shrunk size after the long word had gone).
+#[test]
+fn smartart_text_with_no_size_of_its_own_does_not_stop_the_refit() {
+    type Way = (&'static str, fn(&mut Session, ShapeId));
+    let ways: [Way; 2] = [
+        ("text pasted from a text box", |s, node| {
+            let boxed = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 40], "text": "Plain"})).unwrap()["id"].as_u64().unwrap();
+            s.execute("text.edit", &json!({"id": boxed})).unwrap();
+            s.execute("text.selectAll", &json!({})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            s.execute("text.exit", &json!({})).unwrap();
+            s.execute("text.edit", &json!({"id": node.0})).unwrap();
+            s.execute("text.selectAll", &json!({})).unwrap();
+            s.execute("edit.paste", &json!({})).unwrap();
+            s.execute("text.exit", &json!({})).unwrap();
+        }),
+        ("formatting cleared", |s, node| {
+            s.execute("text.edit", &json!({"id": node.0})).unwrap();
+            s.execute("text.selectAll", &json!({})).unwrap();
+            s.execute("format.clear", &json!({})).unwrap();
+            s.execute("text.exit", &json!({})).unwrap();
+        }),
+    ];
+    for (way, run) in ways {
+        let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+        let second = smartart_on_slide(&s, 0).1.children().iter().filter(|c| c.text.is_some()).nth(1).unwrap().id;
+        let shrunk = smartart_on_slide(&s, 0).0;
+        run(&mut s, second);
+        let sizes = smartart_on_slide(&s, 0).0;
+        assert!(sizes.iter().all(|z| *z == shrunk[0]), "{way}: the text takes the size of the graphic at once: {sizes:?} (was {shrunk:?})");
+        s.execute("text.set", &json!({"id": first.0, "text": "A"})).unwrap();
+        let sizes = smartart_on_slide(&s, 0).0;
+        assert!(sizes.iter().all(|z| *z == full[0]), "{way}: every node has the full size again: {sizes:?} (was {full:?})");
+    }
+}
+
+/// Text pasted with a size of its own is sized text like any the user sized: it keeps that size,
+/// and the other nodes keep theirs.
+#[test]
+fn smartart_text_pasted_with_a_size_of_its_own_keeps_it() {
+    let (mut s, _, first) = smartart_shrunk_by_a_long_word();
+    let second = smartart_on_slide(&s, 0).1.children().iter().filter(|c| c.text.is_some()).nth(1).unwrap().id;
+    let boxed = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 40], "text": "Plain"})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": boxed})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.size", &json!({"size": 31})).unwrap();
+    s.execute("edit.copy", &json!({})).unwrap();
+    s.execute("text.exit", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": second.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("edit.paste", &json!({})).unwrap();
+    s.execute("text.exit", &json!({})).unwrap();
+    let pasted = smartart_on_slide(&s, 0).0;
+    assert!(pasted.contains(&Some(31.0)), "the pasted text has its own size: {pasted:?}");
+    s.execute("text.set", &json!({"id": first.0, "text": "A"})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).0, pasted, "a size that came with the text stays, with the rest");
+}
+
 fn smartart_diagram_title(s: &Session, id: ShapeId) -> String {
     s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().nodes[0].title.clone()
 }

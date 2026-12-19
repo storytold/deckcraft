@@ -433,10 +433,10 @@ pub(super) fn generated_scale(d: &Diagram, area: Xfrm) -> f64 {
 /// gives it. `was` is the scale generation gave the text the graphic had before the change.
 ///
 /// One rule tells generation's values from the user's, for sizes, end marks, margins and indents
-/// alike: a value is generation's when it is exactly what generation gives at `was`. Sizes are
-/// judged together, since a graphic's text is sized as one: a size the user set (on some text, or
-/// at the caret of an empty paragraph, which the end mark holds for the text typed next) keeps
-/// every size as it is, and nothing changes. Otherwise each size follows the fresh layout, and so
+/// alike: a value is generation's when it is exactly what generation gives at `was`; so is a size
+/// that is not set at all, which no one chose. Sizes are judged together, since a graphic's text is
+/// sized as one: a size the user set (on some text, or at the caret of an empty paragraph, which
+/// the end mark holds for the text typed next) keeps every size as it is, and nothing changes. Otherwise each size follows the fresh layout, and so
 /// does each margin, indent and end mark of a paragraph with text that is still generation's; one
 /// the user set stays. Whether the text was refitted.
 pub(super) fn refit(d: &Diagram, area: Xfrm, kids: &mut [Shape], was: f64) -> bool {
@@ -461,7 +461,10 @@ pub(super) fn refit(d: &Diagram, area: Xfrm, kids: &mut [Shape], was: f64) -> bo
         kt.paragraphs.len() == mt.paragraphs.len()
             && kt.paragraphs.iter().zip(&mt.paragraphs).all(|(kp, mp)| {
                 let made = size(mp);
-                made.is_some() && if kp.runs.is_empty() { kp.end_props.size == made } else { kp.runs.iter().all(|r| r.props.size == made) }
+                // Text with no size of its own (pasted, or its formatting cleared) is not text the
+                // user sized: it counts as generation's, and takes the fresh size below.
+                let theirs = |now: Option<f64>| now.is_none() || now == made;
+                made.is_some() && if kp.runs.is_empty() { theirs(kp.end_props.size) } else { kp.runs.iter().all(|r| theirs(r.props.size)) }
             })
     });
     if !generated {
@@ -474,7 +477,7 @@ pub(super) fn refit(d: &Diagram, area: Xfrm, kids: &mut [Shape], was: f64) -> bo
             for r in &mut kp.runs {
                 r.props.size = to;
             }
-            if kp.runs.is_empty() || kp.end_props.size == mp.end_props.size {
+            if kp.runs.is_empty() || kp.end_props.size.is_none() || kp.end_props.size == mp.end_props.size {
                 kp.end_props.size = fp.end_props.size;
             }
             if kp.props.margin_left == mp.props.margin_left {
