@@ -163,9 +163,7 @@ fn refit_graphic(d: &mut Presentation, sel: &crate::Selection, gid: ShapeId, was
     // generation gave the text before the edit: a size the user set stays, with the rest.
     if let (Some(mut dg), Some(was)) = (diagram.filter(|d| !d.imported && d.font_size.is_none()), was) {
         sync_text(&mut dg, &kids);
-        if super::paint::sized_at(&dg, child, &kids, was) {
-            super::paint::size_afresh(&dg, child, &mut kids);
-        }
+        super::paint::refit(&dg, child, &mut kids, was);
     }
     // Nested groups too: an imported drawing may keep a node's shapes in a group of their own.
     super::paint::each_shape_mut(&mut kids, 0, &mut |sh| {

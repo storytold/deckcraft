@@ -9491,6 +9491,152 @@ fn editing_a_smartart_job_title_refits_the_graphic() {
     assert_eq!(smartart_diagram_title(&s, id), "Lead");
 }
 
+/// The first shape with text of graphic `id`.
+fn smartart_first_node(s: &Session, id: ShapeId) -> ShapeId {
+    s.doc().unwrap().shape(id).unwrap().children().iter().find(|c| c.text.is_some()).unwrap().id
+}
+
+/// A long word that shrinks any generated graphic it is typed into.
+const SMARTART_LONG_WORD: &str = "Supercalifragilisticexpialidocious_and_more_letters_still";
+
+/// A bullet's left margin set half a point above the one generation gave it is the user's, though
+/// some scale near the graphic's own would generate it too: only the margin generation gave at the
+/// scale the graphic had before the edit is replaced (the margin used to be judged against a range
+/// of scales read back from the sizes, and overwritten).
+#[test]
+fn a_margin_set_beside_the_generated_one_on_a_shrunk_smartart_bullet_stays() {
+    let mut s = session();
+    let title = "A".repeat(69);
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": [title, "\tb"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let (node, bullet) = s
+        .doc()
+        .unwrap()
+        .shape(id)
+        .unwrap()
+        .children()
+        .iter()
+        .find_map(|c| c.text.as_ref().and_then(|t| t.paragraphs.iter().position(|p| p.props.indent.is_some())).map(|k| (c.id, k)))
+        .unwrap();
+    let margin = |s: &Session| s.doc().unwrap().shape(node).unwrap().text.as_ref().unwrap().paragraphs[bullet].props.margin_left.unwrap();
+    let generated = margin(&s);
+    assert!(generated < 12.0, "the long title shrinks the bullet's margin: {generated}");
+    let set = generated + 0.5;
+    s.execute("text.edit", &json!({"id": node.0})).unwrap();
+    s.execute("text.select", &json!({"anchor": [bullet, 0], "caret": [bullet, 0]})).unwrap();
+    s.execute("format.paragraph", &json!({"indentLeft": set})).unwrap();
+    assert_eq!(margin(&s), set, "the margin set stays in the command that sets it");
+    s.execute("text.insert", &json!({"text": "c"})).unwrap();
+    assert_eq!(margin(&s), set, "and after the next keystroke");
+}
+
+/// A node emptied while the graphic is shrunk holds the shrunk size on its end mark. It is still
+/// generation's, so it grows back with the rest, and the text typed next has the full size (the
+/// end mark of a graphic's only node used to be left out of the refit, and kept the text small).
+#[test]
+fn text_typed_into_an_emptied_smartart_node_has_the_size_a_fresh_layout_gives() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Solo"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let sizes = |s: &Session| smartart_runs(s, gid).iter().map(|r| r.0).collect::<Vec<_>>();
+    let first = smartart_first_node(&s, id);
+    let full = sizes(&s);
+    s.execute("text.set", &json!({"id": first.0, "text": SMARTART_LONG_WORD.repeat(3)})).unwrap();
+    assert!(sizes(&s)[0] < full[0], "the long word shrinks the graphic: {:?} (was {full:?})", sizes(&s));
+    s.execute("text.set", &json!({"id": first.0, "text": ""})).unwrap();
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    assert_eq!(sizes(&s), full, "the size comes back with the word gone");
+}
+
+/// The run sizes of the first graphic on slide `slide`, and that graphic.
+fn smartart_on_slide(s: &Session, slide: usize) -> (Vec<Option<f64>>, deckcraft_model::Shape) {
+    let g = s.doc().unwrap().doc.slides[slide].shapes.iter().find(|x| x.diagram.is_some()).unwrap().clone();
+    let sizes =
+        g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|t| t.paragraphs.iter().flat_map(|p| p.runs.iter().map(|r| r.props.size)));
+    (sizes.collect(), g)
+}
+
+/// A three-node graphic on the first slide whose first node holds a long word that shrinks every
+/// node: the session, the sizes before the word, and the first node.
+fn smartart_shrunk_by_a_long_word() -> (Session, Vec<Option<f64>>, ShapeId) {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let first = smartart_first_node(&s, ShapeId(gid as u32));
+    let full = smartart_on_slide(&s, 0).0;
+    s.execute("text.set", &json!({"id": first.0, "text": SMARTART_LONG_WORD})).unwrap();
+    let shrunk = smartart_on_slide(&s, 0).0;
+    assert!(shrunk[0] < full[0], "the long word shrinks the graphic: {shrunk:?} (was {full:?})");
+    (s, full, first)
+}
+
+/// A size set for the whole graphic is not automatic: text edits leave every node at it, the long
+/// word as much as its removal.
+#[test]
+fn a_smartart_graphic_with_a_set_size_is_not_refitted() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("smartArt.fontSize", &json!({"id": gid, "size": 30})).unwrap();
+    let first = smartart_first_node(&s, ShapeId(gid as u32));
+    for text in [SMARTART_LONG_WORD, "A", ""] {
+        s.execute("text.set", &json!({"id": first.0, "text": text})).unwrap();
+        let sizes = smartart_on_slide(&s, 0).0;
+        assert!(sizes.iter().all(|z| *z == Some(30.0)), "{text:?}: every node keeps the set size: {sizes:?}");
+    }
+}
+
+/// A node of several paragraphs: the long word typed into one bullet shrinks them all, a margin set
+/// on another bullet stays through it, and that bullet's indent, still the layout's, follows.
+#[test]
+fn a_smartart_edit_in_one_paragraph_keeps_a_margin_set_on_another() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "blockList", "items": ["A", "\tOne", "\tTwo", "B"]})).unwrap()["id"].as_u64().unwrap();
+    let g = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().clone();
+    let (node, bullets): (ShapeId, Vec<usize>) = g
+        .children()
+        .iter()
+        .find_map(|c| {
+            let at: Vec<usize> = c.text.as_ref()?.paragraphs.iter().enumerate().filter(|(_, p)| p.props.indent.is_some()).map(|(i, _)| i).collect();
+            (at.len() == 2).then_some((c.id, at))
+        })
+        .unwrap();
+    let para = |s: &Session, i: usize| s.doc().unwrap().shape(node).unwrap().text.as_ref().unwrap().paragraphs[i].clone();
+    let made = para(&s, bullets[1]);
+    let set = made.props.margin_left.unwrap() + 7.0;
+    s.execute("text.edit", &json!({"id": node.0})).unwrap();
+    s.execute("text.select", &json!({"anchor": [bullets[1], 0]})).unwrap();
+    s.execute("format.paragraph", &json!({"indentLeft": set})).unwrap();
+    s.execute("text.select", &json!({"anchor": [bullets[0], 0]})).unwrap();
+    s.execute("text.insert", &json!({"text": SMARTART_LONG_WORD.repeat(2)})).unwrap();
+    let (one, two) = (para(&s, bullets[0]), para(&s, bullets[1]));
+    assert!(two.runs[0].props.size < made.runs[0].props.size, "the untouched bullet shrinks with the rest");
+    assert_eq!(two.props.margin_left, Some(set), "its margin, set by hand, stays");
+    assert!(two.props.indent.unwrap().abs() < made.props.indent.unwrap().abs(), "its indent follows the size");
+    assert!(one.props.margin_left < made.props.margin_left, "the edited bullet's margin is the layout's and follows");
+    // The word goes: sizes and the layout's own values come back, the set margin stays.
+    s.execute("text.select", &json!({"anchor": [bullets[0], 0], "caret": [bullets[0], SMARTART_LONG_WORD.len() * 2]})).unwrap();
+    s.execute("text.delete", &json!({})).unwrap();
+    let (one, two) = (para(&s, bullets[0]), para(&s, bullets[1]));
+    assert_eq!(two.runs[0].props.size, made.runs[0].props.size);
+    assert_eq!((two.props.margin_left, two.props.indent), (Some(set), made.props.indent));
+    assert_eq!((one.props.margin_left, one.props.indent), (made.props.margin_left, made.props.indent));
+}
+
+/// Every node of a graphic emptied, one after the other: nothing is left to measure, and the text
+/// typed afterwards has the size a fresh layout gives it.
+#[test]
+fn a_smartart_graphic_with_every_node_emptied_is_refitted_when_text_returns() {
+    let (mut s, full, first) = smartart_shrunk_by_a_long_word();
+    let nodes: Vec<ShapeId> = smartart_on_slide(&s, 0).1.children().iter().filter(|c| c.text.is_some()).map(|c| c.id).collect();
+    for id in &nodes {
+        s.execute("text.set", &json!({"id": id.0, "text": ""})).unwrap();
+    }
+    assert!(smartart_on_slide(&s, 0).0.is_empty(), "no text is left");
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.insert", &json!({"text": "x"})).unwrap();
+    assert_eq!(smartart_on_slide(&s, 0).0, [full[0]], "the typed text has the full size");
+}
+
 fn smartart_diagram_title(s: &Session, id: ShapeId) -> String {
     s.doc().unwrap().shape(id).unwrap().diagram.as_ref().unwrap().nodes[0].title.clone()
 }

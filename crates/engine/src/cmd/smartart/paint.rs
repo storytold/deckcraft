@@ -428,110 +428,64 @@ pub(super) fn generated_scale(d: &Diagram, area: Xfrm) -> f64 {
     layout_raw(d, area).iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min)
 }
 
-/// Whether every size in `kids` (the shapes of `d`, its text already synced, in layout order) is
-/// the one generation gives at `scale`, the scale the graphic had before the edit. A size the user
-/// set is not, however close to a shrunk one: a smaller size on all of a graphic's only text, or
-/// one picked at the caret in an empty paragraph, which the end mark holds for the text typed next.
-pub(super) fn sized_at(d: &Diagram, area: Xfrm, kids: &[Shape], scale: f64) -> bool {
+/// After text changed in a generated, automatically sized graphic: the text of `kids` (the
+/// graphic's shapes, in layout order) takes what a fresh layout of `d` (its text already synced)
+/// gives it. `was` is the scale generation gave the text the graphic had before the change.
+///
+/// One rule tells generation's values from the user's, for sizes, end marks, margins and indents
+/// alike: a value is generation's when it is exactly what generation gives at `was`. Sizes are
+/// judged together, since a graphic's text is sized as one: a size the user set (on some text, or
+/// at the caret of an empty paragraph, which the end mark holds for the text typed next) keeps
+/// every size as it is, and nothing changes. Otherwise each size follows the fresh layout, and so
+/// does each margin, indent and end mark of a paragraph with text that is still generation's; one
+/// the user set stays. Whether the text was refitted.
+pub(super) fn refit(d: &Diagram, area: Xfrm, kids: &mut [Shape], was: f64) -> bool {
     let fresh = layout_raw(d, area);
     if fresh.len() != kids.len() {
         return false;
     }
-    let same = |now: Option<f64>, start: Option<f64>| match (now, start) {
-        (Some(now), Some(start)) if scale >= 0.999 => now == start,
-        (Some(now), Some(start)) => now == (start * scale * 2.0).floor() / 2.0,
-        _ => false,
+    let now = fresh.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
+    let at = |scale: f64| -> Vec<Shape> {
+        let scaled = |(sh, _): &Item| {
+            let mut sh = sh.clone();
+            apply_scale(&mut sh, scale);
+            sh
+        };
+        fresh.iter().map(scaled).collect()
     };
-    kids.iter().zip(&fresh).all(|(kid, (raw, _))| {
-        let (Some(kt), Some(rt)) = (&kid.text, &raw.text) else { return true };
-        kt.paragraphs.len() == rt.paragraphs.len()
-            && kt.paragraphs.iter().zip(&rt.paragraphs).all(|(kp, rp)| {
-                let start = rp.runs.first().and_then(|r| r.props.size).or(rp.end_props.size);
-                if kp.runs.is_empty() { same(kp.end_props.size, start) } else { kp.runs.iter().all(|r| same(r.props.size, start)) }
+    let (before, after) = (at(was), at(now));
+    // Generation gives every run of a paragraph one size, and its end mark the same.
+    let size = |p: &Paragraph| p.runs.first().and_then(|r| r.props.size).or(p.end_props.size);
+    let generated = kids.iter().zip(&before).all(|(kid, made)| {
+        let (Some(kt), Some(mt)) = (&kid.text, &made.text) else { return true };
+        kt.paragraphs.len() == mt.paragraphs.len()
+            && kt.paragraphs.iter().zip(&mt.paragraphs).all(|(kp, mp)| {
+                let made = size(mp);
+                made.is_some() && if kp.runs.is_empty() { kp.end_props.size == made } else { kp.runs.iter().all(|r| r.props.size == made) }
             })
-    })
-}
-
-/// After a node's text changed in a generated, automatically sized graphic: the text of `kids`
-/// (the graphic's shapes, in layout order) takes the sizes and indents a fresh layout of `d` (its
-/// text already synced) gives it. Only when every run still has the size generation gave it, at
-/// one shared scale: a size set on some text of a node is the user's and stays, with the rest.
-pub(super) fn size_afresh(d: &Diagram, area: Xfrm, kids: &mut [Shape]) {
-    let mut fresh = layout_raw(d, area);
-    if fresh.len() != kids.len() {
-        return;
+    });
+    if !generated {
+        return false;
     }
-    let base = |p: &Paragraph| p.runs.first().and_then(|r| r.props.size).or(p.end_props.size);
-    // (size generation starts from, size now) of every run.
-    let mut sizes: Vec<(f64, f64)> = vec![];
-    for (kid, (raw, _)) in kids.iter().zip(&fresh) {
-        let (Some(kt), Some(rt)) = (&kid.text, &raw.text) else { continue };
-        if kt.paragraphs.len() != rt.paragraphs.len() {
-            return;
-        }
-        for (kp, rp) in kt.paragraphs.iter().zip(&rt.paragraphs) {
-            let Some(b) = base(rp).filter(|b| b.is_finite() && *b > 0.0) else { return };
-            for r in &kp.runs {
-                let Some(now) = r.props.size else { return };
-                sizes.push((b, now));
+    for ((kid, made), fit) in kids.iter_mut().zip(&before).zip(&after) {
+        let (Some(kt), Some(mt), Some(ft)) = (&mut kid.text, &made.text, &fit.text) else { continue };
+        for ((kp, mp), fp) in kt.paragraphs.iter_mut().zip(&mt.paragraphs).zip(&ft.paragraphs) {
+            let to = size(fp);
+            for r in &mut kp.runs {
+                r.props.size = to;
+            }
+            if kp.runs.is_empty() || kp.end_props.size == mp.end_props.size {
+                kp.end_props.size = fp.end_props.size;
+            }
+            if kp.props.margin_left == mp.props.margin_left {
+                kp.props.margin_left = fp.props.margin_left;
+            }
+            if kp.props.indent == mp.props.indent {
+                kp.props.indent = fp.props.indent;
             }
         }
     }
-    // Generation leaves every run at its starting size, or at that size times one shared scale,
-    // rounded down to half a point ([`apply_scale`]). So each run bounds the scale to
-    // `[now / b, (now + 0.5) / b)`, and the sizes are generation's only when one scale fits them all.
-    if sizes.is_empty() {
-        return;
-    }
-    let untouched = sizes.iter().all(|(b, now)| b == now);
-    let lo = sizes.iter().map(|(b, now)| now / b).fold(0.0_f64, f64::max);
-    let hi = sizes.iter().map(|(b, now)| (now + 0.5) / b).fold(f64::INFINITY, f64::min);
-    // A scaled size is on the half-point grid: one that is not (13.75 beside 13.5) is the user's,
-    // even where its bounds overlap the others'.
-    let on_grid = sizes.iter().all(|(_, now)| (now * 2.0).fract() == 0.0);
-    if !untouched && !(lo < hi && lo < 0.999 && on_grid) {
-        return;
-    }
-    let scale = fresh.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
-    // Whether `now` is what generation makes of `start` at the scale the sizes were found at. An
-    // indent the user set on a paragraph is not, and stays.
-    let generated = |now: Option<f64>, start: Option<f64>, half_points: bool| match (now, start) {
-        (None, None) => true,
-        (Some(now), Some(start)) if untouched => now == start,
-        (Some(now), Some(start)) => {
-            let (a, b) = (start * lo, start * hi);
-            let (min, max) = (a.min(b), a.max(b));
-            if half_points {
-                // The scale's upper bound is not reached: the largest half point below it. A
-                // margin between two half points is no generated one, wherever it lies.
-                let top = ((max * 2.0 - 1e-9).ceil() - 1.0) / 2.0;
-                (now * 2.0).fract() == 0.0 && now >= (min * 2.0).floor() / 2.0 - 1e-9 && now <= top + 1e-9
-            } else {
-                now >= min - 1e-9 && now <= max + 1e-9
-            }
-        }
-        _ => false,
-    };
-    for (kid, (raw, _)) in kids.iter_mut().zip(&mut fresh) {
-        let unscaled = raw.text.clone();
-        apply_scale(raw, scale);
-        let (Some(kt), Some(rt), Some(ut)) = (&mut kid.text, &raw.text, &unscaled) else { continue };
-        for ((kp, rp), up) in kt.paragraphs.iter_mut().zip(&rt.paragraphs).zip(&ut.paragraphs) {
-            if let Some(size) = base(rp) {
-                for r in &mut kp.runs {
-                    r.props.size = Some(size);
-                }
-            }
-            kp.end_props.size = rp.end_props.size;
-            // Each on its own: a margin the user set leaves the indent generation's, to follow the scale.
-            if generated(kp.props.margin_left, up.props.margin_left, true) {
-                kp.props.margin_left = rp.props.margin_left;
-            }
-            if generated(kp.props.indent, up.props.indent, false) {
-                kp.props.indent = rp.props.indent;
-            }
-        }
-    }
+    true
 }
 
 /// A picture placeholder for node `node`: its picture when it has one, else a pale box.
@@ -573,15 +527,16 @@ mod tests {
                 paras.filter(|p| p.props.margin_left.is_some()).map(|p| &mut p.props.margin_left).next().map(|m| m.replace(margin))
             };
             assert_eq!(bullet(&mut kids), Some(Some(8.5)), "generation gives the bullet an 8.5 pt margin at this scale");
-            size_afresh(&d, area, &mut kids);
+            refit(&d, area, &mut kids, 0.73);
             bullet(&mut kids).unwrap()
         };
         assert_eq!(after(8.5), Some(12.0), "the generated margin follows the fresh layout");
         assert_eq!(after(9.0), Some(9.0), "a margin generation cannot give stays");
     }
 
-    /// A 20 pt title at 18 and a 14 pt bullet at 12.5 bound the scale to [0.9, 0.925), where a 12 pt
-    /// margin is 10.5 or 11. Generation rounds to half points, so 10.75 between them is the user's.
+    /// At a scale of 0.9 generation gives a 12 pt margin 10.5 pt (10.8 rounded down to half a
+    /// point). Only that margin is generation's: 10.75 between two half points is the user's, and so
+    /// is 11, though a scale a little above 0.9 would generate it.
     #[test]
     fn a_margin_off_the_half_point_grid_is_the_users() {
         let node = |text: &str, level: u8| DiagramNode { text: text.into(), level, ..Default::default() };
@@ -597,12 +552,13 @@ mod tests {
                 paras.filter(|p| p.props.margin_left.is_some()).map(|p| &mut p.props.margin_left).next().map(|m| m.replace(margin))
             };
             let made = bullet(&mut kids).flatten().unwrap();
-            size_afresh(&d, area, &mut kids);
+            assert!(refit(&d, area, &mut kids, 0.9), "the sizes are generation's");
             (made, bullet(&mut kids).flatten().unwrap())
         };
-        let (made, fresh) = after(11.0);
-        assert!(fresh > 11.0, "a margin generation can give follows the fresh layout: {fresh}");
-        assert_eq!(after(made).1, fresh, "and so does the one it gave");
+        let (made, kept) = after(11.0);
+        assert_eq!(kept, 11.0, "a margin only another scale would generate stays");
+        let fresh = after(made).1;
+        assert!(fresh > made, "the margin generation gave follows the fresh layout: {fresh}");
         let off = made + 0.25;
         assert_eq!(after(off).1, off, "a margin between two half points stays");
     }
