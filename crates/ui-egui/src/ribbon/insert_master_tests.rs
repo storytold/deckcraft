@@ -1,6 +1,4 @@
 //! The Slide Master ribbon inserts a new master through its registered command.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
-
 use deckcraft_engine::{Session, Target};
 use egui::accesskit::Role;
 use egui_kittest::{Harness, kittest::Queryable};
