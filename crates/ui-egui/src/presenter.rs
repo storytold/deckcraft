@@ -98,19 +98,18 @@ impl DeltaCache {
     }
 
     /// Sends changed images, acknowledging them only after the transport succeeds.
-    pub fn send<E>(&mut self, mut snapshot: Snapshot, refresh: bool, send: impl FnOnce(Snapshot, bool, bool) -> Result<(), E>) -> Result<(), E> {
+    pub fn send<E>(&mut self, mut snapshot: Snapshot, refresh: bool, send: impl FnOnce(&SnapshotDelta) -> Result<(), E>) -> Result<(), E> {
         if refresh {
             self.acknowledged = false;
         }
         let fresh = !self.acknowledged;
         let current_changed = fresh || self.current != snapshot.current;
         let next_changed = fresh || self.next != snapshot.next;
-        let current = snapshot.current.clone();
-        let next = snapshot.next.clone();
-        let slides = snapshot.slides.clone();
-        if !fresh && self.slides == slides {
+        let slides_changed = fresh || self.slides != snapshot.slides;
+        let slides_present = snapshot.slides.is_some();
+        if !slides_changed {
             snapshot.slides = None;
-        } else if snapshot.slides.is_none() {
+        } else if !slides_present {
             snapshot.slides = Some(Vec::new());
         }
         if !current_changed {
@@ -119,10 +118,18 @@ impl DeltaCache {
         if !next_changed {
             snapshot.next = None;
         }
-        send(snapshot, current_changed, next_changed)?;
-        self.current = current;
-        self.next = next;
-        self.slides = slides;
+        let delta = SnapshotDelta { snapshot, current_changed, next_changed, seq: self.sent };
+        send(&delta)?;
+        // Take ownership only after the transport has accepted the envelope.
+        if current_changed {
+            self.current = delta.snapshot.current;
+        }
+        if next_changed {
+            self.next = delta.snapshot.next;
+        }
+        if slides_changed {
+            self.slides = if slides_present { delta.snapshot.slides } else { None };
+        }
         self.acknowledged = true;
         self.sent = self.sent.wrapping_add(1);
         Ok(())
@@ -262,21 +269,27 @@ mod tests {
     fn failed_transport_retries_images_and_only_success_deduplicates() {
         let mut cache = DeltaCache::default();
         let first = snapshot();
-        let failed = cache.send(first.clone(), false, |delta, current, next| {
+        let failed = cache.send(first.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next);
             assert_eq!(delta.current, first.current);
             assert_eq!(delta.next, first.next);
             Err("serialization or postMessage failed")
         });
         assert!(failed.is_err());
-        let sent = cache.send(first.clone(), false, |delta, current, next| {
+        let sent = cache.send(first.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next, "a failed initial send must not suppress either image");
             assert_eq!(delta.current, first.current);
             assert_eq!(delta.next, first.next);
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
-        let sent = cache.send(first.clone(), false, |delta, current, next| {
+        let sent = cache.send(first.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(!current && !next);
             assert!(delta.current.is_none() && delta.next.is_none());
             Ok::<_, ()>(())
@@ -284,12 +297,15 @@ mod tests {
         assert!(sent.is_ok());
         let mut changed = first.clone();
         changed.current.as_mut().unwrap().rgba = vec![42; 4];
-        let failed = cache.send(changed.clone(), false, |_, current, next| {
+        let failed = cache.send(changed.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
             assert!(current && !next);
             Err(())
         });
         assert!(failed.is_err());
-        let sent = cache.send(changed.clone(), false, |delta, current, next| {
+        let sent = cache.send(changed.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && !next, "unchanged retry after a failed changed-image send");
             assert_eq!(delta.current, changed.current);
             Ok::<_, ()>(())
@@ -303,7 +319,9 @@ mod tests {
         let mut populated = snapshot();
         populated.slides = Some(vec![populated.current.clone().unwrap(), populated.next.clone().unwrap()]);
         for refresh in [false, true, true] {
-            let sent = cache.send(populated.clone(), refresh, |delta, current, next| {
+            let sent = cache.send(populated.clone(), refresh, |envelope| {
+                let (current, next) = (envelope.current_changed, envelope.next_changed);
+                let delta = &envelope.snapshot;
                 assert!(current && next);
                 assert!(delta.current.is_some() && delta.next.is_some());
                 assert_eq!(delta.slides, populated.slides);
@@ -311,14 +329,18 @@ mod tests {
             });
             assert!(sent.is_ok());
         }
-        let failed = cache.send(populated.clone(), true, |delta, current, next| {
+        let failed = cache.send(populated.clone(), true, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next);
             assert_eq!(delta.slides, populated.slides);
             Err(())
         });
         assert!(failed.is_err());
         // The ready handshake is consumed once; a retry must remember its failed refresh.
-        let sent = cache.send(populated.clone(), false, |delta, current, next| {
+        let sent = cache.send(populated.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next, "reload refresh must survive a failed send");
             assert_eq!(delta.slides, populated.slides);
             Ok::<_, ()>(())
@@ -327,32 +349,120 @@ mod tests {
         let mut cleared = snapshot();
         cleared.current = None;
         cleared.next = None;
-        let failed = cache.send(cleared.clone(), false, |delta, current, next| {
+        let failed = cache.send(cleared.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next);
             assert!(delta.slides.as_ref().unwrap().is_empty());
             Err(())
         });
         assert!(failed.is_err());
-        let sent = cache.send(cleared.clone(), false, |delta, current, next| {
+        let sent = cache.send(cleared.clone(), false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next, "clearing images is retried too");
             assert!(delta.current.is_none() && delta.next.is_none());
             assert!(delta.slides.as_ref().unwrap().is_empty());
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
-        let sent = cache.send(cleared.clone(), true, |delta, current, next| {
+        let sent = cache.send(cleared.clone(), true, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(current && next, "a fresh peer must receive explicit clears even when the cached images are absent");
             assert!(delta.current.is_none() && delta.next.is_none());
             assert!(delta.slides.as_ref().unwrap().is_empty());
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
-        let sent = cache.send(cleared, false, |delta, current, next| {
+        let sent = cache.send(cleared, false, |envelope| {
+            let (current, next) = (envelope.current_changed, envelope.next_changed);
+            let delta = &envelope.snapshot;
             assert!(!current && !next);
             assert!(delta.slides.is_none());
             Ok::<_, ()>(())
         });
         assert!(sent.is_ok());
+    }
+
+    #[test]
+    fn acknowledged_previews_keep_their_allocations_and_wire_state() {
+        let mut cache = DeltaCache::default();
+        let mut first = snapshot();
+        first.slides = Some(vec![first.current.clone().unwrap()]);
+        let current = first.current.as_ref().unwrap().rgba.as_ptr();
+        let next = first.next.as_ref().unwrap().rgba.as_ptr();
+        let grid = first.slides.as_ref().unwrap().as_ptr();
+        let grid_pixels = first.slides.as_ref().unwrap()[0].rgba.as_ptr();
+
+        let sent = cache.send(first, false, |delta| {
+            assert_eq!(delta.snapshot.current.as_ref().unwrap().rgba.as_ptr(), current);
+            assert_eq!(delta.snapshot.next.as_ref().unwrap().rgba.as_ptr(), next);
+            assert_eq!(delta.snapshot.slides.as_ref().unwrap().as_ptr(), grid);
+            assert_eq!(delta.snapshot.slides.as_ref().unwrap()[0].rgba.as_ptr(), grid_pixels);
+            let decoded = SnapshotDelta::from_payload(&delta.to_payload()).unwrap();
+            assert_eq!(decoded.seq, 0);
+            assert!(decoded.current_changed && decoded.next_changed);
+            assert_eq!(decoded.snapshot.current, delta.snapshot.current);
+            assert_eq!(decoded.snapshot.next, delta.snapshot.next);
+            assert_eq!(decoded.snapshot.slides, delta.snapshot.slides);
+            Ok::<_, ()>(())
+        });
+        assert!(sent.is_ok());
+        assert_eq!(cache.current.as_ref().unwrap().rgba.as_ptr(), current);
+        assert_eq!(cache.next.as_ref().unwrap().rgba.as_ptr(), next);
+        assert_eq!(cache.slides.as_ref().unwrap().as_ptr(), grid);
+        assert_eq!(cache.slides.as_ref().unwrap()[0].rgba.as_ptr(), grid_pixels);
+        assert_eq!(cache.seq(), 1);
+
+        let mut cleared = snapshot();
+        cleared.current = None;
+        cleared.next = None;
+        let failed = cache.send(cleared.clone(), false, |delta| {
+            assert_eq!(delta.seq, 1);
+            assert!(delta.current_changed && delta.next_changed);
+            assert!(delta.snapshot.slides.as_ref().unwrap().is_empty());
+            Err(())
+        });
+        assert!(failed.is_err());
+        assert_eq!(cache.seq(), 1);
+        assert_eq!(cache.current.as_ref().unwrap().rgba.as_ptr(), current);
+        assert_eq!(cache.slides.as_ref().unwrap().as_ptr(), grid);
+
+        let sent = cache.send(cleared.clone(), false, |delta| {
+            let decoded = SnapshotDelta::from_payload(&delta.to_payload()).unwrap();
+            assert_eq!(decoded.seq, 1);
+            assert!(decoded.current_changed && decoded.next_changed);
+            assert!(decoded.snapshot.current.is_none() && decoded.snapshot.next.is_none());
+            assert!(decoded.snapshot.slides.as_ref().unwrap().is_empty());
+            Ok::<_, ()>(())
+        });
+        assert!(sent.is_ok());
+        assert!(cache.slides.is_none());
+        cleared.slides = Some(Vec::new());
+        let sent = cache.send(cleared.clone(), false, |delta| {
+            assert_eq!(delta.seq, 2);
+            assert!(!delta.current_changed && !delta.next_changed);
+            assert!(delta.snapshot.slides.as_ref().unwrap().is_empty());
+            Ok::<_, ()>(())
+        });
+        assert!(sent.is_ok());
+        let sent = cache.send(cleared.clone(), false, |delta| {
+            assert_eq!(delta.seq, 3);
+            assert!(delta.snapshot.slides.is_none());
+            Err(())
+        });
+        assert!(sent.is_err());
+        assert_eq!(cache.seq(), 3);
+        cache.resend();
+        let sent = cache.send(cleared, false, |delta| {
+            assert_eq!(delta.seq, 3);
+            assert!(delta.current_changed && delta.next_changed);
+            assert!(delta.snapshot.slides.as_ref().unwrap().is_empty());
+            Ok::<_, ()>(())
+        });
+        assert!(sent.is_ok());
+        assert_eq!(cache.seq(), 4);
     }
 
     struct PopupTrial {

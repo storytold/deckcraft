@@ -257,10 +257,8 @@ fn remote_pass(
             language: crate::i18n::current().code().to_string(),
         };
         let refresh = link.take_ready();
-        let seq = show.remote_images.seq();
-        if let Err(error) = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
-            link.post(&SnapshotDelta { snapshot, current_changed, next_changed, seq }.to_payload())
-        }) {
+        let post = |delta: &SnapshotDelta| link.post(&delta.to_payload());
+        if let Err(error) = show.remote_images.send(snapshot, refresh, post) {
             message = Some(link_message(ui, error));
         }
         show.remote_sent = now;
