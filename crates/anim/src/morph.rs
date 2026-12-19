@@ -40,22 +40,20 @@ fn picture(s: &Shape) -> bool {
     matches!(s.kind, ShapeKind::Picture { .. })
 }
 
-/// Pairs of (shape on `a`, shape on `b`) that Morph animates from one to the other: first by
-/// `!!name` (forced match), then by exact name when the two are the same object, then by the same
-/// kind and text, then by the same kind and preset geometry if neither carries text and they are
-/// the same object. The same object means the same content, or a difference only in what Morph
-/// interpolates (a geometry or a picture's crop): different text, pictures or kinds fade in place
-/// unless the name starts with `!!` (#2467). A text box with neither a name nor its text on the
-/// other slide stays unpaired and fades in place, as in PowerPoint (#119). Each shape is used
-/// once; top-level shapes only (groups move whole).
-/// After exact matches, named shapes with the same payload can also pair when their presentation
-/// changes. Their differing layers cross-fade in the same moving box. Group references require
-/// unique internal targets or already-established external pairs.
-/// Ordinary connectors compare their ordered attachments after the shapes they connect are paired.
+/// Pairs shapes on `a` and `b` for Morph animation. Forced-name matches are attempted first and
+/// can pair any shapes. Subsequent indexed passes compare exact names, same-kind text, and
+/// same-kind preset geometry. Strict passes also index exact content, geometry-only changes, and
+/// picture-crop-only changes. Different text, pictures, or kinds fade in place unless the name
+/// starts with `!!` (#2467). A text box with neither a name nor its text on the other slide stays
+/// unpaired and fades in place, as in PowerPoint (#119). Each shape is used once, and only
+/// top-level shapes are paired (groups move whole).
 ///
-/// Each pass compares a key of the two shapes, so the shapes of `b` are indexed by key once per
-/// pass. A strict pass also indexes the exact content and the two properties Morph can interpolate,
-/// so a candidate that differs in anything else never shares a queue; matching stays linear.
+/// After those passes, a named presentation fallback can pair shapes and groups whose normalized
+/// payload and child order match despite presentation changes. Connector attachments are
+/// normalized by traversal position for internal targets and by established shape pairs for
+/// external targets, then compared structurally in order. Hashes select candidate buckets, while
+/// structural equality decides whether signatures match. Hash collisions can add candidate
+/// comparisons, so these indexes do not imply an unconditional complexity bound.
 pub fn morph_pairs(a: &Slide, b: &Slide) -> Vec<(ShapeId, ShapeId)> {
     let mut pairs: Vec<(ShapeId, ShapeId)> = Vec::new();
     let mut used_a = vec![false; a.shapes.len()];
