@@ -813,15 +813,18 @@ mod home_chart_fill_tests {
         let saved = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
         s.execute("file.openBytes", &json!({"name": "chart-fill.pptx", "data": saved["data"]})).unwrap();
 
-        let chart_id = s
+        let (chart_slide, chart_id) = s
             .doc()
             .unwrap()
             .doc
             .slides
             .iter()
-            .flat_map(|slide| &slide.shapes)
-            .find_map(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)).then_some(shape.id))
-            .unwrap();
+            .enumerate()
+            .find_map(|(index, slide)| {
+                slide.shapes.iter().find_map(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)).then_some((index, shape.id)))
+            })
+            .expect("the imported presentation has the classic chart");
+        s.execute("slide.go", &json!({"index": chart_slide})).unwrap();
         let expected = Fill::solid(ColorRef::rgb(deckcraft_model::Rgba::rgb(0x33, 0x66, 0x99)));
         assert!(
             matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill == Some(expected.clone()) && c.raw.is_some())
@@ -832,15 +835,11 @@ mod home_chart_fill_tests {
         assert!(matches!(&s.doc().unwrap().shape(chart_id).unwrap().kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none()));
         let reset = s.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
         s.execute("file.openBytes", &json!({"name": "chart-fill-reset.pptx", "data": reset["data"]})).unwrap();
-        let reopened_chart = s
-            .doc()
-            .unwrap()
-            .doc
-            .slides
+        let reopened_chart = s.doc().unwrap().doc.slides[chart_slide]
+            .shapes
             .iter()
-            .flat_map(|slide| &slide.shapes)
             .find(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Chart(_)))
-            .unwrap();
+            .expect("the reset chart stays on its original slide");
         assert!(matches!(&reopened_chart.kind, deckcraft_model::ShapeKind::Chart(c) if c.chart_fill.is_none() && c.raw.is_some()));
     }
 }
