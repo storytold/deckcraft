@@ -425,7 +425,8 @@ impl SlideApp {
         self.tick_media_clock();
         self.tick_hidden_show(ctx, web_time::Instant::now());
         // Hidden authored cues can start a voice after the media clock was ticked.
-        if self.media.publish_status(&mut self.session) {
+        let playing = self.media.publish_status(&mut self.session);
+        if playing || self.media.needs_clock_wake() {
             ctx.request_repaint_after(std::time::Duration::from_millis(15));
         }
         // Exit work must finish before the platform quits inside this callback.

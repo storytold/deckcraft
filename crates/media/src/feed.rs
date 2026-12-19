@@ -29,27 +29,48 @@ pub struct VideoFeed {
     tx: std::sync::mpsc::Sender<Cmd>,
     #[cfg(not(target_arch = "wasm32"))]
     rx: std::sync::mpsc::Receiver<(u64, Option<Frame>)>,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: Option<std::thread::JoinHandle<()>>,
     #[cfg(target_arch = "wasm32")]
     dec: VideoDecoder,
 }
 
 impl VideoFeed {
-    pub fn new(bytes: Bytes) -> Result<VideoFeed> {
+    pub fn new(bytes: Bytes) -> Result<Self> {
+        Self::new_replacing(bytes, || None)
+    }
+
+    /// Prepare a feed before taking any existing feed's slot. Once the candidate can start,
+    /// take the old feed and wait for its decoder to stop off the calling thread.
+    pub fn new_replacing(bytes: Bytes, replace: impl FnOnce() -> Option<Self>) -> Result<Self> {
         let dec = VideoDecoder::open(bytes)?;
         let size = dec.size();
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (tx, cmd_rx) = std::sync::mpsc::channel::<Cmd>();
             let (frame_tx, rx) = std::sync::mpsc::sync_channel::<(u64, Option<Frame>)>(AHEAD);
-            let worker = move || worker(dec, cmd_rx, frame_tx);
-            if let Err(e) = std::thread::Builder::new().name("deckcraft-video-decode".into()).spawn(worker) {
-                return Err(crate::MediaError::Corrupt(format!("couldn't start the decoder: {e}")));
-            }
-            Ok(VideoFeed { size, current: None, next: None, generation: 0, ended: false, tx, rx })
+            let (start, ready) = std::sync::mpsc::channel::<Option<std::thread::JoinHandle<()>>>();
+            let worker = std::thread::Builder::new()
+                .name("deckcraft-video-decode".into())
+                .spawn(move || {
+                    let Ok(previous) = ready.recv() else { return };
+                    if let Some(previous) = previous {
+                        let _ = previous.join();
+                    }
+                    worker(dec, cmd_rx, frame_tx);
+                })
+                .map_err(|error| crate::MediaError::Corrupt(format!("couldn't start the decoder: {error}")))?;
+
+            // Moving out the handle drops the old feed's channels, even if its worker is
+            // currently blocked on a full frame queue. The new worker joins it off the UI thread.
+            let previous = replace().and_then(|feed| feed.worker);
+            let _ = start.send(previous);
+            Ok(Self { size, current: None, next: None, generation: 0, ended: false, tx, rx, worker: Some(worker) })
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Ok(VideoFeed { size, current: None, next: None, generation: 0, ended: false, dec })
+            drop(replace());
+            Ok(Self { size, current: None, next: None, generation: 0, ended: false, dec })
         }
     }
 
@@ -193,7 +214,7 @@ mod tests {
         // Model a fast worker's seek response already waiting when seek drains the queue.
         frames.send((1, Some(frame(0.0)))).expect("new frame");
         frames.send((1, None)).expect("new end of stream");
-        let mut feed = VideoFeed { size: (1, 1), current: None, next: None, generation: 0, ended: false, tx, rx };
+        let mut feed = VideoFeed { size: (1, 1), current: None, next: None, generation: 0, ended: false, tx, rx, worker: None };
 
         feed.seek(0.05);
         let shown = feed.frame_at(0.05).expect("frame from the new generation");
@@ -223,12 +244,12 @@ mod tests {
             frames.send((generation, Some(frame()))).expect("seek frame");
             frames.send((generation, None)).expect("seek end of stream");
         });
-        let mut feed = VideoFeed { size: (1, 1), current: None, next: None, generation: 0, ended: false, tx, rx };
+        let mut feed = VideoFeed { size: (1, 1), current: None, next: None, generation: 0, ended: false, tx, rx, worker: Some(worker) };
 
         feed.seek(0.05);
         let shown = feed.frame_at_blocking(0.05, std::time::Duration::from_secs(5)).expect("worker unblocked");
         assert_eq!(shown.time, 0.0);
         assert!(feed.ended());
-        worker.join().expect("worker completed");
+        feed.worker.take().expect("worker").join().expect("worker completed");
     }
 }

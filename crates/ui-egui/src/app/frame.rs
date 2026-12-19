@@ -61,6 +61,7 @@ impl SlideApp {
         self.media.set_document(uid);
         if !self.media.any_active() {
             self.media_seen.clear();
+            self.media.tick_clock(self.clock.now());
             return;
         }
         if self.show.is_none()
