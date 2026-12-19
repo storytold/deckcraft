@@ -581,6 +581,60 @@ fn focused_volume_controls_are_keyboard_reachable_without_a_pointer() {
 }
 
 #[test]
+fn media_control_focus_does_not_cross_show_slides() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("slide.go", &json!({"index": 0})).unwrap();
+    let first_id = ShapeId(4300);
+    let second_id = ShapeId(4301);
+    session
+        .edit(|doc, _| {
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let first_media = doc.add_media("first.wav", "audio/wav", silent_wav(10)).unwrap();
+            let second_media = doc.add_media("second.wav", "audio/wav", silent_wav(10)).unwrap();
+            for (slide_index, id, media) in [(0, first_id, first_media), (1, second_id, second_media)] {
+                std::sync::Arc::make_mut(&mut doc.slides[slide_index]).shapes.push(deckcraft_model::Shape {
+                    id,
+                    xfrm: Some(deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6)),
+                    kind: deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip {
+                        media,
+                        video: true,
+                        autoplay: true,
+                        duration_ms: 10_000,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    harness.key_press(egui::Key::F6);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(first_id), "F6 enters the first slide's active clip");
+    assert!(harness.get_by_label("Volume").is_focused(), "the first slide receives real Volume focus");
+
+    harness.key_press(egui::Key::PageDown);
+    harness.run_steps(2);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "keyboard navigation changes the slide while media is focused");
+    assert!(!harness.state().show.as_ref().unwrap().media_controls_focused, "old-slide control focus is cleared at the slide boundary");
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, None, "the new slide does not inherit the old clip");
+
+    harness.key_press(egui::Key::F6);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().media_controls_clip, Some(second_id), "a fresh F6 entry selects the new slide's clip");
+    assert!(harness.get_by_label("Volume").is_focused(), "the new slide receives fresh real Volume focus");
+}
+
+#[test]
 fn next_media_pointer_click_selects_other_active_clip() {
     use egui_kittest::kittest::Queryable;
 

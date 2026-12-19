@@ -467,6 +467,15 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             .filter(|(id, _, _, _)| app.media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
             .map(|(id, _, _, _)| *id)
             .collect();
+        let focus_owner_changed = show.media_controls_focused
+            && (show.media_controls_rendered.as_ref().is_some_and(|rendered| rendered.doc_uid != doc_uid || rendered.slide != show.state.slide)
+                || show.media_controls_clip.is_none_or(|id| !active_ids.contains(&id)));
+        if focus_owner_changed {
+            show.media_controls_focus_handoff = false;
+            show.media_controls_focused = false;
+            show.media_controls_clip = None;
+            show.media_controls_rendered = None;
+        }
         let rendered_controls = show.media_controls_rendered.as_ref().filter(|rendered| {
             rendered.doc_uid == doc_uid
                 && rendered.slide == show.state.slide
@@ -544,7 +553,8 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             } else {
                 MediaFocusIntent::None
             };
-            let (focused, next_media, response_bounds, error) = media_bar(app, ui, doc, doc_uid, target, focus_intent, !show.laser);
+            let (focused, next_media, response_bounds, error) =
+                media_bar(app, ui, doc, (doc_uid, show.state.slide), target, focus_intent, !show.laser);
             if next_media
                 && !show.laser
                 && let Some(next) = next_active_media(&active_ids, id)
@@ -596,11 +606,12 @@ fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,
     doc: &Presentation,
-    doc_uid: u64,
+    owner: (u64, usize),
     target: MediaBarTarget<'_>,
     focus_intent: MediaFocusIntent,
     allow_keyboard_activation: bool,
 ) -> (bool, bool, Rect, Option<String>) {
+    let (doc_uid, slide) = owner;
     let MediaBarTarget { id, clip, rect, has_other_media } = target;
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
@@ -614,7 +625,7 @@ fn media_bar(
     if let Some(error) = status.as_ref().and_then(|s| s.error.as_ref()) {
         controls = controls.error(error.clone());
     }
-    let mut child = ui.new_child(UiBuilder::new().id_salt("show.media").max_rect(rect));
+    let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", doc_uid, slide, id.0)).max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
