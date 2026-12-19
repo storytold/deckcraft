@@ -5,10 +5,14 @@ use craft::text::lists::ListMarker;
 use craft::text::ui::notes::{NotesEditor, NotesEditorForm, NotesFlag, NotesFlagPolicy, NotesParagraph, NotesRun, NotesText};
 use craft::theme::variant::Tone;
 use craft::ui::contract::overlay::Anchor;
-use craft::ui::contract::{Bind, BodyCx, Props as _, Show as _, ShowContainer as _, WordSetCx as _};
+use craft::ui::contract::{Bind, BodyCx, Pad, Props as _, Scroll, Show as _, ShowContainer as _, Sizing, WordSetCx as _};
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::primitives::{ContentPainterCx, PaintShape, StrokeWidth};
 use craft::ui::runtime::commands::CommandRef;
+use craft::ui::runtime::env::Env;
+use craft::ui::style::{Ink, SurfaceKind, UiTokens};
 use deckcraft_model::text::{Bullet, Strike, TextBody};
 use egui::{Color32, Ui};
 use serde_json::json;
@@ -104,11 +108,32 @@ pub(crate) fn pane_body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     // All candidates keep their original indices; the editor hides the live caret's flag in paint.
     // PLAN: assumed Squiggles::notes(&str, &str, Option<usize>) -> Vec<(usize, usize)> (canvas-w12)
     let flags: Vec<_> = app.squiggles.notes(&plain, &lang, None).into_iter().map(|(a, b)| NotesFlag::new(a..b, Tone::Bad)).collect();
-    let out = NotesEditor::new(words.notes.clone(), &mut notes)
-        .form(NotesEditorForm::Pane)
-        .flags(&flags)
-        .flag_policy(NotesFlagPolicy::OutsideCaret)
-        .show(ui);
+    // The pane does not scroll its body (`collection_body` in `panels.rs`): the field fills the pane and its text scrolls
+    // inside the field's own box, under an overlay bar, so the scroll bar stays in the field instead of the field
+    // growing past the pane. The editor fills the box and lines up with its edge; the box's edge is drawn again over
+    // the text, since the editor's own edge scrolls away with it when the notes run past the box.
+    let mut shown = None;
+    Stack::new().id_salt("notes-pane").pad(Pad::Regular).fill().show(ui, |ui, _| {
+        let field = ui.available_rect_before_wrap();
+        Stack::new().id_salt("notes-scroll").surface(SurfaceKind::Well).scroll(Scroll::vertical().overlay().at_rest()).fill().show(ui, |ui, _| {
+            shown = Some(
+                NotesEditor::new(words.notes.clone(), &mut notes)
+                    .form(NotesEditorForm::Pane)
+                    .flags(&flags)
+                    .flag_policy(NotesFlagPolicy::OutsideCaret)
+                    .sizing(Sizing::Fill)
+                    .show(ui),
+            );
+        });
+        let focused = shown.as_ref().is_some_and(|out| out.response.has_focus());
+        let env = Env::of(ui);
+        let corner = UiTokens::corner(env.tokens.shape.radius.control);
+        ContentPainterCx::new(ui.painter_at(field), &env, Ink::OnPanel).with_draw(|draw| {
+            let edge = draw.role(|color| if focused { color.line.focus } else { color.line.control_edge });
+            draw.stroke(&PaintShape::Rect(field, corner), StrokeWidth::Thin, edge);
+        });
+    });
+    let Some(out) = shown else { return };
     if out.changed {
         let _ = app.run("slide.notes", json!({"body": apply(&body, &notes), "index": index, "coalesce": true}));
     }
