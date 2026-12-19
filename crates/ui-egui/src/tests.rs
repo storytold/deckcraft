@@ -417,6 +417,7 @@ fn ctrl_word_keys_edit_text() {
     session.mac_keys = false;
     session.prefs.autocorrect = false;
     let mut harness = crate::test_harness::harness(session, Services::default());
+    craft::ui::testing::windows::set_os(&harness.ctx, craft::host::target::Os::Windows);
     harness.run_steps(2);
     let title = harness.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
     harness.state_mut().session.execute("text.edit", &json!({"id": title})).unwrap();
