@@ -23,6 +23,11 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
     ] {
         checked(states, id.into(), format[key].as_bool().unwrap_or(false));
     }
+    if let Some(rtl) = format["rtl"].as_bool() {
+        for (on, checked_value) in [(true, rtl), (false, !rtl)] {
+            checked(states, CommandRef::with_params("format.rtl", json!({"on": on})), checked_value);
+        }
+    }
     for (id, align) in [("format.alignLeft", "l"), ("format.alignCenter", "ctr"), ("format.alignRight", "r"), ("format.justify", "just")] {
         checked(states, id.into(), format["align"].as_str() == Some(align));
     }
@@ -118,24 +123,37 @@ mod tests {
         let mut h = harness(Session::with_new(), Services::default());
         let title = h.state().session.doc()?.current_slide().unwrap().shapes[0].id.0;
         h.state_mut().session.execute("text.edit", &json!({"id": title}))?;
-        h.state_mut().session.execute("format.rtl", &json!({"on": false}))?;
         h.state_mut().session.execute("text.insert", &json!({"text": "سنة 2024 (Retrait) فقط"}))?;
         h.run_steps(3);
 
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
-        h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
+        assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").accesskit_node().toggled(), None);
+        assert_eq!(h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").accesskit_node().toggled(), None);
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
+        h.state_mut().session.execute("format.rtl", &json!({"on": false}))?;
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::False));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
-        h.get_by_role_and_label(Role::MenuItem, "Right-to-left paragraph").click();
-        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::False));
         h.get_by_role_and_label(Role::Button, "Text Direction").click();
         h.run_steps(3);
-        h.get_by_role_and_label(Role::MenuItem, "Left-to-right paragraph").click();
+        h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").click();
         h.run_steps(3);
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(false));
+        h.get_by_role_and_label(Role::Button, "Text Direction").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Right-to-left paragraph").accesskit_node().toggled(), Some(Toggled::False));
+        assert_eq!(h.get_by_role_and_label(Role::MenuItemCheckBox, "Left-to-right paragraph").accesskit_node().toggled(), Some(Toggled::True));
         h.state_mut().session.execute("edit.undo", &json!({}))?;
         assert_eq!(h.state().session.doc()?.current_slide().unwrap().shapes[0].text.as_ref().unwrap().paragraphs[0].props.rtl, Some(true));
         Ok(())
