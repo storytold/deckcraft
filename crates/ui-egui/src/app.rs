@@ -147,6 +147,7 @@ impl SlideApp {
             agents: None,
             autosave: None,
             notices,
+            font_warning: None,
             palette_open: false,
             palette_recents: Vec::new(),
             palette_state: Default::default(),
@@ -552,6 +553,7 @@ impl SlideApp {
             self.set_status(format!("Could not save settings: {error}"));
         }
         self.notices.clone().show(ui);
+        toast::show(self, &ctx);
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
