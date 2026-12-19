@@ -250,7 +250,7 @@ Run it with: deckcraft-cli run --cmd 'shape.insert={…}'
 Parameters:
   size           pt
   ids, optional  [shape ids] (default: the selection)
-Acts on the selected text or shapes.
+Acts on the shapes in `ids`, else on the selected text or shapes.
 
 Run it with: deckcraft-cli run --cmd 'format.size={…}'
 "

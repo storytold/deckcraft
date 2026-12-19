@@ -5787,7 +5787,8 @@ fn what_a_command_acts_on_names_only_keys_it_takes() {
     assert_eq!(acts("shape.resize").as_deref(), Some("Acts on the shapes in `ids`, else on the selected shapes."));
     assert_eq!(acts("table.style").as_deref(), Some("Acts on the shape in `id`, else on the selected shapes."));
     assert_eq!(acts("shape.setDefault").as_deref(), Some("Acts on the selected shapes."));
-    assert_eq!(acts("format.size").as_deref(), Some("Acts on the selected text or shapes."));
+    assert_eq!(acts("format.size").as_deref(), Some("Acts on the shapes in `ids`, else on the selected text or shapes."));
+    assert_eq!(acts("format.painter").as_deref(), Some("Acts on the selected text or shapes."));
     assert_eq!(acts("slide.new"), None);
 }
 
