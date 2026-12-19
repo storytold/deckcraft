@@ -40,12 +40,7 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         // PLAN: ToggleButtonOutput exposes activation through clicks; EditResponse has no clicked method.
         if output.clicks > 0 {
-            let to = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
-            app.start_show(to, true);
-            let now = ui.input(|i| i.time);
-            if let (Some(show), Some(doc)) = (app.show.as_mut(), app.session.active()) {
-                show.start_transition_preview(&doc.doc, now);
-            }
+            play_preview(app, ui);
         }
     });
     row.group(RibbonGroup::new("transitions", "Transition to This Slide", Icon::EffectOptions.id().into()), |ui| {
@@ -89,8 +84,12 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .caption(CaptionPlace::Below)
                 .more(GalleryMore::Body(&mut more))
                 .show(ui);
-            if let Some(kind) = output.picked.and_then(|i| shown.get(i).map(|x| x.0.to_string())).or(more_pick) {
-                let _ = app.run("transition.set", json!({"kind": kind}));
+            if let Some(kind) = output.picked.and_then(|i| shown.get(i).map(|x| x.0.to_string())).or(more_pick)
+                && app.run("transition.set", json!({"kind": kind})).is_ok()
+                && kind != "none"
+                && app.ui.auto_preview_transitions
+            {
+                play_preview(app, ui);
             }
             let options = transition_effect_rows(&kind, cur.as_ref().map(|t| t.option.as_str()));
             let button = Button::new(tl!("Effect\nOptions"))
@@ -101,8 +100,12 @@ pub(crate) fn transitions(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 .show(ui);
             Menu::new(tl!("Effect Options")).opened_by(&button.response, Trigger::Click).show(ui, |ui, _| {
                 for &(option, on) in &options {
-                    if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran {
-                        let _ = app.run("transition.options", json!({"option": option}));
+                    if MenuItem::new(deckcraft_model::anim::transition_option_label(&kind, option)).radio_mark(on).show(ui).ran
+                        && app.run("transition.options", json!({"option": option})).is_ok()
+                        && kind != "none"
+                        && app.ui.auto_preview_transitions
+                    {
+                        play_preview(app, ui);
                     }
                 }
             });
@@ -278,4 +281,16 @@ fn paint_transition_tile(cx: &ContentPainterCx<'_>, r: Rect, id: &str) {
 pub(super) fn transition_effect_rows(kind: &str, current: Option<&str>) -> Vec<(&'static str, bool)> {
     let opts = deckcraft_model::anim::TRANSITIONS.iter().find(|x| x.0 == kind).map(|x| x.4).unwrap_or(&[]);
     marked_options(opts, current)
+}
+
+/// Plays the selected slide's transition (Preview, or picking a transition or an effect option
+/// with automatic preview on, #1655): a Reading View show at that slide that only runs the
+/// transition and then closes.
+fn play_preview(app: &mut SlideApp, ui: &Ui) {
+    let to = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
+    app.start_show(to, true);
+    let now = ui.input(|i| i.time);
+    if let (Some(s), Some(d)) = (app.show.as_mut(), app.session.active()) {
+        s.start_transition_preview(&d.doc, now);
+    }
 }
