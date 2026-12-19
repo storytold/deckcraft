@@ -27,6 +27,13 @@ use freeform::{connect, freeform, ink_to_shape, sites};
 use picture::{crop, media_options, picture_adjust, picture_change, picture_reset};
 use size::{clamp_pos, clamp_side, flip, rotate, size_position};
 
+/// Rotating wants a selection, except while a trackpad twist is open: the selection can empty
+/// during the gesture, and the canvas's `gesture: end` must still get through to close it.
+fn can_rotate(s: &Session) -> std::result::Result<(), String> {
+    let twisting = s.active().and_then(|st| st.interaction.as_ref()).is_some_and(|i| i.label == "Rotation");
+    if twisting { Ok(()) } else { has_selection(s) }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -82,7 +89,7 @@ pub fn specs() -> Vec<CommandSpec> {
             ["Shape Format", "Arrange", "Rotate"],
             None,
             "{deg?: absolute, by?: relative, ids?, gesture?: move|end}",
-            has_selection,
+            can_rotate,
             rotate
         ),
         cmd!(
@@ -679,5 +686,27 @@ mod tests {
         st.interaction = Some(crate::Interaction { label: "Move".into(), doc: st.doc.clone(), selection: st.selection.clone(), vertex_kind: None });
         s.execute("shape.rotate", &json!({"gesture": "end", "ids": []})).unwrap();
         assert_eq!(s.active().unwrap().interaction.as_ref().unwrap().label, "Move");
+    }
+
+    /// The selection can empty while a twist is open (a command from a panel or the control channel
+    /// deselects). The canvas's end call must still close the twist, or it stays open and swallows
+    /// later undo steps.
+    #[test]
+    fn a_twist_ends_after_the_selection_is_cleared() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap();
+        let id = id.get("id").and_then(Value::as_u64).unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        s.execute("shape.rotate", &json!({"by": 10.0, "gesture": "move"})).unwrap();
+        s.execute("edit.select", &json!({"ids": []})).unwrap();
+        assert!(s.active().unwrap().selection.shapes.is_empty());
+        assert!(s.active().unwrap().interaction.is_some(), "the twist is still open");
+
+        s.execute("shape.rotate", &json!({"gesture": "end", "ids": []})).unwrap();
+        assert!(s.active().unwrap().interaction.is_none(), "the twist is closed");
+        assert_eq!(s.active().unwrap().history.undo.last().unwrap().label, "Rotation");
+        // With no twist open, an empty `ids` still names nothing.
+        let e = s.execute("shape.rotate", &json!({"by": 10.0, "ids": []})).unwrap_err();
+        assert!(matches!(e, crate::EngineError::Disabled(..)), "{e:?}");
     }
 }
