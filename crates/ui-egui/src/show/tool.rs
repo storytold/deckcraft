@@ -34,6 +34,8 @@ pub(crate) struct ShowTool<'a> {
     pub doc: &'a Arc<Presentation>,
     /// This pass's animated hit targets, also used by the pointer cursor.
     pub under: Option<Under>,
+    /// The media overlay drawn for this slide in the current pass.
+    pub media_control_bounds: Option<Rect>,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
 }
@@ -145,7 +147,9 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
-        if self.show.grid {
+        // Craft controls have already taken their own presses. Spend a remaining background press
+        // inside the overlay here so a gap cannot turn into a canvas click on release.
+        if self.show.grid || self.media_control_bounds.is_some_and(|bounds| bounds.contains(pointer.pos)) {
             return ToolAction::Ignored;
         }
         if self.show.pen && pointer.button == PointerButton::Primary {

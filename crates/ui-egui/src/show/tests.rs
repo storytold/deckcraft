@@ -417,7 +417,7 @@ fn hidden_show_applies_authored_stop_before_timed_departure() {
     assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "the elapsed timer advances before natural audio completion");
 }
 
-/// A running show with a seekable clip and a point on its seek track.
+/// A running show with a seekable clip and a point to reveal its controls.
 fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) {
     let size = vec2(1000.0, 700.0);
     let mut session = deckcraft_engine::Session::with_new();
@@ -443,11 +443,8 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     let view = harness.state().show.as_ref().unwrap().view;
     let env = craft::ui::runtime::env::Env::of_root(&harness.ctx);
     let height = media_bar_height(&harness.ctx, &env);
-    let transport_height = super::media::media_controls_height(&harness.ctx, &env);
     let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
-    // Keep the seek target in the transport row now that volume controls add a second row.
-    let track = pos2(bar.min.x + bar.width() * 0.8, bar.min.y + transport_height / 2.0);
-    (harness, id, track)
+    (harness, id, bar.center())
 }
 
 /// Press and release the primary button at `p`.
@@ -462,14 +459,19 @@ fn click_at(harness: &mut egui_kittest::Harness<'static, SlideApp>, p: Pos2) {
 /// the bar is gone, and a click where it was acts on the clip itself (play), not on the bar.
 #[test]
 fn media_controls_hide_when_pointer_is_idle() {
+    use craft::timeline::ui::TransportWords;
     use egui_kittest::kittest::Queryable;
 
     // Awake: the bar is there and a click on its timeline seeks, leaving the clip paused.
-    let (mut harness, id, track) = show_with_clip();
-    harness.hover_at(track);
+    let (mut harness, id, reveal) = show_with_clip();
+    harness.hover_at(reveal);
     harness.run_steps(2);
     assert!(harness.state().show.as_ref().unwrap().pointer_awake(harness.ctx.input(|i| i.time)));
     assert!(harness.query_by_label("Media controls").is_some(), "the bar is under a pointer that just moved");
+    let words = harness.ctx.root_ui(|ui| craft::ui::runtime::env::Env::of(ui).words::<TransportWords>());
+    let track = harness.get_by_role_and_label(egui::accesskit::Role::Slider, words.seek.as_str()).rect().center();
+    harness.hover_at(track);
+    harness.run_steps(1);
     click_at(&mut harness, track);
     harness.run_steps(2);
     let status = harness.state().media.status(id).expect("the click on the bar cued the clip");
@@ -477,7 +479,7 @@ fn media_controls_hide_when_pointer_is_idle() {
     assert!(status.position > 1.0, "seeked along the timeline, at {}", status.position);
 
     // Idle: same spot, no movement for 3 s.
-    let (mut harness, id, track) = show_with_clip();
+    let (mut harness, id, _) = show_with_clip();
     harness.hover_at(track);
     harness.run_steps(2);
     assert!(harness.query_by_label("Media controls").is_some());
@@ -728,8 +730,21 @@ fn media_control_gaps_absorb_presses_but_outside_clip_clicks_still_toggle() {
 
     let outside = view.to_screen(craft::behavior::kurbo::Point::new(doc.slide_size.width * 0.7, doc.slide_size.height * 0.55));
     assert!(!media.union(mute).union(volume).union(next).contains(outside), "the outside point is beyond the displayed control bounds");
+
+    harness.drag_at(point);
+    harness.step();
     harness.hover_at(outside);
-    harness.run_steps(1);
+    harness.step();
+    harness.event(egui::Event::PointerButton {
+        pos: outside,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.step();
+    assert!(harness.state().media.is_playing(id), "a press begun in the gap cannot toggle the clip on outside release");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "dragging from the gap does not advance the show");
+
     click_at(&mut harness, outside);
     harness.run_steps(1);
     assert!(!harness.state().media.is_playing(id), "a press on the clip outside the control overlay still toggles playback");
@@ -1994,7 +2009,7 @@ fn show_keys_move_the_show_state_in_order() {
             assert_eq!(read(&show), *before, "{name}, presenter={presenter}: premise");
             let mut out = Out { keep: true, actions: vec![] };
             let mut cx = ToolContext::new(view.rect, None);
-            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
+            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, media_control_bounds: None, out: &mut out };
             for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
                 assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
             }

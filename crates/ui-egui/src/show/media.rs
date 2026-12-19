@@ -93,14 +93,6 @@ pub(super) fn media_bar_height(ctx: &egui::Context, env: &Env) -> f32 {
         .y
 }
 
-pub(super) fn media_controls_height(ctx: &egui::Context, env: &Env) -> f32 {
-    Stack::new()
-        .measure_with_env(ctx, env, Proposal::Width(BAR_WIDEST), |ui, _| {
-            MediaControls::new(Word::plain(tl!("Media controls")), 0.0, 1.0).over_picture().show(ui)
-        })
-        .y
-}
-
 /// Playback bar `h` high for one clip: along the bottom inside a large shape, just under a small icon.
 fn media_bar_rect(shape: Rect, h: f32, viewport: Rect) -> Rect {
     let w = shape.width().clamp(160.0, BAR_WIDEST);

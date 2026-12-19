@@ -7,6 +7,7 @@ use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
 use craft::behavior::canvas::zoom;
 use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{CanvasView, IconId, PixelSize, Proposal, ZoomFloor, ZoomScheme};
+use craft::keymap::{Chord, Key};
 use craft::theme::{ControlSize, Mode};
 use craft::timeline::ui::transport::MediaControls;
 use craft::ui::bars::BarBackgroundPress;
@@ -23,7 +24,7 @@ use craft::ui::primitives::texture_side;
 use craft::ui::runtime::commands::{CommandState, Commands as _};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
-use craft::ui::runtime::{frame, measure, pointer};
+use craft::ui::runtime::{frame, keys, measure, overlay, pointer};
 use craft::ui::style::TypeRole;
 use deckcraft_model::Presentation;
 use egui::{Rect, Ui, UiBuilder};
@@ -396,8 +397,17 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
         None
     };
     let Some(space) = pass.space else { return };
+    let media_control_bounds = show
+        .media_controls_rendered
+        .as_ref()
+        .filter(|rendered| rendered.doc_uid == p.doc_uid && rendered.slide == show.state.slide)
+        .map(|rendered| rendered.response_bounds);
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, under, media_control_bounds, out: &mut *out },
+        )
     });
     if let Some(view) = reply.view {
         show.view = view;
@@ -475,13 +485,13 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
             show.media_controls_clip = None;
             show.media_controls_rendered = None;
         }
-        let mut rendered_controls = show.media_controls_rendered.take().filter(|rendered| {
+        let rendered_controls = show.media_controls_rendered.take().filter(|rendered| {
             rendered.doc_uid == doc_uid
                 && rendered.slide == show.state.slide
                 && bars.iter().any(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
                 && rendered.error == app.media.status(rendered.clip).and_then(|status| status.error)
         });
-        let cached_target = pointer.filter(|_| pointer_awake).zip(rendered_controls.as_ref()).and_then(|(point, rendered)| {
+        let cached_target = pointer.filter(|_| pointer_awake).zip(rendered_controls).and_then(|(point, rendered)| {
             if rendered.response_bounds.contains(point) {
                 bars.iter()
                     .find(|(id, _, _, rect)| *id == rendered.clip && *rect == rendered.predicted_bar)
@@ -490,8 +500,14 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                 None
             }
         });
-        let can_enter_by_keyboard = !show.laser && !show.media_controls_focused && !active_ids.is_empty();
-        let keyboard_entry = can_enter_by_keyboard && ui.ctx().input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::F6));
+        let focus_owner = ui.id().with("show.media.focus");
+        let focus_chord = Chord::plain(Key::F6);
+        let keyboard_available = !show.laser && !active_ids.is_empty() && !overlay::any_open(ui.ctx(), overlay::OpenFilter::Modal);
+        // Claim F6 before the window's pane navigation while these audience controls are available.
+        if keyboard_available {
+            keys::capture(ui.ctx(), focus_owner, focus_chord);
+        }
+        let keyboard_entry = keys::take_claimed(ui.ctx(), focus_owner, focus_chord) && keyboard_available && !show.media_controls_focused;
         let pointer_target =
             if pointer_awake && let Some(at) = pointer.map(|p| view.to_doc(p)) { media_bar_target(doc, show, view, at, height) } else { None };
         let pointer_would_release = show.media_controls_focused
@@ -504,7 +520,6 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         if pointer_would_release && !pointer_in_rendered_controls {
             show.media_controls_focused = false;
             show.media_controls_clip = None;
-            rendered_controls = None;
         }
         let target = if keyboard_entry {
             active_ids
@@ -535,14 +550,6 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
         };
         if let Some((id, clip, rect)) = target {
             let target = MediaBarTarget { id, clip: &clip, rect, has_other_media: has_other_active_media(&active_ids, id) };
-            let interaction_bounds =
-                rendered_controls.filter(|rendered| rendered.clip == id).map_or(rect, |rendered| rect.union(rendered.response_bounds));
-            // Register before children so this no-focus surface owns empty stack gaps while their controls keep their hits.
-            let _background_press = ui.interact(
-                interaction_bounds.intersect(ui.clip_rect()),
-                ui.id().with(("show.media.background", doc_uid, show.state.slide, id.0)),
-                egui::Sense::CLICK | egui::Sense::DRAG,
-            );
             let focus_handoff = show.media_controls_focus_handoff && show.media_controls_clip == Some(id);
             show.media_controls_focus_handoff = false;
             let focus_intent = if keyboard_entry {
