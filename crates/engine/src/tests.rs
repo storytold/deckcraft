@@ -2798,6 +2798,40 @@ fn right_to_left_paragraphs() {
 }
 
 #[test]
+fn right_to_left_notes_toggle_unset_alignment_and_undo() {
+    use deckcraft_model::text::Align;
+
+    let mut s = session();
+    s.execute("text.edit", &json!({"notes": true})).unwrap();
+    let notes_para = |s: &Session| s.doc().unwrap().current_slide().unwrap().notes.paragraphs[0].props.clone();
+
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(notes_para(&s).rtl, Some(true));
+    assert_eq!(notes_para(&s).align, Some(Align::Right));
+
+    s.execute("format.rtl", &json!({"on": false})).unwrap();
+    assert_eq!(notes_para(&s).rtl, Some(false));
+    assert_eq!(notes_para(&s).align, Some(Align::Left));
+
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(notes_para(&s).rtl, Some(true));
+    assert_eq!(notes_para(&s).align, Some(Align::Right));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(notes_para(&s).rtl, Some(false));
+    assert_eq!(notes_para(&s).align, Some(Align::Left));
+
+    s.execute("format.align", &json!({"align": "center"})).unwrap();
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(notes_para(&s).align, Some(Align::Center));
+    s.execute("format.align", &json!({"align": "right"})).unwrap();
+    s.execute("format.rtl", &json!({"on": false})).unwrap();
+    assert_eq!(notes_para(&s).align, Some(Align::Left));
+    s.execute("format.align", &json!({"align": "left"})).unwrap();
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    assert_eq!(notes_para(&s).align, Some(Align::Right));
+}
+
+#[test]
 fn rtl_toggle_uses_each_selected_shape_alignment() {
     let mut s = session();
     let centered = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 80, 40], "text": "center"})).unwrap()["id"].as_u64().unwrap();
