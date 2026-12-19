@@ -43,8 +43,29 @@ fn each_graphic<'a>(shapes: &'a [Shape], depth: usize, f: &mut impl FnMut(&'a Sh
     }
 }
 
+/// Whether text `a` and text `b` fit their box alike: the same but for what only paints the
+/// glyphs (colour, outline, highlight, effects) or names them (links, language). A change of
+/// those alone moves no line, so it leaves a graphic's scale as it is, one the file saved too.
+fn fits_alike(a: &TextBody, b: &TextBody) -> bool {
+    fn plain(t: &TextBody) -> TextBody {
+        fn unpainted(p: &mut deckcraft_model::RunProps) {
+            (p.fill, p.outline, p.highlight, p.underline_color) = (None, None, None, None);
+            (p.shadow, p.inner_shadow, p.glow, p.reflection, p.soft_edge) = (None, None, None, None, None);
+            (p.link, p.hover, p.lang, p.alt_lang, p.no_proof) = (None, None, None, None, None);
+        }
+        let mut t = t.clone();
+        for p in &mut t.paragraphs {
+            p.runs.iter_mut().for_each(|r| unpainted(&mut r.props));
+            unpainted(&mut p.end_props);
+        }
+        t
+    }
+    a == b || plain(a) == plain(b)
+}
+
 /// Whether graphic `now` is graphic `was` with some of its text changed: the same shapes (a
-/// regenerated graphic has new ones, already fitted by generation), and a text body that differs.
+/// regenerated graphic has new ones, already fitted by generation), and a text that no longer fits
+/// as it did ([`fits_alike`]).
 fn text_changed(was: &Shape, now: &Shape) -> bool {
     fn texts<'a>(shapes: &'a [Shape], depth: usize, out: &mut Vec<(ShapeId, Option<&'a TextBody>)>) {
         for sh in shapes {
@@ -57,7 +78,12 @@ fn text_changed(was: &Shape, now: &Shape) -> bool {
     let (mut a, mut b) = (vec![], vec![]);
     texts(was.children(), 0, &mut a);
     texts(now.children(), 0, &mut b);
-    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0) && a.iter().zip(&b).any(|(x, y)| x.1 != y.1)
+    let alike = |x: Option<&TextBody>, y: Option<&TextBody>| match (x, y) {
+        (Some(x), Some(y)) => fits_alike(x, y),
+        (None, None) => true,
+        _ => false,
+    };
+    a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0) && a.iter().zip(&b).any(|(x, y)| !alike(x.1, y.1))
 }
 
 /// After any edit of a presentation: every SmartArt graphic whose text the edit changed is fitted
