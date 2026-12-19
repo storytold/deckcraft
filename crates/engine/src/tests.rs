@@ -9486,6 +9486,24 @@ fn the_font_dialog_leaves_an_automatic_smartart_graphic_automatic_beside_another
         assert_eq!(set(&s), Some(opened + 2.0), "a changed size is set on the graphic");
     }
 }
+
+/// `text.set` on a node is a text edit like typing: the other nodes take the one scale the new text
+/// needs (it used to fit the edited node alone, so the nodes showed different sizes).
+#[test]
+fn text_set_on_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let first = match s.doc().unwrap().shape(id).map(|x| &x.kind) {
+        Some(deckcraft_model::ShapeKind::Group { children, .. }) => children.iter().find(|c| c.text.is_some()).unwrap().id,
+        _ => panic!("not a group"),
+    };
+    s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+    let v = smartart_scales_deep(&s, id);
+    assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "every node has the one shared scale: {v:?}");
+    assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
+}
+
 /// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
 /// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
 #[test]
