@@ -50,9 +50,10 @@ impl Pcm {
         (self.samples.iter().map(|s| s * s).sum::<f32>() / self.samples.len() as f32).sqrt()
     }
 
-    fn push_planar(planes: &[Vec<f32>], out: &mut Vec<f32>) {
+    /// Interleave `planes` onto `out`, keeping it within `cap` samples; true when frames did not fit.
+    fn push_planar(planes: &[Vec<f32>], out: &mut Vec<f32>, cap: usize) -> bool {
         let n = planes.iter().map(Vec::len).min().unwrap_or(0);
-        let remaining = MAX_PCM_SAMPLES.saturating_sub(out.len());
+        let remaining = cap.saturating_sub(out.len());
         let to_push = n.min(remaining / planes.len().max(1));
         out.reserve(to_push * planes.len());
         for i in 0..to_push {
@@ -60,6 +61,7 @@ impl Pcm {
                 out.push(p[i]);
             }
         }
+        to_push < n
     }
 }
 
@@ -115,15 +117,17 @@ fn decode_ogg_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
                 continue;
             }
             match dec.decode(Some(&p)) {
-                Ok(planes) => Pcm::push_planar(&planes, &mut out),
+                Ok(planes) => truncated |= Pcm::push_planar(&planes, &mut out, MAX_PCM_SAMPLES),
                 Err(e) => log::debug!("opus packet {i}: {e}"),
             }
         }
         // End trimming (RFC 7845 §4.5).
         // the timing saturates on a hostile granule, so this product must too
         let total = usize::try_from(timing.total).unwrap_or(0).saturating_mul(channels.max(1) as usize);
-        if total > 0 && total < out.len() {
+        if total > 0 && total <= out.len() {
             out.truncate(total);
+            // what did not fit lay past the end the stream declares
+            truncated = false;
         }
         Ok(Pcm { rate: 48_000, channels, samples: out, truncated })
     })())
@@ -154,7 +158,7 @@ fn decode_mkv_opus(bytes: &Bytes) -> Option<Result<Pcm>> {
                 continue;
             }
             match dec.decode(Some(&p)) {
-                Ok(planes) => Pcm::push_planar(&planes, &mut out),
+                Ok(planes) => truncated |= Pcm::push_planar(&planes, &mut out, MAX_PCM_SAMPLES),
                 Err(e) => log::debug!("opus packet {i}: {e}"),
             }
         }
@@ -397,6 +401,18 @@ mod tests {
         let over = decode_symphonia_capped(&b, "aac", n - 1).unwrap();
         assert!(over.truncated, "one sample did not fit");
         assert!(over.samples.len() < n);
+    }
+
+    /// A packet that only partly fits under the cap keeps the frames that fit and reports the rest.
+    #[test]
+    fn push_planar_reports_frames_past_the_cap() {
+        let planes = vec![vec![0.5; 960], vec![-0.5; 960]];
+        let mut out = Vec::new();
+        assert!(!Pcm::push_planar(&planes, &mut out, 1920), "every frame fit");
+        assert_eq!(out.len(), 1920);
+        let mut out = Vec::new();
+        assert!(Pcm::push_planar(&planes, &mut out, 1024), "frames were dropped");
+        assert!(out.len() <= 1024 && out.len() % 2 == 0, "{}", out.len());
     }
 
     /// The duration is measured on the track playback decodes: the first one a decoder can be made
