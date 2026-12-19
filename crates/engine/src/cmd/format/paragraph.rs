@@ -273,6 +273,10 @@ fn write_spacing(kind: Option<&str>, value: f64) -> Spacing {
 pub(super) fn paragraph_dialog(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "format.paragraphDialog";
     if !para_dialog_has_fields(p) {
+        // The dialog opens on the selection, so named shapes with nothing to set would be ignored.
+        if super::names_targets(p) {
+            return Err(bad(CMD, "`ids` needs a setting to apply (align, indentLeft, spaceBefore…)"));
+        }
         s.ui_requests.push(crate::UiRequest::Dialog { id: "paragraph".into(), params: paragraph_dialog_params(s) });
         return ok();
     }

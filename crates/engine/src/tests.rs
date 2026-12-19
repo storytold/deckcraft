@@ -9040,9 +9040,20 @@ fn format_color_and_friends_take_ids() {
     let para = |s: &Session, id: u64| s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0].props.clone();
     assert_eq!(para(&s, a).default_tab, Some(36.0));
     assert_eq!(para(&s, b).default_tab, None, "an unnamed shape is untouched");
+    // The Paragraph dialog's settings too, and not to the selection.
+    s.doc_mut().unwrap().selection.shapes = vec![ShapeId(c as u32)];
+    s.execute("format.paragraphDialog", &json!({"ids": [b], "indentLeft": 10})).unwrap();
+    assert_eq!(para(&s, b).margin_left, Some(10.0));
+    assert_eq!(para(&s, c).margin_left, None, "the selected shape is untouched");
+    assert_eq!(s.doc().unwrap().selection.shapes, vec![ShapeId(c as u32)], "the selection is left alone");
+    s.doc_mut().unwrap().selection.shapes.clear();
+    s.execute("format.paragraphDialog", &json!({"ids": [a], "indentLeft": 10})).unwrap();
+    assert_eq!(para(&s, a).margin_left, Some(10.0), "a named shape is enough with nothing selected");
     let dialogs = s.ui_requests.len();
     assert!(s.execute("format.fontDialog", &json!({"ids": [c]})).is_err());
     assert!(s.execute("format.tabs", &json!({"ids": [a]})).is_err());
+    let e = s.execute("format.paragraphDialog", &json!({"ids": [a]})).unwrap_err().to_string();
+    assert!(e.contains("format.paragraphDialog") && e.contains("`ids`"), "{e}");
     assert_eq!(s.ui_requests.len(), dialogs, "no dialog opens for named shapes");
     assert!(s.doc().unwrap().selection.shapes.is_empty(), "the selection is left alone");
 }
@@ -9181,6 +9192,7 @@ fn paragraph_and_text_formatters_take_ids() {
         "outdent",
         "lineSpacing",
         "paragraph",
+        "paragraphDialog",
         "anchor",
         "direction",
         "columns",
