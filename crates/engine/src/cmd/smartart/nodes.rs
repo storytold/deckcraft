@@ -132,8 +132,21 @@ pub(super) fn sync_text(d: &mut Diagram, children: &[Shape]) {
         return;
     }
     let map: Vec<Vec<usize>> = layout_items(d, Xfrm::new(0.0, 0.0, 100.0, 100.0)).into_iter().map(|(_, m)| m).collect();
+    // Name and Title Organization Chart: the job title's shape follows its node's and maps to no
+    // node of its own; its one paragraph is the node's title.
+    let titled = d.kind == "nameTitleOrgChart";
+    let mut named: Option<usize> = None;
     for (shape, idx) in children.iter().zip(map) {
         let Some(body) = &shape.text else { continue };
+        if titled
+            && idx.is_empty()
+            && let [p] = &body.paragraphs[..]
+            && let Some(n) = named.take().and_then(|i| d.nodes.get_mut(i))
+        {
+            n.title = p.text();
+            continue;
+        }
+        named = if let [i] = idx[..] { Some(i) } else { None };
         if idx.is_empty() || body.paragraphs.len() != idx.len() {
             continue;
         }
