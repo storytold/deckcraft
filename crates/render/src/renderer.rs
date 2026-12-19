@@ -1,5 +1,6 @@
 use super::geometry::{
-    Caster, blur, border_outside, camera_turn, color, drawable, fill_opacity, outside_line, scale_of, shadow_local, shape_geometry,
+    BlurredBox, Caster, blur, blurred_box, border_outside, camera_turn, color, drawable, fill_opacity, hidden_inside, outside_line, scale_of,
+    shadow_local, shape_geometry, solid_core,
 };
 use super::opts::{RenderOpts, ShapeState, SlideFields};
 use super::raster::Image;
@@ -1152,51 +1153,66 @@ impl Renderer {
             let sm = pre * m * own;
             ctx.set_transform(Affine::IDENTITY);
             // Blurred by a third of the blur radius, as PowerPoint's export shows.
-            ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sh.blur / 3.0 * k)));
-            ctx.set_transform(sm);
-            match content {
-                // As PowerPoint draws it: the shadow is the picture's own coverage (a logo on a
-                // transparent background casts the logo's shadow): the picture, clipped to the
-                // shape, recoloured to the shadow colour.
-                Some(pf) => {
-                    ctx.push_clip_layer(&silhouette);
-                    paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), sm, None);
-                    // Drawing the picture leaves its own pixel transform set: back to the shape's,
-                    // or the recolouring below covers only part of a large picture's shadow.
-                    ctx.set_transform(sm);
-                    ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
-                    ctx.set_paint(color(c.with_alpha(255), 1.0));
-                    ctx.fill_rect(&Rect::new(0.0, 0.0, w, h).inflate(1.0, 1.0));
-                    ctx.pop_layer();
-                    ctx.pop_layer();
-                }
-                // The shadow is cast by what is drawn, as PowerPoint casts it: the filled part as
-                // see-through as its fill (none for an outline-only shape) …
-                None => {
-                    if let Some(a) = fill_alpha {
-                        ctx.set_paint(color(c.with_alpha(255), a));
-                        // Each subpath under its own fill rule, as the shape itself is
-                        // drawn: one merged path filled NonZero fills the hole of an
-                        // even-odd shape (a donut, a frame) (#1596).
-                        for sp in geo.paths.iter().filter(|sp| sp.fill != FillMode::None) {
-                            ctx.set_fill_rule(if sp.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
-                            ctx.fill_path(&sp.path);
+            let sigma = sh.blur / 3.0 * k;
+            if content.is_none()
+                && let Some(b) = blurred_box(geo, fill_alpha, outline.as_ref(), sm, sigma)
+            {
+                // A box, rounded box or circle: its blurred shadow in closed form, without
+                // blurring a layer of pixels (which a Morph would pay for on every frame).
+                // A soft edge fades the face well inside the box, showing the shadow under it.
+                let opaque = fill_alpha.is_some_and(|a| a >= 0.999)
+                    && matches!(fill, Some(Fill::Solid { .. } | Fill::Gradient(_)))
+                    && e.soft_edge.is_none_or(|r| r <= 0.0);
+                draw_blurred_box(ctx, &b, color(c, b.alpha), sm, opaque.then(|| hidden_inside(geo, m)).flatten());
+            } else if content.is_none() && fill_alpha.is_none() && outline.is_none() {
+                // Nothing casts it (a text box): no layer to blur.
+            } else {
+                ctx.push_layer(None, None, Some((c.a as f32) / 255.0), None, Some(blur(sigma)));
+                ctx.set_transform(sm);
+                match content {
+                    // As PowerPoint draws it: the shadow is the picture's own coverage (a logo on a
+                    // transparent background casts the logo's shadow): the picture, clipped to the
+                    // shape, recoloured to the shadow colour.
+                    Some(pf) => {
+                        ctx.push_clip_layer(&silhouette);
+                        paint::picture(ctx, rctx.pres, pf, Rect::new(0.0, 0.0, w, h), sm, None);
+                        // Drawing the picture leaves its own pixel transform set: back to the shape's,
+                        // or the recolouring below covers only part of a large picture's shadow.
+                        ctx.set_transform(sm);
+                        ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::SrcIn)), None, None, None);
+                        ctx.set_paint(color(c.with_alpha(255), 1.0));
+                        ctx.fill_rect(&Rect::new(0.0, 0.0, w, h).inflate(1.0, 1.0));
+                        ctx.pop_layer();
+                        ctx.pop_layer();
+                    }
+                    // The shadow is cast by what is drawn, as PowerPoint casts it: the filled part as
+                    // see-through as its fill (none for an outline-only shape) …
+                    None => {
+                        if let Some(a) = fill_alpha {
+                            ctx.set_paint(color(c.with_alpha(255), a));
+                            // Each subpath under its own fill rule, as the shape itself is
+                            // drawn: one merged path filled NonZero fills the hole of an
+                            // even-odd shape (a donut, a frame) (#1596).
+                            for sp in geo.paths.iter().filter(|sp| sp.fill != FillMode::None) {
+                                ctx.set_fill_rule(if sp.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
+                                ctx.fill_path(&sp.path);
+                            }
+                            ctx.set_fill_rule(peniko::Fill::NonZero);
                         }
-                        ctx.set_fill_rule(peniko::Fill::NonZero);
                     }
                 }
-            }
-            // … and the outline (a picture's border too).
-            if let Some(o) = &outline {
-                let cast = Line { fill: Some(Fill::solid(deckcraft_model::style::ColorRef::rgb(c.with_alpha(255)))), ..o.line.as_ref().clone() };
-                let lw = o.line.width.unwrap_or(0.75).max(0.0);
-                for sp in geo.paths.iter().filter(|sp| sp.stroke) {
-                    let mut path = sp.path.clone();
-                    path.apply_affine(o.rel * own);
-                    stroke(ctx, rctx, &cast, o.ph, &path, None, pre * o.base, lw, o.alpha);
+                // … and the outline (a picture's border too).
+                if let Some(o) = &outline {
+                    let cast = Line { fill: Some(Fill::solid(deckcraft_model::style::ColorRef::rgb(c.with_alpha(255)))), ..o.line.as_ref().clone() };
+                    let lw = o.line.width.unwrap_or(0.75).max(0.0);
+                    for sp in geo.paths.iter().filter(|sp| sp.stroke) {
+                        let mut path = sp.path.clone();
+                        path.apply_affine(o.rel * own);
+                        stroke(ctx, rctx, &cast, o.ph, &path, None, pre * o.base, lw, o.alpha);
+                    }
                 }
+                ctx.pop_layer();
             }
-            ctx.pop_layer();
         }
         // A shape with no fill and no line (a text box) draws nothing to glow around: its text's
         // own glow is all PowerPoint shows, not a halo round the box.
@@ -1271,5 +1287,32 @@ impl Renderer {
             ctx.pop_layer();
             ctx.pop_layer();
         }
+    }
+}
+
+/// Draws blurred box `b` under `sm` in `paint`. `hole`, an even-odd path in pixels, leaves out
+/// what an opaque fill hides; without one, the part where the blur is the full colour is a plain
+/// fill, far cheaper than working the blur out for each of its pixels.
+fn draw_blurred_box(ctx: &mut RenderContext, b: &BlurredBox, paint: peniko::Color, sm: Affine, hole: Option<BezPath>) {
+    let (hole, core) = match hole {
+        Some(hole) => (Some(hole), None),
+        None => solid_core(b, sm).map_or((None, None), |(hole, core)| (Some(hole), Some(core))),
+    };
+    ctx.set_paint(paint);
+    if let Some(hole) = &hole {
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.set_fill_rule(peniko::Fill::EvenOdd);
+        ctx.push_clip_path(hole);
+        ctx.set_fill_rule(peniko::Fill::NonZero);
+    }
+    ctx.set_transform(sm);
+    // Its `std_dev` is a Gaussian's standard deviation times √2: it takes erf(d / std_dev).
+    ctx.fill_blurred_rounded_rect(&b.rect, b.radius as f32, (b.sigma * std::f64::consts::SQRT_2) as f32, false);
+    if hole.is_some() {
+        ctx.pop_clip_path();
+    }
+    if let Some(core) = core {
+        ctx.set_transform(Affine::IDENTITY);
+        ctx.fill_rect(&core);
     }
 }
