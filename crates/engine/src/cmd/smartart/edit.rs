@@ -95,44 +95,76 @@ fn text_changed(was: &Shape, now: &Shape) -> bool {
     a.len() == b.len() && a.iter().zip(&b).all(|(x, y)| x.0 == y.0) && a.iter().zip(&b).any(|(x, y)| !alike(x.1, y.1))
 }
 
+/// The entries of `new` that are not the entry `old` has for the same id, each with its index in
+/// `new` and that earlier entry. An entry is first looked for where it was: an edit leaves nearly
+/// every slide in place and untouched, which one pointer comparison tells. Only when an entry
+/// moved (one was inserted, deleted or reordered before it) are the old ones looked up by id, in a
+/// map made once, so the cost of an edit does not grow with the square of the deck.
+fn changed<'a, T, K: Eq + std::hash::Hash>(
+    old: &'a [std::sync::Arc<T>],
+    new: &[std::sync::Arc<T>],
+    id: impl Fn(&T) -> K,
+) -> Vec<(usize, &'a std::sync::Arc<T>)> {
+    let mut by_id: Option<std::collections::HashMap<K, &'a std::sync::Arc<T>>> = None;
+    let mut out = vec![];
+    for (i, now) in new.iter().enumerate() {
+        let at = old.get(i);
+        if at.is_some_and(|was| std::sync::Arc::ptr_eq(was, now)) {
+            continue;
+        }
+        let before = match at.filter(|was| id(was) == id(now)) {
+            Some(was) => Some(was),
+            None => by_id.get_or_insert_with(|| old.iter().map(|was| (id(was), was)).collect()).get(&id(now)).copied(),
+        };
+        if let Some(was) = before.filter(|was| !std::sync::Arc::ptr_eq(was, now)) {
+            out.push((i, was));
+        }
+    }
+    out
+}
+
 /// After any edit of a presentation: every SmartArt graphic whose text the edit changed is fitted
 /// again ([`refit_graphic`]), on whichever slide, master or layout it is. `old` is the presentation
 /// before the edit; a graphic is compared with its own earlier state, and what generation gave its
 /// text then tells the sizes generation made from the ones the user set. Every way text changes
 /// comes through here (typing, deleting, pasting, AutoCorrect, replacing, `text.set`), so none
 /// leaves a graphic at the sizes of its old text.
+///
+/// This runs on every edit, of any deck: slides the edit left alone cost a pointer comparison each,
+/// and a changed slide without a graphic one pass over its shapes.
 pub(crate) fn refit_edited(old: &Presentation, new: &mut Presentation) {
     use crate::{Selection, Target};
     let mut work: Vec<(Selection, ShapeId, Option<f64>)> = vec![];
     let mut tree = |sel: Selection, was: &[Shape], now: &[Shape]| {
-        each_graphic(now, 0, &mut |g| {
-            let mut before = None;
-            each_graphic(was, 0, &mut |b| {
-                if b.id == g.id {
-                    before = Some(b);
-                }
-            });
-            if let Some(before) = before
-                && text_changed(before, g)
-            {
-                work.push((sel.clone(), g.id, generated_scale_of(before)));
-            }
+        let mut graphics = vec![];
+        each_graphic(now, 0, &mut |g| graphics.push(g));
+        if graphics.is_empty() {
+            return;
+        }
+        let mut before = std::collections::HashMap::new();
+        each_graphic(was, 0, &mut |b| {
+            before.insert(b.id, b);
         });
+        for g in graphics {
+            if let Some(b) = before.get(&g.id).filter(|b| text_changed(b, g)) {
+                work.push((sel.clone(), g.id, generated_scale_of(b)));
+            }
+        }
     };
     // Each slide, master and layout against its own earlier state, found by id: indices shift when
     // one is moved, inserted or deleted, and shape ids repeat across slides.
-    for (i, slide) in new.slides.iter().enumerate() {
-        if let Some(before) = old.slides.iter().find(|s| s.id == slide.id)
-            && !std::sync::Arc::ptr_eq(before, slide)
-        {
+    for (i, before) in changed(&old.slides, &new.slides, |s| s.id) {
+        if let Some(slide) = new.slides.get(i) {
             tree(Selection { slide: i, ..Default::default() }, &before.shapes, &slide.shapes);
         }
     }
-    for (m, master) in new.masters.iter().enumerate() {
-        let Some(before) = old.masters.iter().find(|x| x.id == master.id).filter(|b| !std::sync::Arc::ptr_eq(b, master)) else { continue };
+    for (m, before) in changed(&old.masters, &new.masters, |x| x.id) {
+        let Some(master) = new.masters.get(m) else { continue };
         tree(Selection { target: Target::Master { master: m }, ..Default::default() }, &before.shapes, &master.shapes);
         for (l, layout) in master.layouts.iter().enumerate() {
-            if let Some(was) = before.layouts.iter().find(|x| x.id == layout.id) {
+            // Where it was, or wherever a layout added or removed before it left it.
+            let was = before.layouts.get(l).filter(|x| x.id == layout.id).or_else(|| before.layouts.iter().find(|x| x.id == layout.id));
+            if let Some(was) = was {
                 tree(Selection { target: Target::Layout { master: m, layout: l }, ..Default::default() }, &was.shapes, &layout.shapes);
             }
         }
@@ -707,4 +739,32 @@ pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(Value::Null)
     })?;
     Ok(regenerated(s, gid))
+}
+
+#[cfg(test)]
+mod changed_tests {
+    use super::changed;
+    use std::sync::Arc;
+
+    /// An edit is found by comparing each slide with its own earlier state, wherever the slide is
+    /// now: untouched slides are left out though one was inserted or removed before them, and the
+    /// changed one comes with its earlier state, not the one that was at its index.
+    #[test]
+    fn a_changed_entry_is_paired_with_its_own_earlier_state_wherever_it_moved() {
+        let old: Vec<Arc<(u32, &str)>> = (0..6).map(|i| Arc::new((i, "as it was"))).collect();
+        let pairs = |new: &[Arc<(u32, &str)>]| -> Vec<(usize, u32)> { changed(&old, new, |x| x.0).into_iter().map(|(i, was)| (i, was.0)).collect() };
+        assert_eq!(pairs(&old.clone()), [], "nothing changed");
+        let mut edited = old.clone();
+        edited[4] = Arc::new((4, "edited"));
+        assert_eq!(pairs(&edited), [(4, 4)], "one edited in place");
+        let mut inserted = edited.clone();
+        inserted.insert(1, Arc::new((99, "new")));
+        assert_eq!(pairs(&inserted), [(5, 4)], "a new one before it: no earlier state for that, and the edited one is found by id");
+        let mut removed = edited.clone();
+        removed.remove(0);
+        assert_eq!(pairs(&removed), [(3, 4)], "one removed before it");
+        let mut reversed = edited.clone();
+        reversed.reverse();
+        assert_eq!(pairs(&reversed), [(1, 4)], "reordered: the untouched ones are still their own earlier state");
+    }
 }
