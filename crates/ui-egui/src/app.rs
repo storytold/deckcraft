@@ -413,6 +413,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        self.drop_stale_anim_row();
         if WindowHost::of(ctx).injected_idle() {
             self.drain_intake(ctx);
             self.poll_opening();
@@ -608,6 +609,20 @@ impl SlideApp {
                 }
                 Intake::OpenFor { action, .. } => self.set_status(format!("Unsupported system file action: {action}")),
             }
+        }
+    }
+
+    /// The index of the Animation Pane row still in force, if any.
+    pub fn anim_row_index(&self) -> Option<usize> {
+        let row = self.anim_pane.picked.as_ref()?;
+        row.matches(self.session.active()?).then_some(row.index)
+    }
+
+    /// Forgets a clicked Animation Pane row once it stops matching the document, slide or
+    /// selection, so going away and coming back to the same shape does not bring it back.
+    fn drop_stale_anim_row(&mut self) {
+        if self.anim_pane.picked.is_some() && self.anim_row_index().is_none() {
+            self.anim_pane.picked = None;
         }
     }
 
