@@ -230,8 +230,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
 /// the order it arrived, including several notches in one frame, so movement at a boundary is not
 /// lost: a backward then forward notch at the first slide still moves forward. High-resolution
 /// and free-spin wheels send fractions of a line, accumulated in `show.wheel_carry`; a change of
-/// direction drops the leftover. The line events are taken out of the frame so the canvas's own
-/// wheel navigation does not turn the page a second time.
+/// direction drops the leftover. Tilt and Shift+wheel use the dominant axis; Ctrl/Cmd remains
+/// available to zoom. The line events are taken out of the frame so the canvas's own wheel
+/// navigation does not turn the page a second time. Point input retains the canvas gesture gate.
 fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f64, out: &mut Out) {
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
@@ -242,27 +243,26 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
         let slides = doc.slides.len();
         input.events.retain(|event| {
             let egui::Event::MouseWheel { unit, delta, modifiers, .. } = event else { return true };
+            let along = if delta.x.abs() > delta.y.abs() { delta.x } else { delta.y };
             if !matches!(unit, egui::MouseWheelUnit::Line | egui::MouseWheelUnit::Page)
                 || modifiers.ctrl
                 || modifiers.command
-                || modifiers.shift
-                || !delta.y.is_finite()
-                || delta.y == 0.0
-                || delta.y.abs() < delta.x.abs()
+                || !along.is_finite()
+                || along == 0.0
             {
                 return true;
             }
             if act {
-                if show.wheel_carry * delta.y < 0.0 {
+                if show.wheel_carry * along < 0.0 {
                     show.wheel_carry = 0.0;
                 }
-                show.wheel_carry += delta.y;
+                show.wheel_carry += along;
                 // The small slack keeps sums such as 10 × 0.1 from falling just short of a line.
                 let whole = (show.wheel_carry.abs() + 1e-4).floor();
                 show.wheel_carry -= whole.copysign(show.wheel_carry);
                 let count = whole.min(slides as f32) as usize;
                 if count > 0 {
-                    steps.push(if delta.y < 0.0 { count as i32 } else { -(count as i32) });
+                    steps.push(if along < 0.0 { count as i32 } else { -(count as i32) });
                 }
             }
             handled = true;
