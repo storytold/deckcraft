@@ -72,7 +72,18 @@ pub struct CommandInfo {
 impl CommandSpec {
     /// Read-only policy shared by execution and command availability.
     pub fn blocked_by_read_only(&self, s: &Session) -> bool {
-        s.read_only && (self.undoable || crate::READ_ONLY_EXTRA.contains(&self.id))
+        if !s.read_only {
+            return false;
+        }
+        // These undoable commands also have viewing-only paths. Their mutation paths still
+        // go through Session::edit; keep undo recording for writable reveals/master creation.
+        let viewing = match self.id {
+            "selection.select" => true,
+            "view.handoutMaster" => s.active().is_some_and(|d| d.doc.handout_master.is_some()),
+            "view.notesMaster" => s.active().is_some_and(|d| d.doc.notes_master.is_some()),
+            _ => false,
+        };
+        (self.undoable && !viewing) || crate::READ_ONLY_EXTRA.contains(&self.id)
     }
 
     /// Availability for viewers, including the session's read-only policy.

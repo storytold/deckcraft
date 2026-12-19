@@ -10,7 +10,7 @@ use craft::platform::open::{DroppedFile, FileIntake, IntakeSender};
 use craft::settings::Location;
 use craft::ui::runtime::InstallSpec;
 use craft::ui::runtime::env::SystemReader;
-use craft::web_host::link::role_token;
+use craft::web_host::{Mode, link::role_token};
 use craft::window::policy::Frame;
 use craft::window::system::SystemWindows;
 use deckcraft_ui_egui::{Platform, SlideApp};
@@ -43,6 +43,8 @@ pub fn start() {
         if hosted && bridge.is_none() && query_param("host").as_deref() == Some("parent") {
             log::warn!("?host=parent needs a framing page on the same origin; saves download instead");
         }
+        let presenter_disabled =
+            bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
         let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
@@ -91,10 +93,15 @@ pub fn start() {
                         bridge.listen(cc.egui_ctx.clone());
                     }
                     let mut app = SlideApp::new(&cc.egui_ctx, platform).map_err(|error| std::io::Error::other(error.to_string()))?;
+                    app.services.presenter = if presenter_disabled {
+                        app.disable_presenter_view();
+                        None
+                    } else {
+                        crate::presenter::opener(&cc.egui_ctx)
+                    };
                     if hide_about_community_link {
                         app.hide_about_community_link();
                     }
-                    app.services.presenter = crate::presenter::opener(&cc.egui_ctx);
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
                         if let Err(e) = app.start_for_host() {
@@ -115,11 +122,9 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    // A host that only lets the user view the deck (#1898): nothing changes it, and
-                    // no `deckcraft:save` is ever sent. Only meaningful with a host; harmless without.
-                    if query_has("readonly") {
-                        app.session.read_only = true;
-                    }
+                    // View-only with or without a host (#1898). Hosted output is refused;
+                    // without a host, exports remain user-side copies but editing/saving is refused.
+                    app.session.read_only = query_flag("readonly");
                     Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
                 }),
             )
@@ -243,22 +248,86 @@ mod wasm_smoke_tests {
 
     wasm_bindgen_test::wasm_bindgen_test_configure!(run_in_browser);
 
-    // Run with wasm-bindgen-test-runner in a real browser. wasm panic=abort means a panic here
-    // would stop the test process; the hostile requests below must return Results instead.
-    #[wasm_bindgen_test::wasm_bindgen_test]
-    fn malformed_commands_return_errors_and_the_session_remains_usable() {
+    /// Remove the test's installed global even when a check returns an error.
+    struct InstalledApi;
+
+    impl Drop for InstalledApi {
+        fn drop(&mut self) {
+            let _ = js_sys::Reflect::delete_property(&js_sys::global(), &wasm_bindgen::JsValue::from_str("deckcraft"));
+        }
+    }
+
+    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen_futures::JsFuture;
+
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let requests = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
         let mut session = Session::new();
 
-        assert!(session.execute("file.new", &serde_json::json!({})).is_ok(), "a presentation must be active before shape commands");
+        for (command, params, succeeds) in [
+            ("file.new", serde_json::json!({}), true),
+            ("font.add", serde_json::json!({"data": "AAAA"}), false),
+            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
+            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
+        ] {
+            let params_js = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
+            // The exported function schedules its request in a microtask. Check the real
+            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
+                return Err(JsValue::from_str("unexpected browser control request"));
+            }
+            let queued_command =
+                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
+            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
+            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
+            let reply = result_reply(result);
+            let expected = reply.get("result").cloned();
+            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
+            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
+                return Err(JsValue::from_str("unexpected command outcome"));
+            }
+            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            match (JsFuture::from(promise).await, succeeds) {
+                (Ok(value), true) => {
+                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
+                    if actual != expected {
+                        return Err(JsValue::from_str("browser resolved with a different result"));
+                    }
+                }
+                (Err(value), false) => {
+                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
+                    if message != error {
+                        return Err(JsValue::from_str("browser rejected with a different error"));
+                    }
+                }
+                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
+            }
+        }
+        if channel.next_request().is_some() {
+            return Err(JsValue::from_str("unexpected extra browser request"));
+        }
+        Ok(())
+    }
 
-        let bad_font = session.execute("font.add", &serde_json::json!({"data": "AAAA"}));
-        assert!(bad_font.is_err(), "invalid font data must return an error");
-
-        let bad_geometry = session.execute("shape.insert", &serde_json::json!({"preset": "not-a-shape"}));
-        assert!(bad_geometry.is_err(), "unknown geometry must return an error");
-
-        let valid = session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}));
-        assert!(valid.is_ok(), "a valid command must still work after malformed requests");
+    // Run in a real browser. Malformed commands must reject without stopping the
+    // session, and a later valid command must still resolve.
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let result = exercise_browser_commands().await;
+        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -277,6 +346,21 @@ mod wasm_smoke_tests {
             ("?embedded=1&embedded=false", true),
         ] {
             assert_eq!(super::query_flag_in(search, "embedded"), expected, "{search}");
+        }
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn readonly_flag_uses_the_existing_query_value_policy() {
+        for (search, expected) in [
+            ("", false),
+            ("?readonly", true),
+            ("?readonly=", true),
+            ("?readonly=0", false),
+            ("?readonly=false", false),
+            ("?readonly=1", true),
+            ("?readonly=false&readonly=1", false),
+        ] {
+            assert_eq!(super::query_flag_in(search, "readonly"), expected, "{search}");
         }
     }
 }

@@ -14,10 +14,12 @@
 //! empty presentation instead of the sample deck; `?show` starts the slide show.
 //! `?host=parent` (inside an `<iframe>`) talks to a same-origin parent page instead: it sends the
 //! presentation to open and stores what DeckCraft saves (`host`), and `&author=` names the user
-//! for comments. `&readonly` opens it to be viewed only (#1898): commands that would change the
-//! presentation are refused, it never becomes dirty and no save is sent; navigation, selection,
-//! Copy, Find and the slide show still work, and the status bar says "Read-only". Blocked engine
-//! commands are disabled in command listings and the ribbon. Hosted Export and Print refuse before
+//! for comments. `&readonly` opens it to be viewed only (#1898); `&readonly=0` and
+//! `&readonly=false` leave it writable. The flag also applies without a host. Presentation edits
+//! and saves are refused; existing edits and undo history are kept. Navigation, visible Selection-pane
+//! picks, existing master views, Copy, Find and ordinary slide shows still work; rehearsal is refused.
+//! The status bar draws a separate "Read-only" label. Blocked engine commands are disabled in
+//! command listings, the ribbon and Quick Access Toolbar. Hosted Export and Print refuse before
 //! rendering or generating output bytes; unhosted browser downloads remain available as user copies.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]

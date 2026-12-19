@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Left",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false, as in PowerPoint: the table grows by the new column and the other widths stay; true: the other columns shrink in proportion so the table keeps its width), id?} the new column takes the width and cell formatting (fill, margins, anchor, text properties) of the column it is inserted beside",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colLeft", "table.insertColumnLeft")
         ),
@@ -38,7 +38,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Insert Right",
             ["Table Layout", "Rows & Columns"],
             None,
-            "{col?, keepWidth?: bool (default false, as in PowerPoint: the table grows by the new column and the other widths stay; true: the other columns shrink in proportion so the table keeps its width), id?} the new column takes the width and cell formatting (fill, margins, anchor, text properties) of the column it is inserted beside",
+            "{col?, keepWidth?: bool (default false: the table grows by the new column and the other widths stay; true: the columns shrink proportionally (each scaled by the same factor) so the table keeps its width), id?} the new column starts as wide as the column it is inserted beside and takes its cell formatting (fill, borders, margins, anchor, text direction, text properties)",
             has_selection,
             |s, p| rows_cols(s, p, "colRight", "table.insertColumnRight")
         ),
@@ -348,8 +348,9 @@ fn with_table(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut Table) -> R
 fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result<Value> {
     let (r, c) = at(s, p, name)?;
     let (r, c) = (r.value(), c.value());
-    // Absent: the table grows, as in PowerPoint; present, it must be a bool, so a mistyped value is refused
-    // rather than silently taken as the default.
+    // Absent or null: keepWidth is false, so an inserted column widens the table; the column
+    // inserts refuse any other non-bool value rather than silently take it as the default (the
+    // row inserts ignore keepWidth).
     let keep_width = match (op, p.get("keepWidth")) {
         (_, None) | (_, Some(Value::Null)) => false,
         (_, Some(Value::Bool(b))) => *b,
@@ -389,7 +390,7 @@ fn rows_cols(s: &mut Session, p: &Value, op: &str, name: &'static str) -> Result
 /// Insert a column before `at` that looks like column `neighbour` (the one it is inserted beside):
 /// its width, and in every row the neighbour cell's explicit formatting with no text. With
 /// `keep_width` the columns then shrink in proportion so the table keeps its total width;
-/// otherwise (PowerPoint's behaviour) the table grows by the new column and the widths stay.
+/// otherwise the table grows by the new column and the widths stay.
 /// Returns false, leaving the table as it was, when the column would take it past the cell limit.
 fn insert_col_like(t: &mut Table, at: usize, neighbour: usize, keep_width: bool) -> bool {
     let total = t.width();
