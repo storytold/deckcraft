@@ -2803,7 +2803,9 @@ fn right_to_left_notes_toggle_unset_alignment_and_undo() {
 
     let mut s = session();
     s.execute("text.edit", &json!({"notes": true})).unwrap();
+    s.execute("text.insert", &json!({"text": "Speaker note"})).unwrap();
     let notes_para = |s: &Session| s.doc().unwrap().current_slide().unwrap().notes.paragraphs[0].props.clone();
+    assert_eq!(notes_para(&s).align, None);
 
     s.execute("format.rtl", &json!({"on": true})).unwrap();
     assert_eq!(notes_para(&s).rtl, Some(true));

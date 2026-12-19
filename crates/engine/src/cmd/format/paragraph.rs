@@ -27,9 +27,9 @@ pub(super) fn rtl(s: &mut Session, p: &Value) -> Result<Value> {
     let notes = s.doc()?.selection.text.as_ref().is_some_and(|text| text.notes);
     format_para_with_alignment(s, &move |para, inherited_align| {
         if para.props.rtl.unwrap_or(false) != on {
-            // Speaker notes have no shape or placeholder alignment to inherit. Their unset
-            // paragraph alignment uses the notes editor's left-to-right default.
-            match para.props.align.or(inherited_align).or_else(|| notes.then_some(Align::Left)) {
+            // Speaker notes have no shape or placeholder alignment to inherit, so the engine's
+            // default for their unset paragraph alignment is Left.
+            match para.props.align.or(inherited_align).or(notes.then_some(Align::Left)) {
                 Some(Align::Left) => para.props.align = Some(Align::Right),
                 Some(Align::Right) => para.props.align = Some(Align::Left),
                 _ => {}
