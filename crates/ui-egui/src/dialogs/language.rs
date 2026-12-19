@@ -37,6 +37,12 @@ use egui::Context;
 use serde_json::{Value, json};
 
 /// Opens proofing language and scope settings for the current selection.
+/// A language's list entry: the name, marked when a dictionary is installed. The catalog's
+/// `{name}  (dictionary)` row words the whole entry.
+pub(crate) fn row_label(name: &str, dictionary: bool) -> String {
+    if dictionary { crate::i18n::fmt(tl!("{name}  (dictionary)"), &[("name", name)]) } else { name.to_owned() }
+}
+
 pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     let (language, no_proof) = selected_language(app);
     let has_selection = deckcraft_engine::cmd::has_text_or_shapes(&app.session).is_ok();
@@ -56,7 +62,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
             "scope",
             tl!("Apply to"),
             ParamKind::radio(
-                vec![("sel".into(), "Selected text".into()), ("all".into(), "Whole presentation".into())],
+                vec![("sel".into(), tl!("Selected text").into()), ("all".into(), tl!("Whole presentation").into())],
                 Some(if has_selection { "sel" } else { "all" }.into()),
             ),
         )
@@ -68,9 +74,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
         let params = vec![
             scope,
             Param::custom("lang", "Language", move |ui, fields, _| {
-                let heading =
-                    Text::new(if fields.text("scope") == Some("all") { "Mark all text in the presentation as:" } else { "Mark selected text as:" })
-                        .show(ui);
+                let heading = Text::new(if fields.text("scope") == Some("all") {
+                    tl!("Mark all text in the presentation as:")
+                } else {
+                    tl!("Mark selected text as:")
+                })
+                .show(ui);
                 let current = fields.text("lang").and_then(|tag| rows.iter().find(|row| row.1.eq_ignore_ascii_case(tag))).map(|row| row.1.clone());
                 let mut selection = current.clone().map_or_else(Selection::default, Selection::single);
                 let source = keyed(&rows, |row| row.1.clone()).with_text(|row| std::borrow::Cow::Borrowed(row.0.as_str()));
@@ -79,11 +88,8 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                     &source,
                     &mut |tag, _| {
                         let row = rows.iter().find(|row| &row.1 == tag);
-                        let mut item = ListRow::new(row.map_or_else(|| tag.clone(), |row| row.0.clone()));
-                        if row.is_some_and(|row| row.2) {
-                            item = item.detail("(dictionary)");
-                        }
-                        item
+                        let name = row.map_or_else(|| tag.clone(), |row| row.0.clone());
+                        ListRow::new(row_label(&name, row.is_some_and(|row| row.2)))
                     },
                 );
                 if selection.items.first() != current.as_ref() {

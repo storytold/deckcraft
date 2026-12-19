@@ -102,6 +102,7 @@ fn a_toolbar_saved_before_labels_recorded_their_origin_keeps_custom_labels() {
         {"id": "app.home", "label": "Home", "icon": "home"},
         {"id": "app.home", "label": "Home", "icon": "table"},
         {"id": "app.home", "label": "Home", "icon": "home", "params": {"context": "custom"}},
+        {"id": "app.home", "label": "Home", "icon": "home", "params": {}},
         {"id": "insert.table", "label": "Home", "icon": "table"},
         {"id": "insert.table", "params": {"rows": 2}, "label": "New Slide", "icon": "table"},
     ]}))
@@ -110,7 +111,8 @@ fn a_toolbar_saved_before_labels_recorded_their_origin_keeps_custom_labels() {
     set_current(de);
     let shown: Vec<String> = old.qat.iter().chain([&new]).map(|q| q.shown_label()).collect();
     set_current(Lang::EN);
-    assert_eq!(shown, ["Start", "Home", "Home", "Home", "New Slide", "Start"]);
+    // Empty parameters are no parameters, as `QatItem::same` reads them.
+    assert_eq!(shown, ["Start", "Home", "Home", "Start", "Home", "New Slide", "Start"]);
 }
 
 #[test]
