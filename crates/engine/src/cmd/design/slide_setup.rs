@@ -687,9 +687,13 @@ mod table_scale_tests {
     }
 
     #[test]
-    fn explicit_a5_slide_size_preset_is_available() {
+    fn a5_slide_size_preset_defaults_to_landscape_and_supports_portrait() {
         let mut session = Session::with_new();
         session.execute("design.slideSize", &json!({"preset": "a5", "scale": "none"})).unwrap();
+        let size = session.doc().unwrap().doc.slide_size;
+        assert_eq!(size, deckcraft_geom::Size::new(595.0, 420.0));
+
+        session.execute("design.slideSize", &json!({"preset": "a5", "orientation": "portrait", "scale": "none"})).unwrap();
         let size = session.doc().unwrap().doc.slide_size;
         assert_eq!(size, deckcraft_geom::Size::new(420.0, 595.0));
     }

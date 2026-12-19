@@ -34,7 +34,7 @@ pub const SLIDE_SIZES: &[(&str, f64, f64)] = &[
     ("Widescreen (13.333x7.5 in)", 960.0, 540.0),
     ("Square (1:1)", 540.0, 540.0),
     ("Portrait (9:16)", 540.0, 960.0),
-    ("A5 Paper (148x210 mm)", 420.0, 595.0),
+    ("A5 Paper (148x210 mm)", 595.0, 420.0),
 ];
 
 fn ph(kind: PhType, idx: u32) -> Placeholder {
