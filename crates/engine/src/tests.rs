@@ -10339,6 +10339,24 @@ fn the_font_dialog_changes_only_the_settings_touched_on_a_smartart_graphic() {
     }
 }
 
+/// Wider text from the Font dialog on an imported graphic is fitted again: the nodes share a new,
+/// smaller scale in the same edit (they used to keep the scale of the narrower text and overflow).
+#[test]
+fn font_dialog_spacing_on_an_imported_smartart_graphic_fits_the_text_again() {
+    let mut s = session();
+    let items = ["word ".repeat(60), "B".to_string(), "C".to_string()];
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": items})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    mark_imported(&mut s, id);
+    let before = smartart_scales_deep(&s, id);
+    assert!(before[0].unwrap() < 1.0, "the long text shrinks the graphic: {before:?}");
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    s.execute("format.fontDialog", &json!({"spacing": 6.0})).unwrap();
+    let after = smartart_scales_deep(&s, id);
+    assert!(after.len() > 1 && after.iter().all(|x| *x == after[0]), "one shared scale: {after:?}");
+    assert!(after[0].unwrap() < before[0].unwrap(), "the wider text shrinks further: {after:?} (was {before:?})");
+}
+
 /// Clear All Formatting on a selected graphic puts its text colour and size back to automatic, for a generated graphic
 /// and, in place, for an imported one.
 #[test]

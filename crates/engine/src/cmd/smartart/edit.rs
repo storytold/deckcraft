@@ -531,7 +531,8 @@ pub(crate) fn set_text_props(s: &mut Session, gid: ShapeId, props: RunProps, cmd
         t.caps = o.caps.or(t.caps);
         t.spacing = o.spacing.or(t.spacing);
     }
-    if restyle_imported(s, gid, cmd, false, |d| merge(d, &props), |sh| set_props(sh, &props))? {
+    // Bold, a wider family or letter spacing changes what fits: the nodes take one fresh scale in the same edit.
+    if restyle_imported(s, gid, cmd, true, |d| merge(d, &props), |sh| set_props(sh, &props))? {
         return Ok(());
     }
     edit_diagram(s, &json!({"id": gid.0}), cmd, |d| {
