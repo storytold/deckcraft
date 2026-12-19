@@ -25,12 +25,14 @@ mod layout;
 mod nodes;
 mod paint;
 
+#[cfg(test)]
+pub(crate) use edit::share_after_edit;
 use edit::{
     add_node, change_colors, change_layout, change_style, demote, font_size, from_text, nodes, promote, remove_node, set_nodes, set_picture,
     to_shapes, to_text,
 };
+pub(crate) use edit::{in_graphic, refit_edited, selected_graphics, set_font_size, share_after_edit_in, shown_size, shown_sizes};
 pub use edit::{insert, selected};
-pub(crate) use edit::{selected_graphics, set_font_size, share_after_edit, shown_size, shown_sizes};
 pub use nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove};
 pub use paint::{BRICK_CAMERA, is_3d, layout};
 #[cfg(test)]

@@ -376,8 +376,6 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         fit_text_box_in(s, id, &selection)?;
     } else {
         fit_text_box(s, id)?;
-        // A node of a SmartArt graphic: the nodes share one scale, as after typing.
-        crate::cmd::smartart::share_after_edit(s, id)?;
     }
     ok()
 }

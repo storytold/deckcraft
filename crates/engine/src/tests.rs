@@ -9504,6 +9504,94 @@ fn text_set_on_a_smartart_node_shares_the_new_scale_with_the_other_nodes() {
     assert!(v[0].unwrap() < 1.0, "the long text shrinks the graphic: {v:?}");
 }
 
+/// However text comes into a node, the other nodes take the one scale it needs: every change of
+/// text passes the one place that fits a graphic again, also on a slide that is not shown (each of
+/// these used to fit the edited node alone or not at all, so the nodes showed different sizes).
+#[test]
+fn every_way_text_comes_into_a_smartart_node_shares_the_new_scale() {
+    type Way = (&'static str, fn(&mut Session, ShapeId));
+    fn select_all(s: &mut Session, first: ShapeId) {
+        s.execute("text.edit", &json!({"id": first.0})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+    }
+    let ways: [Way; 7] = [
+        ("typing", |s, first| {
+            select_all(s, first);
+            s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+        }),
+        ("pasting", |s, first| {
+            select_all(s, first);
+            s.execute("edit.paste", &json!({"text": "word ".repeat(60)})).unwrap();
+        }),
+        ("AutoCorrect", |s, first| {
+            s.prefs.ac_entries.push(("Aq".to_string(), "word ".repeat(60)));
+            s.execute("text.edit", &json!({"id": first.0})).unwrap();
+            s.execute("text.move", &json!({"to": "end"})).unwrap_or_default();
+            s.execute("text.insert", &json!({"text": " "})).unwrap();
+        }),
+        ("Replace, from another slide", |s, _| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            let r = s.execute("text.replace", &json!({"text": "Aq", "with": "word ".repeat(60)})).unwrap();
+            assert_eq!(r["replaced"], 1);
+        }),
+        ("a spelling change", |s, first| {
+            s.execute("review.spellingChange", &json!({"shape": first.0, "word": "Aq", "to": "word ".repeat(60)})).unwrap();
+        }),
+        ("text.set", |s, first| {
+            s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+        }),
+        ("text.set naming the slide, from another slide", |s, first| {
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            assert_ne!(s.doc().unwrap().selection.slide, 0);
+            s.execute("text.set", &json!({"id": first.0, "slide": 0, "text": "word ".repeat(60)})).unwrap();
+        }),
+    ];
+    for (way, run) in ways {
+        let mut s = session();
+        let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["Aq", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+        let first = s.doc().unwrap().shape(ShapeId(gid as u32)).unwrap().children().iter().find(|c| c.text.is_some()).unwrap().id;
+        run(&mut s, first);
+        let g = s.doc().unwrap().doc.slides[0].shapes.iter().find(|x| x.diagram.is_some()).unwrap().clone();
+        let text = g.children().iter().find(|c| c.id == first).unwrap().text.as_ref().unwrap().text();
+        assert!(text.contains("word word"), "{way}: the long text is in the node: {text:?}");
+        let v: Vec<Option<f64>> = g
+            .children()
+            .iter()
+            .filter_map(|c| c.text.as_ref())
+            .map(|t| match t.body.autofit {
+                Some(deckcraft_model::text::AutoFit::Shrink { font_scale, .. }) => font_scale,
+                other => panic!("{way}: a node without shrink-on-overflow: {other:?}"),
+            })
+            .collect();
+        assert!(v.len() > 1 && v.iter().all(|x| *x == v[0]), "{way}: every node has the one shared scale: {v:?}");
+        assert!(v[0].unwrap() < 1.0, "{way}: the long text shrinks the graphic: {v:?}");
+    }
+}
+
+/// The edit and the fit that follows it are one step: Undo puts back the text and every node's
+/// scale together. A second graphic and a text box on the slide are left exactly as they were.
+#[test]
+fn a_smartart_text_edit_and_its_fit_are_one_undo_step_and_touch_nothing_else() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let other = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["D", "E"]})).unwrap()["id"].as_u64().unwrap() as u32;
+    let boxed = s.execute("insert.textBox", &json!({"rect": [10, 10, 200, 40], "text": "Plain"})).unwrap()["id"].as_u64().unwrap() as u32;
+    s.execute("text.exit", &json!({})).unwrap_or_default();
+    let shape = |s: &Session, id: u32| s.doc().unwrap().shape(ShapeId(id)).unwrap().clone();
+    let first = shape(&s, gid).children().iter().find(|c| c.text.is_some()).unwrap().id;
+    let before = (shape(&s, gid), shape(&s, other), shape(&s, boxed));
+    s.execute("text.set", &json!({"id": first.0, "text": "word ".repeat(60)})).unwrap();
+    assert_ne!(shape(&s, gid), before.0);
+    assert_eq!((shape(&s, other), shape(&s, boxed)), (before.1.clone(), before.2.clone()), "nothing else on the slide changed");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(shape(&s, gid), before.0, "one Undo takes the text and every node's scale back");
+    // Typing in the text box leaves both graphics alone.
+    s.execute("text.edit", &json!({"id": boxed})).unwrap();
+    s.execute("text.insert", &json!({"text": "word ".repeat(60)})).unwrap();
+    assert_eq!((shape(&s, gid), shape(&s, other)), (before.0, before.1));
+}
+
 /// A graphic inside an ordinary group drawn at a quarter of its size is measured in the box its
 /// nodes have on the slide, the outer group's stretch included: the shown size is what is drawn.
 #[test]
