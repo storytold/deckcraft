@@ -115,6 +115,11 @@ pub(super) fn chart_axis_title(s: &mut Session, p: &Value) -> Result<Value> {
         if c.kind.is_chartex() || matches!(c.kind, ChartType::Pie | ChartType::Doughnut | ChartType::Radar | ChartType::FilledRadar) {
             return Err(bad(CMD, "axis titles are for column, bar, line, area, scatter, bubble, stock, surface and combo charts"));
         }
+        // A chart too large to model is saved as the part it was read from, which a title in the
+        // model never reaches; rebuilding it instead would save it with no data.
+        if c.verbatim {
+            return Err(bad(CMD, "this chart is too large to edit and is kept as it was read"));
+        }
         // The same title again leaves the chart, and the imported XML it is saved from, as it is.
         if *(if category { &c.axis_titles.0 } else { &c.axis_titles.1 }) != text {
             todo.push(*id);

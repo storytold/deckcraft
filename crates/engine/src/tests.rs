@@ -7377,6 +7377,37 @@ fn chart_axis_title_sets_clears_and_draws() {
     assert_eq!(s.doc().unwrap().revision, rev);
 }
 
+/// The chart shape `id` on the first slide, for a test to change in place.
+fn chart_mut<'a>(s: &'a mut Session, id: &Value) -> &'a mut deckcraft_model::chart::Chart {
+    let st = s.doc_mut().unwrap();
+    let doc = std::sync::Arc::make_mut(&mut st.doc);
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let sh = slide.shapes.iter_mut().find(|x| Some(u64::from(x.id.0)) == id.as_u64()).unwrap();
+    let deckcraft_model::ShapeKind::Chart(c) = &mut sh.kind else { panic!("chart") };
+    c
+}
+
+#[test]
+fn chart_axis_title_refuses_a_chart_kept_as_it_was_read() {
+    let mut s = session();
+    let id = s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].clone();
+    // What the .pptx reader leaves for a chart past the chart limits: no data, the part itself.
+    {
+        let c = chart_mut(&mut s, &id);
+        c.series.clear();
+        c.categories.clear();
+        c.raw = Some("<c:chartSpace/>".into());
+        c.verbatim = true;
+    }
+    let rev = s.doc().unwrap().revision;
+    let e = s.execute("chart.axisTitle", &json!({"id": id, "axis": "value", "text": "Sales"})).unwrap_err().to_string();
+    assert!(e.contains("too large"), "{e}");
+    assert_eq!(s.doc().unwrap().revision, rev);
+    let c = chart_mut(&mut s, &id);
+    assert!(c.raw.is_some() && c.verbatim, "the part a save writes back is still there");
+    assert_eq!(c.axis_titles, (None, None));
+}
+
 #[test]
 fn table_edits_past_the_cell_cap_are_refused_not_trimmed() {
     use deckcraft_model::table::{MAX_CELLS, Row};
