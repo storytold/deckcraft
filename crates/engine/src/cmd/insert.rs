@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Axis Titles",
             ["Chart Design", "Chart Layouts"],
             None,
-            "{axis: category|value, text: string|null (null removes the title), id?} → {changed, ids, axisTitles: {category, value}} (Chart Elements > Axis Titles: PowerPoint adds the text \"Axis Title\"; a bar chart draws its category axis vertically)",
+            "{axis: category|value, text: string|null (null removes the title), ids?, id?} → {changed, ids, axisTitles: {category, value}} (Chart Elements > Axis Titles: PowerPoint adds the text \"Axis Title\"; a bar chart draws its category axis vertically)",
             has_selection,
             chart_axis_title
         ),
