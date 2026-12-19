@@ -148,9 +148,14 @@ fn read_rows(list: &Array) -> Vec<Snapshot> {
     list.iter().filter_map(Snapshot::read).take(RECENT_MAX).collect()
 }
 
+fn promoted_legacy_source(rows: &[Snapshot], id: &str) -> Option<BrowserRecent> {
+    rows.iter().find(|row| row.entry.id.as_str() == id).filter(|row| row.entry.revision.is_none()).map(|row| row.entry.clone())
+}
+
 struct Outcome {
     entries: Vec<BrowserRecent>,
     open: Option<BrowserRecentOpen>,
+    promoted_legacy_source: Option<BrowserRecent>,
 }
 
 async fn database(factory: &IdbFactory, name: &str) -> Result<IdbDatabase, JsValue> {
@@ -223,12 +228,16 @@ fn read_list(
     let list = request.result()?.dyn_into::<Array>().unwrap_or_default();
     let mut rows = read_rows(&list);
     trim(&mut rows);
+    let legacy_source = match &action {
+        Action::Open { id, promote: true } => promoted_legacy_source(&rows, id),
+        _ => None,
+    };
     let open = action.apply(&mut rows);
     if writes {
         let stored: Array = rows.iter().map(Snapshot::encode).collect();
         store.put_with_key(&stored, key)?;
     }
-    Ok(Outcome { entries: rows.into_iter().map(|row| row.entry).collect(), open })
+    Ok(Outcome { entries: rows.into_iter().map(|row| row.entry).collect(), open, promoted_legacy_source: legacy_source })
 }
 
 #[derive(Default)]
@@ -312,6 +321,12 @@ impl Recents {
                 Ok(outcome) => {
                     state.entries = outcome.entries;
                     if is_open {
+                        let hidden_legacy = outcome.promoted_legacy_source.as_ref().is_some_and(|source| state.hidden.contains(source));
+                        if hidden_legacy && let Some(BrowserRecentOpen::Found { entry, .. }) = outcome.open.as_ref() {
+                            if !state.hidden.contains(entry) {
+                                state.hidden.push_front(entry.clone());
+                            }
+                        }
                         state.open = outcome.open.map(|open| match open {
                             BrowserRecentOpen::Found { ref entry, .. } if state.hidden.contains(entry) => BrowserRecentOpen::Unavailable,
                             other => other,
@@ -520,7 +535,8 @@ mod tests {
 
     use super::{
         Action, Array, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_HIDDEN_REVISIONS,
-        MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, random_id, read_rows, transact,
+        MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, promoted_legacy_source, random_id, read_rows,
+        transact,
     };
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -544,8 +560,27 @@ mod tests {
         assert_eq!(rows.last().unwrap().entry.id, format!("{:032x}", RECENT_MAX - 1));
     }
 
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn legacy_promotion_identity_uses_the_first_matching_id() {
+        let id = format!("{:032x}", 7);
+        let current = BrowserRecent { id: id.clone(), name: "Current.deckcraft".into(), revision: Some("current".into()) };
+        let legacy = BrowserRecent { id: id.clone(), name: "Legacy.deckcraft".into(), revision: None };
+        let snapshots = [
+            Snapshot { entry: current, bytes: Uint8Array::from(&b"current"[..]) },
+            Snapshot { entry: legacy.clone(), bytes: Uint8Array::from(&b"legacy"[..]) },
+        ];
+
+        assert!(promoted_legacy_source(&snapshots, &id).is_none());
+        assert_eq!(promoted_legacy_source(&snapshots[1..], &id), Some(legacy));
+    }
+
     fn remember(id: &str, bytes: &[u8]) -> Action {
         let entry = BrowserRecent { id: id.into(), name: "Talk.deckcraft".into(), revision: Some(random_id().unwrap()) };
+        Action::Remember(Snapshot { entry, bytes: Uint8Array::from(bytes) })
+    }
+
+    fn remember_legacy(id: &str, name: &str, bytes: &[u8]) -> Action {
+        let entry = BrowserRecent { id: id.into(), name: name.into(), revision: None };
         Action::Remember(Snapshot { entry, bytes: Uint8Array::from(bytes) })
     }
 
@@ -790,6 +825,55 @@ mod tests {
         assert_eq!(worker.state.borrow().deferred_save_discards.len(), RECENT_MAX);
         assert!(worker.entries().is_empty(), "a stored row remains hidden while its discard is deferred or refused");
         assert!(matches!(worker.take_save_warning(), Some(BrowserRecentSaveWarning::OlderCopyMayRemain)));
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn refused_legacy_discard_suppresses_only_its_promoted_revision() {
+        let worker = test_worker();
+        let id = random_id().unwrap();
+        perform(&worker.database, remember_legacy(&id, "Legacy.deckcraft", b"legacy bytes")).await.unwrap();
+        let listed = perform(&worker.database, Action::List).await.unwrap();
+        let legacy = listed.entries[0].clone();
+        worker.state.borrow_mut().entries = listed.entries;
+
+        for _ in 0..MAX_PENDING_ACTIONS - 1 {
+            assert!(worker.enqueue(Action::List));
+        }
+        worker.open(&id);
+        assert_eq!(worker.state.borrow().queue.len(), MAX_PENDING_ACTIONS);
+        worker.discard(legacy.clone());
+        assert!(worker.state.borrow().hidden.contains(&legacy));
+        worker.clone().drain().await;
+
+        assert!(matches!(worker.take_open(), Some(BrowserRecentOpen::Unavailable)));
+        let promoted = worker.state.borrow().entries[0].clone();
+        assert_eq!(promoted.id, id);
+        assert!(promoted.revision.is_some());
+        assert!(worker.state.borrow().hidden.contains(&promoted));
+        assert!(!worker.entries().contains(&promoted));
+
+        worker.state.borrow_mut().active = true;
+        let newer = worker.record_save(Some(&promoted), &promoted.name, Some(b"newer bytes")).unwrap();
+        worker.clone().drain().await;
+        assert!(worker.entries().contains(&newer), "a real newer revision with the same id remains visible");
+        assert!(!worker.state.borrow().hidden.contains(&promoted));
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn legacy_open_promotes_normally_when_no_matching_invalidation_exists() {
+        let worker = test_worker();
+        let id = random_id().unwrap();
+        perform(&worker.database, remember_legacy(&id, "Legacy.deckcraft", b"legacy bytes")).await.unwrap();
+
+        worker.open(&id);
+        worker.clone().drain().await;
+
+        assert!(
+            matches!(worker.take_open(), Some(BrowserRecentOpen::Found { entry, bytes }) if entry.id == id && entry.revision.is_some() && bytes == b"legacy bytes")
+        );
+        assert!(worker.entries().iter().any(|entry| entry.id == id && entry.revision.is_some()));
         delete_test_database(&worker.database);
     }
 
