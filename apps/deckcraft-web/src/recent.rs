@@ -148,6 +148,24 @@ fn read_rows(list: &Array) -> Vec<Snapshot> {
     list.iter().filter_map(Snapshot::read).take(RECENT_MAX).collect()
 }
 
+fn is_canonical_list(list: &Array, rows: &[Snapshot]) -> bool {
+    if list.length() as usize != rows.len() {
+        return false;
+    }
+    list.iter().zip(rows).all(|(value, snapshot)| {
+        let Ok(row) = value.dyn_into::<Array>() else { return false };
+        let expected_len = if snapshot.entry.revision.is_some() { 4 } else { 3 };
+        row.length() == expected_len
+    })
+}
+
+fn should_write(action: &Action, list: &Array, rows: &[Snapshot]) -> bool {
+    match action {
+        Action::Touch(id) if rows.first().is_some_and(|row| row.entry.id.as_str() == id) => !is_canonical_list(list, rows),
+        _ => true,
+    }
+}
+
 fn promoted_legacy_source(rows: &[Snapshot], id: &str) -> Option<BrowserRecent> {
     rows.iter().find(|row| row.entry.id.as_str() == id).filter(|row| row.entry.revision.is_none()).map(|row| row.entry.clone())
 }
@@ -232,8 +250,9 @@ fn read_list(
         Action::Open { id, promote: true } => promoted_legacy_source(&rows, id),
         _ => None,
     };
+    let write_required = writes && should_write(&action, &list, &rows);
     let open = action.apply(&mut rows);
-    if writes {
+    if write_required {
         let stored: Array = rows.iter().map(Snapshot::encode).collect();
         store.put_with_key(&stored, key)?;
     }
@@ -568,8 +587,8 @@ mod tests {
 
     use super::{
         Action, Array, BrowserRecent, BrowserRecentOpen, BrowserRecentSaveWarning, BrowserRecents, DATABASE, JsFuture, MAX_BROWSER_RECENT_BYTES,
-        MAX_HIDDEN_REVISIONS, MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, perform, promoted_legacy_source,
-        random_id, read_rows, transact,
+        MAX_HIDDEN_REVISIONS, MAX_PENDING_ACTIONS, Promise, RECENT_MAX, Recents, Snapshot, State, Uint8Array, is_canonical_list, perform,
+        promoted_legacy_source, random_id, read_rows, should_write, transact,
     };
 
     #[wasm_bindgen_test::wasm_bindgen_test]
@@ -605,6 +624,46 @@ mod tests {
 
         assert!(promoted_legacy_source(&snapshots, &id).is_none());
         assert_eq!(promoted_legacy_source(&snapshots[1..], &id), Some(legacy));
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn canonical_top_touch_skips_put_but_reorders_and_repairs_still_write() {
+        let first = Snapshot {
+            entry: BrowserRecent { id: format!("{:032x}", 1), name: "First.deckcraft".into(), revision: Some("one".into()) },
+            bytes: Uint8Array::from(&b"first"[..]),
+        };
+        let second = Snapshot {
+            entry: BrowserRecent { id: format!("{:032x}", 2), name: "Second.deckcraft".into(), revision: Some("two".into()) },
+            bytes: Uint8Array::from(&b"second"[..]),
+        };
+        let canonical = Array::new();
+        canonical.push(&first.encode());
+        canonical.push(&second.encode());
+        let rows = read_rows(&canonical);
+        assert!(is_canonical_list(&canonical, &rows));
+        assert!(!should_write(&Action::Touch(first.entry.id.clone()), &canonical, &rows));
+        assert!(should_write(&Action::Touch(second.entry.id.clone()), &canonical, &rows));
+
+        let malformed = Array::new();
+        let malformed_row = first.encode();
+        malformed_row.push(&"ignored extra field".into());
+        malformed.push(&malformed_row);
+        let malformed_rows = read_rows(&malformed);
+        assert!(!is_canonical_list(&malformed, &malformed_rows));
+        assert!(should_write(&Action::Touch(first.entry.id.clone()), &malformed, &malformed_rows));
+
+        let oversized = Array::new();
+        for index in 0..=RECENT_MAX {
+            let row = Snapshot {
+                entry: BrowserRecent { id: format!("{index:032x}"), name: "Talk.deckcraft".into(), revision: Some(format!("revision-{index}")) },
+                bytes: Uint8Array::from(&b"x"[..]),
+            };
+            oversized.push(&row.encode());
+        }
+        let bounded = read_rows(&oversized);
+        assert_eq!(bounded.len(), RECENT_MAX);
+        assert!(!is_canonical_list(&oversized, &bounded));
+        assert!(should_write(&Action::Touch(bounded[0].entry.id.clone()), &oversized, &bounded));
     }
 
     fn remember(id: &str, bytes: &[u8]) -> Action {
@@ -799,6 +858,26 @@ mod tests {
         assert!(worker.entries().contains(&entry));
         assert_eq!(worker.save_budget(), MAX_BROWSER_RECENT_BYTES);
         assert!(!worker.take_remember_warning());
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn browser_recent_touch_skips_top_and_persists_a_real_reorder() {
+        let worker = test_worker();
+        let first = worker.remember("First.deckcraft", b"first").unwrap();
+        let second = worker.remember("Second.deckcraft", b"second").unwrap();
+        worker.clone().drain().await;
+        assert_eq!(worker.entries()[0].id, second.id);
+
+        worker.state.borrow_mut().active = true;
+        worker.touch(&second.id);
+        worker.clone().drain().await;
+        assert_eq!(worker.entries()[0].id, second.id);
+
+        worker.state.borrow_mut().active = true;
+        worker.touch(&first.id);
+        worker.clone().drain().await;
+        assert_eq!(worker.entries().iter().map(|entry| entry.id.as_str()).collect::<Vec<_>>(), [first.id.as_str(), second.id.as_str()]);
         delete_test_database(&worker.database);
     }
 
