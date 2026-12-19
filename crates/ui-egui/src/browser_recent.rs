@@ -34,6 +34,10 @@ pub trait BrowserRecents {
         MAX_BROWSER_RECENT_BYTES
     }
     fn take_save_warning(&self) -> Option<BrowserRecentSaveWarning>;
+    /// Reports a presentation that opened successfully but could not be kept in Recent.
+    fn take_remember_warning(&self) -> bool {
+        false
+    }
     /// Reports a requested removal or clear that the browser could not complete.
     fn take_delete_warning(&self) -> bool {
         false
@@ -87,6 +91,7 @@ impl SlideApp {
         let Some(recents) = &self.browser_recents else { return };
         let save_warning = recents.take_save_warning();
         let delete_warning = recents.take_delete_warning();
+        let remember_warning = if save_warning.is_none() && !delete_warning { recents.take_remember_warning() } else { false };
         match save_warning {
             Some(BrowserRecentSaveWarning::CopyUnavailable) => self.notify(tl!("The browser could not keep this save in Recent.")),
             Some(BrowserRecentSaveWarning::OlderCopyMayRemain) => {
@@ -96,6 +101,9 @@ impl SlideApp {
         }
         if delete_warning {
             self.notify(tl!("The browser could not remove the requested copies from Recent. Try again."));
+        }
+        if remember_warning {
+            self.notify(tl!("The opened presentation could not be kept in Recent."));
         }
     }
 }
@@ -127,6 +135,7 @@ mod tests {
         reject_writes: bool,
         limit: Option<usize>,
         warning: Option<BrowserRecentSaveWarning>,
+        remember_warning: bool,
         delete_warning: bool,
         next: usize,
         opened: Option<BrowserRecentOpen>,
@@ -153,7 +162,11 @@ mod tests {
         }
 
         fn remember(&self, name: &str, bytes: &[u8]) -> Option<BrowserRecent> {
-            self.store(None, name, bytes)
+            let entry = self.store(None, name, bytes);
+            if entry.is_none() {
+                self.0.borrow_mut().remember_warning = true;
+            }
+            entry
         }
 
         fn record_save(&self, previous: Option<&BrowserRecent>, name: &str, bytes: Option<&[u8]>) -> Option<BrowserRecent> {
@@ -173,6 +186,10 @@ mod tests {
 
         fn take_save_warning(&self) -> Option<BrowserRecentSaveWarning> {
             self.0.borrow_mut().warning.take()
+        }
+
+        fn take_remember_warning(&self) -> bool {
+            std::mem::take(&mut self.0.borrow_mut().remember_warning)
         }
 
         fn take_delete_warning(&self) -> bool {
@@ -444,6 +461,49 @@ mod tests {
         answer(app, &files, Picked::Downloaded("Talk.deckcraft".into()));
         assert!(app.fresh_status().is_some_and(|status| status.contains("Downloaded")));
         assert!(recents.entries().is_empty());
+    }
+
+    #[test]
+    fn failed_recent_remember_after_chooser_open_uses_the_accessible_notice() {
+        let recents = MemoryRecents::default();
+        recents.0.borrow_mut().reject_writes = true;
+        let (mut h, files) = setup(&recents);
+        let original = h.state().session.active().unwrap();
+        let uid = original.uid;
+        let bytes = save_bytes(&original.doc, "deckcraft").unwrap();
+
+        let app = h.state_mut();
+        app.pick_and_open();
+        answer(app, &files, Picked::Contents(vec![("Talk.deckcraft".into(), bytes)]));
+        assert_ne!(app.session.active().unwrap().uid, uid);
+        assert!(recents.entries().is_empty());
+        app.notify_browser_recent_warnings();
+
+        h.run_steps(3);
+        assert!(h.query_all_by_label_contains("The opened presentation could not be kept in Recent.").next().is_some());
+        assert!(recents.entries().is_empty());
+    }
+
+    #[test]
+    fn recent_remember_notice_waits_for_older_copy_and_delete_feedback() {
+        let recents = MemoryRecents::default();
+        {
+            let mut storage = recents.0.borrow_mut();
+            storage.warning = Some(BrowserRecentSaveWarning::OlderCopyMayRemain);
+            storage.remember_warning = true;
+            storage.delete_warning = true;
+        }
+        let (mut h, _) = setup(&recents);
+
+        h.state_mut().notify_browser_recent_warnings();
+        h.run_steps(3);
+        assert!(recents.0.borrow().remember_warning, "higher-priority feedback keeps the Recent notice pending");
+        assert!(h.query_all_by_label_contains("The opened presentation could not be kept in Recent.").next().is_none());
+
+        h.state_mut().notify_browser_recent_warnings();
+        h.run_steps(3);
+        assert!(h.query_all_by_label_contains("The opened presentation could not be kept in Recent.").next().is_some());
+        assert!(!recents.0.borrow().remember_warning);
     }
 
     fn competing_saves(h: &mut egui_kittest::Harness<'_, SlideApp>, files: &ScriptedFiles, recents: &MemoryRecents) -> (u64, BrowserRecent, Vec<u8>) {

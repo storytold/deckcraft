@@ -247,6 +247,7 @@ struct State {
     entries: Vec<BrowserRecent>,
     hidden: VecDeque<BrowserRecent>,
     in_flight_write: Option<BrowserRecent>,
+    remember_warning: bool,
     save_warning: Option<BrowserRecentSaveWarning>,
     delete_warning: bool,
     open: Option<BrowserRecentOpen>,
@@ -309,6 +310,7 @@ impl Recents {
         while let Some(action) = self.pop() {
             let is_open = matches!(action, Action::Open { .. });
             let is_delete = action.removes_requested_copies();
+            let is_remember = matches!(action, Action::Remember(_));
             let bytes = action.bytes();
             {
                 let mut state = self.state.borrow_mut();
@@ -336,6 +338,7 @@ impl Recents {
                 Err(error) => {
                     log::warn!("Browser Recent storage is unavailable: {error:?}");
                     state.delete_warning |= is_delete;
+                    state.remember_warning |= is_remember;
                     if is_open {
                         state.open = Some(BrowserRecentOpen::Unavailable);
                     }
@@ -453,11 +456,20 @@ impl BrowserRecents for Recents {
 
     fn remember(&self, name: &str, bytes: &[u8]) -> Option<BrowserRecent> {
         if !Self::can_enqueue(&self.state.borrow(), bytes.len()) {
+            self.state.borrow_mut().remember_warning = true;
             return None;
         }
-        let snapshot = snapshot(None, name, bytes)?;
+        let Some(snapshot) = snapshot(None, name, bytes) else {
+            self.state.borrow_mut().remember_warning = true;
+            return None;
+        };
         let entry = snapshot.entry.clone();
-        self.enqueue(Action::Remember(snapshot)).then_some(entry)
+        if self.enqueue(Action::Remember(snapshot)) {
+            Some(entry)
+        } else {
+            self.state.borrow_mut().remember_warning = true;
+            None
+        }
     }
 
     fn record_save(&self, previous: Option<&BrowserRecent>, name: &str, bytes: Option<&[u8]>) -> Option<BrowserRecent> {
@@ -479,6 +491,10 @@ impl BrowserRecents for Recents {
 
     fn take_save_warning(&self) -> Option<BrowserRecentSaveWarning> {
         self.state.borrow_mut().save_warning.take()
+    }
+
+    fn take_remember_warning(&self) -> bool {
+        std::mem::take(&mut self.state.borrow_mut().remember_warning)
     }
 
     fn take_delete_warning(&self) -> bool {
@@ -714,6 +730,49 @@ mod tests {
         assert!(empty.entries.is_empty());
         assert!(matches!(empty.open, Some(BrowserRecentOpen::Unavailable)));
         delete_test_database(db_name);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    fn browser_recent_remember_refusal_warns_once_without_queueing() {
+        let worker = test_worker();
+        fill_action_queue(&worker);
+        let queued = worker.state.borrow().queue.len();
+        let pending_bytes = worker.state.borrow().pending_bytes;
+
+        assert!(worker.remember("Over-budget.deckcraft", b"bytes").is_none());
+
+        assert_eq!(worker.state.borrow().queue.len(), queued);
+        assert_eq!(worker.state.borrow().pending_bytes, pending_bytes);
+        assert!(worker.take_remember_warning());
+        assert!(!worker.take_remember_warning());
+        assert!(worker.take_save_warning().is_none());
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn browser_recent_remember_write_failure_warns_once() {
+        let worker = test_worker();
+        let db = open_at_newer_version(&worker.database).await;
+        assert!(worker.remember("Unavailable.deckcraft", b"bytes").is_some());
+
+        worker.clone().drain().await;
+
+        assert!(worker.take_remember_warning());
+        assert!(!worker.take_remember_warning());
+        assert!(worker.take_save_warning().is_none(), "Remember failures do not use save feedback");
+        db.close();
+        delete_test_database(&worker.database);
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn browser_recent_successful_remember_does_not_warn() {
+        let worker = test_worker();
+        let entry = worker.remember("Saved.deckcraft", b"bytes").unwrap();
+
+        worker.clone().drain().await;
+
+        assert!(worker.entries().contains(&entry));
+        assert!(!worker.take_remember_warning());
+        delete_test_database(&worker.database);
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
