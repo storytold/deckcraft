@@ -1,5 +1,5 @@
 use super::nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove, sync_text};
-use super::paint::{clear_props, layout, set_color, set_props, set_size, unset_color};
+use super::paint::{clear_props, has_color, layout, restore_colors, set_color, set_props, set_size, unset_color};
 use super::{
     AutoFit, COLORS, ColorRef, Diagram, DiagramNode, EngineError, Geom, MAX_LEVEL, NO_ID_SPACE, Paragraph, Presentation, Result, STYLES, Session,
     Shape, ShapeId, ShapeKind, TextBody, Value, Xfrm, bad, bool_or, current_shapes, is_kind, json, shape_of, str_param, targets, xfrm_of,
@@ -516,15 +516,41 @@ pub(crate) fn set_text_color(s: &mut Session, gid: ShapeId, color: ColorRef, cmd
 }
 
 /// Back to the style's automatic text colour for every node of graphic `gid`. An imported graphic keeps its
-/// drawing and loses the fills on its runs (the colours the file set are not recoverable).
+/// drawing and loses the colours its text has of its own (the colours the file set are not recoverable). A
+/// generated graphic takes back the colours its style paints, where it is: colour does not move the layout, so
+/// its nodes keep their ids and the formatting typed into them. Nothing to clear is no edit.
 pub(crate) fn clear_text_color(s: &mut Session, gid: ShapeId, cmd: &str) -> Result<()> {
-    if restyle_imported(s, gid, cmd, false, |d| d.text_color = None, unset_color)? {
-        return Ok(());
+    let g = s.doc()?.shape(gid).cloned().ok_or_else(|| bad(cmd, "no such shape"))?;
+    let (ShapeKind::Group { children, child }, Some(d)) = (g.kind, g.diagram) else { return Err(bad(cmd, "not a Diagram graphic")) };
+    if d.imported {
+        let mut colored = d.text_color.is_some();
+        deckcraft_model::walk(&children, &mut |sh, _| colored |= has_color(sh));
+        if !colored {
+            return Ok(());
+        }
+        return restyle(s, gid, cmd, false, |d| d.text_color = None, unset_color);
     }
-    edit_diagram(s, &json!({"id": gid.0}), cmd, |d| {
-        d.text_color = None;
-        Ok(())
-    })
+    let mut plain = d.clone();
+    sync_text(&mut plain, &children);
+    plain.text_color = None;
+    let mut kids = children;
+    match restore_colors(&plain, child, &mut kids) {
+        Some(false) if d.text_color.is_none() => Ok(()),
+        Some(_) => s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
+            let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
+            sh.kind = ShapeKind::Group { children: kids, child };
+            if let Some(d) = &mut sh.diagram {
+                d.text_color = None;
+            }
+            Ok(())
+        }),
+        // Text typed into the nodes no longer matches the outline paragraph for paragraph: lay it out afresh.
+        None => edit_diagram(s, &json!({"id": gid.0}), cmd, |d| {
+            d.text_color = None;
+            Ok(())
+        }),
+    }
 }
 
 /// The Font dialog's other settings (family, bold, italic, underline, strikethrough, baseline, caps, spacing) on

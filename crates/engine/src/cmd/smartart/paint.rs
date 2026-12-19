@@ -380,6 +380,48 @@ pub(super) fn unset_color(sh: &mut Shape) {
     }
 }
 
+/// Whether [`unset_color`] would change the shape's text.
+pub(super) fn has_color(sh: &Shape) -> bool {
+    sh.text.as_ref().is_some_and(|body| {
+        body.paragraphs.iter().any(|p| p.def_props.fill.is_some() || p.end_props.fill.is_some() || p.runs.iter().any(|r| r.props.fill.is_some()))
+            || body.list_style.levels.iter().flatten().any(|l| l.run.fill.is_some())
+    })
+}
+
+/// The text colours the style gives generated graphic `d` (its text synced, no colour set) put back on `kids`, its
+/// shapes in layout order: the layout paints each paragraph's text for its shape's fill, so Automatic is that colour
+/// and not none. Whether any colour changed; `None`, touching nothing, where the shapes no longer match the layout
+/// paragraph for paragraph.
+pub(super) fn restore_colors(d: &Diagram, area: Xfrm, kids: &mut [Shape]) -> Option<bool> {
+    let fresh = layout_raw(d, area);
+    let matches = |kid: &Shape, raw: &Shape| match (&kid.text, &raw.text) {
+        (Some(kt), Some(rt)) => kt.paragraphs.len() == rt.paragraphs.len(),
+        (None, None) => true,
+        _ => false,
+    };
+    if fresh.len() != kids.len() || !kids.iter().zip(&fresh).all(|(kid, (raw, _))| matches(kid, raw)) {
+        return None;
+    }
+    let mut changed = false;
+    let mut put = |at: &mut Option<Fill>, fill: &Option<Fill>| {
+        if at != fill {
+            *at = fill.clone();
+            changed = true;
+        }
+    };
+    for (kid, (raw, _)) in kids.iter_mut().zip(&fresh) {
+        let (Some(kt), Some(rt)) = (&mut kid.text, &raw.text) else { continue };
+        for (kp, rp) in kt.paragraphs.iter_mut().zip(&rt.paragraphs) {
+            let fill = rp.runs.first().map_or(&rp.end_props.fill, |r| &r.props.fill);
+            for r in &mut kp.runs {
+                put(&mut r.props.fill, fill);
+            }
+            put(&mut kp.end_props.fill, &rp.end_props.fill);
+        }
+    }
+    Some(changed)
+}
+
 /// The Font dialog's settings (`Diagram::text_style`) on every run of the shape's text: only the properties `o` sets.
 pub(super) fn set_props(sh: &mut Shape, o: &RunProps) {
     let Some(body) = &mut sh.text else { return };

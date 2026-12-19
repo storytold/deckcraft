@@ -10455,6 +10455,41 @@ fn clear_formatting_on_an_imported_smartart_graphic_is_one_edit_that_keeps_autof
     }
 }
 
+/// Automatic on a generated graphic puts the colours its style paints back on the text where it is: the nodes keep
+/// their ids and a bold word typed into one (the graphic used to be laid out afresh from its plain text). On a
+/// graphic that is already automatic it is no edit.
+#[test]
+fn automatic_color_on_a_generated_smartart_graphic_keeps_formatting_typed_into_its_nodes() {
+    let mut s = session();
+    let gid = s.execute("insert.smartArt", &json!({"kind": "process", "items": ["A", "B", "C"]})).unwrap()["id"].as_u64().unwrap();
+    let id = ShapeId(gid as u32);
+    let kids = |s: &Session| match s.doc().unwrap().shape(id).unwrap().kind.clone() {
+        deckcraft_model::ShapeKind::Group { children, .. } => children,
+        _ => panic!("group"),
+    };
+    let fills = |s: &Session| smartart_runs(s, gid).into_iter().map(|r| r.1).collect::<Vec<_>>();
+    let styled = fills(&s);
+    assert!(styled.iter().any(Option::is_some), "the style paints the text: {styled:?}");
+    let first = kids(&s).iter().find(|c| c.text.is_some()).unwrap().id;
+    s.execute("text.edit", &json!({"id": first.0})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.bold", &json!({})).unwrap();
+    s.execute("edit.select", &json!({"ids": [gid]})).unwrap();
+    let ids: Vec<ShapeId> = kids(&s).iter().map(|c| c.id).collect();
+    // Already automatic: nothing changes, so there is nothing to undo.
+    let revision = s.doc().unwrap().revision;
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(s.doc().unwrap().revision, revision, "Automatic on an automatic graphic is no edit");
+    s.execute("format.color", &json!({"color": "#00AA00"})).unwrap();
+    assert_ne!(fills(&s), styled);
+    s.execute("format.color", &json!({"color": null})).unwrap();
+    assert_eq!(fills(&s), styled, "the text is back at the colours the style paints");
+    assert_eq!(smartart_diagram(&s, id).text_color, None);
+    assert_eq!(kids(&s).iter().map(|c| c.id).collect::<Vec<_>>(), ids, "the nodes keep their ids");
+    let node = s.doc().unwrap().shape(first).unwrap().text.clone().unwrap();
+    assert!(node.paragraphs[0].runs.iter().all(|r| r.props.bold == Some(true)), "the bold typed into the node stays");
+}
+
 /// A file may colour a node's text as a paragraph default or on a list level of the shape, with no colour on the
 /// runs. Automatic on the imported graphic clears those too, so the text shows the style's colour (it kept the file's).
 #[test]
