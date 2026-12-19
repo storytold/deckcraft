@@ -500,7 +500,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
                 None
             }
         });
-        let focus_owner = ui.id().with("show.media.focus");
+        let focus_owner = ui.scope_id().with("show.media.focus");
         let focus_chord = Chord::plain(Key::F6);
         let keyboard_available = !show.laser && !active_ids.is_empty() && !overlay::any_open(ui.ctx(), overlay::OpenFilter::Modal);
         // Claim F6 before the window's pane navigation while these audience controls are available.
