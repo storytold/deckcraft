@@ -1992,7 +1992,7 @@ mod coverage_index_tests {
         let loads = std::cell::Cell::new(0);
         assert!(index.paths_may_cover_with(
             1,
-            [Some(path.clone())],
+            [Some(path)],
             'B',
             || true,
             |_| {
