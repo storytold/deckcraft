@@ -5,11 +5,18 @@ use deckcraft_media::{ClipParams, Frame, PlayState, VideoFeed, VoiceSpec};
 use deckcraft_model::{MediaClip, MediaId, Presentation, ShapeId};
 use egui::load::SizedTexture;
 
-use super::{MAX_VIDEO_FEEDS, MediaHost};
+use super::MediaHost;
 use crate::FilePlace;
 
 // Ordinary voices use keys derived from u32 shape IDs.
 const PREVIEW_KEY: u64 = u64::MAX;
+
+#[cfg(test)]
+impl MediaHost {
+    pub(crate) fn has_trim_preview_voice(&self) -> bool {
+        self.player.status(PREVIEW_KEY).is_some()
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct TrimTarget {
@@ -220,6 +227,7 @@ impl MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::MAX_VIDEO_FEEDS;
 
     #[test]
     fn leaving_trim_preview_stops_only_the_preview_voice() {
@@ -265,13 +273,14 @@ mod tests {
         session.add_document(state);
         let mut harness = crate::test_harness::harness(session, crate::Services::default());
 
-        harness.state_mut().media.start_trim_preview(target, &doc, &clip, ClipParams::default(), 0.0).expect("preview starts");
-        assert!(harness.state().media.player.status(PREVIEW_KEY).is_some());
+        let trim = ClipParams { volume: 0.0, ..Default::default() };
+        harness.state_mut().media.start_trim_preview(target, &doc, &clip, trim, 0.0).expect("preview starts");
+        assert!(harness.state().media.has_trim_preview_voice());
 
         harness.state_mut().start_show(0, false);
 
         assert!(harness.state().show.is_some());
-        assert!(harness.state().media.player.status(PREVIEW_KEY).is_none());
+        assert!(!harness.state().media.has_trim_preview_voice());
     }
 
     #[test]
