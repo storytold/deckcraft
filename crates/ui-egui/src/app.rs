@@ -568,7 +568,7 @@ impl SlideApp {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
         if let craft::settings::SaveStatus::Failed(error) = saved.status {
-            self.set_status(format!("Could not save settings: {error}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Could not save settings: {error}", vec![("error", error.to_string())]));
         }
         self.notices.clone().show(ui);
         for url in std::mem::take(&mut self.pending_urls) {
@@ -625,7 +625,8 @@ impl SlideApp {
                 Intake::Quit => {
                     WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
                 }
-                Intake::OpenFor { action, .. } => self.set_status(format!("Unsupported system file action: {action}")),
+                Intake::OpenFor { action, .. } => self
+                    .set_status_message(crate::i18n::Message::Fmt("Unsupported system file action: {action}", vec![("action", action.to_string())])),
             }
         }
     }

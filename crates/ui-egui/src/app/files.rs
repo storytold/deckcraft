@@ -318,7 +318,10 @@ impl SlideApp {
         let preview_path = match self.print_previews.create("deckcraft-print", &format!("{title} (print).pdf")) {
             Ok(path) => path,
             Err(e) => {
-                self.set_status(format!("Couldn't create a private print preview: {e}"));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Couldn't create a private print preview: {error}",
+                    vec![("error", e.to_string())],
+                ));
                 return false;
             }
         };
@@ -898,7 +901,10 @@ impl SlideApp {
             // A file DeckCraft can't write (.pptm, a legacy .slidecraft …) is never written in
             // place: Save asks for a new file instead, as an untitled document's Save does.
             let ext = Path::new(&name).extension().unwrap_or_default().to_string_lossy();
-            self.set_status(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
+            self.set_status_message(crate::i18n::Message::Fmt(
+                "DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}",
+                vec![("original", original.to_string()), ("ext", ext.to_string())],
+            ));
             own = None;
         }
         let bytes = match save_bytes(&snapshot, format) {
@@ -1069,7 +1075,7 @@ impl SlideApp {
                 }
             }
             Picked::Downloaded(name) => {
-                self.set_status(format!("Downloaded {name}"));
+                self.set_status_message(crate::i18n::Message::Fmt("Downloaded {name}", vec![("name", name.to_string())]));
                 SaveOutcome::Downloaded
             }
             Picked::Failed(e) | Picked::Unavailable(e) => self.save_failure(name, e.to_string()),

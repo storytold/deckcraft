@@ -108,7 +108,7 @@ impl SlideApp {
         self.close_backstage();
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
         self.note_recent(path);
-        self.set_status(format!("{title} is already open"));
+        self.set_status_message(crate::i18n::Message::Fmt("{title} is already open", vec![("title", title.to_string())]));
     }
 
     /// Stop waiting for the file being opened; the presentation stays as it is.
@@ -130,7 +130,10 @@ impl SlideApp {
             let Some(o) = self.opening.take() else { continue };
             let FinishedOpen { snapshot, roots, result } = finished.result;
             if roots.as_ref().is_some_and(|roots| !self.opening_scope_is_active(roots)) {
-                self.set_status(format!("Stopped opening {} because its authorized scope ended", o.name()));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Stopped opening {name} because its authorized scope ended",
+                    vec![("name", o.name().to_string())],
+                ));
                 continue;
             }
             if document_snapshot(&self.session) != snapshot {
