@@ -5464,6 +5464,32 @@ fn artistic_effects_apply_change_remove_and_round_trip() {
     assert_eq!((fill(&s).media, fill(&s).artistic), (original, None));
 }
 
+/// #3077: the effects added after the first seven are saved under their file-format names
+/// (one of them spelled "Mosiaic" there) and come back after a save and reopen.
+#[test]
+fn added_artistic_effects_round_trip_under_their_file_names() {
+    use deckcraft_model::ShapeKind;
+    let img = image::RgbaImage::from_fn(24, 16, |x, y| image::Rgba([(x * 10) as u8, (y * 15) as u8, 128, 255]));
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    for effect in ["artisticMosiaicBubbles", "artisticPaintStrokes"] {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("insert.picture", &json!({"name": "a.png", "data": cmd::base64_encode(&png)})).unwrap();
+        s.execute("picture.artisticEffect", &json!({"effect": effect})).unwrap();
+        let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+        let mut t = Session::new();
+        t.execute("file.openBytes", &json!({"name": "a.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+        let art = t.doc().unwrap().doc.slides.iter().flat_map(|sl| sl.shapes.iter()).find_map(|sh| match &sh.kind {
+            ShapeKind::Picture { fill } => fill.artistic.clone(),
+            _ => None,
+        });
+        let art = art.unwrap_or_else(|| panic!("{effect} was not saved"));
+        assert_eq!(art.effect, effect);
+        assert_eq!(*t.doc().unwrap().doc.media(art.original).unwrap().data, png, "{effect}: the original is kept");
+    }
+}
+
 #[test]
 fn handout_master_view_edits_and_round_trips() {
     use deckcraft_model::PhType;
