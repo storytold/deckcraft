@@ -62,6 +62,16 @@ fn dialog_choices_are_drawn_in_the_interface_language() {
     assert_eq!(h.state().ui.zoom, None, "the stored choice is Fit, whatever its label");
 }
 
+/// The Language list marks a row that has a dictionary with the catalog's whole-entry row, whatever dictionaries this host has.
+#[test]
+fn language_rows_are_marked_in_the_interface_language() {
+    let lang = use_fixture("de", "@id\tlanguage.name\tDeutsch\n\t{name}  (dictionary)\t{name}  (Wörterbuch)\n");
+    crate::i18n::set_current(lang);
+    assert_eq!(crate::dialogs::language::row_label("Deutsch", true), "Deutsch  (Wörterbuch)");
+    assert_eq!(crate::dialogs::language::row_label("Deutsch", false), "Deutsch");
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+}
+
 /// The strings the German smoke check on #2015 found in English: the closed Set Up Show choice,
 /// the GitHub link, the dictionary mark in the Language list and the fixed Accessibility Checker
 /// issues (#2235). The task pane titles are craft-ui words, in the host's language.
@@ -97,8 +107,8 @@ fn strings_from_the_german_smoke_check_are_looked_up() {
     show(&mut h, "about");
     h.get_by_label("Quellcode auf GitHub");
     show(&mut h, "language");
-    assert!(h.query_all_by_label_contains("(dictionary)").next().is_none(), "the Language list's dictionary mark");
-    assert!(h.query_all_by_label_contains("(Wörterbuch)").next().is_some());
+    // Whether a row carries the mark depends on the installed dictionaries; `language_rows_are_marked_in_the_interface_language` tests the row text.
+    assert!(h.query_all_by_label_contains("  (dictionary)").next().is_none());
     show(&mut h, "accessibility");
     assert!(h.query_by_label_contains("Missing slide title").is_none(), "a fixed Accessibility Checker issue");
     assert!(h.query_all_by_label_contains("Folientitel fehlt").next().is_some());

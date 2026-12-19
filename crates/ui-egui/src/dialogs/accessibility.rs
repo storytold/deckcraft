@@ -60,7 +60,7 @@ fn findings(app: &mut SlideApp) -> (Vec<Finding>, Vec<(u64, Option<u64>)>) {
     let mut targets = Vec::new();
     for item in result.as_array().into_iter().flatten() {
         let slide = item.get("slide").and_then(Value::as_u64).unwrap_or(0);
-        // The issue text comes from the engine in English (`review.check` returns it as is). The
+        // The issue text comes from the engine in English (`review.accessibility` returns it as is). The
         // fixed ones are looked up here; one with a value filled in (the contrast ratio) has no row
         // and stays English until craft-libs#1213.
         let issue = tl!(item.get("issue").and_then(Value::as_str).unwrap_or(""));

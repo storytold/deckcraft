@@ -37,6 +37,12 @@ use egui::Context;
 use serde_json::{Value, json};
 
 /// Opens proofing language and scope settings for the current selection.
+/// A language's list entry: the name, marked when a dictionary is installed. The catalog's
+/// `{name}  (dictionary)` row words the whole entry.
+pub(crate) fn row_label(name: &str, dictionary: bool) -> String {
+    if dictionary { crate::i18n::fmt(tl!("{name}  (dictionary)"), &[("name", name)]) } else { name.to_owned() }
+}
+
 pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     let (language, no_proof) = selected_language(app);
     let has_selection = deckcraft_engine::cmd::has_text_or_shapes(&app.session).is_ok();
@@ -83,12 +89,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPara
                     &mut |tag, _| {
                         let row = rows.iter().find(|row| &row.1 == tag);
                         let name = row.map_or_else(|| tag.clone(), |row| row.0.clone());
-                        // The catalog's `{name}  (dictionary)` row words the whole entry.
-                        if row.is_some_and(|row| row.2) {
-                            ListRow::new(crate::i18n::fmt(tl!("{name}  (dictionary)"), &[("name", &name)]))
-                        } else {
-                            ListRow::new(name)
-                        }
+                        ListRow::new(row_label(&name, row.is_some_and(|row| row.2)))
                     },
                 );
                 if selection.items.first() != current.as_ref() {
