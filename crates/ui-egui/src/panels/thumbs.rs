@@ -8,6 +8,7 @@ use craft::ui::contract::{
     Bind, BodyCx, CollectionEvent, Props as _, ReorderRule, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, WordSetCx as _,
 };
 use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow, ThumbAspect, ThumbSize};
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::runtime::commands::{CommandRef, CommandState, Commands as _, EditCommands};
@@ -96,118 +97,141 @@ pub(crate) fn body(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     let source = keyed(&doc.slides, |slide: &std::sync::Arc<deckcraft_model::Slide>| u64::from(slide.id.0));
     // Measuring does not consume app requests. A real pass takes the reveal once; a second pass only applies its own events.
     let reveal = if craft::ui::runtime::measure::active(ui.ctx()) { None } else { app.slide_reveal.take().map(|id| u64::from(id.0)) };
-    cx.publish(EditCommands::SelectAll, CommandState::new().enabled(!doc.slides.is_empty()));
-    let mut grid = TileGrid::new(words.slides.clone())
-        .id_salt(("slides", uid))
-        .column_rule(ColumnRule::FillRow)
-        .caption(CaptionPlace::Start)
-        .aspect((doc.slide_size.width / doc.slide_size.height) as f32)
-        .picture_edge(PictureEdge::Framed)
-        .groups(&groups)
-        .collapsible()
-        .header_scroll(HeaderScroll::WithTiles)
-        .tail(&tail)
-        .selection(Bind::given(selection.clone()))
-        .reorder(ReorderRule::new());
-    if let Some(key) = reveal {
-        grid = grid.reveal(key);
-    }
-    let out = grid.show_items(ui, &source, &mut |key, _| {
-        let slide = &doc.slides[index[key]];
-        let number = cx.format().integer((index[key] + 1) as u64);
-        let label = words.slide.fill(&[("number", &number)]);
-        let mut tile = Tile::new(number)
+    let any = !doc.slides.is_empty();
+    Stack::new().id_salt(("slides-scope", uid)).command_scope(crate::slide_commands::SLIDES_SCOPE).fill().show(ui, |ui, cx| {
+        cx.publish(EditCommands::SelectAll, CommandState::new().enabled(any));
+        cx.publish(EditCommands::Delete, CommandState::new().enabled(any));
+        cx.publish(crate::slide_commands::SlideCommands::Duplicate, CommandState::new().enabled(any));
+        let mut grid = TileGrid::new(words.slides.clone())
+            .id_salt(("slides", uid))
+            .column_rule(ColumnRule::FillRow)
             .caption(CaptionPlace::Start)
-            .picture(aspect, thumb_source::picture(label, ThumbKey::Slide(slide.id), &store, &pictures));
-        if slide.hidden {
-            tile = tile.hidden();
+            .aspect((doc.slide_size.width / doc.slide_size.height) as f32)
+            .picture_edge(PictureEdge::Framed)
+            .groups(&groups)
+            .collapsible()
+            .header_scroll(HeaderScroll::WithTiles)
+            .tail(&tail)
+            .selection(Bind::given(selection.clone()))
+            .reorder(ReorderRule::new());
+        if let Some(key) = reveal {
+            grid = grid.reveal(key);
         }
-        if !slide.animations.is_empty() || slide.transition.as_ref().is_some_and(|transition| transition.kind != "none") {
-            tile = tile.mark(TileMark::new(IconId::new("star_filled"), words.has_animation.clone()));
+        let out = grid.show_items(ui, &source, &mut |key, _| {
+            let slide = &doc.slides[index[key]];
+            let number = cx.format().integer((index[key] + 1) as u64);
+            let label = words.slide.fill(&[("number", &number)]);
+            let mut tile = Tile::new(number)
+                .caption(CaptionPlace::Start)
+                .picture(aspect, thumb_source::picture(label, ThumbKey::Slide(slide.id), &store, &pictures));
+            if slide.hidden {
+                tile = tile.hidden();
+            }
+            if !slide.animations.is_empty() || slide.transition.as_ref().is_some_and(|transition| transition.kind != "none") {
+                tile = tile.mark(TileMark::new(IconId::new("star_filled"), words.has_animation.clone()));
+            }
+            tile
+        });
+        for event in out.response.events {
+            match event {
+                CollectionEvent::Selection { change, .. } => {
+                    selection.apply(change);
+                    let mut ids: Vec<_> = doc
+                        .slides
+                        .iter()
+                        .map(|slide| u64::from(slide.id.0))
+                        .filter(|id| selection.contains(id) && Some(*id) != selection.lead)
+                        .collect();
+                    ids.extend(selection.lead.filter(|id| selection.contains(id)));
+                    let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false}));
+                }
+                CollectionEvent::Picked { key, .. } => {
+                    let _ = app.run("slide.go", json!({"id": key}));
+                }
+                CollectionEvent::Activate(NEW_SLIDE) => {
+                    let _ = app.run("slide.new", json!({}));
+                }
+                CollectionEvent::Activate(key) => {
+                    if let Some(at) = doc.slides.iter().position(|slide| u64::from(slide.id.0) == key) {
+                        app.start_show(at, false);
+                    }
+                }
+                CollectionEvent::Reorder(edit) => {
+                    // ui-contract/src/contract/items/drag.rs::own_move emits no reorder for an unchanged drop;
+                    // a click with no drag changes nothing.
+                    if let Some(movement) = edit.value() {
+                        // The outline includes headers; slide.move counts only the slides left after removing every moved key.
+                        let grid = TileGrid::new(words.slides.clone()).groups(&groups).collapsible().tail(&tail);
+                        if let Some(movement) = grid.tile_reorder(&source, movement) {
+                            let _ = app.run("slide.move", json!({"ids": movement.keys, "to": movement.to}));
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
-        tile
+        // The board drains commands once. Select All, Delete and Duplicate with the focus in the pane are delivered to
+        // the pane, which declares them, and act on the slides; app commands fall through to the editor root's path.
+        while let Some((command, fired)) = cx.take_command::<EditCommands>() {
+            match command {
+                EditCommands::SelectAll if fired.target.is_some() => {
+                    let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
+                }
+                // `scope: slides`: the engine names the slide list only when asked, so a Delete on the canvas
+                // never takes the selected slide (#2370).
+                EditCommands::Delete if fired.target.is_some() => {
+                    let _ = app.run("edit.delete", json!({"scope": "slides"}));
+                }
+                _ => app.fire(ui.ctx(), &fired),
+            }
+        }
+        while let Some((command, fired)) = cx.take_command::<crate::slide_commands::SlideCommands>() {
+            match command {
+                crate::slide_commands::SlideCommands::Duplicate if fired.target.is_some() => {
+                    let _ = app.run("slide.duplicate", json!({}));
+                }
+                _ => app.fire(ui.ctx(), &fired),
+            }
+        }
+        for event in out.events {
+            match event {
+                GridEvent::GroupMenu { group, .. } => {
+                    if let Some((_, si)) = sections.get(group) {
+                        app.pane_menu = Some(("thumbs-section".into(), *si as u64));
+                    }
+                }
+                GridEvent::GroupOpen { group, open } => {
+                    if let Some(key) = sections.get(group).and_then(|(_, si)| fold(*si)) {
+                        if open {
+                            app.sorter.collapsed.remove(&key);
+                        } else {
+                            app.sorter.collapsed.insert(key);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Requests use the control protocol's parts (`ui.contextMenu`): a slide by its index, a section by its index. A
+        // requested menu hangs from its row, as the context-menu key's does; a right click's hangs at the pointer.
+        let row = |key: u64| out.response.shown.iter().find(|row| row.key == key).map(|row| Anchor::Rect(row.rect));
+        let header = |si: usize| {
+            out.headers.iter().find(|(group, _)| sections.get(*group).is_some_and(|(_, held)| *held == si)).map(|(_, rect)| Anchor::Rect(*rect))
+        };
+        let request = app.pane_menu.clone();
+        if let Some((_, key)) = request.as_ref().filter(|(kind, _)| kind == "thumbs-section") {
+            section_menu(ui, app, *key as usize, &out.response.response, header(*key as usize));
+        } else if let Some(key) = request
+            .as_ref()
+            .filter(|(kind, _)| kind == "thumbs")
+            .and_then(|(_, at)| usize::try_from(*at).ok().and_then(|at| doc.slides.get(at)))
+            .map(|slide| u64::from(slide.id.0))
+        {
+            slide_menu(ui, app, key, &out.response.response, row(key));
+        } else if let Some(key) = out.response.menu.as_ref().map(|request| request.key).filter(|key| *key < SECTION_KEYS) {
+            slide_menu(ui, app, key, &out.response.response, None);
+        }
     });
-    for event in out.response.events {
-        match event {
-            CollectionEvent::Selection { change, .. } => {
-                selection.apply(change);
-                let mut ids: Vec<_> =
-                    doc.slides.iter().map(|slide| u64::from(slide.id.0)).filter(|id| selection.contains(id) && Some(*id) != selection.lead).collect();
-                ids.extend(selection.lead.filter(|id| selection.contains(id)));
-                let _ = app.run("slide.selectSlides", json!({"ids": ids, "add": false}));
-            }
-            CollectionEvent::Picked { key, .. } => {
-                let _ = app.run("slide.go", json!({"id": key}));
-            }
-            CollectionEvent::Activate(NEW_SLIDE) => {
-                let _ = app.run("slide.new", json!({}));
-            }
-            CollectionEvent::Activate(key) => {
-                if let Some(at) = doc.slides.iter().position(|slide| u64::from(slide.id.0) == key) {
-                    app.start_show(at, false);
-                }
-            }
-            CollectionEvent::Reorder(edit) => {
-                // ui-contract/src/contract/items/drag.rs::own_move emits no reorder for an unchanged drop;
-                // a click with no drag changes nothing.
-                if let Some(movement) = edit.value() {
-                    // The outline includes headers; slide.move counts only the slides left after removing every moved key.
-                    let grid = TileGrid::new(words.slides.clone()).groups(&groups).collapsible().tail(&tail);
-                    if let Some(movement) = grid.tile_reorder(&source, movement) {
-                        let _ = app.run("slide.move", json!({"ids": movement.keys, "to": movement.to}));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // The board drains commands once. A Select All with the focus in the pane is delivered to the pane, which
-    // declares it, and selects slides; app commands fall through to the same run path the editor root uses.
-    while let Some((command, fired)) = cx.take_command::<EditCommands>() {
-        if command == EditCommands::SelectAll && fired.target.is_some() {
-            let _ = app.run("edit.selectAll", json!({"scope": "slides"}));
-        } else {
-            app.fire(ui.ctx(), &fired);
-        }
-    }
-    for event in out.events {
-        match event {
-            GridEvent::GroupMenu { group, .. } => {
-                if let Some((_, si)) = sections.get(group) {
-                    app.pane_menu = Some(("thumbs-section".into(), *si as u64));
-                }
-            }
-            GridEvent::GroupOpen { group, open } => {
-                if let Some(key) = sections.get(group).and_then(|(_, si)| fold(*si)) {
-                    if open {
-                        app.sorter.collapsed.remove(&key);
-                    } else {
-                        app.sorter.collapsed.insert(key);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    // Requests use the control protocol's parts (`ui.contextMenu`): a slide by its index, a section by its index. A
-    // requested menu hangs from its row, as the context-menu key's does; a right click's hangs at the pointer.
-    let row = |key: u64| out.response.shown.iter().find(|row| row.key == key).map(|row| Anchor::Rect(row.rect));
-    let header = |si: usize| {
-        out.headers.iter().find(|(group, _)| sections.get(*group).is_some_and(|(_, held)| *held == si)).map(|(_, rect)| Anchor::Rect(*rect))
-    };
-    let request = app.pane_menu.clone();
-    if let Some((_, key)) = request.as_ref().filter(|(kind, _)| kind == "thumbs-section") {
-        section_menu(ui, app, *key as usize, &out.response.response, header(*key as usize));
-    } else if let Some(key) = request
-        .as_ref()
-        .filter(|(kind, _)| kind == "thumbs")
-        .and_then(|(_, at)| usize::try_from(*at).ok().and_then(|at| doc.slides.get(at)))
-        .map(|slide| u64::from(slide.id.0))
-    {
-        slide_menu(ui, app, key, &out.response.response, row(key));
-    } else if let Some(key) = out.response.menu.as_ref().map(|request| request.key).filter(|key| *key < SECTION_KEYS) {
-        slide_menu(ui, app, key, &out.response.response, None);
-    }
 }
 
 /// Shows the menu for a slide id, preserving a selection that already contains it. `anchor` places a menu the control
