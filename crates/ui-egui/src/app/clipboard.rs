@@ -50,10 +50,18 @@ fn visible_text(html: &str) -> String {
 }
 
 impl SlideApp {
+    /// Whether the active selection is a collapsed text caret, where `edit.copy` and `edit.cut` are no-ops.
+    pub(crate) fn is_caret_only(&self) -> bool {
+        self.session.active().is_some_and(|d| d.selection.text.as_ref().is_some_and(|t| !t.is_range()))
+    }
+
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
+        let caret_only = self.is_caret_only();
         let command = if cut { "edit.cut" } else { "edit.copy" };
-        if let Ok(reply) = self.run(command, json!({})) {
+        if let Ok(reply) = self.run(command, json!({}))
+            && !caret_only
+        {
             self.offer_clipboard(ctx, &reply);
         }
     }
@@ -63,11 +71,17 @@ impl SlideApp {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
         let items = if self.session.clipboard.slides.is_empty()
+            && !text.is_empty()
             && let Some(html) = html
         {
             vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
         } else if !text.is_empty() {
             vec![ClipItem::Text(text.into())]
+        } else if !self.session.clipboard.shapes.is_empty() || !self.session.clipboard.slides.is_empty() {
+            // Keep the system clipboard non-empty with DeckCraft's sentinel so egui-winit forwards Cmd+V on macOS
+            // even for shapes with an empty TextBody (where engine returns html "<p></p>" and text ""),
+            // and stale external text/images do not override the copied shape or slide.
+            vec![ClipItem::Text("\u{2060}".into())]
         } else {
             return;
         };
@@ -84,7 +98,13 @@ impl SlideApp {
             if let Some(image) = pasted.image {
                 return self.paste_picture(&image);
             }
+            let has_empty_objects = self.session.clipboard.plain.is_empty()
+                && (!self.session.clipboard.shapes.is_empty() || !self.session.clipboard.slides.is_empty());
+            let is_own_sentinel = |t: Option<&str>| t == Some("\u{2060}") && has_empty_objects && clipboard.holds_ours();
             let event_text = pasted.text.filter(|text| !text.is_empty());
+            if is_own_sentinel(event_text.as_deref()) {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
             let read_image = || -> Result<Option<egui::ColorImage>, String> {
                 let Some(image) = clipboard.read_image().map_err(|e| e.to_string())? else { return Ok(None) };
                 let size = [image.width as usize, image.height as usize];
@@ -111,6 +131,9 @@ impl SlideApp {
                 Some(text) => Some(text.to_string()),
                 None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
             };
+            if is_own_sentinel(text.as_deref()) {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
             let mut params = json!({});
             if let Some(text) = text {
                 params["text"] = json!(text);
