@@ -606,7 +606,7 @@ fn media_bar(
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
     let playing = status.as_ref().is_some_and(|s| matches!(s.state, deckcraft_media::PlayState::Playing | deckcraft_media::PlayState::Loading));
-    let mut controls = MediaControls::new(Word::plain("Media controls"), position, duration)
+    let mut controls = MediaControls::new(Word::plain(tl!("Media controls")), position, duration)
         .over_picture()
         .playing(playing)
         .trim((clip.trim_start_ms as f64 / 1000.0, (duration - clip.trim_end_ms as f64 / 1000.0).max(0.0)))
@@ -624,7 +624,7 @@ fn media_bar(
     }
     let volume = f64::from(app.media.volume(id).unwrap_or(clip.volume as f32));
     let active = status.as_ref().is_some_and(|s| s.state != deckcraft_media::PlayState::Ended);
-    let mute = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(if volume <= 0.0 { "Unmute" } else { "Mute" }))
+    let mute = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(if volume <= 0.0 { tl!("Unmute") } else { tl!("Mute") }))
         .enabled(active)
         .show(&mut child);
     let mute_clicked = craft::ui::contract::clicked(&mute);
@@ -633,7 +633,7 @@ fn media_bar(
         app.media.set_volume(doc_uid, doc, id, next);
     }
     let volume = craft::ui::value_drag::Slider::new(craft::ui::contract::Bind::given(volume), 0.0..=1.0)
-        .label(craft::ui::runtime::env::Word::plain("Volume"))
+        .label(craft::ui::runtime::env::Word::plain(tl!("Volume")))
         .enabled(active);
     let volume =
         if focus_intent == MediaFocusIntent::EnterVolume { volume.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { volume }
@@ -641,7 +641,7 @@ fn media_bar(
     if !mute_clicked && let Some(volume) = volume.events.value().copied() {
         app.media.set_volume(doc_uid, doc, id, volume);
     }
-    let next = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain("Next media")).enabled(has_other_media);
+    let next = craft::ui::buttons::Button::new(craft::ui::runtime::env::Word::plain(tl!("Next media"))).enabled(has_other_media);
     let next = if focus_intent == MediaFocusIntent::NextHandoff { next.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { next };
     let next = next.show(&mut child);
     let next_clicked = craft::ui::contract::clicked(&next);
