@@ -431,6 +431,26 @@ fn a_provider_status_for_another_folder_does_not_revert_the_chosen_folder() {
     let _ = std::fs::remove_dir_all(&chosen);
 }
 
+/// A confined caller must not see the desktop operator's cached verdict or selected folder:
+/// the cached diagnosis belongs to the grant that produced it.
+#[test]
+fn a_confined_caller_does_not_see_another_grants_cached_verdict() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    let allowed = temp_dir("scope-mask");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let operator = std::path::PathBuf::from("/models/operator-verified");
+    let mut subs = Subtitles::default();
+    subs.set_cached_model(ModelStatus { state: ModelState::Ready, dir: Some(operator.clone()), problem: None });
+    assert_eq!(subs.model().state, ModelState::Ready, "the operator sees the cached verdict");
+    file_access::confine(Some(&roots), || {
+        subs.ensure_checked();
+        assert_ne!(subs.presence_state(), ModelState::Ready, "a confined caller cannot reuse another grant's verdict");
+        assert_ne!(subs.model_dir, operator, "the selected folder is not disclosed to the confined caller");
+    });
+}
+
 /// A model directory whose hash-check worker could not start is not available: presence alone
 /// is not a completed check, and the dialog must leave Download available.
 #[test]

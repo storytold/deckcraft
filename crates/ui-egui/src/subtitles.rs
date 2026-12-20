@@ -164,9 +164,24 @@ impl Subtitles {
         // A Check Again result is fresher than any later automatic re-discovery, but the scope
         // marker still advances so a later automatic pass uses the current grant.
         if self.explicit_check {
+            let same_scope = self.discovery_confined == current.is_some()
+                && match (&self.discovery_grant, &current) {
+                    (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                    (None, None) => true,
+                    _ => false,
+                };
             self.discovery_confined = current.is_some();
-            self.discovery_grant = current;
-            return;
+            self.discovery_grant = current.clone();
+            if same_scope {
+                return;
+            }
+            // A verdict obtained under another grant is not evidence for this caller: drop the
+            // cached diagnosis and folder before discovering again under the current grant.
+            self.explicit_check = false;
+            self.checked = false;
+            self.model = ModelStatus::default();
+            self.model_dir = PathBuf::new();
+            self.adopted = None;
         }
         let same_scope = self.checked
             && self.discovery_confined == current.is_some()
