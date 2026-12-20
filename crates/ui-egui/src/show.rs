@@ -874,11 +874,12 @@ impl Show {
                 self.media_slide = None;
                 let departing = self.current_slide;
                 self.current_slide = i;
-                // Entering a slide starts a new visit: drop any earlier visit's laser trace so a
-                // final visit without laser samples does not retain the old one.
-                self.laser_saved.retain(|(s, _)| *s != i);
                 let already_drained = self.drained_departure.take() == Some(departing);
                 if self.keeps_recording() {
+                    // Entering a slide while recording starts a new visit: drop any earlier
+                    // visit's laser trace so a final visit without laser samples does not retain
+                    // the old one. Stopped/paused navigation keeps the staged trace.
+                    self.laser_saved.retain(|(s, _)| *s != i);
                     self.timings.push((departing, now - self.slide_start));
                     if !already_drained {
                         self.pending_departure.get_or_insert(departing);

@@ -41,6 +41,10 @@ pub struct CameraHost {
     preview: bool,
     /// The running show contains at least one cameo, so the camera is live on it.
     show_wants: bool,
+    /// The live show key (instance, slide, whether the slide demands a live Cameo) and the key
+    /// whose terminal failure must not reopen the camera until the key changes.
+    show_key: Option<(u64, usize, bool)>,
+    failed_show: Option<(u64, usize, bool)>,
     /// The last value of `preview || show_wants` a start/stop acted on.
     wanted: bool,
     /// Editor overlays of the shapes stacked above live frames, one per slice so content between
@@ -64,6 +68,8 @@ impl Default for CameraHost {
             texture: None,
             preview: false,
             show_wants: false,
+            show_key: None,
+            failed_show: None,
             wanted: false,
             over: vec![],
             notice: None,
@@ -184,7 +190,12 @@ impl CameraHost {
             (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| !s.hidden && !cameo_boxes(&s.shapes).is_empty()),
             _ => false,
         };
-        self.show_wants = wants && self.source.is_some();
+        let key = instance.map(|(instance, slide)| (instance, slide, wants));
+        self.show_key = key;
+        if self.failed_show != key {
+            self.failed_show = None;
+        }
+        self.show_wants = wants && self.source.is_some() && self.failed_show != key;
         self.refresh_want();
     }
 
@@ -232,6 +243,11 @@ impl CameraHost {
             // A terminal end leaves the preview off, not stranded on: the toggle and its tooltip
             // stay honest, and the next click starts a fresh attempt from the off state.
             self.preview = false;
+            if in_show {
+                // A terminal failure on this exact show slide must not be retried by the next
+                // pass until the slide content or key changes.
+                self.failed_show = self.show_key;
+            }
             self.show_wants = false;
             self.wanted = false;
         }
