@@ -543,6 +543,10 @@ impl SlideApp {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
                 UiRequest::StartShow { from, record, preview } => {
+                    if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+                        self.set_status("Finish or discard the current recording take before starting another show");
+                        continue;
+                    }
                     if self.audio_recording() && (record || preview) {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;

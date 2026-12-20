@@ -542,7 +542,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         // One close boundary for takes started from the Record view, from control, or from a
         // rehearsal. A control `show.end` already saved and cleared `captured`, so this cannot
         // write the same take twice.
-        if (show.rehearse || (show.record && show.record_view.captured)) && !crate::show::save_take(app, &mut show, now) {
+        if (show.rehearse || (show.record && show.record_view.captured))
+            && crate::show::save_take(app, &mut show, now) == crate::show::TakeSave::Failed
+        {
             // Keep the Record view and the staged take open so the failed save can be retried.
             show.record_view.captured = true;
             app.show = Some(show);

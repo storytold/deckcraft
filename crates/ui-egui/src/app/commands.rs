@@ -233,12 +233,24 @@ impl SlideApp {
             "show.end" => {
                 if let Some(mut show) = self.show.take() {
                     let now = show.take_close_time();
-                    if !crate::show::save_take(self, &mut show, now) {
-                        show.record_view.captured = true;
-                        self.show = Some(show);
-                        return Err("the recording could not be saved; the take is still open".into());
+                    match crate::show::save_take(self, &mut show, now) {
+                        crate::show::TakeSave::Saved => {
+                            show.record_view.finish_capture();
+                        }
+                        crate::show::TakeSave::Discarded => {
+                            show.record_view.finish_capture();
+                            show.record = false;
+                            show.rehearse = false;
+                            self.show = Some(show);
+                            self.media.stop_owned(media::Owner::Show);
+                            return Err("the recording was discarded: the slides changed during the take".into());
+                        }
+                        crate::show::TakeSave::Failed => {
+                            show.record_view.captured = true;
+                            self.show = Some(show);
+                            return Err("the recording could not be saved; the take is still open".into());
+                        }
                     }
-                    show.record_view.finish_capture();
                 }
                 self.media.stop_owned(media::Owner::Show);
             }

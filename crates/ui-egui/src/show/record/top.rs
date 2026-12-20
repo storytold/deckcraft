@@ -23,6 +23,7 @@ use super::devices;
 use super::{Layout, RecordStatus, RecordView};
 use crate::show::Show;
 use crate::{SlideApp, theme};
+use deckcraft_model::Presentation;
 
 pub(super) struct Out {
     pub close: bool,
@@ -66,7 +67,7 @@ fn reads_shortcuts(rec: &RecordView, ctx: &egui::Context) -> bool {
 }
 
 /// Draw the top bar. Returns `close` when Edit (or Escape, confirmed) asked to leave.
-pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, layout: &Layout) -> Out {
+pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, doc: &Presentation, now: f64, layout: &Layout) -> Out {
     let rect = layout.top;
     let painter = ui.painter().clone();
     painter.rect_filled(rect, CornerRadius::same(10), Color32::from_rgb(30, 30, 34));
@@ -92,7 +93,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             match action {
-                Shortcut::Record => rec.toggle_record(show, now),
+                Shortcut::Record => {
+                    let was_idle = rec.status == RecordStatus::Idle;
+                    rec.toggle_record(show, now);
+                    if was_idle && rec.status == RecordStatus::Recording {
+                        show.refresh_take_slides(doc);
+                    }
+                }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
                     RecordStatus::Paused => rec.resume(show, now),
@@ -148,7 +155,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.camera_bubble = rec.devices.camera.is_on();
     }
     pause::ui(&mut right_ui, show, rec, now);
-    record::ui(&mut right_ui, show, rec, now);
+    let was_idle = rec.status == RecordStatus::Idle;
+    let started = record::ui(&mut right_ui, show, rec, now);
+    if started && was_idle && rec.status == RecordStatus::Recording {
+        show.refresh_take_slides(doc);
+    }
     reset::ui(&mut right_ui, rec, now);
 
     painter.text(

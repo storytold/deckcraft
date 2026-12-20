@@ -1196,6 +1196,13 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TakeSave {
+    Saved,
+    Failed,
+    Discarded,
+}
+
 /// Run the take's commands against the deck it belongs to, switching the active view only for
 /// the batch and restoring it afterwards. Returns the per-command failures.
 fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_json::Value>) -> Vec<String> {
@@ -1209,6 +1216,19 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
     if previous_active != Some(owner_idx) {
         app.session.set_active(owner_idx);
     }
+    // Close a live pointer interaction into its own undo step first, so the batch pushes its
+    // own undo entry and a failed batch can be rolled back without touching the earlier edit.
+    if let Some(st) = app.session.active_mut()
+        && let Some(interaction) = st.interaction.take()
+    {
+        st.history.undo.push(deckcraft_engine::HistoryEntry {
+            label: interaction.label,
+            doc: interaction.doc,
+            selection: interaction.selection,
+            vertex_kind: interaction.vertex_kind,
+        });
+        st.history.redo.clear();
+    }
     let before = app.session.documents().get(owner_idx).map(|d| d.doc.clone());
     let failed = match app.run("edit.batch", json!({"commands": commands})) {
         Ok(v) => {
@@ -1219,10 +1239,14 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
     if !failed.is_empty()
         && let Some(before) = before
         && app.session.documents().get(owner_idx).is_some_and(|d| !std::sync::Arc::ptr_eq(&before, &d.doc))
+        && app.session.active().and_then(|d| d.history.undo.last()).is_some_and(|e| std::sync::Arc::ptr_eq(&e.doc, &before))
     {
-        // The batch is one undo step: revert the partial replacement so a failed save leaves the
-        // deck's prior recording intact and the retained take can be retried.
+        // The batch pushed its own undo entry: revert the partial replacement and drop the
+        // redo copy so the uncommitted partial take cannot be replayed by Redo.
         let _ = app.run("edit.undo", json!({}));
+        if let Some(st) = app.session.active_mut() {
+            st.history.redo.clear();
+        }
     }
     if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
         app.session.set_active(prev);
@@ -1232,11 +1256,10 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
 
 /// Write the take's timings, narration, ink and laser into the deck it was recorded in as one
 /// undo step. A take belongs to the document the show started on: a closed document rejects it
-/// instead of writing into whichever presentation is active now. Returns whether the take was
-/// saved, so a failed save can keep the take open for a retry.
-pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> bool {
+/// instead of writing into whichever presentation is active now.
+pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSave {
     if !(show.rehearse || (show.record && show.record_view.captured)) {
-        return true;
+        return TakeSave::Saved;
     }
     let owner_idx = if show.doc_uid != 0 { app.session.documents().iter().position(|d| d.uid == show.doc_uid) } else { app.session.active_index() };
     let Some(owner_idx) = owner_idx else {
@@ -1245,7 +1268,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> bool {
         }
         show.take_save_failed = true;
         app.set_status("Recording not saved: the presentation it was recorded in is closed.");
-        return false;
+        return TakeSave::Failed;
     };
     let doc = app.session.documents()[owner_idx].doc.clone();
     if doc.slides.iter().map(|s| s.id).collect::<Vec<_>>() != show.take_slides {
@@ -1256,7 +1279,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> bool {
         show.take_sealed = false;
         show.take_save_failed = false;
         app.set_status("Recording discarded: the slides changed during the take.");
-        return true;
+        return TakeSave::Discarded;
     }
     if !show.take_sealed {
         let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
@@ -1361,7 +1384,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> bool {
     } else {
         app.set_status(format!("Slide timings not saved; the take is still open ({})", failed[0]));
     }
-    failed.is_empty()
+    if failed.is_empty() { TakeSave::Saved } else { TakeSave::Failed }
 }
 
 /// Whether a clip's autoplay applies with the show's narration policy.

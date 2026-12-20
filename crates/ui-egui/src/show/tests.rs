@@ -82,7 +82,7 @@ fn a_take_saves_into_its_own_deck_when_another_is_active() {
     let other = app.session.documents().iter().position(|d| d.uid != uid).expect("a second document");
     app.session.set_active(other);
     let active_uid = app.session.active().unwrap().uid;
-    assert!(super::save_take(&mut app, &mut show, 1.0), "the take saves to its own deck");
+    assert_eq!(super::save_take(&mut app, &mut show, 1.0), super::TakeSave::Saved, "the take saves to its own deck");
     let original = app.session.documents().iter().find(|d| d.uid == uid).expect("original deck");
     assert_eq!(
         original.doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
@@ -104,10 +104,28 @@ fn a_failed_take_save_keeps_the_take_open() {
     show.record = true;
     show.record_view.captured = true;
     show.timings = vec![(0, 1.0)];
-    assert!(!super::save_take(&mut app, &mut show, 1.0), "no active deck can hold the take");
+    assert_eq!(super::save_take(&mut app, &mut show, 1.0), super::TakeSave::Failed, "no active deck can hold the take");
     assert!(show.record_view.captured, "the take stays staged for a retry");
     assert!(show.take_save_failed(), "the failed save is remembered for the close guard");
     assert!(app.status.as_ref().is_some_and(|s| s.0.contains("not saved")), "{:?}", app.status);
+}
+
+/// A slide structure change during a take discards it with a distinct outcome instead of
+/// reporting a normal save.
+#[test]
+fn a_take_with_changed_slides_is_discarded_not_saved() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    assert_eq!(super::save_take(&mut app, &mut show, 1.0), super::TakeSave::Discarded);
+    assert!(!show.record_view.captured, "the take is discarded, not left staged");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was written to the changed deck");
 }
 
 /// Closing the active presentation commits a staged take into it first, so the take cannot be

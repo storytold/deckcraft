@@ -258,16 +258,17 @@ impl SlideApp {
         }
         let Some(mut show) = self.show.take() else { return true };
         let now = show.take_close_time();
-        let saved = crate::show::save_take(self, &mut show, now);
-        if saved {
+        let outcome = crate::show::save_take(self, &mut show, now);
+        if outcome == crate::show::TakeSave::Failed {
+            show.record_view.captured = true;
+            self.show = Some(show);
+            false
+        } else {
             show.record_view.finish_capture();
             self.media.stop_owned(crate::media::Owner::Show);
             self.show = None;
-        } else {
-            show.record_view.captured = true;
-            self.show = Some(show);
+            true
         }
-        saved
     }
 
     /// Completes the platform exit record, settings, update and preview cleanup once.

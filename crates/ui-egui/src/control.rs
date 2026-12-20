@@ -242,18 +242,26 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.end" => {
             if let Some(mut show) = app.show.take() {
                 let now = show.take_close_time();
-                let saved = crate::show::save_take(app, &mut show, now);
-                if saved {
-                    show.record_view.finish_capture();
-                    show.record = false;
-                    show.rehearse = false;
-                } else {
-                    show.record_view.captured = true;
+                match crate::show::save_take(app, &mut show, now) {
+                    crate::show::TakeSave::Saved => {
+                        show.record_view.finish_capture();
+                        show.record = false;
+                        show.rehearse = false;
+                    }
+                    crate::show::TakeSave::Discarded => {
+                        show.record_view.finish_capture();
+                        show.record = false;
+                        show.rehearse = false;
+                        app.show = Some(show);
+                        return err("the recording was discarded: the slides changed during the take");
+                    }
+                    crate::show::TakeSave::Failed => {
+                        show.record_view.captured = true;
+                        app.show = Some(show);
+                        return err("the recording could not be saved; the take is still open");
+                    }
                 }
                 app.show = Some(show);
-                if !saved {
-                    return err("the recording could not be saved; the take is still open");
-                }
             }
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);

@@ -493,12 +493,12 @@ fn map_xfrm(parent: Affine, x: Xfrm) -> Xfrm {
 /// composed transform applied: a grouped Cameo still enters with its slide, takes its click
 /// where it is topmost, and paints in the box the group draws — including a parent group's turn
 /// and flips, which the live-camera path composes the same way.
-fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, hidden: bool, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
+fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, group_hidden: bool, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
     if out.len() >= 10_000 {
         return;
     }
     for sh in shapes {
-        let hidden = hidden || sh.hidden;
+        let hidden = group_hidden || sh.hidden;
         match &sh.kind {
             ShapeKind::Group { children, child } => {
                 let gx = sh.xfrm.unwrap_or_default();
@@ -511,7 +511,9 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, 
                 collect_media(children, Some((placed, *child)), base, hidden, out);
             }
             ShapeKind::Media(m) => {
-                if let Some(x) = sh.xfrm {
+                // A direct hidden media shape keeps its base behavior (it can still play its
+                // sound), while a media shape inside a hidden group is not collected.
+                if !group_hidden && let Some(x) = sh.xfrm {
                     out.push((sh.id, map_xfrm(parent, x), m.clone()));
                 }
             }
@@ -1040,6 +1042,22 @@ mod tests {
         let (_, placement, _) = slide_media(&square, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
         let box_mask = cameo_clip_mask(&square, 0, id, placement, rect).expect("a rectangle has a mask");
         assert!(box_mask.vertices.iter().any(|v| v.pos.distance(rect.center()) > 60.0), "the rectangular mask reaches the box corners");
+    }
+
+    #[test]
+    fn a_media_shape_in_a_hidden_group_is_not_collected() {
+        let mut doc = Presentation::default();
+        let media = MediaClip { media: deckcraft_model::MediaId(1), video: true, ..Default::default() };
+        let inner = Shape { id: ShapeId(82), xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)), kind: ShapeKind::Media(media), ..Default::default() };
+        let group = Shape {
+            id: ShapeId(83),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Group { children: vec![inner], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            hidden: true,
+            ..Default::default()
+        };
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(group);
+        assert!(slide_media(&doc, 0).iter().all(|(i, ..)| *i != ShapeId(82)), "a media shape in a hidden group is not collected");
     }
 
     #[test]

@@ -340,19 +340,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     let mut rec = std::mem::take(&mut show.record_view);
     devices::connect(&mut rec, &app.services);
     rec.read_total(doc);
-    // Slide identity is snapshotted while the Record view is idle: edits before Record starts
-    // belong to the upcoming take, while changes after it starts discard the take instead of
-    // writing onto different slides.
-    if rec.status == RecordStatus::Idle {
-        show.refresh_take_slides(doc);
-    }
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
     ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
-    let top = top::ui(app, ui, show, &mut rec, now, layout);
+    let top = top::ui(app, ui, show, &mut rec, doc, now, layout);
     keep &= !top.close;
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
@@ -383,11 +377,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     show.record_view = rec;
     if !keep && show.record_view.captured {
-        if crate::show::save_take(app, show, now) {
-            show.record_view.finish_capture();
-        } else {
+        if crate::show::save_take(app, show, now) == crate::show::TakeSave::Failed {
             // The save failed: hold the Record view open with the take staged for a retry.
             keep = true;
+        } else {
+            show.record_view.finish_capture();
         }
     }
     keep
