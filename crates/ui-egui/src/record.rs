@@ -280,9 +280,11 @@ impl SlideApp {
     /// Whether anything the app holds (a dirty document, a show take or a recorder take) would
     /// be lost if the window or host frame closed.
     pub fn has_unsaved_work(&self) -> bool {
+        let active = self.session.active().map(|doc| doc.uid);
         self.session.documents().iter().any(|d| d.is_dirty())
             || self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
             || self.audio_recording()
+            || self.session.documents().iter().any(|d| crate::show::has_unsaved_notes(self.show.as_ref(), active, d.uid))
     }
 
     pub(crate) fn audio_unsaved_version_for(&self, uid: u64) -> Option<u64> {

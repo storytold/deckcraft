@@ -11,7 +11,7 @@ use super::{
     CommandSpec, NO_ID_SPACE, bad, base64_encode, bool_or, can_redo, can_undo, cmd, has_doc, has_selection, has_slide, id_param, ids_param, ok,
     richclip, str_param, targets, xfrm_of,
 };
-use crate::{Composition, HistoryEntry, Interaction, Presentation, Result, Selection, Session};
+use crate::{Clipboard, Composition, HistoryEntry, Interaction, Presentation, Result, Selection, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -950,6 +950,13 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if atomic && !failed.is_empty() {
         if let Some(original) = original.as_ref() {
             batch_restore(s, original);
+            // A child may have panicked after editing and the guard saved that intermediate state;
+            // write recovery again so a crash after the rollback does not restore the reverted edit.
+            if let Some(dir) = s.recovery_dir.clone()
+                && let Err(e) = crate::recovery::save(s, &dir)
+            {
+                log::error!("recovery save after atomic rollback failed: {e}");
+            }
         }
         ran = 0;
     }
@@ -963,6 +970,7 @@ struct BatchSnapshot {
     selection: Selection,
     composition: Option<Composition>,
     interaction: Option<Interaction>,
+    clipboard: Clipboard,
 }
 
 fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
@@ -972,6 +980,7 @@ fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
         selection: d.selection.clone(),
         composition: d.composition.clone(),
         interaction: d.interaction.clone(),
+        clipboard: s.clipboard.clone(),
     })
 }
 
@@ -992,6 +1001,7 @@ fn batch_restore(s: &mut Session, snap: &BatchSnapshot) -> bool {
     if changed {
         st.revision += 1;
     }
+    s.clipboard = snap.clipboard.clone();
     changed
 }
 
