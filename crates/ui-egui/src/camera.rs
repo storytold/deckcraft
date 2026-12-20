@@ -206,13 +206,14 @@ impl CameraHost {
     /// Call once per logic pass; it never blocks.
     pub fn tick(&mut self, ctx: &egui::Context) -> Option<String> {
         let mut ended = false;
+        let in_show = self.show_wants;
         if let Some(session) = self.session.as_ref() {
             loop {
                 match session.events.try_recv() {
                     Ok(CameraEvent::Opened(info)) => self.status = CameraStatus::Live(info),
                     Ok(CameraEvent::Frame(frame)) => self.frame = Some(Arc::new(frame)),
                     Ok(CameraEvent::Failed(error)) => {
-                        self.notice = Some(error_text(&error));
+                        self.notice = Some(error_text_for(&error, in_show));
                         self.status = CameraStatus::Failed(error);
                         ended = true;
                         break;
@@ -229,6 +230,9 @@ impl CameraHost {
                         if !matches!(self.status, CameraStatus::Failed(_)) {
                             self.status = CameraStatus::Off;
                         }
+                        if in_show {
+                            self.notice = Some(error_text_for(&CameraError::Lost, true));
+                        }
                         ended = true;
                         break;
                     }
@@ -242,6 +246,7 @@ impl CameraHost {
             // A terminal end leaves the preview off, not stranded on: the toggle and its tooltip
             // stay honest, and the next click starts a fresh attempt from the off state.
             self.preview = false;
+            self.show_wants = false;
             self.wanted = false;
         }
         if let Some(frame) = self.frame.clone()
@@ -286,7 +291,7 @@ impl CameraHost {
         self.status = CameraStatus::Starting;
         let Some(source) = self.source.as_mut() else {
             self.status = CameraStatus::Failed(CameraError::Unsupported);
-            self.notice = Some(error_text(&CameraError::Unsupported));
+            self.notice = Some(error_text_for(&CameraError::Unsupported, self.show_wants));
             self.preview = false;
             self.wanted = false;
             return;
@@ -321,6 +326,19 @@ impl CameraHost {
             }
             None => (frame.seq, ctx.load_texture("cameo-preview", image, TextureOptions::LINEAR)),
         });
+    }
+}
+
+/// A sentence for an error; during a show the preview toggle is hidden, so do not direct the
+/// presenter to it.
+fn error_text_for(error: &CameraError, in_show: bool) -> String {
+    if !in_show {
+        return error_text(error);
+    }
+    match error {
+        CameraError::NoDevice => "No camera was found for the Cameo in this show.".into(),
+        CameraError::Lost => "The camera was disconnected during the show.".into(),
+        _ => error_text(error),
     }
 }
 

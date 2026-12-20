@@ -296,10 +296,11 @@ impl MicIn for CpalIn {
             g.rate = 0;
             g.samples.clear();
         }
-        self.dead.store(false, Ordering::Relaxed);
+        // Failure state belongs to one attempt: a detached predecessor must not mark the new take
+        // dead or report its error into the successor's slot.
+        self.error = ErrorSlot::default();
+        self.dead = Arc::new(AtomicBool::new(false));
         self.dropped.store(false, Ordering::Relaxed);
-        // A previous failure has been reported; the new take starts clean.
-        let _ = take_stream_error(&self.error);
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);

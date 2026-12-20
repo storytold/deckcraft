@@ -114,6 +114,8 @@ pub struct Show {
     take_sealed: bool,
     /// The last save of this take failed; a close request holds instead of retrying every pass.
     take_save_failed: bool,
+    /// The slide order changed at any point during capture, even if it was restored before save.
+    take_slides_changed: bool,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
@@ -325,6 +327,7 @@ impl Show {
             take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
             take_sealed: false,
             take_save_failed: false,
+            take_slides_changed: false,
             record_paused_at: None,
             pause_slide: None,
             pause_entered: false,
@@ -449,6 +452,7 @@ impl Show {
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
+        self.note_slide_order(doc);
         let now = self.clock(now);
         self.last_now = self.last_now.max(now);
         self.tick_triggers(doc, now);
@@ -614,6 +618,14 @@ impl Show {
         self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
         self.take_sealed = false;
         self.take_save_failed = false;
+        self.take_slides_changed = false;
+    }
+
+    /// Remember a slide structure change at any point during capture, even if later restored.
+    pub(crate) fn note_slide_order(&mut self, doc: &Presentation) {
+        if !self.take_slides_changed && doc.slides.iter().map(|slide| slide.id).collect::<Vec<_>>() != self.take_slides {
+            self.take_slides_changed = true;
+        }
     }
 
     /// Open the microphone for a take. A failed start is remembered for the status line and
@@ -662,6 +674,7 @@ impl Show {
         self.current_slide = self.state.slide;
         self.pending_departure = None;
         self.drained_departure = None;
+        self.take_slides_changed = false;
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -1322,6 +1335,26 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
     failed
 }
 
+/// Merge a slide's saved laser segments into one trace: a pause/resume continues the same
+/// clock and appends, while a revisit restarts the clock and keeps only the final visit (matching
+/// the final-visit timing policy), capped at the engine's 4096 samples.
+fn merged_lasers(show: &Show) -> std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> {
+    let mut lasers: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
+    for (i, pts) in &show.laser_saved {
+        let entry = lasers.entry(*i).or_default();
+        let revisits = entry.last().is_some_and(|(_, _, last)| pts.first().is_some_and(|(_, _, first)| *first < *last));
+        if revisits {
+            entry.clear();
+        }
+        for point in pts {
+            if entry.len() < 4096 {
+                entry.push(*point);
+            }
+        }
+    }
+    lasers
+}
+
 /// Write the take's timings, narration, ink and laser into the deck it was recorded in as one
 /// undo step. A take belongs to the document the show started on: a closed document rejects it
 /// instead of writing into whichever presentation is active now.
@@ -1339,7 +1372,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         return TakeSave::Failed;
     };
     let doc = app.session.documents()[owner_idx].doc.clone();
-    if doc.slides.iter().map(|s| s.id).collect::<Vec<_>>() != show.take_slides {
+    if show.take_slides_changed || doc.slides.iter().map(|s| s.id).collect::<Vec<_>>() != show.take_slides {
         if show.mic_tried {
             app.stop_mic();
         }
@@ -1419,16 +1452,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
             }}));
         }
         let lc = doc.show.laser_color;
-        let mut lasers: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
-        for (i, pts) in &show.laser_saved {
-            let entry = lasers.entry(*i).or_default();
-            for point in pts {
-                if entry.len() < 4096 {
-                    entry.push(*point);
-                }
-            }
-        }
-        for (i, pts) in lasers {
+        for (i, pts) in merged_lasers(show) {
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }

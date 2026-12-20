@@ -66,6 +66,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
+    show.note_slide_order(&doc);
     show.drain_pending_narration(app.services.mic.as_deref_mut());
     if !show.started {
         show.presenter = match show.presenter_start {
