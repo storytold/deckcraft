@@ -100,6 +100,9 @@ pub struct Subtitles {
     suppress_retry: bool,
     /// The show instance this stream belongs to; a restarted show must not inherit its caption.
     pub(crate) show_instance: Option<u64>,
+    /// The grant the last discovery ran under; a different grant must be able to re-discover.
+    discovery_confined: bool,
+    discovery_grant: Option<Arc<file_access::AutomationRoots>>,
 }
 
 impl Default for Subtitles {
@@ -125,6 +128,8 @@ impl Default for Subtitles {
             explicit_check: false,
             suppress_retry: false,
             show_instance: None,
+            discovery_confined: false,
+            discovery_grant: None,
         }
     }
 }
@@ -155,9 +160,16 @@ impl Subtitles {
     /// Look for the model once. Presence is cheap, but it is not proof: a present directory is
     /// hashed off the UI thread, and the state stays unverified until the result arrives.
     pub fn ensure_checked(&mut self) {
-        // A restricted discovery may have missed a model this caller can now read. Re-discover
-        // that absence once the confined request has ended instead of caching it forever.
-        if self.checked && !(self.model.state == ModelState::Absent && file_access::current().is_none()) {
+        let current = file_access::current();
+        let same_scope = self.checked
+            && self.discovery_confined == current.is_some()
+            && match (&self.discovery_grant, &current) {
+                (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                (None, None) => true,
+                _ => false,
+            };
+        // A different grant must be able to re-discover; a manual folder is never discarded.
+        if same_scope || self.adopted.is_some() {
             return;
         }
         self.checked = true;
@@ -183,10 +195,13 @@ impl Subtitles {
         // An agent's open or recheck may only discover models it can read. Keep the root fields
         // (ordered candidates) rather than flattening them: the discovery and install APIs take
         // `ModelRoots`.
+        let current = file_access::current();
+        self.discovery_confined = current.is_some();
+        self.discovery_grant = current.clone();
         let host_roots = model::default_roots();
         let mut roots = host_roots.clone();
         let manifest = whisper_tiny();
-        if file_access::current().is_some() {
+        if current.is_some() {
             // A grant may cover the model directory and its files but not the parent root: check
             // each candidate directory itself before discarding it.
             let authorized: Vec<PathBuf> = host_roots
@@ -247,8 +262,9 @@ impl Subtitles {
     /// falling back to the searched roots.
     pub fn recheck(&mut self) {
         self.ensure_checked();
-        if self.model.state == ModelState::Absent {
-            // The cached absence may belong to an earlier, narrower grant: search the roots again.
+        if self.model.state == ModelState::Absent && self.adopted.is_none() {
+            // The cached absence may belong to an earlier, narrower grant: search the roots again
+            // unless the operator chose a folder by hand.
             self.locate();
         }
         self.suppress_retry = false;
