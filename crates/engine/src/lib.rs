@@ -839,7 +839,7 @@ impl Session {
         let mut sel = st.selection.clone();
         let r = f(&mut doc, &mut sel)?;
         cmd::arrange::refit_groups(&st.doc, &mut doc);
-        connect::reroute(&mut doc, reroute_selection.unwrap_or(&sel));
+        connect::reroute_after_edit(&mut doc, reroute_selection.unwrap_or(&sel), Some(&st.doc));
         st.doc = Arc::new(doc);
         st.selection = sel;
         st.revision += 1;
