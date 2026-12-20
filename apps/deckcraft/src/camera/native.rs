@@ -267,6 +267,34 @@ const MAX_FRAME_BYTES: usize = 256 << 20;
 
 /// The pixel count of a device-reported frame, or `None` when its width and height cannot make a
 /// picture: zero, or larger than [`MAX_FRAME_BYTES`]. Checked before the conversion allocates.
+/// JPEG dimensions from the SOF marker, before a decoder allocates the picture.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2usize;
+    while i + 9 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = bytes[i + 1];
+        if marker == 0xD8 || marker == 0xD9 {
+            i += 2;
+            continue;
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]));
+        if len < 2 {
+            return None;
+        }
+        // SOF0..SOF3 and SOF5..SOF7 carry the frame size; DHT/JPG/DAC do not.
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+            let h = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+            let w = u32::from(u16::from_be_bytes([bytes[i + 7], bytes[i + 8]]));
+            return Some((w, h));
+        }
+        i = i.saturating_add(2 + len);
+    }
+    None
+}
+
 fn frame_pixels(width: u32, height: u32) -> Option<usize> {
     let pixels = (width as usize).checked_mul(height as usize)?;
     let bytes = pixels.checked_mul(4)?;
@@ -279,6 +307,12 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     let source_format = pixel_format(frame.pixel_format);
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
     // The device's own numbers: validate them before the conversion allocates a picture from them.
+    if frame.pixel_format == cameras::PixelFormat::Mjpeg
+        && let Some((jw, jh)) = jpeg_dimensions(&frame.plane_primary)
+        && frame_pixels(jw, jh).is_none()
+    {
+        return true;
+    }
     let Some(pixels) = frame_pixels(width, height) else { return true };
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
     let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
