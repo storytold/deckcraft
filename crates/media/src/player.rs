@@ -57,12 +57,31 @@ pub trait MicIn {
     fn buffered_seconds(&self) -> Option<f64> {
         None
     }
+    /// Drain the buffer as one snapshot: rate, kept samples, real captured seconds (including
+    /// frames dropped at the cap), and whether the cap dropped frames. Hosts with one shared
+    /// buffer should override this so the values are read and reset under the same lock.
+    fn drain(&mut self) -> MicDrain {
+        let dropped = self.dropped();
+        let seconds = self.buffered_seconds();
+        let (rate, samples) = self.take();
+        MicDrain { rate, samples, seconds, dropped }
+    }
     /// Why capture stopped on its own (the device was unplugged, the stream errored), if it did.
     /// `start` clears it; a recorder that sees one must not present the take as complete.
     fn failure(&self) -> Option<String> {
         None
     }
     fn stop(&mut self);
+}
+
+/// One drain of the microphone buffer.
+pub struct MicDrain {
+    pub rate: u32,
+    pub samples: Vec<f32>,
+    /// Real captured duration of the buffer, including any frames dropped at the cap.
+    pub seconds: Option<f64>,
+    /// Frames were dropped at the cap since the previous drain.
+    pub dropped: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

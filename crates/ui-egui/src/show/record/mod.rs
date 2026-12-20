@@ -109,6 +109,8 @@ pub(crate) struct RecordView {
     /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
     /// clock, exactly as its Record button does.
     pub(crate) pending_start: bool,
+    /// The Discard take button asked for the registered discard command after the shell restores.
+    pub(crate) pending_discard: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
     pub(super) close_confirm: bool,
     /// The clock value replaced by the last Reset, so Undo can put it back.
@@ -139,6 +141,7 @@ impl Default for RecordView {
             captured: false,
             awaiting_retry: false,
             pending_start: false,
+            pending_discard: false,
             close_confirm: false,
             undo_elapsed: None,
         }
@@ -192,6 +195,7 @@ impl RecordView {
         self.captured = false;
         self.awaiting_retry = false;
         self.pending_start = false;
+        self.pending_discard = false;
         self.status = RecordStatus::Idle;
         self.ink.active = false;
     }
@@ -395,7 +399,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         take_narration(app.services.mic.as_deref_mut(), show, now);
         app.stop_mic();
         show.mic_ok = false;
-        show.stash_ink(doc, true, now);
+        show.stash_ink(doc, now);
         show.stash_laser(doc, true);
         show.end_take_timing(now);
     }

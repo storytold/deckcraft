@@ -1278,6 +1278,30 @@ fn mouse_wheel_over_a_zoomed_canvas_pans_and_outside_the_canvas_does_not_navigat
     assert_eq!(slide_at(h.state()), 0, "wheel input outside the canvas is ignored");
 }
 
+/// Closing the recording's deck while another deck stays open ends its show through the closed
+/// destination path: the take is reported as not saved, the microphone stops, and nothing is
+/// written to the remaining deck.
+#[test]
+fn closing_the_recording_deck_reports_the_take_not_saved() {
+    let mut session = Session::with_new();
+    session.execute("file.new", &json!({})).unwrap();
+    session.set_active(0);
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.state_mut().run("show.record", json!({"from": 0})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take started");
+    h.state_mut().session.close_document(0);
+    h.run_steps(2);
+    assert!(h.state().show.is_none(), "the closed deck's show is dropped");
+    let status = h.state().status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
+    assert!(status.contains("closed") && status.contains("not saved"), "the loss is reported: {status}");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    assert!(
+        !doc.slides[0].shapes.iter().any(|sh| matches!(&sh.kind, deckcraft_model::ShapeKind::Media(c) if c.narration)),
+        "nothing is saved to the remaining deck"
+    );
+}
+
 /// Every invalid control `show.start` destination is refused before the current take is
 /// finalized: the recording stays open, capturing, with nothing written to its deck.
 #[test]

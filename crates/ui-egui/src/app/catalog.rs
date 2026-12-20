@@ -56,6 +56,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "record.pause", label: "Pause Recording", params: "{} → {status, captured, elapsed, slide}" },
     UiCommand { id: "record.resume", label: "Resume Recording", params: "{} → {status, captured, elapsed, slide}" },
     UiCommand { id: "record.stop", label: "Stop Recording", params: "{} → {status, captured, elapsed, slide}" },
+    UiCommand { id: "record.discard", label: "Discard Retained Recording", params: "{} → {discarded: bool}" },
     UiCommand { id: "record.reset", label: "Reset the Recording Clock", params: "{} → {status, captured, elapsed, slide}" },
     UiCommand { id: "record.undo", label: "Undo the Recording Reset", params: "{} → {status, captured, elapsed, slide}" },
     UiCommand { id: "animation.preview", label: "Preview Animations", params: "{on?: bool, from?: effect index}" },

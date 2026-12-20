@@ -54,6 +54,8 @@ pub(crate) struct InkStroke {
 pub(crate) struct LiveStroke {
     pub points: Vec<Point>,
     pub in_take: Vec<bool>,
+    /// Slide-relative milliseconds at which each point was collected.
+    pub at_ms: Vec<u32>,
 }
 
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
@@ -113,6 +115,9 @@ pub struct Show {
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
+    /// The slide visit the take was held on, so returning to the same slide during a pause still
+    /// counts as a new visit on resume.
+    pause_visit: Option<u64>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take: the current device error, cleared by
@@ -328,6 +333,7 @@ impl Show {
             doc_uid: None,
             record_paused_at: None,
             pause_slide: None,
+            pause_visit: None,
             last_now: 0.0,
             mic_error: None,
             mic_take_error: None,
@@ -722,6 +728,7 @@ impl Show {
         if self.record_paused_at.is_none() {
             self.record_paused_at = Some(now);
             self.pause_slide = Some(self.state.slide);
+            self.pause_visit = Some(self.slide_visit);
         }
     }
 
@@ -729,7 +736,9 @@ impl Show {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
         let dt = (now - at).max(0.0);
-        let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        let moved_slide = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        let moved_visit = self.pause_visit.take().is_some_and(|visit| visit != self.slide_visit);
+        let moved = moved_slide || moved_visit;
         if moved {
             self.step_start = now;
             self.slide_start = now;
@@ -756,6 +765,7 @@ impl Show {
         self.capturing = false;
         self.record_paused_at = None;
         self.pause_slide = None;
+        self.pause_visit = None;
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
@@ -814,10 +824,16 @@ impl Show {
     #[cfg(test)]
     pub(crate) fn record_ink(&mut self, doc: &Presentation, points: &[Point], now: f64) {
         let in_take = self.captures_ink();
-        self.push_ink_stroke(doc, points, in_take, now);
+        let at_ms = self.ink_at_ms(now);
+        self.push_ink_stroke(doc, points, in_take, at_ms);
     }
 
-    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, now: f64) {
+    /// Slide-relative milliseconds at `now` for a freshly collected ink point.
+    pub(crate) fn ink_at_ms(&self, now: f64) -> u32 {
+        (((self.clock(now) - self.slide_start).max(0.0)) * 1000.0) as u32
+    }
+
+    fn push_ink_stroke(&mut self, doc: &Presentation, points: &[Point], in_take: bool, at_ms: u32) {
         let mode = self.ink_mode;
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !mode.draws() || !(w > 0.0 && h > 0.0) || points.len() < 2 {
@@ -833,7 +849,6 @@ impl Show {
         if norm.len() < 2 {
             return;
         }
-        let at_ms = (((self.clock(now) - self.slide_start).max(0.0)) * 1000.0) as u32;
         self.ink_strokes.push(InkStroke {
             points: norm,
             mode,
@@ -855,7 +870,8 @@ impl Show {
                 (None, true) => start = Some(i),
                 (Some(from), false) => {
                     if i - from >= 2 {
-                        self.push_ink_stroke(doc, &stroke.points[from..i], true, now);
+                        let at_ms = stroke.at_ms.get(from).copied().unwrap_or_else(|| self.ink_at_ms(now));
+                        self.push_ink_stroke(doc, &stroke.points[from..i], true, at_ms);
                     }
                     start = None;
                 }
@@ -864,13 +880,15 @@ impl Show {
         }
     }
 
-    /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
-    fn stash_ink(&mut self, doc: &Presentation, keep: bool, now: f64) {
+    /// Move the pen's strokes into the recording, in slide points. Always clears live ink. Whether
+    /// a stroke joined the take is its recorded membership, not the current capture status, so a
+    /// stroke captured before a pause is saved even if released while paused.
+    fn stash_ink(&mut self, doc: &Presentation, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
         let strokes = std::mem::take(&mut self.ink_strokes);
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         let Some(slide) = self.slide_id.or_else(|| doc.slides.get(self.state.slide).map(|s| s.id)) else { return };
-        if !keep || !(w > 0.0 && h > 0.0) {
+        if !(w > 0.0 && h > 0.0) {
             return;
         }
         for stroke in strokes {
@@ -978,7 +996,7 @@ impl Show {
                 }
                 // Material gathered on the outgoing slide belongs to that slide, not the one the
                 // new slide ID would name after the assignment below.
-                self.stash_ink(doc, live, now);
+                self.stash_ink(doc, now);
                 self.stash_laser(doc, live);
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
@@ -1370,18 +1388,17 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
         return;
     }
     let Some(mic) = mic else { return };
-    let dropped = mic.dropped();
-    let span = mic.buffered_seconds();
-    let (rate, samples) = mic.take();
-    if dropped {
+    let drained = mic.drain();
+    if drained.dropped {
         show.narration_cut = true;
     }
+    let (rate, samples) = (drained.rate, drained.samples);
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
     let Some(slide) = show.slide_id else { return };
     let elapsed = (show.clock(now) - show.slide_start).max(0.0);
-    let captured_secs = span.filter(|secs| secs.is_finite() && *secs >= 0.0).unwrap_or_else(|| samples.len() as f64 / f64::from(rate));
+    let captured_secs = drained.seconds.filter(|secs| secs.is_finite() && *secs >= 0.0).unwrap_or_else(|| samples.len() as f64 / f64::from(rate));
     let start = (elapsed - captured_secs).max(0.0);
     let pad = (start * f64::from(rate)).round() as usize;
     let visit = show.slide_visit;
@@ -1489,7 +1506,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             app.stop_mic();
         }
         show.mic_ok = false;
-        show.stash_ink(&doc, live, now);
+        show.stash_ink(&doc, now);
         show.stash_laser(&doc, live);
         if live {
             let slide = show.slide_id.or_else(|| doc.slides.get(show.state.slide).map(|s| s.id));

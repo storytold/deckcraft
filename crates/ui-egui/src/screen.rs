@@ -33,6 +33,12 @@ pub struct ScreenUi {
     /// The chosen target's index. `None` after a reload whose chosen identity disappeared: the
     /// user must pick the rediscovered target instead of the picker silently substituting one.
     selected: Option<usize>,
+    /// The target id the user chose (or the first listing selected), kept across a failed reload
+    /// while the list is temporarily empty so the same target is restored when it returns.
+    chosen_id: Option<u64>,
+    /// A successful listing has happened: the automatic first-target default applies only before
+    /// this, never again after a failed Reload cleared the list.
+    listed: bool,
     /// Record the whole target rather than `region`.
     full: bool,
     region: [i64; 4],
@@ -54,6 +60,8 @@ impl Default for ScreenUi {
             open: false,
             targets: Vec::new(),
             selected: None,
+            chosen_id: None,
+            listed: false,
             full: true,
             region: [0, 0, 64, 64],
             fps: 30,
@@ -88,8 +96,8 @@ fn reload(app: &mut SlideApp, refresh: bool) {
     // The list is re-read here (the picker opening, Refresh, a granted permission): the target the
     // user chose and the region they typed for it must survive that. Explicit Refresh asks the
     // host to re-list so a display whose identity changed is discovered under its new id.
-    let chosen = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| t.id);
-    let initial = app.screen.targets.is_empty() && app.screen.selected.is_none();
+    let chosen = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| t.id).or(app.screen.chosen_id);
+    let initial = !app.screen.listed;
     let region = app.screen.region;
     match app.run("show.screenRecord", serde_json::json!({"action": "targets", "refresh": refresh})) {
         Ok(v) => {
@@ -112,8 +120,10 @@ fn reload(app: &mut SlideApp, refresh: bool) {
                         .collect()
                 })
                 .unwrap_or_default();
+            app.screen.listed = true;
             app.screen.selected = selection_after_reload(chosen, initial, &app.screen.targets);
             if let Some(t) = app.screen.selected.and_then(|i| app.screen.targets.get(i)) {
+                app.screen.chosen_id = Some(t.id);
                 app.screen.region = region_after_reload(region, chosen == Some(t.id), t);
             }
             app.screen.error = None;
@@ -322,6 +332,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                             for (i, t) in app.screen.targets.iter().enumerate() {
                                 if ui.selectable_label(app.screen.selected == Some(i), t.label()).clicked() {
                                     app.screen.selected = Some(i);
+                                    app.screen.chosen_id = Some(t.id);
                                     app.screen.region = [0, 0, i64::from(t.width).max(64), i64::from(t.height).max(64)];
                                 }
                             }
@@ -508,6 +519,56 @@ mod tests {
         assert!(!can_record("ready", 1, false, false), "a listed target with no confirmed selection cannot record");
         assert!(!can_record("unavailable", 1, true, true), "an unsupported host stays unavailable");
         assert!(!can_record("permissionDenied", 0, true, false), "so does one without permission");
+    }
+
+    /// A failed Refresh clears the visible list but keeps the chosen target id and the fact that
+    /// the first listing already happened: the next successful Refresh restores the chosen target
+    /// when it returns and otherwise requires a new selection instead of defaulting to the first.
+    #[test]
+    fn a_failed_refresh_keeps_the_chosen_id_and_does_not_default_again() {
+        use deckcraft_screen::{CaptureOptions, CaptureStatus, CaptureTarget, ScreenError, ScreenFrame, ScreenIn, TargetKind};
+        use std::sync::{Arc, Mutex};
+        struct Host {
+            outcome: Arc<Mutex<Result<Vec<CaptureTarget>, ScreenError>>>,
+        }
+        impl ScreenIn for Host {
+            fn status(&mut self) -> CaptureStatus {
+                CaptureStatus::Ready
+            }
+            fn targets(&mut self) -> Result<Vec<CaptureTarget>, ScreenError> {
+                self.outcome.lock().unwrap().clone()
+            }
+            fn start(&mut self, _o: &CaptureOptions) -> Result<(), ScreenError> {
+                Ok(())
+            }
+            fn frame(&mut self) -> Result<Option<ScreenFrame>, ScreenError> {
+                Ok(None)
+            }
+            fn stop(&mut self) {}
+        }
+        let target = |id: u64| CaptureTarget { id, kind: TargetKind::Display, title: format!("Display {id}"), width: 1920, height: 1080 };
+        let outcome = Arc::new(Mutex::new(Ok(vec![target(2), target(1)])));
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.set_screen_host(Some(Box::new(Host { outcome: outcome.clone() })));
+        super::reload(&mut app, true);
+        assert_eq!(app.screen.selected, Some(0), "the first listing defaults to the first target");
+        assert_eq!(app.screen.chosen_id, Some(2));
+        // The user selects A (id 1), then an explicit Refresh fails and clears the list.
+        app.screen.selected = Some(1);
+        app.screen.chosen_id = Some(1);
+        *outcome.lock().unwrap() = Err(ScreenError::Unavailable);
+        super::reload(&mut app, true);
+        assert!(app.screen.targets.is_empty() && app.screen.selected.is_none());
+        assert_eq!(app.screen.chosen_id, Some(1), "a failed refresh keeps the chosen id");
+        // A returns: the chosen target is restored, not replaced by the automatic default.
+        *outcome.lock().unwrap() = Ok(vec![target(2), target(1)]);
+        super::reload(&mut app, true);
+        assert_eq!(app.screen.selected, Some(1), "the chosen id is restored when it returns");
+        // A is gone: the picker must not silently default to the first target.
+        *outcome.lock().unwrap() = Ok(vec![target(2)]);
+        super::reload(&mut app, true);
+        assert_eq!(app.screen.selected, None, "a gone chosen identity requires a new selection");
+        assert_eq!(app.screen.chosen_id, Some(1), "the chosen id is remembered until the user picks another");
     }
 
     /// Refresh keeps a target that is still listed; when the chosen display's identity changed and

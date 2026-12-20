@@ -157,15 +157,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     pause::ui(&mut right_ui, show, rec, now);
     record::ui(&mut right_ui, show, rec, now);
+    let discard_label = crate::tl!("Discard take");
     if rec.awaiting_retry
-        && button(&mut right_ui, "Discard take", true).on_hover_text("Throw away the retained recording that could not be saved").clicked()
+        && button(&mut right_ui, &discard_label, true)
+            .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved"))
+            .clicked()
     {
-        rec.discard(show);
-        app.set_status("The retained recording was discarded.");
+        rec.pending_discard = true;
     }
     reset::ui(&mut right_ui, rec, now);
 
-    let (status, dot) = if rec.awaiting_retry { ("Retained", RED) } else { (status_label(rec.status), timer::dot_color(rec.status)) };
+    let retained = crate::tl!("Retained");
+    let (status, dot) = if rec.awaiting_retry { (retained, RED) } else { (status_label(rec.status), timer::dot_color(rec.status)) };
     painter.text(egui::pos2(inner.max.x - 2.0, inner.max.y - 8.0), egui::Align2::RIGHT_BOTTOM, status, theme::font(10.0), dot);
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.

@@ -244,6 +244,26 @@ impl SlideApp {
                     s.keep_cursor = self.ui.show_keep_cursor;
                 }
             }
+            "record.discard" => {
+                let discarded = if let Some(show) = self.show.as_mut() {
+                    let mut rec = std::mem::take(&mut show.record_view);
+                    let was = rec.awaiting_retry;
+                    if was {
+                        rec.discard(show);
+                    } else {
+                        rec.pending_discard = false;
+                    }
+                    show.record_view = rec;
+                    was
+                } else {
+                    false
+                };
+                if discarded {
+                    self.set_status(crate::tl!("The retained recording was discarded."));
+                    return Ok(json!({"discarded": true}));
+                }
+                return Err("no retained recording to discard".into());
+            }
             "show.end" => {
                 if let Some(mut show) = self.show.take() {
                     let now = show.end_time();

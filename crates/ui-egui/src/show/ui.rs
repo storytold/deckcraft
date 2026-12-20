@@ -55,11 +55,16 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         None => app.session.active().map(|d| (d.uid, d.doc.clone())),
     };
     let Some((doc_uid, doc)) = found else {
-        // The show is being dropped: stop a live take's microphone before the show goes away.
-        if app.show.as_ref().is_some_and(|show| show.mic_tried) {
-            app.stop_mic();
+        // The show's own deck closed: end it through the same closed-destination path as an
+        // explicit end so a pending take is reported as not saved, never written to another deck.
+        if let Some(mut show) = app.show.take() {
+            let mic_tried = show.mic_tried;
+            let now = show.end_time();
+            let _ = super::save_take(app, &mut show, now);
+            if mic_tried {
+                app.stop_mic();
+            }
         }
-        app.show = None;
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
@@ -129,6 +134,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
     }
     finish(app, show, now, out.keep);
+    if app.show.as_ref().is_some_and(|show| show.record_view.pending_discard) {
+        let _ = app.run("record.discard", json!({}));
+    }
 }
 
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {

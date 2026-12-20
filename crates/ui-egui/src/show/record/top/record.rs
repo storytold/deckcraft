@@ -32,7 +32,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -
         RecordStatus::Recording | RecordStatus::Paused => "Stop",
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
-    let detail = if rec.awaiting_retry { "End the show to retry saving, or discard the retained take first" } else { hint(rec.status) };
+    let detail = if rec.awaiting_retry { crate::tl!("End the show to retry saving, or discard the retained take first") } else { hint(rec.status) };
     if button.on_hover_text(detail).clicked() {
         rec.toggle_record(show, now);
         return true;

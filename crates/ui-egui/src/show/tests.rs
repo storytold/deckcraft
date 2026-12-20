@@ -2355,6 +2355,90 @@ fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
     );
 }
 
+/// Pausing on a slide, visiting another and returning to the same slide before resuming is a new
+/// visit: resume resets the slide clock and supersedes the paused visit's pending narration.
+#[test]
+fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let first = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.slide_id = Some(first);
+    show.slide_visit = 1;
+    show.slide_start = 0.0;
+    let mut entry = super::NarrationTake::new(first, 1, 8_000);
+    let mut cut = false;
+    super::push_narration(&mut entry, 0, vec![0.25f32; 8_000], &mut cut);
+    show.narration.push(entry);
+    show.pause_recording(5.0);
+    let mut mic: super::MicSlot = None;
+    let to_second = show.state.goto(&doc, 1);
+    assert!(show.apply_with_mic(to_second, &doc, 6.0, &mut mic));
+    let to_first = show.state.goto(&doc, 0);
+    assert!(show.apply_with_mic(to_first, &doc, 8.0, &mut mic));
+    show.resume_recording(10.0);
+    assert!((show.slide_start - 10.0).abs() < 1e-9, "a new visit resets the slide clock even on the same slide index");
+    assert!(show.narration.iter().all(|n| n.slide != first), "the paused visit's pending narration is superseded");
+    show.end_take_timing(12.0);
+    let (slide, secs) = *show.timings.last().expect("the resumed visit records a timing");
+    assert_eq!(slide, first);
+    assert!((secs - 2.0).abs() < 1e-9, "the timing is measured from resume, not negative: {secs}");
+}
+
+/// A captured ink run uses the timestamp of its points when collected, not the time the pen is
+/// released after a pause.
+#[test]
+fn captured_ink_keeps_its_collection_time_across_a_pause() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.slide_id = Some(slide);
+    show.set_ink_mode(super::InkMode::Pen);
+    let stroke = super::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
+        in_take: vec![true, true, false],
+        at_ms: vec![100, 200, 5_000],
+    };
+    show.record_live_stroke(&doc, &stroke, 5.0);
+    assert_eq!(show.ink_strokes.len(), 1);
+    assert_eq!(show.ink_strokes[0].at_ms, Some(100), "the captured run keeps its first point's time");
+}
+
+/// A stroke captured before Pause and released while paused is stashed and saved even when the
+/// take stops from Paused without resuming; points drawn during the pause stay out.
+#[test]
+fn ink_captured_before_pause_is_saved_when_released_while_paused() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(slide);
+    show.set_ink_mode(super::InkMode::Pen);
+    let stroke = super::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
+        in_take: vec![true, true, false],
+        at_ms: vec![100, 200, 300],
+    };
+    show.record_live_stroke(&doc, &stroke, 1.0);
+    show.pause_recording(1.0);
+    show.end_recording();
+    show.record_view.status = super::record::RecordStatus::Idle;
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    show.doc_uid = Some(app.session.active().unwrap().uid);
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(|sh| deckcraft_engine::cmd::is_recorded_ink(sh));
+    assert!(saved, "captured ink is saved when the take stops from Paused");
+}
+
 /// A saved narration reaches the deck through a staged token: the command journal keeps no copy
 /// of the WAV bytes.
 #[test]

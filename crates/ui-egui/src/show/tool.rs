@@ -161,7 +161,8 @@ impl CanvasTool for ShowTool<'_> {
                 return ToolAction::Ignored;
             }
             let captured = self.show.captures_ink();
-            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured] });
+            let at_ms = self.show.ink_at_ms(cx.time);
+            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured], at_ms: vec![at_ms] });
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -173,12 +174,14 @@ impl CanvasTool for ShowTool<'_> {
         }
         let at = self.show.view.to_doc(pointer.pos);
         let captured = self.show.captures_ink();
+        let at_ms = self.show.ink_at_ms(cx.time);
         if self.slide_point(at)
             && let Some(stroke) = self.show.strokes.last_mut()
             && stroke.points.last() != Some(&at)
         {
             stroke.points.push(at);
             stroke.in_take.push(captured);
+            stroke.at_ms.push(at_ms);
             cx.request_repaint();
         }
     }

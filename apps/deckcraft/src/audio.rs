@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use deckcraft_media::{AudioOut, MicIn};
+use deckcraft_media::{AudioOut, MicDrain, MicIn};
 
 /// The first stream error since it was last reported. cpal calls the error callback on its
 /// realtime audio thread (on ALSA in a loop while the device stays broken), which must not log:
@@ -109,16 +109,39 @@ struct Capture {
     written: usize,
 }
 
+/// All capture state one start attempt owns. A fresh state is installed on every `start`, so a
+/// detached worker and its callbacks can only publish into their own attempt's state.
+#[derive(Default)]
+struct CaptureState {
+    buf: Mutex<Capture>,
+    error: ErrorSlot,
+    /// The device went away while capturing: the take ends, unlike a single dropped buffer.
+    dead: Arc<AtomicBool>,
+    /// The buffer hit its cap and later samples were dropped.
+    dropped: Arc<AtomicBool>,
+}
+
+impl CaptureState {
+    fn report(&self) {
+        if let Some(e) = take_stream_error(&self.error) {
+            log::warn!("microphone stream error: {e}");
+        }
+    }
+
+    fn failure(&self) -> Option<String> {
+        if !self.dead.load(Ordering::Relaxed) {
+            return None;
+        }
+        // Peek: `report` still logs the error, so this must not consume it.
+        Some(self.error.lock().ok().and_then(|kept| kept.clone()).unwrap_or_else(|| "the microphone is no longer available".to_string()))
+    }
+}
+
 /// The default input device. A worker thread owns the stream, so opening the device and the
 /// realtime capture never run on the UI thread; the callback appends mono f32 and the UI drains it.
 #[derive(Default)]
 pub struct CpalIn {
-    buf: Arc<Mutex<Capture>>,
-    error: ErrorSlot,
-    /// The device went away while capturing: the take ends, unlike a single dropped buffer.
-    dead: Arc<AtomicBool>,
-    /// The buffer hit its cap and later samples were dropped: `take` cannot see them.
-    dropped: Arc<AtomicBool>,
+    state: Arc<CaptureState>,
     /// The worker's start handshake, polled from the UI loop so opening a device (and any
     /// permission prompt) never blocks a frame. Failure reaches the UI through `failure()`.
     #[allow(dead_code)]
@@ -126,29 +149,20 @@ pub struct CpalIn {
     stop: Option<Arc<(Mutex<bool>, Condvar)>>,
     worker: Option<JoinHandle<()>>,
     /// Start-attempt liveness: a worker detached while still opening must not fail or feed a
-    /// later take. Each `start` publishes a fresh generation here; stale workers check it
-    /// before touching anything shared.
+    /// later take; each `start` publishes a fresh generation here.
     live: Arc<AtomicU64>,
     generation: u64,
 }
 
 /// Open the default input device and start capturing into `state`'s buffer. Runs on the worker,
 /// so a slow device or permission prompt never blocks the UI thread.
-fn open_capture(state: &WorkerState) -> Result<(cpal::Stream, u32), String> {
-    open_capture_into(state.buf.clone(), state.error.clone(), state.dead.clone(), state.dropped.clone(), state.generation, state.live.clone())
+fn open_capture(worker: &WorkerState) -> Result<(cpal::Stream, u32), String> {
+    open_capture_into(worker.state.clone(), worker.generation, worker.live.clone())
 }
 
-/// The device open with explicit capture state, so the generation check can gate the realtime
-/// callback too: a stale worker's stream errors must not fail the take that replaced it.
-#[allow(clippy::too_many_arguments)]
-fn open_capture_into(
-    buf: Arc<Mutex<Capture>>,
-    slot: ErrorSlot,
-    dead: Arc<AtomicBool>,
-    full: Arc<AtomicBool>,
-    generation: u64,
-    live: Arc<AtomicU64>,
-) -> Result<(cpal::Stream, u32), String> {
+/// The device open with its own attempt state, so a stale worker and its callbacks cannot touch
+/// the state of the take that replaced it.
+fn open_capture_into(state: Arc<CaptureState>, generation: u64, live: Arc<AtomicU64>) -> Result<(cpal::Stream, u32), String> {
     let dev = cpal::default_host().default_input_device().ok_or_else(|| "no microphone".to_string())?;
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
     let rate = cfg.sample_rate().0;
@@ -161,31 +175,31 @@ fn open_capture_into(
     }
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
-    let rate_slot = buf.clone();
-    // stream errors must not fail the take that replaced it.
-    let is_current = move || live.load(Ordering::Relaxed) == generation;
+    let err_state = state.clone();
     let err = move |e: cpal::StreamError| {
-        if !is_current() {
+        if live.load(Ordering::Relaxed) != generation {
             return;
         }
         if matches!(e, cpal::StreamError::DeviceNotAvailable) {
-            dead.store(true, Ordering::Relaxed);
+            err_state.dead.store(true, Ordering::Relaxed);
         }
-        keep_stream_error(&slot, &e);
+        keep_stream_error(&err_state.error, &e);
     };
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
+            let data_state = state.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
                     spill.extend_from_slice(data);
-                    if let Ok(mut g) = buf.try_lock() {
+                    if let Ok(mut g) = data_state.buf.try_lock() {
                         let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
-                            full.store(true, Ordering::Relaxed);
+                        let frames = all.len() / channels.max(1);
+                        if g.samples.len() + frames > cap {
+                            data_state.dropped.store(true, Ordering::Relaxed);
                         }
-                        g.written = g.written.saturating_add(all.len() / channels.max(1));
+                        g.written = g.written.saturating_add(frames);
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -195,16 +209,18 @@ fn open_capture_into(
         }
         cpal::SampleFormat::I16 => {
             let mut spill: Vec<f32> = Vec::new();
+            let data_state = state.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
-                    if let Ok(mut g) = buf.try_lock() {
+                    if let Ok(mut g) = data_state.buf.try_lock() {
                         let all = std::mem::take(&mut spill);
-                        if g.samples.len() + all.len() / channels.max(1) > cap {
-                            full.store(true, Ordering::Relaxed);
+                        let frames = all.len() / channels.max(1);
+                        if g.samples.len() + frames > cap {
+                            data_state.dropped.store(true, Ordering::Relaxed);
                         }
-                        g.written = g.written.saturating_add(all.len() / channels.max(1));
+                        g.written = g.written.saturating_add(frames);
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -218,27 +234,21 @@ fn open_capture_into(
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
     // which `Recorder::tick` discards and the take loses its beginning.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    state.buf.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
 
 impl CpalIn {
     fn report(&self) {
-        if let Some(e) = take_stream_error(&self.error) {
-            log::warn!("microphone stream error: {e}");
-        }
+        self.state.report();
     }
 }
 
-/// The capture state one worker owns: a detached worker from an older `start` must not fail or
-/// feed the take that replaced it, so each attempt carries its generation and checks it before
-/// touching anything shared.
+/// The capture state one worker owns, together with its attempt's generation. All mutable
+/// capture state lives in `state`, fresh per start, so a stale worker can only touch its own.
 struct WorkerState {
-    buf: Arc<Mutex<Capture>>,
-    error: ErrorSlot,
-    dead: Arc<AtomicBool>,
-    dropped: Arc<AtomicBool>,
+    state: Arc<CaptureState>,
     generation: u64,
     live: Arc<AtomicU64>,
 }
@@ -249,25 +259,17 @@ impl WorkerState {
     }
 
     fn report(&self) {
-        if let Some(e) = take_stream_error(&self.error) {
-            log::warn!("microphone stream error: {e}");
-        }
+        self.state.report();
     }
 }
 
 impl MicIn for CpalIn {
     fn start(&mut self) -> Result<(), String> {
         self.stop();
-        {
-            let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
-            g.rate = 0;
-            g.samples.clear();
-            g.written = 0;
-        }
-        self.dead.store(false, Ordering::Relaxed);
-        self.dropped.store(false, Ordering::Relaxed);
-        // A previous failure has been reported; the new take starts clean.
-        let _ = take_stream_error(&self.error);
+        // A fresh attempt state: no late worker or callback from an earlier start can change
+        // this take's rate, samples, dropped flag or failure state.
+        let state = Arc::new(CaptureState::default());
+        self.state = state.clone();
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);
@@ -277,14 +279,7 @@ impl MicIn for CpalIn {
         // The worker needs the capture parameters, not the whole mic: the UI-side `stop`,
         // `startup` and `worker` handles stay with the new take while a detached worker from
         // an older attempt may still be inside `open()`.
-        let this = WorkerState {
-            buf: self.buf.clone(),
-            error: self.error.clone(),
-            dead: self.dead.clone(),
-            dropped: self.dropped.clone(),
-            generation,
-            live: self.live.clone(),
-        };
+        let this = WorkerState { state, generation, live: self.live.clone() };
         let handle = std::thread::Builder::new()
             .name("deckcraft-mic".into())
             .spawn(move || {
@@ -320,9 +315,8 @@ impl MicIn for CpalIn {
                             let _ = tx.send(Err(e));
                             return;
                         }
-                        let error = this.error.clone();
-                        this.dead.store(true, Ordering::Relaxed);
-                        keep_stream_error(&error, &e);
+                        this.state.dead.store(true, Ordering::Relaxed);
+                        keep_stream_error(&this.state.error, &e);
                         let _ = tx.send(Err(e));
                     }
                 }
@@ -337,36 +331,39 @@ impl MicIn for CpalIn {
     }
 
     fn take(&mut self) -> (u32, Vec<f32>) {
-        let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
         let samples = std::mem::take(&mut g.samples);
         g.written = 0;
-        self.dropped.store(false, Ordering::Relaxed);
+        self.state.dropped.store(false, Ordering::Relaxed);
         (rate, samples)
     }
 
     fn captured(&self) -> usize {
-        self.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.len()
+        self.state.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.len()
     }
 
     fn dropped(&self) -> bool {
-        self.dropped.load(Ordering::Relaxed)
+        self.state.dropped.load(Ordering::Relaxed)
     }
 
     fn buffered_seconds(&self) -> Option<f64> {
-        let g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
         (g.written > 0 && g.rate > 0).then(|| g.written as f64 / f64::from(g.rate))
     }
 
+    fn drain(&mut self) -> MicDrain {
+        let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let rate = g.rate;
+        let samples = std::mem::take(&mut g.samples);
+        let written = std::mem::take(&mut g.written);
+        let dropped = self.state.dropped.swap(false, Ordering::Relaxed);
+        let seconds = (written > 0 && rate > 0).then(|| written as f64 / f64::from(rate));
+        MicDrain { rate, samples, seconds, dropped }
+    }
+
     fn failure(&self) -> Option<String> {
-        // A startup that failed and a lost device are both failed takes (the worker keeps the
-        // reason in the slot, so this is stable across calls). A single dropped buffer is not:
-        // it is logged and capture continues.
-        if !self.dead.load(Ordering::Relaxed) {
-            return None;
-        }
-        // Peek: `report` still logs the error, so this must not consume it.
-        Some(self.error.lock().ok().and_then(|kept| kept.clone()).unwrap_or_else(|| "the microphone is no longer available".to_string()))
+        self.state.failure()
     }
 
     fn stop(&mut self) {
@@ -391,7 +388,11 @@ impl MicIn for CpalIn {
             let _ = handle.join();
         }
         self.report();
-        self.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.clear();
+        {
+            let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
+            g.samples.clear();
+            g.written = 0;
+        }
     }
 }
 

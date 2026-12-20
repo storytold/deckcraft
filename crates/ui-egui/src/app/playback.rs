@@ -198,10 +198,14 @@ impl SlideApp {
             None => self.session.active().map(|d| (d.uid, d.doc.clone())),
         };
         let Some((doc_uid, doc)) = found else {
-            if self.show.as_ref().is_some_and(|show| show.mic_tried) {
-                self.stop_mic();
+            if let Some(mut show) = self.show.take() {
+                let mic_tried = show.mic_tried;
+                let now = show.end_time();
+                let _ = show::save_take(self, &mut show, now);
+                if mic_tried {
+                    self.stop_mic();
+                }
             }
-            self.show = None;
             if let Some(host) = self.services.presenter.as_mut() {
                 host.close();
             }
