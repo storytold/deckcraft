@@ -84,6 +84,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.view = fitted;
     }
     let mut out = Out { keep: true, actions: vec![] };
+    // The Record shell's pane background sits under the slide canvas, not over it.
+    if show.record && !show.recording_preview {
+        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
+        ui.painter().rect_filled(layout.full, egui::CornerRadius::ZERO, egui::Color32::from_rgb(16, 16, 18));
+    }
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
@@ -129,7 +134,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+    commands(bcx, app, show, p.doc, p.now, &p.zoom, out);
     advance(app, show, p.doc_uid, p.doc, p.now, out);
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
@@ -188,7 +193,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out);
+                    commands(bcx, app, show, p.doc, p.now, &p.zoom, out);
 
                     // Commands may reset the view; the tool must receive that view in this pass.
                     space.set_view(show.view);
@@ -402,10 +407,15 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
     bcx.publish(ShowCommands::Zoom, CommandState::new().checked(show.zoom_arm || show.zoomed).title(title.as_str()));
 }
 
-fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
+fn commands(bcx: &mut BodyCx<'_>, app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
     while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
+        // Command navigation applies its slide before returning; drain the outgoing slide's
+        // narration under the source index the action recorded.
+        if let Some(source) = show.narration_source.take() {
+            super::take_narration(app.services.mic.as_deref_mut(), show, source);
+        }
     }
 }
 
@@ -507,6 +517,9 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         if !show.apply(a, doc, now) {
             out.keep = false;
         }
+        if let Some(source) = show.narration_source.take() {
+            super::take_narration(app.services.mic.as_deref_mut(), show, source);
+        }
     }
     if !show.queue_clock_actions(doc, now, &mut out.actions) {
         out.keep = false;
@@ -515,6 +528,9 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         super::before_slide_change(app, show, &a);
         if !show.apply(a, doc, now) {
             out.keep = false;
+        }
+        if let Some(source) = show.narration_source.take() {
+            super::take_narration(app.services.mic.as_deref_mut(), show, source);
         }
     }
     if show.state.playing {

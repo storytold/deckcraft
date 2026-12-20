@@ -54,7 +54,7 @@ pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
 
 use crate::SlideApp;
 
-mod media;
+pub(crate) mod media;
 mod presenter;
 pub(crate) mod render;
 mod ui;
@@ -101,6 +101,10 @@ pub struct Show {
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
+    /// The show clock at the pause, so time-driven steps do not run while the take is held.
+    pause_clock: Option<f64>,
+    /// The slide a command-driven navigation left, for the narration drain that follows it.
+    narration_source: Option<usize>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take.
@@ -314,6 +318,8 @@ impl Show {
             record_view: record::RecordView::default(),
             record_paused_at: None,
             pause_slide: None,
+            pause_clock: None,
+            narration_source: None,
             last_now: 0.0,
             mic_error: None,
             timeline: None,
@@ -614,6 +620,7 @@ impl Show {
         self.show_start = now;
         self.last_move = now;
         self.record_paused_at = None;
+        self.pause_clock = None;
         self.mic_tried = false;
         self.mic_error = None;
         self.capturing = true;
@@ -640,8 +647,17 @@ impl Show {
         }
         self.mic_tried = true;
         match mic.start() {
-            Ok(()) => self.mic_ok = true,
-            Err(e) => self.mic_error = Some(e),
+            Ok(()) => {
+                self.mic_ok = true;
+                self.record_view.devices.mic.failed = false;
+                self.record_view.devices.mic.status = record::devices::DeviceStatus::On;
+            }
+            Err(e) => {
+                self.mic_error = Some(e);
+                // The switch must not claim a capture that never opened; a click retries.
+                self.record_view.devices.mic.failed = true;
+                self.record_view.devices.mic.status = record::devices::DeviceStatus::Off;
+            }
         }
     }
     /// A control-only take has no shell frame to connect the device control first: treat an
@@ -672,6 +688,7 @@ impl Show {
         if self.record_paused_at.is_none() {
             self.record_paused_at = Some(now);
             self.pause_slide = Some(self.state.slide);
+            self.pause_clock = Some(self.clock(now));
         }
     }
 
@@ -698,6 +715,7 @@ impl Show {
         self.capturing = false;
         self.record_paused_at = None;
         self.pause_slide = None;
+        self.pause_clock = None;
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
@@ -830,10 +848,14 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                if self.rehearse {
-                    self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
-                }
                 let from = self.frames.shown_slide();
+                // A continuous take records the outing slide's duration too, not only the last
+                // slide's; `save_take` adds the final one. Rehearsal timings keep one entry.
+                let source = from.or(self.last_viewed).unwrap_or(i);
+                if self.rehearse || (self.record && self.capturing) {
+                    self.timings.push((source, now - self.slide_start));
+                }
+                self.narration_source = Some(source);
                 if from != Some(i) {
                     self.last_viewed = from;
                 }
@@ -1088,6 +1110,9 @@ impl Show {
 
     /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
     pub(crate) fn clock(&self, now: f64) -> f64 {
+        if let Some(t) = self.pause_clock {
+            return t;
+        }
         match self.hold {
             Some(t) if self.started => self.show_start + t,
             _ => now,
@@ -1193,7 +1218,8 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        take_narration(mic.as_deref_mut(), show, show.state.slide);
+        let source = show.narration_source.take().or_else(|| show.frames.shown_slide()).or(show.last_viewed).unwrap_or(show.state.slide);
+        take_narration(mic.as_deref_mut(), show, source);
     }
 }
 

@@ -174,6 +174,12 @@ pub(crate) fn run_command(
             Some(show.state.prev(doc))
         }
         Cancel | Back => {
+            // Escape in the Record view belongs to its close confirmation, before the ordinary
+            // show cancel can set `keep = false` and end the take without asking.
+            if command == Cancel && show.record && !show.recording_preview && show.record_view.status != super::record::RecordStatus::Idle {
+                show.record_view.close_confirm = true;
+                return true;
+            }
             let cleared = command == Cancel && show.clear_goto();
             if !cleared && !show.back_out(presenter, zoom) {
                 keep = false;

@@ -49,7 +49,6 @@ pub(super) fn ink_mode(tool: InkTool) -> InkMode {
 }
 
 /// The toolbar choice for the show's ink mode.
-#[cfg(test)]
 pub(super) fn ink_tool(mode: InkMode) -> InkTool {
     match mode {
         InkMode::Arrow => InkTool::Arrow,
@@ -216,10 +215,21 @@ pub(super) fn ui(
         }
     }
 
-    // One source of truth for the canvas and the recording.
-    let mode = ink_mode(rec.ink.tool);
-    if show.ink_mode() != mode {
-        show.set_ink_mode(mode);
+    // One source of truth for the canvas and the recording. A toolbar click wins for this
+    // pass; otherwise a show command (Pen/Eraser) is copied into the toolbar instead of being
+    // overwritten by the stale toolbar mode on every frame.
+    let tool_clicked = tools.iter().any(|(_, resp)| resp.clicked());
+    if tool_clicked {
+        let mode = ink_mode(rec.ink.tool);
+        if show.ink_mode() != mode {
+            show.set_ink_mode(mode);
+        }
+    } else {
+        let tool = ink_tool(show.ink_mode());
+        if rec.ink.tool != tool {
+            rec.ink.tool = tool;
+            rec.ink.active = false;
+        }
     }
     let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
     let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());

@@ -131,6 +131,10 @@ pub struct CpalIn {
 
 /// Open the default input device and start capturing into `state`'s buffer. Runs on the worker,
 /// so a slow device or permission prompt never blocks the UI thread.
+fn current_attempt(live: &Arc<AtomicU64>, generation: u64) -> bool {
+    live.load(Ordering::Relaxed) == generation
+}
+
 fn open_capture(state: &WorkerState) -> Result<(cpal::Stream, u32), String> {
     open_capture_into(state.buf.clone(), state.error.clone(), state.dead.clone(), state.dropped.clone(), state.generation, state.live.clone())
 }
@@ -159,10 +163,10 @@ fn open_capture_into(
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
-    // stream errors must not fail the take that replaced it.
-    let is_current = move || live.load(Ordering::Relaxed) == generation;
+    // Stream errors must not fail the take that replaced this attempt.
+    let err_live = live.clone();
     let err = move |e: cpal::StreamError| {
-        if !is_current() {
+        if !current_attempt(&err_live, generation) {
             return;
         }
         if matches!(e, cpal::StreamError::DeviceNotAvailable) {
@@ -173,9 +177,13 @@ fn open_capture_into(
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
+            let live_cb = live.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
+                    if !current_attempt(&live_cb, generation) {
+                        return;
+                    }
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -191,9 +199,13 @@ fn open_capture_into(
         }
         cpal::SampleFormat::I16 => {
             let mut spill: Vec<f32> = Vec::new();
+            let live_cb = live.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
+                    if !current_attempt(&live_cb, generation) {
+                        return;
+                    }
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -210,6 +222,10 @@ fn open_capture_into(
         other => return Err(format!("unsupported microphone format {other:?}")),
     }
     .map_err(|e| e.to_string())?;
+    // A worker that was detached while opening must not publish its rate into the new take.
+    if !current_attempt(&live, generation) {
+        return Err("microphone attempt was cancelled".to_string());
+    }
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
     // which `Recorder::tick` discards and the take loses its beginning.
@@ -294,6 +310,9 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
+                        // Report success before waiting for Stop: `stop()` joins a worker that
+                        // is past `open()`, and detaches only one still opening.
+                        let _ = tx.send(Ok(()));
                         let (lock, cv) = &*worker_stop;
                         let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         while !*done {

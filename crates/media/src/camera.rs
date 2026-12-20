@@ -407,7 +407,7 @@ pub mod testing {
         pub fn fail(&self, error: CameraError) {
             let mut st = self.lock();
             if let Some(tx) = st.sender.take() {
-                let _ = tx.try_send(CameraEvent::Failed(error));
+                send_terminal(tx, CameraEvent::Failed(error));
             }
         }
 
@@ -415,7 +415,7 @@ pub mod testing {
         pub fn finish(&self) {
             let mut st = self.lock();
             if let Some(tx) = st.sender.take() {
-                let _ = tx.try_send(CameraEvent::Closed);
+                send_terminal(tx, CameraEvent::Closed);
             }
         }
 
@@ -443,6 +443,20 @@ pub mod testing {
 
     fn info_for(device: &CameraDesc, width: u32, height: u32) -> CameraInfo {
         CameraInfo { device: device.clone(), width, height, fps: 30.0, source_format: PixelFormat::Bgra8 }
+    }
+
+    /// A terminal event is not "latest wins": keep it until the host drains the channel. A full
+    /// channel hands the blocking send to a helper thread so the caller never stalls.
+    fn send_terminal(tx: mpsc::SyncSender<CameraEvent>, event: CameraEvent) {
+        match tx.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(event)) => {
+                std::thread::spawn(move || {
+                    let _ = tx.send(event);
+                });
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        }
     }
 
     /// One deterministic frame: the red channel varies with `seq`, so a test can tell frames apart
@@ -530,6 +544,17 @@ mod tests {
         assert_eq!((format.width, format.height), (1280, 720));
         assert_eq!(format.fps, 30.0);
         assert_eq!(format.pixel_format, PixelFormat::Bgra8);
+    }
+
+    #[test]
+    fn a_terminal_failure_survives_a_full_channel() {
+        let fake = FakeCamera::default().frames_on_start(1);
+        let mut session = fake.start(&CameraRequest::default()).expect("start");
+        // Opened and the initial frame fill the two-slot channel.
+        assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Opened(_))));
+        assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Frame(_))));
+        fake.fail(CameraError::InUse);
+        assert!(matches!(session.events.recv_timeout(std::time::Duration::from_secs(2)), Ok(CameraEvent::Failed(CameraError::InUse))));
     }
 
     #[test]

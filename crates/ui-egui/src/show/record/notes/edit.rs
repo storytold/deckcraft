@@ -42,6 +42,12 @@ impl State {
         self.doc = Some(doc);
         self.reset(slide);
     }
+
+    /// Load the destination slide's notes immediately: a focused field must not wait for the
+    /// unfocused refresh to replace the empty draft, or its next save overwrites the notes.
+    pub(super) fn load(&mut self, body: &deckcraft_model::text::TextBody) {
+        self.draft = Draft::new(body);
+    }
 }
 
 /// The editor's fixed id, shared by every slide so focus survives a slide change cleanly.
