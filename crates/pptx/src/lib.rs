@@ -641,17 +641,16 @@ const NS_DC_INK: &str = "https://deckcraft.app/ns/ink";
 fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
     // A slide can already carry this recording extension (a previous save, or a take that
     // touched the slide earlier): replace it so the current take wins instead of being skipped.
-    if let Some(at) = xml.find(&format!("uri=\"{uri}\"")) {
-        if let Some(start) = xml[..at].rfind("<p:ext")
-            && let Some(open_end) = xml[start..].find('>')
-        {
-            let open_end = start + open_end + 1;
-            let self_closing = xml[..open_end].ends_with("/>");
-            let end =
-                if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
-            xml.replace_range(start..end, ext);
-            return;
-        }
+    if let Some(at) = xml.find(&format!("uri=\"{uri}\""))
+        && let Some(start) = xml[..at].rfind("<p:ext")
+        && let Some(open_end) = xml[start..].find('>')
+    {
+        let open_end = start + open_end + 1;
+        let self_closing = xml[..open_end].ends_with("/>");
+        let end =
+            if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
+        xml.replace_range(start..end, ext);
+        return;
     }
     if let Some(start) = xml.find("<p:extLst>")
         && let Some(end) = xml[start..].find("</p:extLst>")
