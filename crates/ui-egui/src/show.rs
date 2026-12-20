@@ -1375,7 +1375,13 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }}));
         }
         let lc = doc.show.laser_color;
+        // Pause/Stop can stash several segments for one slide; `show.laser` replaces the whole
+        // trace, so emit one merged replacement per slide instead of dropping earlier segments.
+        let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
         for (i, pts) in &show.laser_saved {
+            laser_by_slide.entry(*i).or_default().extend_from_slice(pts);
+        }
+        for (i, pts) in laser_by_slide {
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
