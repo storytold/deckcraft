@@ -154,6 +154,9 @@ pub struct Show {
     /// Allocation identity of the presentation the take belongs to: switching tabs to another
     /// deck must never commit this take there, even when the slide ids happen to match.
     take_doc: usize,
+    /// Stable document identity once the show is bound to a session. An edit swaps the
+    /// presentation allocation, so production binds the take to `DocState.uid` instead.
+    take_uid: Option<u64>,
     /// The current slide's timing, ink and narration have been moved into the take's buffers.
     /// A failed save keeps the sealed take for a retry without appending them twice.
     take_sealed: bool,
@@ -350,6 +353,7 @@ impl Show {
             timings: vec![],
             take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
             take_doc: doc as *const Presentation as usize,
+            take_uid: None,
             take_sealed: false,
             take_save_failed: false,
             last_move: 0.0,
@@ -650,9 +654,14 @@ impl Show {
 
     /// Snapshot the slide identities as capture starts, not as the show opens: edits made while
     /// the view is idle are fine, edits after Record are not.
-    pub(crate) fn refresh_take_slides(&mut self, doc: &Presentation) {
+    pub(crate) fn bind_take_doc(&mut self, uid: u64) {
+        self.take_uid = Some(uid);
+    }
+
+    pub(crate) fn refresh_take_slides(&mut self, doc: &Presentation, uid: u64) {
         self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
         self.take_doc = doc as *const Presentation as usize;
+        self.take_uid = Some(uid);
         self.take_sealed = false;
         self.take_save_failed = false;
     }
@@ -1236,7 +1245,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     // The take belongs to the presentation it was captured in, not merely to a slide-id sequence:
     // an authorized client can open another deck with the same ids while the show stays up.
-    if show.take_doc != doc as *const Presentation as usize {
+    let owner_ok = match show.take_uid {
+        Some(uid) => app.session.active().is_some_and(|d| d.uid == uid),
+        None => show.take_doc == doc as *const Presentation as usize,
+    };
+    if !owner_ok {
         if show.mic_tried {
             app.stop_mic();
         }

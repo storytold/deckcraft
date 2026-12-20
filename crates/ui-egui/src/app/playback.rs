@@ -207,6 +207,7 @@ impl crate::SlideApp {
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
             let mut show = show::Show::new(&d.doc, from, reading, false);
+            show.bind_take_doc(d.uid);
             show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
             show.instance = self.show_instance;
             show.keep_cursor = self.ui.show_keep_cursor;

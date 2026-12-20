@@ -134,6 +134,26 @@ fn a_take_never_writes_to_another_presentation_with_the_same_slide_ids() {
     assert!(other_session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was written to the other deck");
 }
 
+/// An ordinary edit replaces the presentation allocation; the take follows the session identity.
+#[test]
+fn a_take_survives_an_edit_that_reallocates_the_document() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let (uid, doc) = {
+        let active = app.session.active().unwrap();
+        (active.uid, active.doc.clone())
+    };
+    let mut show = Show::new(&doc, 0, false, false);
+    show.bind_take_doc(uid);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.run("slide.notes", json!({"text": "edited while recording"})).expect("edit the notes");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(super::save_take(&mut app, &mut show, &doc, 1.0), "the take still belongs to this session");
+    let saved = app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
+    assert_eq!(saved, Some(1000), "{:?}", app.status);
+}
+
 /// A failed save retains the sealed take: retrying it does not append the live slide's data twice.
 #[test]
 fn a_failed_take_save_keeps_the_take_sealed_for_a_retry() {

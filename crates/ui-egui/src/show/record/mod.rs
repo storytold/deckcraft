@@ -368,7 +368,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // Record/Resume opens the shared microphone here, after the device toggle has been read.
     // Pause/Stop drain and stop it below; a missing or switched-off device stays timing-only.
     if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
-        show.refresh_take_slides(doc);
+        show.refresh_take_slides(doc, app.session.active().map_or(0, |d| d.uid));
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
     } else if was_status == RecordStatus::Paused && rec.status == RecordStatus::Recording {
         // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.

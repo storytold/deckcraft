@@ -596,7 +596,7 @@ pub(crate) fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value
         if show.record {
             let enabled = show.record_view.mic_enabled();
             if let Some(document) = app.session.active() {
-                show.refresh_take_slides(&document.doc);
+                show.refresh_take_slides(&document.doc, document.uid);
             }
             show.begin_recording_with_mic(&mut app.services.mic, enabled, ctx.input(|input| input.time));
             // The shell's Record button sets this too: save_take gates on it, so a control-only
