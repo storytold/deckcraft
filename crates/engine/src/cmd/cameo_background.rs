@@ -580,11 +580,14 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
     let matte = if mode == CameraBackgroundMode::Normal {
         None
     } else {
+        // Check the host's model probe before the cached matte: a model removed while the session
+        // ran must not keep being served by the cache. `ensure_segmenter` clears the cache when it
+        // drops a stale segmenter.
+        s.ensure_segmenter().map_err(EngineError::Other)?;
         let key = preview_key(&frame);
         match s.cached_preview_matte(key) {
             Some(m) => Some(m),
             None => {
-                s.ensure_segmenter().map_err(EngineError::Other)?;
                 let segmenter = s.segmenter_mut().ok_or_else(|| {
                     EngineError::Other(
                         deckcraft_matte::MatteError::Unavailable(
@@ -720,6 +723,44 @@ mod tests {
         assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], "stub-segmenter");
         s.execute("cameo.backgroundPreview", &json!({"frame": png(8, 8, [1, 2, 3, 255]), "mode": "removed"})).expect("the model appeared");
         assert_eq!(loads.load(Ordering::Relaxed), attempts + 1);
+    }
+
+    /// A model removed while a segmenter is loaded (a headless MCP server outliving the install)
+    /// must not be served from the loaded segmenter: state reports none and preview reloads.
+    #[test]
+    fn a_removed_model_is_not_served_from_a_loaded_segmenter() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let installed = Arc::new(AtomicBool::new(true));
+        let (name_flag, load_flag) = (Arc::clone(&installed), Arc::clone(&installed));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&loads);
+        let mut s = with_cameo();
+        s.set_segmenter_loader(crate::SegmenterLoader {
+            name: Box::new(move || name_flag.load(Ordering::Relaxed).then_some("stub-segmenter")),
+            load: Box::new(move || {
+                count.fetch_add(1, Ordering::Relaxed);
+                if load_flag.load(Ordering::Relaxed) {
+                    Ok(Box::new(EllipseSegmenter::default()) as Box<dyn Segmenter>)
+                } else {
+                    Err("Background model not installed".to_string())
+                }
+            }),
+            identity: Box::new(|| Some(1)),
+        });
+        let preview = json!({"frame": png(8, 8, [1, 2, 3, 255]), "mode": "removed"});
+        s.execute("cameo.backgroundPreview", &preview).expect("preview");
+        assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], Segmenter::name(&EllipseSegmenter::default()));
+        installed.store(false, Ordering::Relaxed);
+        assert!(
+            s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"].is_null(),
+            "a removed model is not reported from the loaded segmenter"
+        );
+        assert!(s.execute("cameo.backgroundPreview", &preview).is_err(), "preview refuses after removal");
+        installed.store(true, Ordering::Relaxed);
+        assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], "stub-segmenter");
+        s.execute("cameo.backgroundPreview", &preview).expect("the model is back");
     }
 
     /// A repaired model keeps the same name but changes identity: the cached failure must be

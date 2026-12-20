@@ -666,7 +666,14 @@ impl Session {
     /// `Ok(())` and its commands name the missing model themselves.
     pub fn ensure_segmenter(&mut self) -> std::result::Result<(), String> {
         if self.segmenter.is_some() {
-            return Ok(());
+            // A segmenter loaded through the host's loader is stale once the host's cheap probe no
+            // longer names a model (removed while the session ran). Do not serve it, and do not
+            // report it from `segmenter_name`: drop it and ask the loader again.
+            let removed = self.segmenter_loader.is_some() && self.probe_model().is_none();
+            if !removed {
+                return Ok(());
+            }
+            self.clear_segmenter();
         }
         // A model that appeared since the failure (installed while the app was running) is worth
         // another attempt; an unchanged probe keeps the remembered sentence instead of hashing the
@@ -746,6 +753,9 @@ impl Session {
     /// the caller; a preview does the loading.
     pub fn segmenter_name(&self) -> Option<&'static str> {
         if let Some(segmenter) = &self.segmenter {
+            if self.segmenter_loader.is_some() && self.probe_model().is_none() {
+                return None;
+            }
             return Some(segmenter.name());
         }
         self.probe_model()
