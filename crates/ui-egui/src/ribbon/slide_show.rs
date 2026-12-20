@@ -96,6 +96,16 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label(crate::i18n::t_flat("From Current Slide"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
+        if Button::new(crate::i18n::t_flat("Audio"))
+            .icon(Icon::Audio.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(app.has_mic())
+            .tooltip(TooltipSpec::new(if app.has_mic() { "Record audio" } else { "No microphone is available" }))
+            .show(ui)
+            .clicked()
+        {
+            let _ = app.start_audio_recording();
+        }
     });
     row.group(RibbonGroup::new("record.help", "Learn More", Icon::Help.id().into()), |ui| {
         if Button::new(crate::i18n::t_flat("Learn More")).icon(Icon::Help.id()).arrangement(Arrangement::Stacked).show(ui).clicked() {

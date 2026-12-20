@@ -323,7 +323,7 @@ fn paint_tool(ui: &Ui, rect: Rect, icon: crate::icons::Icon, resp: &egui::Respon
         p.rect_filled(rect, CornerRadius::same(6), bg);
     }
     let ink = if on { Color32::WHITE } else { Color32::from_gray(220) };
-    crate::icons::paint(p, rect.shrink(7.0), icon, ink, !enabled);
+    crate::icons::paint(ui, rect.shrink(7.0), icon, ink, !enabled);
 }
 
 fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool) {

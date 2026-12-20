@@ -514,6 +514,7 @@ pub mod testing {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use super::testing::FakeCamera;
     use super::*;
 
     /// A backend that only implements the required methods.
@@ -548,7 +549,7 @@ mod tests {
 
     #[test]
     fn a_terminal_failure_survives_a_full_channel() {
-        let fake = FakeCamera::default().frames_on_start(1);
+        let mut fake = FakeCamera::default().frames_on_start(1);
         let mut session = fake.start(&CameraRequest::default()).expect("start");
         // Opened and the initial frame fill the two-slot channel.
         assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Opened(_))));

@@ -359,10 +359,12 @@ pub fn register() {
 /// Draw an icon inside `rect` for controls that still paint their own chrome (the Record shell).
 /// Upstream's icon geometry is registered as SVG; this text fallback keeps the control legible
 /// where the framework's SVG painter is not available.
-pub fn paint(painter: &egui::Painter, rect: egui::Rect, icon: Icon, ink: egui::Color32, disabled: bool) {
+pub fn paint(ui: &egui::Ui, rect: egui::Rect, icon: Icon, ink: egui::Color32, disabled: bool) {
     let color = if disabled { ink.gamma_multiply(0.4) } else { ink };
-    let size = rect.height().min(rect.width()).max(6.0) * 0.5;
-    painter.text(rect.center(), egui::Align2::CENTER_CENTER, icon.name(), egui::FontId::proportional(size), color);
+    let mut spec = craft::ui::primitives::IconSpec::svg(icon.id());
+    spec.color = Some(craft::ui::style::StyleColor(color));
+    let env = craft::ui::runtime::env::Env::of(ui);
+    craft::ui::primitives::paint_icon(ui.painter(), &env.tokens, craft::i18n::Direction::Ltr, rect, &spec);
 }
 
 #[cfg(test)]

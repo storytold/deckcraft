@@ -93,6 +93,15 @@ impl CanvasTool for ShowTool<'_> {
         // Only a move or entry event is movement: hover, a press-only rehover and key or modifier stir are not.
         if cx.pointer_moved() {
             self.show.last_move = now;
+            // A recorded take keeps the laser pointer's path, not only its last painted dot.
+            if self.show.laser
+                && self.show.capturing
+                && let Some(pointer) = cx.pointer
+            {
+                let at = self.show.view.to_doc(pointer.pos);
+                let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+                self.show.note_laser(at.x, at.y, t_ms);
+            }
         }
         let Some(space) = cx.space() else { return };
         let scheme = space.zoom_scheme();
@@ -186,15 +195,34 @@ impl CanvasTool for ShowTool<'_> {
         if pointer.button != PointerButton::Primary {
             return;
         }
+        let now = self.time(cx);
         if self.show.pen {
             // A press without movement leaves no ink geometry behind.
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
+                return;
+            }
+            // Keep the stroke for live drawing and, during a take, also hand it to the recording
+            // in normalized slide coordinates with its entry-relative time.
+            if self.show.capturing
+                && let Some(stroke) = self.show.strokes.last()
+            {
+                let (w, h) = (self.doc.slide_size.width, self.doc.slide_size.height);
+                if w > 0.0 && h > 0.0 {
+                    let points = stroke.iter().map(|p| pos2((p.x / w) as f32, (p.y / h) as f32)).collect();
+                    let at_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+                    self.show.ink_strokes.push(super::InkStroke {
+                        points,
+                        mode: self.show.ink_mode(),
+                        color: self.show.ink_color(),
+                        width: INK_WIDTH as f64,
+                        at_ms: Some(at_ms),
+                        in_take: true,
+                    });
+                }
             }
             return;
         }
-        // PLAN: plan error: ToolContext needs the release-click verdict from ToolHost::phase's PressPhase::Release to suppress actions after a drag (canvas-w4).
-        let now = self.time(cx);
         let at = self.show.view.to_doc(pointer.pos);
         self.hit(pointer, cx);
         // Canvas controls own their initiating presses before the background tool. Media shape

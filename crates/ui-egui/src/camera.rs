@@ -377,6 +377,9 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     };
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
     let view = *view;
+    // An opaque camera frame needs no black backing: painting both would compose two
+    // half-opacities when the Cameo fades, giving 0.75 coverage instead of 0.5.
+    let opaque = app.camera.frame().is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[3] == 255));
     // The animation preview can hide, move, scale or fade a Cameo: the live frame follows the
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
@@ -412,7 +415,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, clip, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, opaque, clip, &to_screen)));
     }
     layers
 }
@@ -598,10 +601,11 @@ fn paint_cameo(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, clip, to_screen));
+    painter.extend(cameo_shapes(texture, shape, x, opacity, opaque, clip, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
@@ -612,6 +616,7 @@ fn cameo_shapes(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Vec<egui::Shape> {
@@ -627,6 +632,9 @@ fn cameo_shapes(
     let mesh = cameo_mesh_clipped(&fills, x, crop, texture.id(), texture.size(), tint, to_screen, clip);
     if mesh.is_empty() {
         return vec![];
+    }
+    if opaque {
+        return vec![egui::Shape::mesh(mesh)];
     }
     // A dark backing over the same triangles, so a frame that arrives with transparency or not at
     // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
@@ -646,10 +654,11 @@ pub(crate) fn paint_cameo_clipped(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    opaque: bool,
     clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, clip, to_screen);
+    paint_cameo(painter, texture, shape, x, opacity, opaque, clip, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,

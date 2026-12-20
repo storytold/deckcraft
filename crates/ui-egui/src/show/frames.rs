@@ -104,6 +104,8 @@ struct WantedPreview {
 /// the show's slide has no visible Cameo.
 pub(crate) struct CameraLayer {
     pub texture: egui::TextureHandle,
+    /// The frame carries no transparency, so its Cameo mesh needs no black backing.
+    pub opaque: bool,
     pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)>,
 }
 
@@ -463,6 +465,7 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
+    let camera_opaque = camera.frame().is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[3] == 255));
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
     let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
@@ -503,7 +506,7 @@ pub(crate) fn prepare(
         }
         overlays.push(Some(overlay));
     }
-    let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, cameos });
+    let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, opaque: camera_opaque, cameos });
     let mut prepared =
         PaintFrame { key: key.clone(), hidden, live, overlays, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
@@ -687,7 +690,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 meshes.push(mask);
             }
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, st.clip, &to_screen);
+            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

@@ -1483,6 +1483,9 @@ fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
             return true;
         }
     }
+    if matches!(&sh.fill, Some(deckcraft_model::style::Fill::Picture(p)) if p.media == id) {
+        return true;
+    }
     match &sh.kind {
         ShapeKind::Media(c) => c.media == id || c.poster == Some(id),
         // An artistic effect's original is still needed to change or remove the effect
