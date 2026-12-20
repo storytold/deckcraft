@@ -34,6 +34,9 @@ where
         return Err(format!("{} is a symlink; refusing to install a model through it", dir.display()));
     }
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // Commit the provenance sidecar before the model files: a later sidecar failure can no longer
+    // leave a Ready model whose promised provenance never landed.
+    model::write_sidecar(dir, manifest).map_err(|e| format!("cannot write the manifest sidecar: {e}"))?;
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
@@ -46,7 +49,6 @@ where
         }
         fetch(file, dir, total, &mut done, progress)?;
     }
-    model::write_sidecar(dir, manifest).map_err(|e| format!("cannot write the manifest sidecar: {e}"))?;
     progress(total, total);
     Ok(())
 }

@@ -33,6 +33,8 @@ pub struct DownloadJob {
     cancel: Arc<AtomicBool>,
     pub done: u64,
     pub total: u64,
+    /// The grant in force when the download was started; completion is verified under it.
+    roots: Option<Arc<file_access::AutomationRoots>>,
 }
 
 enum DownloadEvent {
@@ -238,17 +240,26 @@ impl Subtitles {
     /// replaces [`Self::model`] when it arrives.
     fn verify_off_thread(&mut self, dir: PathBuf) {
         let roots = file_access::current();
+        self.verify_off_thread_under(dir, roots);
+    }
+
+    /// Verify under the grant that owns the job, not whichever frame happens to receive it.
+    fn verify_off_thread_under(&mut self, dir: PathBuf, roots: Option<Arc<file_access::AutomationRoots>>) {
         self.verify_off_thread_with(dir, move |worker_dir, worker_stop, tx| {
             std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
                 let status = file_access::confine(roots.as_ref(), || {
-                    file_access::check_read_path(&worker_dir).ok()?;
                     let manifest = whisper_tiny();
-                    if !manifest
-                        .files
-                        .iter()
-                        .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&worker_dir.join(name)).is_ok()))
-                    {
-                        return None;
+                    let readable = file_access::check_read_path(&worker_dir).is_ok()
+                        && manifest
+                            .files
+                            .iter()
+                            .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&worker_dir.join(name)).is_ok()));
+                    if !readable {
+                        return Some(ModelStatus {
+                            state: ModelState::Incomplete,
+                            dir: Some(worker_dir.clone()),
+                            problem: Some("the model files are outside the read grant".into()),
+                        });
                     }
                     model::check_dir_until(&worker_dir, &manifest, &worker_stop)
                 });
@@ -410,6 +421,7 @@ impl Subtitles {
         // An agent's click runs inside its folder grant. The download worker must keep that
         // grant: otherwise it could write the model outside the folder the person allowed.
         let roots = file_access::current();
+        let job_roots = roots.clone();
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -428,7 +440,7 @@ impl Subtitles {
         match spawned {
             Ok(_) => {
                 self.download_error = None;
-                self.download = Some(DownloadJob { rx, cancel, done: 0, total: whisper_tiny().total_bytes() });
+                self.download = Some(DownloadJob { rx, cancel, done: 0, total: whisper_tiny().total_bytes(), roots: job_roots });
             }
             Err(e) => self.download_error = Some(format!("cannot start the download: {e}")),
         }
@@ -523,7 +535,8 @@ impl Subtitles {
         }
         if let Some((cancelled, result)) = finished {
             // The worker has exited: only now is the job no longer busy, so a retry cannot share
-            // its `.part` path with it.
+            // its `.part` path with it. Completion keeps the grant of the job that started it.
+            let job_roots = self.download.as_ref().and_then(|job| job.roots.clone());
             self.download = None;
             if cancelled {
                 // A failed cancelled install has no result to take over the operator's chosen
@@ -535,7 +548,7 @@ impl Subtitles {
                 self.suppress_retry = true;
                 self.adopted = None;
                 let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
-                self.verify_off_thread(dir);
+                self.verify_off_thread_under(dir, job_roots);
                 return;
             }
             match result {
@@ -550,7 +563,7 @@ impl Subtitles {
                     }
                     // The install root is now the folder in use, not one picked by hand.
                     self.adopted = None;
-                    self.verify_off_thread(dir);
+                    self.verify_off_thread_under(dir, job_roots);
                 }
                 Err(e) => self.download_error = Some(e),
             }
