@@ -40,7 +40,7 @@ fn member_at(children: &[Shape], to_abs: Affine, p: Point, tol: f64) -> Option<S
 /// The box whose text is being edited on the slide (not speaker notes, not a table cell).
 pub(super) struct EditedBox {
     pub(super) id: ShapeId,
-    pub(super) xfrm: Xfrm,
+    pub(super) zone: EditZone,
     /// Its frame can be grabbed to move it: not a line (no frame to grab) and not locked.
     pub(super) movable: bool,
 }
@@ -55,9 +55,14 @@ pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: Sha
         if s.id == target {
             return false;
         }
-        if deckcraft_model::find_shape(std::slice::from_ref(s), target).is_some() {
-            // The group holding the text: look among its members.
-            return shape_in_front(st, s.children(), target, p, tol, depth + 1);
+        if let ShapeKind::Group { children, child } = &s.kind
+            && deckcraft_model::find_shape(children, target).is_some()
+        {
+            // Compare siblings in the same coordinate space as the edited member.
+            let x = xfrm_of(&st.doc, &st.selection, s);
+            let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+            let local = deckcraft_geom::group_child_affine(&x, ch).inverse() * p;
+            return shape_in_front(st, children, target, local, tol, depth + 1);
         }
         if !s.hidden && hit_shape(st, s, p, tol).is_some() {
             return true;
@@ -66,13 +71,14 @@ pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: Sha
     false
 }
 
-pub(super) fn edited_box(st: &crate::DocState) -> Option<EditedBox> {
+pub(super) fn edited_box(st: &crate::DocState, p: Point, tol: f64) -> Option<EditedBox> {
     let t = st.selection.text.as_ref()?;
     if t.notes || t.cell.is_some() {
         return None;
     }
-    let sh = st.shape(t.shape)?;
-    Some(EditedBox { id: t.shape, xfrm: xfrm_of(&st.doc, &st.selection, sh), movable: !sh.is_line() && !sh.locked })
+    let (sh, to_slide) = crate::connect::locate(&st.doc, &st.selection, st.shapes(), t.shape)?;
+    let zone = edit_zone(&xfrm_of(&st.doc, &st.selection, sh), to_slide.inverse() * p, tol);
+    Some(EditedBox { id: t.shape, zone, movable: !sh.is_line() && !sh.locked })
 }
 
 /// Where a point falls against the box of the text being edited.

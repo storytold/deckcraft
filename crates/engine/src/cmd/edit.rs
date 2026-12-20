@@ -594,8 +594,15 @@ fn rename_automatic(sh: &mut Shape, taken: &mut std::collections::HashSet<String
 
 fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
-    let off = s.prefs.duplicate_offset;
-    let last = s.doc()?.last_duplicate.clone();
+    let new_ids = duplicate_shapes(s, &ids, false)?;
+    Ok(json!({"ids": new_ids}))
+}
+
+/// Dragging shares Duplicate's stacking order and group membership, but supplies its
+/// own displacement and doesn't advance the keyboard command's repeat offset.
+pub(crate) fn duplicate_shapes(s: &mut Session, ids: &[ShapeId], in_place: bool) -> Result<Vec<ShapeId>> {
+    let off = if in_place { 0.0 } else { s.prefs.duplicate_offset };
+    let last = if in_place { None } else { s.doc()?.last_duplicate.clone() };
     let (new_ids, made) = s.edit(|doc, sel| {
         let list = super::current_shapes(doc, sel).cloned().unwrap_or_default();
         let mut copies: Vec<Shape> = list.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
@@ -603,7 +610,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         // the slide so that its copy is offset on the slide as a top-level copy is.
         let top = copies.len();
         let mut to_slide = vec![None; top];
-        for id in grouped_targets(&list, &ids) {
+        for id in grouped_targets(&list, ids) {
             if let Some((m, a)) = crate::connect::locate(doc, sel, &list, id) {
                 copies.push(m.clone());
                 to_slide.push(Some(a));
@@ -662,8 +669,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         let made = (sel.slide, sel.target, sources.into_iter().zip(new_ids.iter().copied()).collect());
         Ok((new_ids, made))
     })?;
-    s.doc_mut()?.last_duplicate = Some(made);
-    Ok(json!({"ids": new_ids}))
+    if !in_place {
+        s.doc_mut()?.last_duplicate = Some(made);
+    }
+    Ok(new_ids)
 }
 
 /// The shapes in `ids` that are inside groups, in drawing order, without those in a group that is
@@ -688,7 +697,7 @@ fn grouped_targets(list: &[Shape], ids: &[ShapeId]) -> Vec<ShapeId> {
 
 /// The offset in the space `to_slide` maps onto the slide that moves a shape by (`dx`, `dy`) on
 /// the slide. A group with no width or height draws nothing, and the offset stays as it is.
-fn offset_in(to_slide: deckcraft_geom::Affine, dx: f64, dy: f64) -> (f64, f64) {
+pub(crate) fn offset_in(to_slide: deckcraft_geom::Affine, dx: f64, dy: f64) -> (f64, f64) {
     let back = to_slide.inverse();
     let v = back * deckcraft_geom::Point::new(dx, dy) - back * deckcraft_geom::Point::ZERO;
     if v.x.is_finite() && v.y.is_finite() { (v.x, v.y) } else { (dx, dy) }

@@ -32,20 +32,32 @@ pub fn sites_in(doc: &Presentation, sel: &Selection, s: &Shape, to_abs: Affine) 
 /// space its box lives in onto the slide: a connector glues to a grouped shape, as in PowerPoint,
 /// and its sites are where the group draws them.
 pub fn locate<'a>(doc: &Presentation, sel: &Selection, shapes: &'a [Shape], id: ShapeId) -> Option<(&'a Shape, Affine)> {
-    fn rec<'a>(doc: &Presentation, sel: &Selection, shapes: &'a [Shape], id: ShapeId, to_abs: Affine, depth: usize) -> Option<(&'a Shape, Affine)> {
+    locate_with_lock(doc, sel, shapes, id).map(|(shape, transform, _)| (shape, transform))
+}
+
+/// Also report whether the shape or any group on the path to it is locked.
+pub(crate) fn locate_with_lock<'a>(doc: &Presentation, sel: &Selection, shapes: &'a [Shape], id: ShapeId) -> Option<(&'a Shape, Affine, bool)> {
+    fn rec<'a>(
+        doc: &Presentation,
+        sel: &Selection,
+        shapes: &'a [Shape],
+        id: ShapeId,
+        to_abs: Affine,
+        depth: usize,
+    ) -> Option<(&'a Shape, Affine, bool)> {
         if depth > 64 {
             return None;
         }
         for s in shapes {
             if s.id == id {
-                return Some((s, to_abs));
+                return Some((s, to_abs, s.locked));
             }
             if let ShapeKind::Group { children, child } = &s.kind {
                 let x = xfrm_of(doc, sel, s);
                 let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                 let nested = to_abs * deckcraft_geom::group_child_affine(&x, ch);
-                if let Some(f) = rec(doc, sel, children, id, nested, depth + 1) {
-                    return Some(f);
+                if let Some((shape, transform, locked)) = rec(doc, sel, children, id, nested, depth + 1) {
+                    return Some((shape, transform, locked || s.locked));
                 }
             }
         }

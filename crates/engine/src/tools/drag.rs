@@ -6,7 +6,7 @@ use super::{
 struct MoveDrag {
     ids: Vec<ShapeId>,
     start: Point,
-    origs: Vec<(ShapeId, Xfrm)>,
+    origs: Vec<super::MoveOrigin>,
     moved: bool,
     duplicate: bool,
 }
@@ -217,8 +217,9 @@ impl Session {
         if !moved {
             self.begin(if duplicate { "Duplicate" } else { "Move" });
             if duplicate {
-                origs = self.execute_dup_in_place(&ids)?;
-                ids = self.doc()?.selection.shapes.clone();
+                ids = cmd::edit::duplicate_shapes(self, &ids, true)?;
+                let st = self.doc()?;
+                origs = ids.iter().filter_map(|&id| super::MoveOrigin::get(st, id)).collect();
             }
         }
         if mods.shift {
@@ -229,22 +230,23 @@ impl Session {
             }
         }
         // Smart guides on the moved group's bounds.
-        let bounds = origs.iter().map(|(_, x)| x.bounds()).reduce(|a, b| a.union(b)).unwrap_or_default();
+        let bounds = origs.iter().map(|o| o.to_slide.transform_rect_bbox(o.xfrm.bounds())).reduce(|a, b| a.union(b)).unwrap_or_default();
         let moved_b = bounds + d;
         let (snap, guides) = self.snap_rect(moved_b, &ids, tol * 1.5, !mods.cmd);
         d += snap;
         self.tool.guides = guides;
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("move", "no slide"))?;
-            for (id, o) in &origs {
-                if let Some(sh) = deckcraft_model::find_shape_mut(list, *id) {
-                    sh.xfrm = Some(Xfrm { x: o.x + d.x, y: o.y + d.y, ..*o });
+            for o in &origs {
+                if let Some(sh) = deckcraft_model::find_shape_mut(list, o.id) {
+                    let (dx, dy) = cmd::edit::offset_in(o.to_slide, d.x, d.y);
+                    sh.xfrm = Some(Xfrm { x: o.xfrm.x + dx, y: o.xfrm.y + dy, ..o.xfrm });
                 }
             }
             // A connector dragged away from shapes that stay put comes unglued at those ends.
             let mut moved: Vec<ShapeId> = vec![];
-            for (id, _) in &origs {
-                if let Some(sh) = deckcraft_model::find_shape(list, *id) {
+            for o in &origs {
+                if let Some(sh) = deckcraft_model::find_shape(list, o.id) {
                     deckcraft_model::walk(std::slice::from_ref(sh), &mut |s, _| moved.push(s.id));
                 }
             }

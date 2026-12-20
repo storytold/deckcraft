@@ -80,9 +80,9 @@ impl Session {
         }
         // The frame of the text being edited: grabbing it moves the box, unless a shape in front
         // of the text covers that spot (#931).
-        if let Some(e) = edited_box(st)
+        if let Some(e) = edited_box(st, p, tol)
             && e.movable
-            && edit_zone(&e.xfrm, p, tol) == EditZone::Frame
+            && e.zone == EditZone::Frame
             && !shape_in_front(st, st.shapes(), e.id, p, tol, 0)
         {
             return Some(Hit::Frame { id: e.id });
@@ -387,7 +387,7 @@ impl Session {
             Some(Hit::Frame { id }) => {
                 // Like PowerPoint: the box leaves text editing and is selected whole (a click
                 // without a drag stops there), and dragging moves it as one undo step.
-                let origs: Vec<(ShapeId, Xfrm)> = st.shape(id).map(|s| (id, xfrm_of(&st.doc, &st.selection, s))).into_iter().collect();
+                let origs = super::MoveOrigin::get(st, id).into_iter().collect();
                 self.select(|_, sel| {
                     sel.shapes = vec![id];
                     sel.text = None;
@@ -445,8 +445,7 @@ impl Session {
                     vec![id]
                 };
                 // Locked objects stay put when the selection is dragged.
-                let mut origs: Vec<(ShapeId, Xfrm)> =
-                    ids.iter().filter_map(|i| st.shape(*i).filter(|s| !s.locked).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
+                let mut origs: Vec<_> = ids.iter().filter_map(|&id| super::MoveOrigin::get(st, id)).collect();
                 // A blocked copy must not turn into a move of the unlocked originals.
                 if axis_copy && origs.len() != ids.len() {
                     origs.clear();

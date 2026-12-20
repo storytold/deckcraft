@@ -7733,6 +7733,50 @@ fn ctrl_shift_drag_copies_once_along_the_dominant_axis() {
 }
 
 #[test]
+fn ctrl_shift_drag_of_edited_group_member_copies_inside_its_scaled_group() {
+    let (mut s, [a, _]) = resize_selection_scene();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    // The two boxes span x=100..200. Double the group's width so x=250 is on
+    // the first member's drawn top edge but outside its unscaled child box.
+    s.execute("shape.resize", &json!({"id": group, "w": 200})).unwrap();
+    let member = ShapeId(a as u32);
+    let parent = ShapeId(group as u32);
+    let original = text_box_xfrm(&s, a);
+    for locked in [false, true] {
+        if locked {
+            s.execute("shape.lock", &json!({"id": group, "locked": true})).unwrap();
+            s.execute("shape.lock", &json!({"id": a, "locked": false})).unwrap();
+        }
+        let before = s.doc().unwrap().doc.clone();
+        let steps = s.doc().unwrap().history.undo.len();
+        s.pointer(tev(PointerKind::DoubleClick, 250.0, 140.0)).unwrap();
+        assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().shape, member);
+        let mods = Mods { cmd: true, shift: true, alt: false };
+        let down = s.pointer(PointerEvent { mods, ..tev(PointerKind::Down, 250.0, 100.0) }).unwrap();
+        assert_eq!(down["hit"], json!({"kind": "frame", "id": a}));
+        for kind in [PointerKind::Drag, PointerKind::Up] {
+            s.pointer(PointerEvent { mods, ..tev(kind, 310.0, 109.0) }).unwrap();
+        }
+
+        let st = s.doc().unwrap();
+        if locked {
+            assert_eq!(st.doc, before, "a locked group must not gain a child");
+            assert_eq!(st.history.undo.len(), steps);
+            continue;
+        }
+        assert_eq!(st.selection.shapes.len(), 1);
+        let copy = st.selection.shapes[0];
+        assert_eq!(model::parent_of(st.shapes(), copy), Some(Some(parent)));
+        assert_eq!(st.shape(parent).unwrap().children().len(), 3);
+        assert_eq!(text_box_xfrm(&s, a), original);
+        assert_eq!(st.shape(copy).unwrap().xfrm, Some(model::Xfrm { x: original.x + 30.0, ..original }));
+        assert_eq!(st.history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+    }
+}
+
+#[test]
 fn ctrl_shift_click_toggles_but_a_blocked_copy_never_moves_originals() {
     let (mut s, [a, b]) = two_selected_pictures();
     let mods = Mods { cmd: true, shift: true, alt: false };
