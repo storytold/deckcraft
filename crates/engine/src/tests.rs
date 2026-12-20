@@ -528,6 +528,45 @@ fn resolved_look(s: &Session, id: ShapeId) -> String {
     out
 }
 
+fn check_grouped_text(s: &mut Session, id: ShapeId) {
+    let before = resolved_look(s, id);
+    let rect = s.execute("shape.insert", &json!({"preset": "rect"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [id.0, rect["id"]]})).unwrap();
+    s.execute("arrange.group", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let group = st.shape(st.selection.shapes[0]).unwrap();
+    let member = group.children().iter().find(|sh| sh.id == id).unwrap();
+    assert!(member.ph.is_none());
+    assert_eq!(resolved_look(s, id), before, "grouped");
+    s.execute("arrange.ungroup", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shapes().iter().any(|sh| sh.id == id));
+    assert_eq!(resolved_look(s, id), before, "ungrouped");
+}
+
+#[test]
+fn grouping_preserves_inherited_placeholder_text() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    let ids: Vec<_> = s.doc().unwrap().shapes().iter().filter(|sh| sh.ph.is_some()).map(|sh| sh.id).collect();
+    assert!(ids.len() >= 2, "a title and a body placeholder");
+    for id in ids {
+        s.execute("text.set", &json!({"id": id.0, "text": "First line\nSecond line"})).unwrap();
+        check_grouped_text(&mut s, id);
+    }
+}
+
+#[test]
+fn grouping_preserves_explicit_text_box_formatting() {
+    let mut s = session();
+    s.execute("insert.textBox", &json!({"text": "Caption"})).unwrap();
+    let id = s.doc().unwrap().selection.shapes[0];
+    let plain = resolved_look(&s, id);
+    s.execute("format.fontDialog", &json!({"family": "Liberation Serif", "size": 28, "bold": true, "color": "#112233"})).unwrap();
+    s.execute("format.alignRight", &json!({})).unwrap();
+    assert_ne!(resolved_look(&s, id), plain);
+    check_grouped_text(&mut s, id);
+}
+
 /// A placeholder pasted or duplicated on a slide becomes a regular shape, and keeps the look its
 /// layout and master gave it: the title's size and font, the body's bullets and indents. Before,
 /// the copy fell back to the master's other-text style (18 pt, no bullets).
