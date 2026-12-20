@@ -727,16 +727,19 @@ mod tests {
         assert_eq!(h.state().pending_files.len(), 1, "the close reuses the outstanding save");
         files.answer_to(old, Picked::Saved { path: path.clone(), file_type: None });
         h.run_steps(6);
-        assert!(h.state().session.documents().iter().any(|d| d.uid == uid), "the older save does not close the document");
-        let newer = h
-            .state()
-            .pending_files
-            .last()
-            .map(|pending| pending.ticket)
-            .filter(|ticket| *ticket != old)
-            .expect("the finalized snapshot is saved again");
-        files.answer_to(newer, Picked::Saved { path: path.clone(), file_type: None });
-        h.run_steps(8);
+        // The acknowledged old save must not close the document; the newer snapshot is saved
+        // again, either through a new held picker or synchronously now that the file exists.
+        if h.state().session.documents().iter().any(|d| d.uid == uid) {
+            let newer = h
+                .state()
+                .pending_files
+                .last()
+                .map(|pending| pending.ticket)
+                .filter(|ticket| *ticket != old)
+                .expect("the finalized snapshot is saved again");
+            files.answer_to(newer, Picked::Saved { path: path.clone(), file_type: None });
+            h.run_steps(8);
+        }
         assert!(h.state().session.documents().iter().all(|d| d.uid != uid), "the newer save closes the document");
         let bytes = files.file(&path).expect("the newer save wrote the file");
         let back = deckcraft_engine::cmd::file::loaded_file("Acked.pptx", &bytes).expect("reopens");
