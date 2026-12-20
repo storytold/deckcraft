@@ -862,6 +862,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     let original = if atomic { batch_snapshot(s) } else { None };
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
+    let mut panicked = false;
     for c in commands {
         let Some(id) = c.get("id").and_then(Value::as_str) else {
             return Err(bad("edit.batch", "each command needs an `id`"));
@@ -911,7 +912,9 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             st.history.limit = usize::MAX;
             st.history.byte_limit = usize::MAX;
         }
+        let panics_before = s.panics_caught;
         let outcome = s.execute(id, &params);
+        panicked |= s.panics_caught != panics_before;
         if let Some(st) = s.active_mut() {
             if let Some((limit, byte_limit)) = limits {
                 st.history.limit = limit;
@@ -952,7 +955,8 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             batch_restore(s, original);
             // A child may have panicked after editing and the guard saved that intermediate state;
             // write recovery again so a crash after the rollback does not restore the reverted edit.
-            if let Some(dir) = s.recovery_dir.clone()
+            if panicked
+                && let Some(dir) = s.recovery_dir.clone()
                 && let Err(e) = crate::recovery::save(s, &dir)
             {
                 log::error!("recovery save after atomic rollback failed: {e}");
