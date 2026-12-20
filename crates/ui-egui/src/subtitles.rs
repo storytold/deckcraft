@@ -160,6 +160,10 @@ impl Subtitles {
     /// Look for the model once. Presence is cheap, but it is not proof: a present directory is
     /// hashed off the UI thread, and the state stays unverified until the result arrives.
     pub fn ensure_checked(&mut self) {
+        // A Check Again result is fresher than any later automatic re-discovery.
+        if self.explicit_check {
+            return;
+        }
         let current = file_access::current();
         let same_scope = self.checked
             && self.discovery_confined == current.is_some()
@@ -756,7 +760,14 @@ impl Subtitles {
         // A caption turned on through the control interface can start before the ribbon or
         // dialog has discovered a model. Presence-only discovery is cheap; the provider hashes
         // the files it loads, so this adds no second full read.
-        if self.model_dir.as_os_str().is_empty() {
+        let current = file_access::current();
+        let same_scope = self.discovery_confined == current.is_some()
+            && match (&self.discovery_grant, &current) {
+                (Some(previous), Some(current)) => Arc::ptr_eq(previous, current),
+                (None, None) => true,
+                _ => false,
+            };
+        if self.model_dir.as_os_str().is_empty() || (self.adopted.is_none() && !same_scope) {
             self.locate();
         }
         // Starting a show reads and hashes the model; an agent's start must stay inside its read grant.
