@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use deckcraft_color::Rgba;
 use deckcraft_model::style::{Effects, Shadow};
-use deckcraft_model::{Cameo, ColorRef, Fill, Geom, Line, Shape, ShapeId, ShapeKind};
+use deckcraft_model::{ColorRef, Fill, Geom, Line, Shape};
 use serde_json::{Value, json};
 
 use super::edit::walk_mut;

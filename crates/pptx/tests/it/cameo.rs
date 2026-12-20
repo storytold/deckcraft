@@ -208,7 +208,7 @@ fn a_structured_background_mode_round_trips_without_a_raw_feed() {
         }
     });
     let cameo = found.expect("cameo").cameo.expect("marker");
-    assert_eq!(cameo.background.map(|b| b.mode), Some(CameraBackgroundMode::Blur), "{cameo:?}");
+    assert_eq!(cameo.background.as_ref().map(|b| b.mode), Some(CameraBackgroundMode::Blur), "{cameo:?}");
 }
 
 /// Changing the mode after importing a feed rewrites the mode element and keeps unknown children.
