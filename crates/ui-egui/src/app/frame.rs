@@ -1,6 +1,6 @@
 use super::{SlideApp, json, media};
 use craft::platform::autosave::{Autosave, AutosaveDoc, INTERVAL_CHOICES_MINUTES, interval_for_minutes};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 impl SlideApp {
     /// AutoRecover on a monotonic deadline, even when nothing is painted.
