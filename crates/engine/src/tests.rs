@@ -281,6 +281,26 @@ fn insert_shape_and_format() {
 }
 
 #[test]
+fn text_typed_into_a_shape_inserted_without_text_is_aligned_like_inserted_text() {
+    let mut s = session();
+    let with_text =
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 200, 80], "text": "Lorem"})).unwrap()["id"].as_u64().unwrap();
+    let empty = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 150, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": empty})).unwrap();
+    s.execute("text.insert", &json!({"text": "Lorem ipsum\nDolor"})).unwrap();
+    s.execute("text.exit", &json!({})).unwrap();
+    let aligns = |id: u64| -> Vec<_> {
+        let shape = s.doc().unwrap().current_slide().unwrap().shapes.iter().find(|x| u64::from(x.id.0) == id).unwrap().clone();
+        shape.text.unwrap().paragraphs.iter().map(|p| p.props.align).collect()
+    };
+    let inserted = aligns(with_text)[0];
+    assert!(inserted.is_some(), "shape.insert sets an alignment on the text it is given");
+    let typed = aligns(empty);
+    assert_eq!(typed.len(), 2);
+    assert!(typed.iter().all(|a| *a == inserted), "typed paragraphs {typed:?} should match inserted text {inserted:?}");
+}
+
+#[test]
 fn text_editing_flow() {
     let mut s = session();
     let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
