@@ -171,6 +171,13 @@ fn save_inner(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<
         },
         None => slide,
     };
+    // A newer edit to the same slide's notes wins: an edited draft may not overwrite it.
+    let current = app.session.documents()[target_idx].doc.slides.get(index).map(|slide| slide.notes.clone()).unwrap_or_default();
+    if current != rec.notes_edit.draft.base {
+        let reason = "the notes on this slide changed elsewhere; discard the draft or reopen it".to_string();
+        log::warn!("record notes: {reason}");
+        return Err(reason);
+    }
     // The editor holds plain text; the command takes the formatted body. Rebuild it from what
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
@@ -189,6 +196,7 @@ fn save_inner(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<
     }
     match result {
         Ok(()) => {
+            rec.notes_edit.draft.base = rec.notes_edit.draft.body.clone();
             rec.notes_edit.draft.edited = false;
             Ok(())
         }
@@ -304,6 +312,22 @@ mod tests {
         assert!(err.contains("no longer in the presentation"), "{err}");
         assert!(rec.notes_edit.draft.edited, "the draft stays for the user to recover");
         assert_eq!(notes_text(&app), "original", "no other slide was overwritten");
+    }
+
+    /// A newer edit to the same slide's notes is not overwritten by a stale focused draft.
+    #[test]
+    fn a_newer_edit_to_the_same_slide_wins_over_a_stale_draft() {
+        let (mut app, doc) = app_with("original");
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset(Some(doc.slides[0].id));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("original"));
+        rec.notes_edit.draft.text = "stale edit".into();
+        rec.notes_edit.draft.edited = true;
+        app.session.execute("slide.notes", &json!({"index": 0, "text": "newer edit"})).unwrap();
+        let err = flush(&mut app, &mut rec, 0).unwrap_err();
+        assert!(err.contains("changed elsewhere"), "{err}");
+        assert_eq!(notes_text(&app), "newer edit", "the newer document edit is preserved");
+        assert!(rec.notes_edit.draft.edited, "the draft is retained for an explicit choice");
     }
 
     #[test]

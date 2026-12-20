@@ -47,12 +47,15 @@ pub(super) struct Look {
 pub(super) struct Draft {
     pub text: String,
     pub body: deckcraft_model::text::TextBody,
+    /// The document's notes when the draft was loaded: an edited draft must not overwrite a
+    /// newer edit made elsewhere.
+    pub base: deckcraft_model::text::TextBody,
     pub edited: bool,
 }
 
 impl Draft {
     pub(super) fn new(body: &deckcraft_model::text::TextBody) -> Self {
-        Draft { text: body.text(), body: body.clone(), edited: false }
+        Draft { text: body.text(), body: body.clone(), base: body.clone(), edited: false }
     }
 }
 

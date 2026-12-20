@@ -2092,6 +2092,32 @@ fn an_unsaved_take_guard_does_not_block_another_document() {
     assert!(err.contains("changing the slide order"), "{err}");
 }
 
+/// Reuse Slides is blocked only for the deck that owns the unsaved take, not another tab.
+#[test]
+fn reuse_slides_is_not_blocked_by_another_documents_take() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let owner = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    let other = session.active().unwrap().uid;
+    session.set_active(0);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().uid, other);
+    let err = app.reuse_slides(&json!({}), false, &[0]).unwrap_err();
+    assert!(!err.contains("finish the recording"), "the other deck may reuse slides: {err}");
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().uid, owner);
+    let err = app.reuse_slides(&json!({}), false, &[0]).unwrap_err();
+    assert!(err.contains("finish the recording"), "the take owner is still protected: {err}");
+}
+
 /// A Record preview replays the recorded After timing even when the deck turns Use Timings off;
 /// ordinary playback still honours the deck setting.
 #[test]

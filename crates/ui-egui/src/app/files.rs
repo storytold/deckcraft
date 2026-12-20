@@ -415,7 +415,11 @@ impl SlideApp {
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
-        if self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take()) {
+        let target_uid = match &self.reuse_target {
+            Some(FileTarget::Document { doc, .. }) => Some(*doc),
+            _ => self.session.active().map(|doc| doc.uid),
+        };
+        if target_uid.is_some_and(|uid| self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take_for(uid))) {
             let message = "finish the recording before changing the slide order".to_string();
             self.set_status(message.clone());
             return Err(message);
