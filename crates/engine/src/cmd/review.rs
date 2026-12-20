@@ -1179,9 +1179,17 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Only a clip this command wrote before is replaced: a shape merely named "Narration"
         // may be the user's text box, picture or group, and its content must survive.
-        let existing =
-            doc.slides.get(index).and_then(|sl| sl.shapes.iter().find(|sh| matches!(&sh.kind, ShapeKind::Media(c) if c.narration)).map(|sh| sh.id));
-        let id = if let Some(id) = existing {
+        let existing = doc.slides.get(index).and_then(|sl| {
+            let mut found = None;
+            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                if matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    let top_level = sl.shapes.iter().any(|root| root.id == sh.id);
+                    found = Some((sh.id, top_level));
+                }
+            });
+            found
+        });
+        let id = if let Some((id, _)) = existing {
             id
         } else {
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("show.narration", NO_ID_SPACE))?);
@@ -1208,7 +1216,11 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             }
             sh.name = "Narration".into();
             sh.hidden = true;
-            sh.xfrm = Some(rect);
+            // A narrated shape inside a group keeps its group-local transform; moving it to the
+            // slide rectangle would tear it out of the group's coordinate space.
+            if existing.is_some_and(|(_, top_level)| top_level) {
+                sh.xfrm = Some(rect);
+            }
             sh.kind = ShapeKind::Media(clip);
         }
         // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
