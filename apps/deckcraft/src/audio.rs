@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
+use cpal::Sample;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use deckcraft_media::{AudioOut, MicDrain, MicIn};
 
@@ -180,65 +181,56 @@ fn open_capture_into(state: Arc<CaptureState>, generation: u64, live: Arc<Atomic
         if live.load(Ordering::Relaxed) != generation {
             return;
         }
-        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
-            err_state.dead.store(true, Ordering::Relaxed);
-        }
+        // Every stream error is terminal for the take: the backend may use BackendSpecific for a
+        // lost device, and saving without narration would hide the loss.
+        err_state.dead.store(true, Ordering::Relaxed);
         keep_stream_error(&err_state.error, &e);
     };
+    // The rate must be visible before the stream exists: some backends start a worker inside
+    // `build_input_stream`, before `play()`.
+    state.buf.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     // `try_lock` keeps the realtime callback non-blocking. If the UI holds the buffer during a
     // drain, that callback's frames wait in `spill`: they join the next buffer or, when the
     // stream stops first, are lost. The shift/loss is bounded by the callbacks that lost the
     // race; it is accepted here rather than blocking the audio thread.
+    macro_rules! capture_stream {
+        ($sample:ty) => {{
+            let mut spill: Vec<f32> = Vec::new();
+            let data_state = state.clone();
+            dev.build_input_stream(
+                &config,
+                move |data: &[$sample], _| {
+                    spill.extend(data.iter().map(|s| s.to_sample::<f32>()));
+                    if let Ok(mut g) = data_state.buf.try_lock() {
+                        let all = std::mem::take(&mut spill);
+                        let frames = all.len() / channels.max(1);
+                        if g.samples.len() + frames > cap {
+                            data_state.dropped.store(true, Ordering::Relaxed);
+                        }
+                        g.written = g.written.saturating_add(frames);
+                        push_mono(&mut g.samples, &all, channels, cap);
+                    }
+                },
+                err,
+                None,
+            )
+        }};
+    }
     let stream = match cfg.sample_format() {
-        cpal::SampleFormat::F32 => {
-            let mut spill: Vec<f32> = Vec::new();
-            let data_state = state.clone();
-            dev.build_input_stream(
-                &config,
-                move |data: &[f32], _| {
-                    spill.extend_from_slice(data);
-                    if let Ok(mut g) = data_state.buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
-                        let frames = all.len() / channels.max(1);
-                        if g.samples.len() + frames > cap {
-                            data_state.dropped.store(true, Ordering::Relaxed);
-                        }
-                        g.written = g.written.saturating_add(frames);
-                        push_mono(&mut g.samples, &all, channels, cap);
-                    }
-                },
-                err,
-                None,
-            )
-        }
-        cpal::SampleFormat::I16 => {
-            let mut spill: Vec<f32> = Vec::new();
-            let data_state = state.clone();
-            dev.build_input_stream(
-                &config,
-                move |data: &[i16], _| {
-                    spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
-                    if let Ok(mut g) = data_state.buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
-                        let frames = all.len() / channels.max(1);
-                        if g.samples.len() + frames > cap {
-                            data_state.dropped.store(true, Ordering::Relaxed);
-                        }
-                        g.written = g.written.saturating_add(frames);
-                        push_mono(&mut g.samples, &all, channels, cap);
-                    }
-                },
-                err,
-                None,
-            )
-        }
+        cpal::SampleFormat::I8 => capture_stream!(i8),
+        cpal::SampleFormat::I16 => capture_stream!(i16),
+        cpal::SampleFormat::I24 => capture_stream!(cpal::I24),
+        cpal::SampleFormat::I32 => capture_stream!(i32),
+        cpal::SampleFormat::I64 => capture_stream!(i64),
+        cpal::SampleFormat::U8 => capture_stream!(u8),
+        cpal::SampleFormat::U16 => capture_stream!(u16),
+        cpal::SampleFormat::U32 => capture_stream!(u32),
+        cpal::SampleFormat::U64 => capture_stream!(u64),
+        cpal::SampleFormat::F32 => capture_stream!(f32),
+        cpal::SampleFormat::F64 => capture_stream!(f64),
         other => return Err(format!("unsupported microphone format {other:?}")),
     }
     .map_err(|e| e.to_string())?;
-    // The rate must be visible before callbacks can publish samples: a callback plus a UI
-    // tick between `play()` and the assignment would hand `take()` samples with rate 0,
-    // which `Recorder::tick` discards and the take loses its beginning.
-    state.buf.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
