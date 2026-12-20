@@ -9,6 +9,47 @@ use serde_json::json;
 use crate::test_harness::harness_with;
 use crate::{Services, SlideApp};
 
+/// The choice offered by Review › Language must find a hu_HU dictionary and check only the marked text.
+#[test]
+fn magyar_checks_the_selection_then_the_whole_presentation() {
+    use deckcraft_engine::spell;
+
+    // Share the lock with the other test that redirects the process-wide user dictionary.
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let &(_, tag) = crate::squiggles::LANGS.iter().find(|(name, _)| *name == "Magyar").unwrap();
+    let dir = std::env::temp_dir().join(format!("deckcraft-magyar-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("hu_HU.aff"), "SET UTF-8\n").unwrap();
+    std::fs::write(dir.join("hu_HU.dic"), "1\nidő\n").unwrap();
+    let (aff, dic) = spell::find_in(std::slice::from_ref(&dir), tag).unwrap();
+    spell::install(tag, spell::Dictionary::parse(&std::fs::read(aff).unwrap(), &std::fs::read(dic).unwrap()));
+    spell::set_user_dictionary_path(dir.join("user.dic"));
+
+    let mut s = Session::with_new();
+    let title = s.active().unwrap().doc.slides[0].shapes[0].id.0;
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.insert", &json!({"text": "idő iddő"})).unwrap();
+    s.execute("format.languageAll", &json!({"lang": "zz-NONE"})).unwrap();
+    s.execute("slide.new", &json!({"title": "idő iddő"})).unwrap();
+    let title = s.active().unwrap().doc.slides[1].shapes[0].id.0;
+    s.execute("text.edit", &json!({"id": title})).unwrap();
+    s.execute("text.selectAll", &json!({})).unwrap();
+    s.execute("format.language", &json!({"lang": tag})).unwrap();
+    let selected = s.execute("review.spelling", &json!({})).unwrap();
+    assert_eq!(selected.as_array().unwrap().len(), 1);
+    assert_eq!(selected[0]["slide"], 1);
+    assert_eq!(selected[0]["lang"], "hu-HU");
+    assert_eq!(selected[0]["word"], "iddő");
+    assert_eq!(selected[0]["suggestions"][0], "idő");
+
+    s.execute("format.languageAll", &json!({"lang": tag})).unwrap();
+    assert!(s.execute("review.spelling", &json!({"ignore": ["iddő"]})).unwrap().as_array().unwrap().is_empty());
+    assert_eq!(s.execute("review.spelling", &json!({})).unwrap().as_array().unwrap().len(), 2);
+    s.execute("review.addToDictionary", &json!({"word": "iddő"})).unwrap();
+    assert!(s.execute("review.spelling", &json!({})).unwrap().as_array().unwrap().is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn spelling_dialog_changes_and_ignores_words() {
     let _gpu = crate::gpu_lock::gpu_lock();
