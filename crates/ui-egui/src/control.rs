@@ -254,7 +254,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 }
                 app.show = Some(show);
                 if !saved {
-                    return ok(Value::Null);
+                    return err("the recording could not be saved; the take is still open");
                 }
             }
             if app.show.is_some() {

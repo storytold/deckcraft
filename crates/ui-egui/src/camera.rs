@@ -739,15 +739,15 @@ fn cameo_mesh_clipped(
 ) -> Mesh {
     // `ShapeState.clip` is a shape-local unit rectangle (l, t, r, b), exactly what the slide
     // renderer clips a Wipe/Split reveal to.
-    let clip = clip
-        .map(|[l, t, r, b]| {
-            let l = if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
-            let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
-            let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { 1.0 };
-            let b = if b.is_finite() { b.clamp(0.0, 1.0) } else { 1.0 };
-            [l * x.w, t * x.h, r * x.w, b * x.h]
-        })
-        .filter(|[l, t, r, b]| r > l && b > t);
+    let clip = clip.map(|[l, t, r, b]| {
+        let l = if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+        let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { 1.0 };
+        let b = if b.is_finite() { b.clamp(0.0, 1.0) } else { 1.0 };
+        // Keep an empty rectangle: a Wipe at progress zero is Some([0,0,0,1]), distinct
+        // from no clip at all.
+        [l * x.w, t * x.h, r * x.w, b * x.h]
+    });
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
@@ -819,16 +819,19 @@ fn clip_triangle(tri: [Corner; 3], [l, t, r, b]: [f64; 4]) -> Vec<Corner> {
             2 => p.local.y >= t,
             _ => p.local.y <= b,
         };
-        let intersect = |a: Corner, b: Corner| {
+        let intersect = |start: Corner, end: Corner| {
             let (den, bound, coord) = if edge < 2 {
-                (b.local.x - a.local.x, if edge == 0 { l } else { r }, a.local.x)
+                (end.local.x - start.local.x, if edge == 0 { l } else { r }, start.local.x)
             } else {
-                (b.local.y - a.local.y, if edge == 2 { t } else { b }, a.local.y)
+                (end.local.y - start.local.y, if edge == 2 { t } else { b }, start.local.y)
             };
             let k = if den.abs() < 1e-12 { 0.0 } else { ((bound - coord) / den).clamp(0.0, 1.0) };
             Corner {
-                screen: pos2(a.screen.x + (b.screen.x - a.screen.x) * k as f32, a.screen.y + (b.screen.y - a.screen.y) * k as f32),
-                local: Point::new(a.local.x + (b.local.x - a.local.x) * k, a.local.y + (b.local.y - a.local.y) * k),
+                screen: pos2(
+                    start.screen.x + (end.screen.x - start.screen.x) * k as f32,
+                    start.screen.y + (end.screen.y - start.screen.y) * k as f32,
+                ),
+                local: Point::new(start.local.x + (end.local.x - start.local.x) * k, start.local.y + (end.local.y - start.local.y) * k),
             }
         };
         let mut out = Vec::with_capacity(poly.len() + 1);
@@ -1609,6 +1612,26 @@ mod tests {
             }),
             "the unclipped mesh covers the rest of the Cameo"
         );
+    }
+
+    /// An empty reveal clip is still a clip: a Wipe at progress zero must paint nothing, while
+    /// `None` keeps the whole Cameo visible.
+    #[test]
+    fn an_empty_reveal_clip_paints_nothing() {
+        let (shape, x) = cameo("rect");
+        let empty = cameo_mesh_clipped(
+            &cameo_fills(&shape, x.w, x.h),
+            x,
+            [0.0; 4],
+            egui::TextureId::User(1),
+            [640, 480],
+            Color32::WHITE,
+            &placed(x),
+            Some([0.0, 0.0, 0.0, 1.0]),
+        );
+        assert!(empty.is_empty(), "an empty reveal keeps the live frame unpainted");
+        let full = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        assert!(!full.is_empty(), "no clip still paints the Cameo");
     }
 
     /// Shape-local points transformed by the Cameo's own box, as paint call sites do: with the
