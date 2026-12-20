@@ -359,10 +359,22 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
+/// True while a screenshot is queued or being read back: the captured frame excludes live camera
+/// layers even though the on-screen frame shows them.
+pub(crate) fn capture_hides_live(app: &SlideApp) -> bool {
+    app.control.as_ref().is_some_and(|c| c.captures.any_unissued() || c.captures.any_pending())
+}
+
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
+    // A screenshot captures the window as painted: never paint the live camera into it, or the
+    // presenter's image would be written wherever the screenshot is saved or sent.
+    if capture_hides_live(app) {
+        app.camera.over.clear();
+        return vec![];
+    }
     if !app.camera.preview_on() {
         app.camera.over.clear();
         return vec![];

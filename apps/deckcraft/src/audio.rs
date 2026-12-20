@@ -61,6 +61,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stopped_capture_reports_zero_and_no_samples() {
+        let mic = CpalIn::default();
+        {
+            let mut g = mic.buf.lock().unwrap();
+            g.rate = 48_000;
+            g.samples = vec![0.25];
+        }
+        assert_eq!(mic.take(), (48_000, vec![0.25]));
+        let mut mic = mic;
+        mic.stop();
+        assert_eq!(mic.take(), (0, Vec::new()), "a stopped take has no rate and no samples");
+    }
+
+    #[test]
     fn only_the_first_stream_error_is_kept_and_it_is_taken_once() {
         let slot = ErrorSlot::default();
         assert_eq!(take_stream_error(&slot), None);
@@ -104,6 +118,7 @@ fn max_samples_for(rate: u32) -> usize {
 struct Capture {
     rate: u32,
     samples: Vec<f32>,
+    stopped: bool,
 }
 
 /// The default input device. A worker thread owns the stream, so opening the device and the
@@ -213,7 +228,9 @@ fn open_capture_into(
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
     // which `Recorder::tick` discards and the take loses its beginning.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    if this.is_current() {
+        rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    }
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
@@ -257,6 +274,7 @@ impl MicIn for CpalIn {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
             g.rate = 0;
             g.samples.clear();
+            g.stopped = false;
         }
         self.dead.store(false, Ordering::Relaxed);
         self.dropped.store(false, Ordering::Relaxed);
@@ -332,6 +350,10 @@ impl MicIn for CpalIn {
 
     fn take(&mut self) -> (u32, Vec<f32>) {
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.stopped {
+            g.samples.clear();
+            return (0, Vec::new());
+        }
         let rate = g.rate;
         let samples = std::mem::take(&mut g.samples);
         (rate, samples)
@@ -378,7 +400,11 @@ impl MicIn for CpalIn {
             let _ = handle.join();
         }
         self.report();
-        self.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.clear();
+        {
+            let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+            g.samples.clear();
+            g.stopped = true;
+        }
     }
 }
 

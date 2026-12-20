@@ -408,6 +408,23 @@ fn a_foreign_background_props_before_the_real_one_is_ignored() {
     assert!(xml.contains("<backgroundProps xmlns=\"urn:vendor\"><Normal/></backgroundProps>"), "vendor element kept: {xml}");
     assert!(!xml.contains("<alf:Normal/>"), "{xml}");
     assert!(xml.contains("<alf:Removed/>"), "{xml}");
+    assert_eq!(
+        cameo_background_of(&bytes).map(|b| b.mode),
+        Some(CameraBackgroundMode::Removed),
+        "import reads the genuine element, not the vendor one"
+    );
+}
+
+/// A direct child whose name merely starts with `backgroundProps` is not the background element.
+#[test]
+fn a_background_props_extra_child_is_not_selected() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundPropsExtra/><alf:backgroundProps><alf:Normal/></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:backgroundPropsExtra/>"), "the similar child is preserved: {xml}");
+    assert!(xml.contains("<alf:backgroundProps><alf:Removed/></alf:backgroundProps>"), "{xml}");
+    assert!(!xml.contains("<alf:Normal/>"), "{xml}");
 }
 
 /// An open `backgroundProps` in the default namespace gets an unprefixed mode tag, not `<:Blur/>`.

@@ -1086,6 +1086,7 @@ mod tests {
             |harness: &egui_kittest::Harness<'static, SlideApp>| harness.state().control.as_ref().is_some_and(|c| c.captures.any_unissued());
         harness.run_steps(1);
         assert!(unissued(&harness), "the request is admitted and settling");
+        assert!(crate::camera::capture_hides_live(harness.state()), "a settling screenshot hides live camera layers");
         for _ in 0..600 {
             if !unissued(&harness) {
                 break;

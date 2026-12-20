@@ -136,10 +136,19 @@ fn custom(frame: &RgbaFrame, matte: &Matte, replacement: Option<&RgbaFrame>, col
         for x in 0..out.width() {
             let m = f64::from(matte.coverage(x, y)) / 255.0;
             let src = frame.at(x, y);
-            let bg = replacement.map(|r| r.at(x, y)).unwrap_or([color[0], color[1], color[2], 255]);
+            let raw = replacement.map(|r| r.at(x, y)).unwrap_or([color[0], color[1], color[2], 255]);
+            // Composite the replacement over an explicit base colour first: its hidden RGB must
+            // not show, and the camera pixel's alpha is part of the foreground coverage.
+            let ba = f64::from(raw[3]) / 255.0;
+            let bg = [
+                f64::from(raw[0]).mul_add(ba, f64::from(color[0]) * (1.0 - ba)),
+                f64::from(raw[1]).mul_add(ba, f64::from(color[1]) * (1.0 - ba)),
+                f64::from(raw[2]).mul_add(ba, f64::from(color[2]) * (1.0 - ba)),
+            ];
+            let coverage = m * f64::from(src[3]) / 255.0;
             let mut px = [0u8; 4];
-            for ((dst, b), s) in px.iter_mut().zip(bg).zip(src) {
-                *dst = lerp(f64::from(b), f64::from(s), m).round().clamp(0.0, 255.0) as u8;
+            for (i, dst) in px.iter_mut().take(3).enumerate() {
+                *dst = lerp(bg[i], f64::from(src[i]), coverage).round().clamp(0.0, 255.0) as u8;
             }
             // A replacement background is opaque even where the camera had alpha.
             px[3] = 255;
@@ -267,6 +276,32 @@ mod tests {
         )
         .expect("colour");
         assert_eq!(out.at(3, 0), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn custom_includes_source_alpha_in_the_foreground_coverage() {
+        let f = RgbaFrame::new(2, 1, vec![255, 0, 0, 255, 255, 0, 0, 0]).expect("frame");
+        let m = Matte::new(2, 1, vec![255, 255]).expect("matte");
+        let blue = RgbaFrame::solid(2, 1, [0, 0, 255, 255]).expect("blue");
+        let out = composite(&f, Some(&m), &CompositeOptions { feather: 0, ..CompositeOptions::new(CameraBackgroundMode::Custom) }, Some(&blue))
+            .expect("custom");
+        assert_eq!(out.at(0, 0), [255, 0, 0, 255], "opaque red stays red");
+        assert_eq!(out.at(1, 0), [0, 0, 255, 255], "a transparent camera pixel exposes the replacement, not its hidden red");
+    }
+
+    #[test]
+    fn custom_composites_transparent_replacement_pixels_over_the_base_colour() {
+        let f = RgbaFrame::new(1, 1, vec![10, 20, 30, 255]).expect("frame");
+        let m = Matte::new(1, 1, vec![0]).expect("matte");
+        let clear = RgbaFrame::new(1, 1, vec![200, 0, 0, 0]).expect("clear");
+        let out = composite(
+            &f,
+            Some(&m),
+            &CompositeOptions { feather: 0, color: Some([0, 0, 200]), ..CompositeOptions::new(CameraBackgroundMode::Custom) },
+            Some(&clear),
+        )
+        .expect("custom");
+        assert_eq!(out.at(0, 0), [0, 0, 200, 255], "a fully transparent replacement leaves the explicit base colour");
     }
 
     #[test]

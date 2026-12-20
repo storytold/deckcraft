@@ -95,16 +95,27 @@ impl RgbaFrame {
                 let x0 = fx.floor() as u32;
                 let x1 = (x0 + 1).min(self.width - 1);
                 let wx = fx - fx.floor();
-                let a = self.at(x0, y0);
-                let b = self.at(x1, y0);
-                let c = self.at(x0, y1);
-                let d = self.at(x1, y1);
+                let premul = |p: [u8; 4]| {
+                    let a = f64::from(p[3]) / 255.0;
+                    [f64::from(p[0]) * a, f64::from(p[1]) * a, f64::from(p[2]) * a, f64::from(p[3])]
+                };
+                let a = premul(self.at(x0, y0));
+                let b = premul(self.at(x1, y0));
+                let c = premul(self.at(x0, y1));
+                let d = premul(self.at(x1, y1));
                 let mut px = [0u8; 4];
-                for (i, dst) in px.iter_mut().enumerate() {
-                    let top = lerp(a[i] as f64, b[i] as f64, wx);
-                    let bottom = lerp(c[i] as f64, d[i] as f64, wx);
-                    *dst = lerp(top, bottom, wy).round().clamp(0.0, 255.0) as u8;
+                let mut ch = [0f64; 4];
+                for (i, value) in ch.iter_mut().enumerate() {
+                    let top = lerp(a[i], b[i], wx);
+                    let bottom = lerp(c[i], d[i], wx);
+                    *value = lerp(top, bottom, wy);
                 }
+                // Unpremultiply after interpolation so transparent pixels do not tint the result.
+                let alpha = ch[3].clamp(0.0, 255.0);
+                for i in 0..3 {
+                    px[i] = if alpha > 0.0 { (ch[i] * 255.0 / alpha).round().clamp(0.0, 255.0) as u8 } else { 0 };
+                }
+                px[3] = alpha.round() as u8;
                 out.extend_from_slice(&px);
             }
         }
@@ -321,6 +332,13 @@ mod tests {
         assert_eq!(big.at(3, 3), [200, 100, 50, 255]);
         let small = big.resize(1, 1).expect("shrink");
         assert_eq!(small.at(0, 0), [100, 50, 50, 255]);
+    }
+
+    #[test]
+    fn resize_interpolates_in_premultiplied_alpha() {
+        let f = RgbaFrame::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).expect("frame");
+        let out = f.resize(1, 1).expect("resize");
+        assert_eq!(out.at(0, 0), [255, 0, 0, 128], "transparent blue must not tint the half-covered red");
     }
 
     #[test]

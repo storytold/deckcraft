@@ -773,8 +773,11 @@ fn merge_background(feed: String, background: Option<&deckcraft_model::CameraBac
             continue;
         }
         let Some(gt_rel) = feed[start..].find('>') else { continue };
-        let (prefix, _) = open_tag_qname(&feed[start + 1..start + gt_rel]);
+        let (prefix, local) = open_tag_qname(&feed[start + 1..start + gt_rel]);
         let direct_child = feed_ancestors(&feed, start).len() == 1;
+        if local != "backgroundProps" {
+            continue;
+        }
         if direct_child && element_prefix_is_livefeed(&feed, start, prefix) {
             bp_pos = Some(i);
             break;
@@ -920,7 +923,7 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         if raw.is_empty() {
             continue;
         }
-        let background = feed_el.child(craft_xml::Local("backgroundProps")).and_then(|props| {
+        let background = feed_el.elements().filter(|props| props.local() == "backgroundProps").find_map(|props| {
             if !resolves_to_livefeed(props.prefix(), &[props, feed_el, ext, &el]) {
                 return None;
             }

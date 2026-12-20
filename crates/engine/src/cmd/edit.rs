@@ -872,6 +872,11 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
         }
+        // Undo/redo consume history the batch's own single entry cannot restore.
+        if matches!(id, "edit.undo" | "edit.redo") {
+            failed.push(format!("{id}: a batch cannot undo or redo"));
+            continue;
+        }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
@@ -936,6 +941,21 @@ mod batch_tests {
         let err = s.execute("edit.batch", &json!({"commands": commands})).unwrap_err();
         assert!(err.to_string().contains("each command needs an `id`"), "{err}");
         assert_eq!(s.doc().unwrap().doc.slides.len(), slides, "nothing ran before the refusal");
+    }
+
+    #[test]
+    fn undo_and_redo_are_rejected_inside_a_batch() {
+        for id in ["edit.undo", "edit.redo"] {
+            let mut s = Session::with_new();
+            s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            let v = s.execute("edit.batch", &json!({"commands": [{"id": id}]})).unwrap();
+            let failed = v.get("failed").and_then(|f| f.as_array()).cloned().unwrap_or_default();
+            assert_eq!(failed.len(), 1, "{id}: {v}");
+            assert!(failed[0].as_str().is_some_and(|m| m.contains(id) && m.contains("undo or redo")), "{id}: {v}");
+            assert_eq!(v.get("ran").and_then(|r| r.as_u64()), Some(0), "{id}: {v}");
+            // The history the batch would have consumed is still usable.
+            s.execute("edit.undo", &json!({})).unwrap_or_else(|e| panic!("{id}: undo after the refusal: {e}"));
+        }
     }
 
     /// Document-changing entries cannot run inside a batch: they are reported and the later
