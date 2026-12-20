@@ -2241,36 +2241,42 @@ mod tests {
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
         let clip = narrations(&s, 0)[0].clone();
         s.edit(|doc, _| {
+            let text_id = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("test", "no id"))?);
             let Some(sl) = doc.slides.first_mut() else { return Err(crate::cmd::bad("test", "no slide")) };
             let sl = Arc::make_mut(sl);
-            let sh = sl.shapes.iter_mut().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration)).expect("narration shape");
-            let body = sh.text.get_or_insert(TextBody::default());
-            body.paragraphs.push(Paragraph {
-                runs: vec![Run::with(
-                    "play",
-                    RunProps {
-                        link: Some(Hyperlink {
-                            action: Action::NextSlide,
-                            tooltip: String::new(),
-                            highlight_click: false,
-                            sound: Some(clip.media),
-                            stop_sound: false,
-                            zoom_return: None,
-                        }),
+            // A separate text shape keeps the shared bytes alive when the narration shape is
+            // cleared; turning the narration flag off would remove the only candidate and make
+            // this test pass without exercising the shared-media predicate.
+            let text = Shape {
+                id: text_id,
+                text: Some(TextBody {
+                    paragraphs: vec![Paragraph {
+                        runs: vec![Run::with(
+                            "play",
+                            RunProps {
+                                link: Some(Hyperlink {
+                                    action: Action::NextSlide,
+                                    tooltip: String::new(),
+                                    highlight_click: false,
+                                    sound: Some(clip.media),
+                                    stop_sound: false,
+                                    zoom_return: None,
+                                }),
+                                ..Default::default()
+                            },
+                        )],
                         ..Default::default()
-                    },
-                )],
+                    }],
+                    ..Default::default()
+                }),
                 ..Default::default()
-            });
-            // Drop the narration flag in place: the bytes stay shared without removing the
-            // shape, so the surviving run's sound is the only user left to count.
-            if let ShapeKind::Media(m) = &mut sh.kind {
-                m.narration = false;
-            }
+            };
+            sl.shapes.push(text);
             Ok(())
         })
         .unwrap();
         s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        assert!(narrations(&s, 0).is_empty(), "the narration shape is removed");
         assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the
