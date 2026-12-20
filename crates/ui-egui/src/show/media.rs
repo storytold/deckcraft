@@ -291,6 +291,11 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
 impl Show {
     /// Advance the clock of the running triggered animations.
     pub(super) fn tick_triggers(&mut self, doc: &Presentation, now: f64) {
+        // A paused recording holds triggered animations with the slide clock; resume restarts the
+        // trigger clock so the held interval is not added.
+        if self.record_paused_at.is_some() {
+            return;
+        }
         self.timeline(doc);
         if let Some((_, tl)) = &self.timeline {
             self.state.tick(tl, now);

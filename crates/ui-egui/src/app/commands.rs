@@ -76,7 +76,7 @@ impl SlideApp {
             // The window has drained the start intent synchronously (or refused it above):
             // report the real recorder state rather than the queued engine intent.
             if let Some(show) = self.show.as_ref() {
-                r = Ok(show.record_view.state_json(show.state.slide, self.frame_now));
+                r = Ok(show.record_view.state_json(show.state.slide, self.current_frame_now()));
             }
         }
         if let Some(d) = self.session.active()
@@ -268,7 +268,7 @@ impl SlideApp {
                     return Err(format!("`from` is not a slide: {from}"));
                 }
                 self.refuse_open_take()?;
-                let raw = self.frame_now;
+                let raw = self.current_frame_now();
                 self.start_show(from, false);
                 let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
                 show.record = true;
@@ -298,7 +298,7 @@ impl SlideApp {
                     "record.reset" => crate::show::record::RecordControl::Reset,
                     _ => crate::show::record::RecordControl::Undo,
                 };
-                let raw = self.frame_now;
+                let raw = self.current_frame_now();
                 let mut show = self.show.take().ok_or_else(|| "the Record view is not open".to_string())?;
                 let now = show.clock(raw);
                 let result = crate::show::record::control_now(self, &mut show, cmd, now);

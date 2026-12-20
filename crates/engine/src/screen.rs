@@ -40,9 +40,6 @@ struct Active {
     frames: u64,
     /// The newest captured picture waiting for its slot; a later capture replaces it.
     pending: Option<ScreenFrame>,
-    /// The newest captured picture while the take is paused. Kept so a resume starts on the
-    /// current screen, but never encoded by a Stop that did not resume.
-    paused_frame: Option<ScreenFrame>,
     /// Stop was asked for while a full queue held work back: later ticks send what was kept
     /// before the file is requested, without capturing anything.
     draining: bool,
@@ -619,7 +616,6 @@ impl ScreenState {
             next_at: 0.0,
             frames: 0,
             pending: None,
-            paused_frame: None,
             draining: false,
             drain_from: None,
             stopping: false,
@@ -638,11 +634,6 @@ impl ScreenState {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
         active.paused = false;
         active.due = true;
-        // The frame seen while paused is only content for the resumed take; a Stop without a
-        // resume drops it instead of encoding it.
-        if let Some(frame) = active.paused_frame.take() {
-            active.pending = Some(frame);
-        }
         Ok(())
     }
 
@@ -665,9 +656,6 @@ impl ScreenState {
         if let Some(host) = self.host.as_mut() {
             host.stop();
         }
-        // A frame captured while the take was paused is not part of the recording when the user
-        // stops without resuming.
-        active.paused_frame = None;
         active.reason.clear();
         // A full queue can hold the newest picture (or an owed interval) back; sending it before
         // the file is asked for keeps the take's last frame and its length (see `tick`).
@@ -778,7 +766,7 @@ impl ScreenState {
             // capture error is handled now instead of being consumed unlatch: a stopped host
             // would later return Ok(None) and the take would keep repeating its last frame.
             match self.host.as_mut().map(|h| h.frame()) {
-                Some(Ok(Some(frame))) => active.paused_frame = Some(frame),
+                Some(Ok(Some(_frame))) => {}
                 Some(Ok(None)) => {}
                 Some(Err(e)) => {
                     let why = e.to_string();
@@ -861,7 +849,6 @@ impl ScreenState {
         // once the encoder has written it, with this reason attached. Pictures a full queue held
         // back go out first, so the take keeps its last frame.
         active.reason = why.to_string();
-        active.paused_frame = None;
         if active.pending.is_some() || !active.due {
             active.draining = true;
             active.drain_from = Some(now).filter(|t| t.is_finite());
@@ -1139,10 +1126,10 @@ mod tests {
         let _ = std::fs::remove_file(&stopped.path);
     }
 
-    /// The picture shown while paused is used when the take resumes, but no paused interval is
-    /// added to the recording.
+    /// A picture sampled while paused is discarded and never reused to open the resumed segment;
+    /// no paused interval is added to the recording.
     #[test]
-    fn a_resume_starts_from_the_paused_picture_without_a_paused_interval() {
+    fn a_resume_does_not_reuse_the_paused_picture_or_a_paused_interval() {
         let (host, queue) = FakeScreen::ready((160, 120));
         let mut s = state_with(host);
         s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
@@ -1151,9 +1138,12 @@ mod tests {
         s.pause().expect("pause");
         queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
         assert_eq!(s.tick(10.0), None);
+        assert!(queue.lock().expect("queue").is_empty(), "the paused picture was drained");
         s.resume().expect("resume");
+        assert!(s.active.as_ref().is_some_and(|a| a.pending.is_none()), "the paused picture is not kept for encoding");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [255, 0, 0, 255]));
         assert_eq!(s.tick(10.0), None);
-        assert_eq!(s.frames(), 2, "the paused picture opens the resumed take");
+        assert_eq!(s.frames(), 2, "a fresh resumed picture opens the resumed segment");
         s.stop().expect("stop");
         let stopped = pump(&mut s);
         assert_eq!(stopped.frames, 2);
@@ -1451,7 +1441,6 @@ mod tests {
             next_at: 0.0,
             frames: 1,
             pending: Some(ScreenFrame::solid(160, 120, [0, 0, 0, 255])),
-            paused_frame: None,
             draining: true,
             drain_from: Some(1.0),
             stopping: false,
@@ -1499,7 +1488,6 @@ mod tests {
             next_at: 0.0,
             frames: 1,
             pending: None,
-            paused_frame: None,
             draining: false,
             drain_from: None,
             stopping: false,
@@ -1542,7 +1530,6 @@ mod tests {
             next_at: 0.0,
             frames: 1,
             pending: Some(ScreenFrame::solid(160, 120, [0, 0, 0, 255])),
-            paused_frame: None,
             draining: true,
             drain_from: Some(f64::from(MAX_CATCH_UP) * interval),
             stopping: false,
@@ -1582,7 +1569,6 @@ mod tests {
             next_at: 0.0,
             frames: 5,
             pending: None,
-            paused_frame: None,
             draining: false,
             drain_from: None,
             stopping: true,

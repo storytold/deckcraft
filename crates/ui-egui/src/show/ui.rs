@@ -74,7 +74,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
-    if !show.started {
+    if !show.presenter_resolved {
+        show.presenter_resolved = true;
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
             PresenterStart::Forced => true,

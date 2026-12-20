@@ -80,6 +80,8 @@ pub struct Show {
     next_preview: Option<(std::sync::Arc<Presentation>, usize)>,
     /// Requested presenter mode, resolved by the show's first visible pass.
     pub(crate) presenter_start: PresenterStart,
+    /// Whether `presenter` has been resolved from `presenter_start` on a visible pass.
+    presenter_resolved: bool,
     /// Native presenter identity for capture requests while its body is open.
     pub(crate) presenter_viewport: Option<egui::ViewportId>,
     remote_images: crate::presenter::DeltaCache,
@@ -319,6 +321,7 @@ impl Show {
             frames: Default::default(),
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
+            presenter_resolved: false,
             presenter_viewport: None,
             remote_images: Default::default(),
             hold: None,
@@ -795,6 +798,7 @@ impl Show {
             self.show_start += dt;
             self.last_move += dt;
         }
+        self.state.reset_trigger_clock(now);
     }
 
     pub(crate) fn end_recording(&mut self) {
@@ -909,6 +913,11 @@ impl Show {
         self.show_start = now;
         self.timer = PresenterTimer::start(now);
         self.last_move = now;
+        // Anchor the hidden logical clock to the startup instant, and let end_time() advance
+        // from it until the first visible pass re-anchors.
+        self.last_now = now;
+        self.hidden_anchor = Some((now, web_time::Instant::now()));
+        self.hidden = true;
         self.after_enter(doc, now);
     }
 

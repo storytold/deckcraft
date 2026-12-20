@@ -167,6 +167,7 @@ impl SlideApp {
             twist_frame: None,
             clock: Default::default(),
             frame_now: 0.0,
+            frame_at: None,
             close_take_refused: false,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -258,7 +259,10 @@ impl SlideApp {
             return embed::CloseDecision::Hold;
         }
         if self.close_take_refused {
-            if has_take {
+            // Only the same retained take suppresses the retry; once it was saved/discarded or a
+            // successor take exists, a new close request must try to save that take.
+            let still_refused = self.show.as_ref().is_some_and(|show| show.record_view.awaiting_retry);
+            if still_refused {
                 return embed::CloseDecision::Hold;
             }
             self.close_take_refused = false;
@@ -444,6 +448,22 @@ impl SlideApp {
         self.session.set_ui_caller(WindowHost::of(ctx).injected_idle());
     }
 
+    /// Record a pass's frame clock, keeping the wall anchor from the last pass so a start
+    /// between passes maps the elapsed wall time onto the same clock.
+    pub(crate) fn observe_frame_clock(&mut self, now: f64) {
+        if now.is_finite() && now > self.frame_now {
+            self.frame_now = now;
+            self.frame_at = Some(web_time::Instant::now());
+        } else if self.frame_at.is_none() {
+            self.frame_at = Some(web_time::Instant::now());
+        }
+    }
+
+    /// Current show clock domain time: the last pass's frame time plus the wall time since it.
+    pub(crate) fn current_frame_now(&self) -> f64 {
+        self.frame_now + self.frame_at.map_or(0.0, |at| at.elapsed().as_secs_f64())
+    }
+
     /// The UI clock in seconds, the take's own time base.
     pub(crate) fn monotonic_secs() -> f64 {
         craft::platform::clock::monotonic_ms() as f64 / 1000.0
@@ -459,7 +479,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
-        self.frame_now = craft::ui::runtime::frame::clock(ctx);
+        self.observe_frame_clock(craft::ui::runtime::frame::clock(ctx));
         self.sync_ui_caller(ctx);
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
@@ -546,7 +566,7 @@ impl SlideApp {
 
     /// Lays out the title, ribbon, status and document, or the one active full-window page.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
-        self.frame_now = craft::ui::runtime::frame::clock(ui.ctx());
+        self.observe_frame_clock(craft::ui::runtime::frame::clock(ui.ctx()));
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
         self.settle_agent_input(ui.ctx());

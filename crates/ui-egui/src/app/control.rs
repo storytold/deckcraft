@@ -21,6 +21,7 @@ impl SlideApp {
     pub(crate) fn drain_control(&mut self, ctx: &egui::Context) {
         #[cfg(not(target_arch = "wasm32"))]
         crate::agents::sync(self, ctx);
+        self.observe_frame_clock(frame::clock(ctx));
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
         if host.injected_idle() {

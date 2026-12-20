@@ -344,9 +344,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if app.screen_take_busy() {
                 return err("stop the screen recording from the window before quitting");
             }
-            // An open take is saved before the quit guard clears the show; a retryable refusal
-            // keeps the take and reports the error to the caller.
-            if let Err(problem) = app.finish_take_for_close() {
+            // Automation Quit has no authority to finalize/commit an open take: refuse and keep
+            // the take for the user to end or discard from the window.
+            if let Err(problem) = app.refuse_open_take() {
                 return err(problem);
             }
             // A description typed into the Alt Text pane is written before the quit saves.
@@ -628,7 +628,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         if show.record {
             // Anchor the show lifecycle before capture starts and run the shared immediate start
             // path (device availability, microphone open, status and timer).
-            let raw = ctx.input(|input| input.time);
+            let raw = app.current_frame_now();
             let now = show.clock(raw);
             let doc = show
                 .doc_uid
@@ -1105,6 +1105,42 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(reply.to_string().contains("screen recording"), "{reply}");
         assert!(harness.state().session.screen.is_recording(), "the control quit did not stop the take");
+        Ok(())
+    }
+
+    /// An automation quit cannot turn an open Show take into document edits: it is refused
+    /// without saving, and the show stays owned by the window.
+    #[test]
+    fn a_control_quit_refuses_an_open_take_without_committing_it() -> Result<(), Box<dyn Error>> {
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        {
+            let app = harness.state_mut();
+            app.start_show(0, false);
+            let uid = app.session.active().unwrap().uid;
+            let show = app.show.as_mut().unwrap();
+            show.begin_recording(0.0);
+            show.doc_uid = Some(uid);
+            show.record = true;
+            show.record_view.captured = true;
+        }
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("End the current show"), "{reply}");
+        let app = harness.state();
+        assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the take stays with the window");
+        assert!(
+            app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+            "the automation quit did not commit the take"
+        );
         Ok(())
     }
 

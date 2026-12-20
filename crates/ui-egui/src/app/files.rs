@@ -581,7 +581,7 @@ impl SlideApp {
             return Err("Stop or cancel the audio recording first: it owns the microphone".into());
         }
         self.refuse_open_take()?;
-        let raw = self.frame_now;
+        let raw = self.current_frame_now();
         self.start_show(from, false);
         let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
         show.recording_preview = preview;
