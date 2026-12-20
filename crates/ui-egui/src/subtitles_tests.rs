@@ -491,6 +491,17 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(subs.download.is_none(), "the cancelled worker finishes");
+        // The cancelled result reconciles the installed diagnosis in the background; let it
+        // finish so the no-retry assertion covers the completion path, not just the transfer.
+        let verify_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while subs.is_verifying() && std::time::Instant::now() < verify_deadline {
+            if let Some(message) = subs.sync(&settings, true) {
+                reported = Some(message);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!subs.is_verifying(), "the cancelled install's verification finishes");
         assert_eq!(reported, None, "a cancelled download must not activate its result or retry the start");
     }
 }

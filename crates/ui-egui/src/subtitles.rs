@@ -174,7 +174,8 @@ impl Subtitles {
     }
 
     fn locate(&mut self) {
-        let roots = model::default_roots();
+        // An agent's open or recheck may only discover models it can read.
+        let roots: Vec<PathBuf> = model::default_roots().into_iter().filter(|root| file_access::check_read_path(root).is_ok()).collect();
         let manifest = whisper_tiny();
         let (status, dir) = model::discover_files(&roots, &manifest);
         self.install_dir = model::install_dir(&roots, &manifest);
@@ -190,6 +191,7 @@ impl Subtitles {
     /// not become the download target: a download only ever installs under the host's root.
     pub fn adopt_dir(&mut self, dir: PathBuf) {
         self.adopted = Some(dir.clone());
+        self.suppress_retry = false;
         self.verify_off_thread(dir);
         // A manual pick supersedes the running provider: its earlier Ready result must not
         // cancel the fresh hash check for the folder just chosen.
@@ -199,6 +201,7 @@ impl Subtitles {
     /// A new show instance starts a fresh provider even when the settings did not change.
     pub(crate) fn forget_applied(&mut self) {
         self.applied = None;
+        self.suppress_retry = false;
     }
 
     /// The folder the user chose by hand this session, if any. The dialog labels it as
@@ -211,6 +214,7 @@ impl Subtitles {
     /// falling back to the searched roots.
     pub fn recheck(&mut self) {
         self.ensure_checked();
+        self.suppress_retry = false;
         let dir = if self.model_dir.as_os_str().is_empty() { self.install_dir.clone() } else { self.model_dir.clone() };
         self.verify_off_thread(dir);
         self.explicit_check = true;
@@ -219,9 +223,22 @@ impl Subtitles {
     /// Report `dir` by presence now and run the full hash check on a worker thread; the result
     /// replaces [`Self::model`] when it arrives.
     fn verify_off_thread(&mut self, dir: PathBuf) {
-        self.verify_off_thread_with(dir, |worker_dir, worker_stop, tx| {
+        let roots = file_access::current();
+        self.verify_off_thread_with(dir, move |worker_dir, worker_stop, tx| {
             std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
-                if let Some(status) = model::check_dir_until(&worker_dir, &whisper_tiny(), &worker_stop) {
+                let status = file_access::confine(roots.as_ref(), || {
+                    file_access::check_read_path(&worker_dir).ok()?;
+                    let manifest = whisper_tiny();
+                    if !manifest
+                        .files
+                        .iter()
+                        .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&worker_dir.join(name)).is_ok()))
+                    {
+                        return None;
+                    }
+                    model::check_dir_until(&worker_dir, &manifest, &worker_stop)
+                });
+                if let Some(status) = status {
                     let _ = tx.send(status);
                 }
             })
@@ -495,8 +512,12 @@ impl Subtitles {
             // its `.part` path with it.
             self.download = None;
             if cancelled {
-                // The transfer may have finished, so the installed state is worth showing, but a
-                // cancelled install must not retry or activate the current show.
+                // A failed cancelled install has no result to take over the operator's chosen
+                // folder. A completed transfer updates the installed diagnosis without retrying
+                // or activating the current show.
+                if result.is_err() {
+                    return;
+                }
                 self.suppress_retry = true;
                 self.adopted = None;
                 let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
@@ -660,6 +681,10 @@ impl Subtitles {
         // the files it loads, so this adds no second full read.
         if self.model_dir.as_os_str().is_empty() {
             self.locate();
+        }
+        // Starting a show reads and hashes the model; an agent's start must stay inside its read grant.
+        if !self.model_dir.as_os_str().is_empty() {
+            file_access::check_read_path(&self.model_dir)?;
         }
         let found = model::check_dir_files(&self.model_dir, &manifest);
         if found.state != ModelState::Ready {

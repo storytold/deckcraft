@@ -28,6 +28,8 @@ where
     // An agent can press the same Download button as a person; the worker must stay inside the
     // folder grant that was in force when it was started.
     file_access::check_write_path(dir)?;
+    // Existing model files are read before they are reused; read and write grants are separate.
+    file_access::check_read_path(dir)?;
     if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{} is a symlink; refusing to install a model through it", dir.display()));
     }
@@ -35,6 +37,8 @@ where
     let total = manifest.total_bytes();
     let mut done = 0u64;
     for file in &manifest.files {
+        let name = file.safe_name().ok_or_else(|| format!("the manifest names an unsafe file: {}", file.name))?;
+        file_access::check_read_path(&dir.join(name))?;
         if model::verify_file(dir, file).is_ok() {
             done = done.saturating_add(file.bytes).min(total);
             progress(done, total);
@@ -51,6 +55,8 @@ where
 /// thread forever, while the body budget stays generous for 151 MB on a slow link.
 fn download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
+        // The allowlist is checked on the manifest URL; a redirect could leave the hub.
+        .max_redirects(0)
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
         // Each read resets; this is the stall guard in the middle of a body.
