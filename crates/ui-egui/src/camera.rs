@@ -390,6 +390,15 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
             continue;
         }
         let clip = st.as_ref().and_then(|s| s.clip);
+        let ancestor_opacity = frame.as_ref().map_or(1.0, |(tl, t)| {
+            cameo_ancestors(&slide.shapes, shape.id).into_iter().fold(1.0, |acc, group| {
+                let state = crate::canvas::preview::shape_state_at(tl, group, *t);
+                if !state.visible { 0.0 } else { acc * state.opacity }
+            })
+        });
+        if ancestor_opacity <= 0.0 {
+            continue;
+        }
         let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
             Some(s) => {
                 // Shape-local animation first, then the slide mapping, then the slide-space
@@ -415,7 +424,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, opaque, clip, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity, opaque, clip, &to_screen)));
     }
     layers
 }
@@ -591,6 +600,28 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     let mut pictures = vec![];
     crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
+}
+
+/// The enclosing group ids of `id`, outermost first, so a Cameo follows its group's animation.
+pub(crate) fn cameo_ancestors(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId) -> Vec<deckcraft_model::ShapeId> {
+    fn walk(shapes: &[deckcraft_model::Shape], id: deckcraft_model::ShapeId, groups: &mut Vec<deckcraft_model::ShapeId>) -> bool {
+        for shape in shapes {
+            if shape.id == id {
+                return true;
+            }
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+                groups.push(shape.id);
+                if walk(children, id, groups) {
+                    return true;
+                }
+                groups.pop();
+            }
+        }
+        false
+    }
+    let mut groups = Vec::new();
+    walk(shapes, id, &mut groups);
+    groups
 }
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
@@ -1131,6 +1162,22 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_preview(true);
         host
+    }
+
+    #[test]
+    fn a_cameo_follows_its_enclosing_group() {
+        let child = deckcraft_model::Shape {
+            id: ShapeId(2),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            cameo: Some(deckcraft_model::Cameo::default()),
+            ..Default::default()
+        };
+        let group = deckcraft_model::Shape {
+            id: ShapeId(1),
+            kind: deckcraft_model::ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::default() },
+            ..Default::default()
+        };
+        assert_eq!(cameo_ancestors(&[group], ShapeId(2)), vec![ShapeId(1)]);
     }
 
     #[test]

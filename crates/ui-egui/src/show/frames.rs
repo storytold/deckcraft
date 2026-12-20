@@ -473,7 +473,14 @@ pub(crate) fn prepare(
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
             .into_iter()
             .filter_map(|(shape, x)| {
-                let state = anim(shape.id);
+                let mut state = anim(shape.id);
+                for group in crate::camera::cameo_ancestors(&doc.slides[slide].shapes, shape.id) {
+                    let parent = anim(group);
+                    if !parent.visible {
+                        return None;
+                    }
+                    state.opacity *= parent.opacity;
+                }
                 crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
             })
             .collect()
