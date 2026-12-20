@@ -451,6 +451,7 @@ fn render(args: &[String]) -> Result<(), String> {
     }
     let out = out.ok_or("render needs an output path")?;
     let mut s = Session::new();
+    install_model_loader(&mut s);
     open(&mut s, input.as_deref(), sample)?;
     let st = s.doc().map_err(|e| e.to_string())?;
     let n = st.doc.slides.len();
@@ -673,6 +674,21 @@ fn run_command_file(s: &mut Session, path: &str, print: bool) -> Result<(), Stri
     Ok(())
 }
 
+/// Give a headless session the installed camera-background model, lazily: `cameo.background.state`
+/// answers from the file system and only a preview loads the model.
+#[cfg(not(target_arch = "wasm32"))]
+fn install_model_loader(s: &mut Session) {
+    s.set_segmenter_loader(deckcraft_engine::SegmenterLoader {
+        name: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_name),
+        load: Box::new(|| deckcraft_matte_rten::RtenSegmenter::load_installed().map(|seg| Box::new(seg) as Box<dyn deckcraft_matte::Segmenter>)),
+        identity: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_identity),
+    });
+}
+
+/// The CLI has no model on wasm.
+#[cfg(target_arch = "wasm32")]
+fn install_model_loader(_s: &mut Session) {}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mut input = None;
     let mut sample = false;
@@ -709,6 +725,7 @@ fn run(args: &[String]) -> Result<(), String> {
         output_format(p)?;
     }
     let mut s = Session::new();
+    install_model_loader(&mut s);
     open(&mut s, input.as_deref(), sample)?;
     for source in cmds {
         match source {
@@ -860,6 +877,13 @@ fn live_backend(dir: std::path::PathBuf, when_closed: Option<craft::automation::
     let mut cfg = deckcraft_mcp::agents::LiveConfig::new(dir, agent_settings::read_settings);
     cfg.when_closed = when_closed;
     cfg.launch = std::env::current_exe().ok().and_then(|cli| craft::automation::agents::launcher(&cli, deckcraft_mcp::agents::APP_EXE));
+    // The closed-app headless sessions (including `mcp --when-closed headless`) need the same
+    // lazy loader as `--headless`, or a Removed/Blur/Custom preview reports no segmentation.
+    cfg.headless = Box::new(|roots| {
+        let mut h = deckcraft_mcp::Headless::with_document().with_automation_roots(roots);
+        install_model_loader(&mut h.session);
+        h
+    });
     deckcraft_mcp::agents::LiveBackend::new(cfg)
 }
 
@@ -956,11 +980,7 @@ so drop --connect (or use --connect without the roots)"
             let mut h = Headless::new();
             // `cameo.backgroundPreview` runs offscreen in this session: let it find the model the
             // user installed. The loader runs on the first preview, not at startup.
-            h.session.set_segmenter_loader(deckcraft_engine::SegmenterLoader {
-                // `cameo.background.state` answers from the file system; a preview loads the model.
-                name: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_name),
-                load: Box::new(|| deckcraft_matte_rten::RtenSegmenter::load_installed().map(|s| Box::new(s) as Box<dyn deckcraft_matte::Segmenter>)),
-            });
+            install_model_loader(&mut h.session);
             // `--sample` is the operator's own choice, made before the roots come into force.
             if sample {
                 deckcraft_engine::sample::open_sample(&mut h.session).map_err(|e| e.to_string())?;

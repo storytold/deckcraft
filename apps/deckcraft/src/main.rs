@@ -511,6 +511,7 @@ fn main() -> eframe::Result {
                     load: Box::new(|| {
                         deckcraft_matte_rten::RtenSegmenter::load_installed().map(|s| Box::new(s) as Box<dyn deckcraft_matte::Segmenter>)
                     }),
+                    identity: Box::new(deckcraft_matte_rten::RtenSegmenter::installed_identity),
                 });
             }
             // A nightly and a run without preferences let no agents into the window.
