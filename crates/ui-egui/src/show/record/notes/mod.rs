@@ -229,9 +229,19 @@ pub(crate) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -
 /// Put a typed, unsaved draft on the open Record view for a test.
 #[cfg(test)]
 pub(crate) fn set_draft_for_tests(app: &mut SlideApp, doc: u64, slide: deckcraft_model::SlideId, text: &str) {
+    let base = app
+        .session
+        .documents()
+        .iter()
+        .find(|candidate| candidate.uid == doc)
+        .and_then(|candidate| candidate.doc.slides.iter().find(|candidate| candidate.id == slide))
+        .map(|candidate| candidate.notes.clone())
+        .unwrap_or_default();
     let Some(show) = app.show.as_mut() else { return };
     show.record_view.notes_edit.reset_in(doc, Some(slide));
-    show.record_view.notes_edit.draft = Draft::new(&deckcraft_model::text::TextBody::from_text(text));
+    show.record_view.notes_edit.draft = Draft::new(&base);
+    show.record_view.notes_edit.draft.text = text.into();
+    show.record_view.notes_edit.draft.body = deckcraft_model::text::TextBody::from_text(text);
     show.record_view.notes_edit.draft.edited = true;
 }
 

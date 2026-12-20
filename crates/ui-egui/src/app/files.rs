@@ -950,7 +950,8 @@ impl SlideApp {
         self.export_copies(format, extra, Some(instance))
     }
 
-    fn document_save_pending(&self, uid: u64) -> bool {
+    /// Whether a save of `uid` is already waiting; closing must not accept its older snapshot.
+    pub(crate) fn document_save_pending(&self, uid: u64) -> bool {
         self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
     }
 

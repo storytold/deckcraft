@@ -105,6 +105,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 }
                 closing.pending_uid = Some(uid);
                 closing.pending_snapshot = live_snapshot(app, uid);
+                closing.stale_pending |= app.document_save_pending(uid);
                 app.dialogs.closing = Some(closing);
                 let outcome = app.save_document(uid);
                 app.save_settled(uid, None, outcome);
@@ -251,6 +252,9 @@ pub(crate) struct Closing {
     pending_uid: Option<u64>,
     /// The document state the pending save serialized: its outcome covers that state, not a later edit.
     pending_snapshot: Option<Arc<Presentation>>,
+    /// Save was requested while an older save was already pending: its completion cannot be
+    /// accepted as the new snapshot's acknowledgment.
+    stale_pending: bool,
     /// A completed save: the document, the snapshot it actually wrote (when it serialized one), and
     /// the outcome. The saved snapshot decides whether the result covers what the guard asked for.
     completion: Option<(u64, Option<Arc<Presentation>>, SaveOutcome)>,
@@ -288,6 +292,7 @@ impl SlideApp {
             asked: false,
             pending_uid: None,
             pending_snapshot: None,
+            stale_pending: false,
             completion: None,
             reason: None,
             answered: Vec::new(),
@@ -349,6 +354,11 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
     let (uid, written, outcome) = closing.completion.take()?;
     closing.pending_uid = None;
     let snapshot = closing.pending_snapshot.take();
+    if closing.stale_pending {
+        // This completion belongs to a save requested before the guard's snapshot: save again.
+        closing.stale_pending = false;
+        return Some(GuardStep::Save(uid));
+    }
     Some(match outcome {
         SaveOutcome::Saved | SaveOutcome::Downloaded => {
             let live = live_snapshot(app, uid);
@@ -359,8 +369,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 (Some(requested), Some(saved)) => Arc::ptr_eq(requested, saved),
                 _ => false,
             };
-            let wrote_live = live.as_ref().is_none_or(|live| written.as_ref().is_some_and(|saved| Arc::ptr_eq(live, saved)));
-            if !wrote_requested || !wrote_live {
+            if !wrote_requested {
                 return Some(if written.is_some() && live.is_some() { GuardStep::Save(uid) } else { closing.guard.retry_after_failure() });
             }
             if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
