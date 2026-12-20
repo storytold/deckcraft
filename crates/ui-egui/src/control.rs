@@ -253,6 +253,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                     }
                     crate::show::TakeSave::Failed => {
                         show.record_view.captured = true;
+                        show.stop_take_capture(now);
                         app.show = Some(show);
                         return err("the recording could not be saved; the take is still open");
                     }
@@ -588,17 +589,29 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     wrap(result)
 }
 
+fn preview_command_changes_capture(params: &Value) -> bool {
+    params.get("on").and_then(Value::as_bool) != Some(false) || params.get("device").is_some_and(|device| !device.is_null())
+}
+
 fn camera_preview_command_starts(id: &str, params: &Value) -> bool {
     if id == "cameo.preview" {
-        return params.get("on").and_then(Value::as_bool) != Some(false);
+        return preview_command_changes_capture(params);
     }
-    id == "edit.batch"
-        && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
-            commands.iter().any(|c| {
-                c.get("id").and_then(Value::as_str) == Some("cameo.preview")
-                    && c.get("params").and_then(|p| p.get("on")).and_then(Value::as_bool) != Some(false)
-            })
-        })
+    id == "edit.batch" && batch_commands(params).is_some_and(|commands| commands.iter().any(batch_preview_changes_capture))
+}
+
+fn batch_preview_changes_capture(command: &Value) -> bool {
+    match command.get("id").and_then(Value::as_str) {
+        Some("cameo.preview") => command.get("params").is_some_and(preview_command_changes_capture),
+        Some("edit.batch") => {
+            command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(batch_preview_changes_capture))
+        }
+        _ => false,
+    }
+}
+
+fn batch_commands(params: &Value) -> Option<&Vec<Value>> {
+    params.get("commands").and_then(Value::as_array)
 }
 
 fn show_start_command(id: &str, params: &Value) -> bool {
@@ -606,11 +619,16 @@ fn show_start_command(id: &str, params: &Value) -> bool {
     if STARTS.contains(&id) {
         return true;
     }
-    id == "edit.batch"
-        && params
-            .get("commands")
-            .and_then(Value::as_array)
-            .is_some_and(|commands| commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_some_and(|id| STARTS.contains(&id))))
+    id == "edit.batch" && batch_commands(params).is_some_and(|commands| commands.iter().any(batch_starts_show))
+}
+
+fn batch_starts_show(command: &Value) -> bool {
+    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview"];
+    match command.get("id").and_then(Value::as_str) {
+        Some(id) if STARTS.contains(&id) => true,
+        Some("edit.batch") => command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(batch_starts_show)),
+        _ => false,
+    }
 }
 
 fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {

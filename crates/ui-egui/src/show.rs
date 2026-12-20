@@ -571,6 +571,7 @@ impl Show {
     /// The arrow pointer: no ink and no laser dot.
     fn arrow(&mut self) {
         self.pen = false;
+        self.laser = false;
         self.ink_mode = InkMode::Arrow;
     }
 
@@ -716,9 +717,10 @@ impl Show {
         let moved = self.pause_entered || self.pause_slide.take().is_some_and(|held| held != self.state.slide);
         self.pause_entered = false;
         if moved {
-            // Resuming on a revisited slide starts a new visit: earlier laser samples belong to
-            // the previous visit and must not sit beside this visit's timing.
+            // Resuming on a revisited slide starts a new visit: earlier laser samples and
+            // narration belong to the previous visit and must not sit beside this visit's timing.
             self.laser_saved.retain(|(s, _)| *s != self.state.slide);
+            self.narration.retain(|(s, _, _)| *s != self.state.slide);
             self.step_start = now;
             self.slide_start = now;
         } else if dt.is_finite() {
@@ -737,6 +739,14 @@ impl Show {
         self.record_paused_at = None;
         self.pause_slide = None;
         self.pause_entered = false;
+    }
+
+    /// Leave a failed save's take stopped for retry: no live capture may resume until the
+    /// presenter explicitly resumes recording.
+    pub(crate) fn stop_take_capture(&mut self, now: f64) {
+        let mut rec = std::mem::take(&mut self.record_view);
+        rec.stop(self, now);
+        self.record_view = rec;
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
@@ -884,9 +894,10 @@ impl Show {
                 let already_drained = self.drained_departure.take() == Some(departing);
                 if self.keeps_recording() {
                     // Entering a slide while recording starts a new visit: drop any earlier
-                    // visit's laser trace so a final visit without laser samples does not retain
-                    // the old one. Stopped/paused navigation keeps the staged trace.
+                    // visit's laser trace and narration so a final visit without new samples does
+                    // not retain the old one. Stopped/paused navigation keeps the staged take.
                     self.laser_saved.retain(|(s, _)| *s != i);
+                    self.narration.retain(|(s, _, _)| *s != i);
                     self.timings.push((departing, now - self.slide_start));
                     if !already_drained {
                         self.pending_departure.get_or_insert(departing);

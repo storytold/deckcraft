@@ -261,6 +261,7 @@ impl SlideApp {
                         }
                         crate::show::TakeSave::Failed => {
                             show.record_view.captured = true;
+                            show.stop_take_capture(now);
                             self.show = Some(show);
                             return Err("the recording could not be saved; the take is still open".into());
                         }
