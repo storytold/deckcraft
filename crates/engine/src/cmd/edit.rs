@@ -878,6 +878,8 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                 | "file.openBytes"
                 | "file.adopt"
                 | "file.recovery.open"
+                | "file.recovery.save"
+                | "file.recovery.discard"
                 | "file.revert"
                 | "file.save"
                 | "file.saveAs"
@@ -1244,6 +1246,8 @@ mod batch_tests {
             "file.openBytes",
             "file.adopt",
             "file.recovery.open",
+            "file.recovery.save",
+            "file.recovery.discard",
             "file.revert",
             "file.save",
             "file.saveAs",

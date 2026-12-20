@@ -289,6 +289,12 @@ impl SlideApp {
         self.record.unsaved_version_for(uid)
     }
 
+    /// Drain captured samples into a retained take before the input is stopped.
+    pub(crate) fn drain_audio_recording(&mut self) {
+        let mic = self.services.mic.as_deref_mut();
+        self.record.tick(mic);
+    }
+
     /// Stop the microphone after a take has been saved or cancelled.
     pub(crate) fn stop_mic(&mut self) {
         if let Some(mic) = self.services.mic.as_mut() {

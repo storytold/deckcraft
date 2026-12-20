@@ -525,6 +525,7 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
+        crate::panels::flush_alt_text(self);
         let active = self.session.active().map(|doc| doc.uid);
         let blank = self.host_start.filter(|&uid| {
             self.session.documents().iter().any(|doc| doc.uid == uid && doc.path.is_none() && !doc.is_dirty())

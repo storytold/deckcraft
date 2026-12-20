@@ -122,6 +122,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
             GuardStep::Discard(uid) if uid == ORPHAN_AUDIO_UID => {
                 // Keep the captured samples for a possible Cancel, but stop collecting new speech
                 // after the user answered Discard.
+                app.drain_audio_recording();
                 app.stop_mic();
                 closing.orphan_discarded = true;
                 step = closing.guard.discarded();
