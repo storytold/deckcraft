@@ -21,6 +21,19 @@ fn cameo_app(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     (h, ShapeId(u32::try_from(id).unwrap()))
 }
 
+/// The engine reads camera state from the session; ticking the host must write it back.
+#[test]
+fn ticking_the_camera_copies_its_outcome_to_the_session() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let fake = FakeCamera::default();
+    let mut app = crate::test_harness::test_app(Session::with_new(), Services { camera_in: Some(Box::new(fake)), ..Default::default() });
+    app.camera.set_device(Some("B".into()));
+    app.camera.set_preview(true);
+    app.tick_camera(&egui::Context::default());
+    assert_eq!(app.session.camera_status, *app.camera.status());
+    assert_eq!(app.session.camera_device.as_deref(), Some("B"));
+}
+
 /// A toggle with no `on` resolves against the running preview before any device change, so one
 /// request that names another device while preview runs turns preview off instead of restarting.
 #[test]

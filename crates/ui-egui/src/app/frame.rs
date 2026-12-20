@@ -42,7 +42,7 @@ impl SlideApp {
     /// Camera preview clocks: drain the capture channel (never blocking), upload the newest frame
     /// for the canvas/show to draw, and follow the running show's cameo need. Texture upload stays
     /// out of the paint pass so the canvas and the show never disagree within one frame.
-    pub(super) fn tick_camera(&mut self, ctx: &egui::Context) {
+    pub(crate) fn tick_camera(&mut self, ctx: &egui::Context) {
         // The show recomputes camera demand when its identity or its current slide changes:
         // normal navigation skips hidden slides, but an explicit jump can land on one, and its
         // Cameo must not start the camera.
@@ -51,6 +51,10 @@ impl SlideApp {
         if let Some(message) = self.camera.tick(ctx) {
             self.notify(message);
         }
+        // The engine's `cameo.preview.state` and `cameo.preview` read the session, not the host.
+        // Copy the outcome back after every drain so control clients see the real camera state.
+        self.session.camera_status = self.camera.status().clone();
+        self.session.camera_device = self.camera.device().cloned();
     }
 
     /// Media clocks. Voices belong to the open presentation: closing the last one, or switching
