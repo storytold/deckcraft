@@ -76,6 +76,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // Shortcuts are read before the widgets so a focused button does not also act on the key.
     // While the close confirmation is up the modal owns Escape.
     let mut close_requested = false;
+    let mut record_pressed = false;
     // A focused button must not swallow Ctrl+R / Ctrl+Shift+P / Ctrl+Z; only the notes editor
     // owns the keyboard.
     if reads_shortcuts(rec, ui.ctx()) {
@@ -92,7 +93,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             match action {
-                Shortcut::Record => rec.toggle_record(show, now),
+                Shortcut::Record => {
+                    // Two Record presses in one frame would stop and restart a take before the
+                    // shell can finalize it; take the first and let the next pass start again.
+                    if !record_pressed {
+                        record_pressed = true;
+                        rec.toggle_record(show, now);
+                    }
+                }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
                     RecordStatus::Paused => rec.resume(show, now),

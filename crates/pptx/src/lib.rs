@@ -633,8 +633,10 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
 /// Private recording extensions: PowerPoint ignores them, DeckCraft reads the take back.
 const LASER_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710001}";
 const INK_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710002}";
+const NARRATION_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710003}";
 const NS_DC: &str = "https://deckcraft.app/ns/laser";
 const NS_DC_INK: &str = "https://deckcraft.app/ns/ink";
+const NS_DC_NARRATION: &str = "https://deckcraft.app/ns/narration";
 
 /// Add one private extension to the slide's extension list. Both recording extensions may be
 /// present: the list is created once and every later extension is appended inside it.
@@ -694,6 +696,65 @@ fn collect_ink_times(shapes: &[deckcraft_model::Shape], out: &mut Vec<Option<u32
             deckcraft_model::ShapeKind::Ink { strokes } => out.extend(strokes.iter().map(|s| s.at_ms)),
             deckcraft_model::ShapeKind::Group { children, .. } => collect_ink_times(children, out),
             _ => {}
+        }
+    }
+}
+
+fn collect_narration_ids(shapes: &[deckcraft_model::Shape], out: &mut Vec<u32>) {
+    for shape in shapes {
+        if let deckcraft_model::ShapeKind::Media(clip) = &shape.kind
+            && clip.narration
+        {
+            out.push(shape.id.0);
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+            collect_narration_ids(children, out);
+        }
+    }
+}
+
+fn patch_slide_narration(bytes: &[u8], ids: &[u32]) -> Vec<u8> {
+    if ids.is_empty() {
+        return bytes.to_vec();
+    }
+    let mut body = String::new();
+    for id in ids.iter().take(10_000) {
+        use std::fmt::Write as _;
+        let _ = write!(body, "<dc:n id=\"{id}\"/>");
+    }
+    let ext = format!("<p:ext uri=\"{NARRATION_EXT_URI}\"><dc:narration xmlns:dc=\"{NS_DC_NARRATION}\">{body}</dc:narration></p:ext>");
+    let mut xml = String::from_utf8_lossy(bytes).into_owned();
+    insert_slide_ext(&mut xml, NARRATION_EXT_URI, &ext);
+    xml.into_bytes()
+}
+
+fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
+    let xml = String::from_utf8_lossy(bytes);
+    let at = xml.find("<dc:narration")?;
+    let tag_end = xml[at..].find('>')? + at;
+    let inner_end = xml[tag_end..].find("</dc:narration>")? + tag_end;
+    let mut rest = &xml[tag_end..inner_end];
+    let mut ids = Vec::new();
+    while let Some(i) = rest.find("<dc:n") {
+        let Some(end) = rest[i..].find("/>") else { break };
+        let tag = &rest[i..i + end];
+        if let Some(id) = tag.rsplit("id=\"").next().and_then(|v| v.split('"').next()).and_then(|v| v.parse::<u32>().ok()) {
+            ids.push(id);
+        }
+        rest = &rest[i + end + 2..];
+    }
+    Some(ids)
+}
+
+fn apply_narration(shapes: &mut [deckcraft_model::Shape], ids: &[u32]) {
+    for shape in shapes {
+        if let deckcraft_model::ShapeKind::Media(clip) = &mut shape.kind
+            && ids.contains(&shape.id.0)
+        {
+            clip.narration = true;
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut shape.kind {
+            apply_narration(children, ids);
         }
     }
 }
@@ -851,6 +912,9 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
         let Some(slide_arc) = pres.slides.get_mut(i) else { break };
         if need_cameo {
             apply_cameo(&sb, &mut std::sync::Arc::make_mut(slide_arc).shapes);
+        }
+        if let Some(ids) = read_slide_narration(&sb) {
+            apply_narration(&mut std::sync::Arc::make_mut(slide_arc).shapes, &ids);
         }
         if let Some(trace) = read_slide_laser(&sb) {
             std::sync::Arc::make_mut(slide_arc).laser = Some(trace);
@@ -1296,6 +1360,15 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
 
 fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
+    let slide_narrations: Vec<Vec<u32>> = p
+        .slides
+        .iter()
+        .map(|s| {
+            let mut ids = Vec::new();
+            collect_narration_ids(&s.shapes, &mut ids);
+            ids
+        })
+        .collect();
     let slide_grp_pics: Vec<std::collections::HashSet<u32>> = p.slides.iter().map(|s| collect_grp_fill_pic_spids(&s.shapes)).collect();
     let slide_adjs: Vec<Vec<(u32, &[f64])>> = p.slides.iter().map(|s| collect_large_geom_adjs(&s.shapes)).collect();
     let slide_cameos: Vec<Vec<(u32, deckcraft_model::Cameo)>> = p
@@ -1344,6 +1417,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 && adjs.is_empty()
                 && slide_cameos.get(i).is_none_or(Vec::is_empty)
                 && slide_inks.get(i).is_none_or(|times| times.iter().all(Option::is_none))
+                && slide_narrations.get(i).is_none_or(Vec::is_empty)
                 && p.slides.get(i).and_then(|sl| sl.laser.as_ref()).is_none()
             {
                 continue;
@@ -1370,6 +1444,9 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
                 let times = slide_inks.get(i).map(Vec::as_slice).unwrap_or(&[]);
                 if times.iter().any(Option::is_some) {
                     patched = patch_slide_ink_times(&patched, times);
+                }
+                if let Some(ids) = slide_narrations.get(i).filter(|ids| !ids.is_empty()) {
+                    patched = patch_slide_narration(&patched, ids);
                 }
                 patches.insert(target.to_string(), patched);
             }
@@ -1666,6 +1743,15 @@ mod ink_time_tests {
         insert_slide_ext(&mut xml, LASER_EXT_URI, &new);
         assert_eq!(xml.matches("<p:ext ").count(), 1, "{xml}");
         assert!(xml.contains(">new<") && !xml.contains(">old<"), "{xml}");
+    }
+
+    #[test]
+    fn a_narration_marker_survives_the_slide_extension() {
+        let xml = patch_slide_narration(&slide_xml(), &[7, 9]);
+        assert_eq!(read_slide_narration(&xml), Some(vec![7, 9]));
+        let text = String::from_utf8(xml).unwrap();
+        assert_eq!(text.matches("<p:extLst>").count(), 1, "{text}");
+        assert!(text.contains(NARRATION_EXT_URI), "{text}");
     }
 
     #[test]

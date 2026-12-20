@@ -56,13 +56,45 @@ impl Draft {
     }
 }
 
-/// Draw read-only notes text at the pane's chosen size.
+/// Draw read-only notes text at the pane's chosen size, keeping each paragraph's runs.
 pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
-    let mut text = egui::RichText::new(body.text()).size(look.size);
-    if let Some(color) = look.color {
-        text = text.color(color);
+    let mut job = egui::text::LayoutJob::default();
+    for (i, paragraph) in body.paragraphs.iter().enumerate() {
+        let format = egui::TextFormat {
+            font_id: egui::FontId::proportional(look.size),
+            color: look.color.unwrap_or(egui::Color32::from_gray(240)),
+            ..Default::default()
+        };
+        if let Some(bullet) = paragraph.props.bullet.as_ref() {
+            let mark = match bullet {
+                deckcraft_model::text::Bullet::None => "",
+                deckcraft_model::text::Bullet::Char { char } => char,
+                deckcraft_model::text::Bullet::AutoNum { .. } => "•",
+                deckcraft_model::text::Bullet::Picture { .. } => "•",
+            };
+            if !mark.is_empty() {
+                job.append(&format!("{}{} ", "  ".repeat(paragraph.level as usize), mark), 0.0, format.clone());
+            }
+        }
+        for run in &paragraph.runs {
+            let mut run_format = format.clone();
+            run_format.italics = run.props.italic == Some(true);
+            if run.props.bold == Some(true) {
+                run_format.font_id = egui::FontId::new(look.size, egui::FontFamily::Name("bold".into()));
+            }
+            if run.props.underline.as_deref().is_some_and(|u| u != "none") {
+                run_format.underline = egui::Stroke::new(1.0, run_format.color);
+            }
+            if run.props.strike.is_some() {
+                run_format.strikethrough = egui::Stroke::new(1.0, run_format.color);
+            }
+            job.append(run.content(), 0.0, run_format);
+        }
+        if i + 1 < body.paragraphs.len() {
+            job.append("\n", 0.0, format);
+        }
     }
-    ui.add(egui::Label::new(text).wrap())
+    ui.add(egui::Label::new(job).wrap())
 }
 
 /// Draw the editable note field and record whether its text changed.
