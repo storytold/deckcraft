@@ -801,6 +801,18 @@ fn push_filled(mesh: &mut Mesh, tri: [Corner; 3], clip: Option<[f64; 4]>, tint: 
     if corners.len() < 3 {
         return;
     }
+    // An empty reveal (a zero-width or zero-height clip) leaves collinear corners after
+    // clipping; emitting them would still paint a degenerate, invisible triangle set.
+    let area: f32 = (0..corners.len())
+        .map(|i| {
+            let a = corners[i].screen;
+            let b = corners[(i + 1) % corners.len()].screen;
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    if area.abs() < 1e-6 {
+        return;
+    }
     let base = mesh.vertices.len() as u32;
     for corner in &corners {
         mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
