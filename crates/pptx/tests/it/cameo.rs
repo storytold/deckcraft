@@ -386,6 +386,42 @@ fn a_nested_mode_element_is_replaced_without_a_stray_close() {
     assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Removed));
 }
 
+/// A direct child that rebinds the feed prefix to a vendor namespace is metadata, not a mode.
+#[test]
+fn a_rebound_prefix_on_a_direct_child_is_not_a_mode() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundProps><alf:Blur xmlns:alf=\"urn:vendor\"/><alf:Normal/></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:Blur xmlns:alf=\"urn:vendor\"/>"), "vendor child kept: {xml}");
+    assert!(!xml.contains("<alf:Normal/>"), "{xml}");
+    assert!(xml.contains("<alf:Blur/>"), "{xml}");
+}
+
+/// A vendor `backgroundProps` before the real one must not receive the mode.
+#[test]
+fn a_foreign_background_props_before_the_real_one_is_ignored() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><backgroundProps xmlns=\"urn:vendor\"><Normal/></backgroundProps><alf:backgroundProps><alf:Normal/></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<backgroundProps xmlns=\"urn:vendor\"><Normal/></backgroundProps>"), "vendor element kept: {xml}");
+    assert!(!xml.contains("<alf:Normal/>"), "{xml}");
+    assert!(xml.contains("<alf:Removed/>"), "{xml}");
+}
+
+/// An open `backgroundProps` in the default namespace gets an unprefixed mode tag, not `<:Blur/>`.
+#[test]
+fn a_default_namespace_open_background_props_uses_qname() {
+    let raw = "<liveFeedProps xmlns=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><backgroundProps><Normal/></backgroundProps></liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("<:"), "well-formed generated name: {xml}");
+    assert!(xml.contains("<Blur/>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Blur));
+}
+
 #[test]
 fn an_ordinary_svg_picture_is_not_a_cameo() {
     let mut p = deck("plain.svg", svg());

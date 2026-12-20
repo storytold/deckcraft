@@ -15,6 +15,7 @@ mod default_text_style;
 mod export_scale;
 mod fills;
 mod kept_parts;
+mod laser;
 mod locks;
 mod malformed;
 mod master_text_styles;
