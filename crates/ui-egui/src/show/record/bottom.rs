@@ -133,27 +133,28 @@ impl Rects {
 /// right-aligned before the reserved Views slot. A narrow window drops the progress bar rather
 /// than overlapping controls.
 pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
-    let y = bottom.center().y - ROW * 0.5;
     let left = bottom.min.x;
     let right = (bottom.max.x - reserve_right).max(left + 260.0);
-    let prev = Rect::from_min_size(pos2(left, y), vec2(NAV, ROW));
-    let next = Rect::from_min_size(pos2(left + NAV + GAP, y), vec2(NAV, ROW));
-    let count_w = 108.0;
-    let count = Rect::from_min_size(pos2(left + 2.0 * (NAV + GAP), y), vec2(count_w, ROW));
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
+    let count_w = 108.0;
     let min_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
     let single_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
     let single_cluster = tools_w + 12.0 + single_w;
-    // A narrow strip wraps the palette into two rows of five and lifts the ink cluster above the
-    // lower-right Views/camera slots, so every swatch stays inside the strip and clickable.
+    // A narrow strip wraps the palette into two rows of five and puts the ink cluster in its own
+    // upper row, with the navigation row below it, so neither overlaps the other or the Views
+    // and camera slots in the lower-right corner.
     let narrow = right - single_cluster < min_left;
-    let (swatch_cols, swatches_w, ink_y) = if narrow {
+    let (swatch_cols, swatches_w, ink_y, nav_y) = if narrow {
         let cols = INK_COLORS.len().div_ceil(2);
         let w = cols as f32 * SWATCH + (cols as f32 - 1.0) * SWATCH_GAP;
-        (cols, w, bottom.min.y + 8.0)
+        (cols, w, bottom.min.y + 4.0, bottom.max.y - ROW - 4.0)
     } else {
-        (INK_COLORS.len(), single_w, y)
+        let y = bottom.center().y - ROW * 0.5;
+        (INK_COLORS.len(), single_w, y, y)
     };
+    let prev = Rect::from_min_size(pos2(left, nav_y), vec2(NAV, ROW));
+    let next = Rect::from_min_size(pos2(left + NAV + GAP, nav_y), vec2(NAV, ROW));
+    let count = Rect::from_min_size(pos2(left + 2.0 * (NAV + GAP), nav_y), vec2(count_w, ROW));
     let cluster_w = tools_w + 12.0 + swatches_w;
     let cluster_left = if narrow {
         let fit_right = (bottom.max.x - 8.0 - cluster_w).max(left);

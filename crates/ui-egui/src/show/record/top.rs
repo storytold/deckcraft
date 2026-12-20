@@ -136,7 +136,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if devices::screen_button(&mut right_ui, rec, now) {
         if app.session.screen.host_installed() {
             rec.devices.screen.status = devices::DeviceStatus::Off;
-            crate::screen::pick(app);
+            crate::screen::pick_for_show(app, show.doc_uid, show.slide_id.map(|id| id.0));
         } else {
             app.notify("Screen recording is not available here.");
         }
@@ -162,7 +162,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     record::ui(&mut right_ui, show, rec, now);
     let discard_label = crate::tl!("Discard take");
     if rec.awaiting_retry
-        && button(&mut right_ui, &discard_label, true)
+        && button(&mut right_ui, discard_label, true)
             .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved; nothing from that failed save was kept"))
             .clicked()
     {

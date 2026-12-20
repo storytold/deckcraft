@@ -1974,6 +1974,18 @@ fn laser_segments_of_one_visit_combine() {
     show.laser_live = vec![(3.0, 3.0, 200)];
     show.stash_laser(&doc, true);
     assert_eq!(show.laser_saved.len(), 2, "a later visit is a separate entry that replaces the earlier trace");
+
+    // A merged visit larger than the parser's 4096-sample limit is downsampled, not truncated
+    // to the first segment.
+    let mut big = Show::new(&doc, 0, false, false);
+    big.slide_id = Some(slide);
+    big.begin_recording(0.0);
+    big.laser_live = (0..4096).map(|i| (i as f64, 0.0, i as u32)).collect();
+    big.stash_laser(&doc, true);
+    big.laser_live = (0..100).map(|i| (5000.0 + i as f64, 0.0, 5000 + i as u32)).collect();
+    big.stash_laser(&doc, true);
+    assert_eq!(big.laser_saved[0].2.len(), 4096, "the merged trace stays within the parser limit");
+    assert_eq!(big.laser_saved[0].2.last().map(|p| p.2), Some(5000 + 99), "the last sample of the visit survives the downsample");
 }
 
 /// A pen drag spanning a stop and restart only records the points collected after the restart.

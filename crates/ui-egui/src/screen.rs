@@ -51,6 +51,9 @@ pub struct ScreenUi {
     implicit: bool,
     /// The recording window is collapsed to a small status bar (the take keeps running).
     compact: bool,
+    /// The show's owning document and displayed slide when the picker was opened from the
+    /// Record view inside a show; the take is inserted there, not on the editor's selection.
+    destination: Option<(u64, u32)>,
     error: Option<String>,
 }
 
@@ -70,6 +73,7 @@ impl Default for ScreenUi {
             status: String::new(),
             implicit: false,
             compact: false,
+            destination: None,
             error: None,
         }
     }
@@ -77,6 +81,18 @@ impl Default for ScreenUi {
 
 /// The Record tab's button: open the picker on the host's targets.
 pub fn pick(app: &mut SlideApp) {
+    app.screen.destination = None;
+    open_picker(app);
+}
+
+/// The Record view's screen action inside a slide show: bind the take to the show's document
+/// and displayed slide (falling back to the editor's current slide when either is unknown).
+pub fn pick_for_show(app: &mut SlideApp, doc_uid: Option<u64>, slide_id: Option<u32>) {
+    app.screen.destination = doc_uid.zip(slide_id);
+    open_picker(app);
+}
+
+fn open_picker(app: &mut SlideApp) {
     app.screen.open = true;
     app.screen.error = None;
     reload(app, false);
@@ -175,6 +191,10 @@ fn start(app: &mut SlideApp) {
     if !app.screen.full {
         let [x, y, width, height] = app.screen.region;
         p["region"] = serde_json::json!({"x": x, "y": y, "width": width, "height": height});
+    }
+    if let Some((doc_uid, slide_id)) = app.screen.destination {
+        p["docUid"] = serde_json::json!(doc_uid);
+        p["slideId"] = serde_json::json!(slide_id);
     }
     match app.run("show.screenRecord", p) {
         Ok(_) => app.screen.error = None,

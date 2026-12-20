@@ -83,15 +83,7 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
                 for slot in &mut auto[level + 1..] {
                     *slot = None;
                 }
-                let marker = if scheme.contains("roman") {
-                    format!("{}.", roman(n))
-                } else if scheme.contains("alpha") {
-                    let c = char::from(b'a' + ((n.saturating_sub(1)) % 26) as u8);
-                    format!("{c}.")
-                } else {
-                    format!("{n}.")
-                };
-                prefix.push_str(&marker);
+                prefix.push_str(&number_marker(scheme, n));
             }
             Some(Bullet::Char { char }) => {
                 for slot in &mut auto[level..] {
@@ -140,6 +132,28 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
         }
     }
     job
+}
+
+/// Auto-number marker for an OOXML numbering scheme: base style (arabic/roman/alpha), case
+/// (`Uc`/`Lc`) and punctuation (`Period`, `ParenR`, `ParenBoth`, or plain).
+fn number_marker(scheme: &str, n: u32) -> String {
+    let core = if scheme.contains("roman") {
+        roman(n)
+    } else if scheme.contains("alpha") {
+        char::from(b'a' + (n.saturating_sub(1) % 26) as u8).to_string()
+    } else {
+        n.to_string()
+    };
+    let core = if scheme.contains("Uc") { core.to_uppercase() } else { core };
+    if scheme.contains("ParenBoth") {
+        format!("({core})")
+    } else if scheme.contains("ParenR") {
+        format!("{core})")
+    } else if scheme.contains("Period") {
+        format!("{core}.")
+    } else {
+        core
+    }
 }
 
 fn roman(mut n: u32) -> String {

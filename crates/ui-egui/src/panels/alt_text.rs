@@ -45,12 +45,12 @@ fn selected(app: &SlideApp) -> Option<(u64, u32, AltTextTree)> {
 /// The tree and place an object lives in, resolved by stable master/layout ids inside the tree the
 /// draft was typed in, so a master and a layout that share a shape id cannot stand in for each
 /// other and deleting another tree cannot shift the draft onto a different one.
-fn locate<'a>(
-    doc: &'a deckcraft_model::Presentation,
+fn locate(
+    doc: &deckcraft_model::Presentation,
     id: deckcraft_model::ShapeId,
     tree: AltTextTree,
     slide: Option<deckcraft_model::SlideId>,
-) -> Option<(&'a deckcraft_model::Shape, crate::Target, Option<usize>)> {
+) -> Option<(&deckcraft_model::Shape, crate::Target, Option<usize>)> {
     match tree {
         AltTextTree::Slides => {
             if let Some(slide_id) = slide {

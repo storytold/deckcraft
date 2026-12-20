@@ -670,9 +670,7 @@ impl Show {
         // A pen drag that spans a stop and a restart belongs to the old take up to the stop: clear
         // the captured flags so only points collected after the restart join the new take.
         for stroke in &mut self.strokes {
-            for captured in &mut stroke.in_take {
-                *captured = false;
-            }
+            stroke.in_take.fill(false);
         }
     }
 
@@ -730,6 +728,23 @@ impl Show {
             mic.stop();
         }
         self.mic_ok = false;
+    }
+
+    /// Close the current capture segment: drain the microphone into the take, stash ink and
+    /// laser, and record the slide timing. Shared by the visible Record shell and the control
+    /// channel so a hidden window finalizes the take at the same instant.
+    pub(crate) fn finalize_take_segment(&mut self, app: &mut SlideApp, doc: &Presentation, now: f64) {
+        if self.mic_tried
+            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+        {
+            self.note_mic_failure(e);
+        }
+        take_narration(app.services.mic.as_deref_mut(), self, now);
+        app.stop_mic();
+        self.mic_ok = false;
+        self.stash_ink(doc, now);
+        self.stash_laser(doc, true);
+        self.end_take_timing(now);
     }
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
@@ -938,7 +953,10 @@ impl Show {
                 && *last_visit == visit
             {
                 last_pts.extend(pts);
+                cap_laser_trace(last_pts);
             } else {
+                let mut pts = pts;
+                cap_laser_trace(&mut pts);
                 self.laser_saved.push((slide, visit, pts));
             }
         }
@@ -1512,6 +1530,56 @@ pub(crate) enum SaveOutcome {
     Failed(String),
 }
 
+/// `show.laser` reads at most 4096 samples, so a merged visit is downsampled to that bound
+/// preserving the first and last sample and their order in time.
+fn cap_laser_trace(points: &mut Vec<(f64, f64, u32)>) {
+    const LIMIT: usize = 4096;
+    if points.len() <= LIMIT {
+        return;
+    }
+    let n = points.len();
+    let mut out = Vec::with_capacity(LIMIT);
+    for i in 0..LIMIT {
+        out.push(points[(i * (n - 1)) / (LIMIT - 1)]);
+    }
+    *points = out;
+}
+
+fn rollback_partial_save(
+    app: &mut SlideApp,
+    owner_uid: u64,
+    before_doc: std::sync::Arc<Presentation>,
+    before_selection: deckcraft_engine::Selection,
+    before_history: deckcraft_engine::History,
+    before_revision: u64,
+) {
+    if let Some(state) = app.session.active_mut()
+        && state.uid == owner_uid
+    {
+        state.doc = before_doc;
+        state.selection = before_selection;
+        state.history = before_history;
+        state.revision = before_revision.saturating_add(1);
+    }
+}
+
+fn failed_save_message(ran: usize, failed: &[String], mic_error: Option<&str>, record: bool) -> String {
+    let parts = if ran == 0 {
+        format!("The recording could not be saved ({})", failed[0])
+    } else {
+        format!(
+            "{} part{} of the take could not be saved ({}); the applied parts were undone",
+            failed.len(),
+            if failed.len() == 1 { "" } else { "s" },
+            failed[0]
+        )
+    };
+    match mic_error {
+        Some(e) if record => format!("{parts}; the microphone had stopped: {e}. End the show again to retry."),
+        _ => format!("{parts}. End the show again to retry."),
+    }
+}
+
 /// Write the take's timings, narration, ink and laser into the deck it was recorded in.
 /// A take belongs to the document the show started on: a closed document rejects it instead of
 /// writing into whichever presentation is active now.
@@ -1669,14 +1737,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         // keeping some edits in the deck while the take stays retained would leave Discard unable
         // to revert them and a later save/export seeing material the user abandoned. The whole
         // take is replayed on retry.
-        if let Some(state) = app.session.active_mut()
-            && state.uid == owner_uid
-        {
-            state.doc = before_doc;
-            state.selection = before_selection;
-            state.history = before_history;
-            state.revision = before_revision.saturating_add(1);
-        }
+        rollback_partial_save(app, owner_uid, before_doc, before_selection, before_history, before_revision);
     }
     if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
         app.session.set_active(prev);
@@ -1686,20 +1747,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         // Nothing the document rejected is dropped: every take command replaces its part of
         // the slide, so ending the show again replays the whole take safely after the cause is
         // corrected. Keep the take marked captured so that retry has something to save.
-        let parts = if ran == 0 {
-            format!("The recording could not be saved ({})", failed[0])
-        } else {
-            format!(
-                "{} part{} of the take could not be saved ({}); the applied parts were undone",
-                failed.len(),
-                if failed.len() == 1 { "" } else { "s" },
-                failed[0]
-            )
-        };
-        let message = match &show.mic_take_error {
-            Some(e) if record => format!("{parts}; the microphone had stopped: {e}. End the show again to retry."),
-            _ => format!("{parts}. End the show again to retry."),
-        };
+        let message = failed_save_message(ran, &failed, show.mic_take_error.as_deref(), record);
         app.set_status(message.clone());
         app.session.clear_staged_media();
         show.end_recording();

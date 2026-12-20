@@ -122,7 +122,6 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             // `start` is the one action that inserts a take, so it needs somewhere to put it; the
             // other actions must keep working after the document (or every slide) is gone.
             ui_only(s, "can only be started")?;
-            has_slide(s).map_err(|e| bad(CMD, e))?;
             let fps = fps(p)?;
             let region = region(p)?;
             let show_cursor = bool_or(p, "cursor", false);
@@ -132,11 +131,26 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             if matches!(kind, Some(deckcraft_screen::TargetKind::Window)) {
                 return Err(bad(CMD, "screen recording captures displays, not individual windows"));
             }
-            let (doc_uid, slide_id) = {
-                let st = s.doc()?;
-                let slide = st.current_slide().ok_or_else(|| bad(CMD, "no slide to insert the recording on"))?;
-                (st.uid, slide.id)
-            };
+            // Record view from a slide show passes the show's owning document and displayed slide;
+            // calls outside a show keep the editor's current-slide fallback.
+            let (doc_uid, slide_id) =
+                match (p.get("docUid").and_then(Value::as_u64), p.get("slideId").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())) {
+                    (Some(uid), Some(slide)) => {
+                        let sid = deckcraft_model::SlideId(slide);
+                        let found = s.documents().iter().find(|d| d.uid == uid);
+                        let Some(st) = found else { return Err(bad(CMD, "the show's presentation is no longer open")) };
+                        if !st.doc.slides.iter().any(|sl| sl.id == sid) {
+                            return Err(bad(CMD, "the displayed slide is no longer in the presentation"));
+                        }
+                        (uid, sid)
+                    }
+                    _ => {
+                        has_slide(s).map_err(|e| bad(CMD, e))?;
+                        let st = s.doc()?;
+                        let slide = st.current_slide().ok_or_else(|| bad(CMD, "no slide to insert the recording on"))?;
+                        (st.uid, slide.id)
+                    }
+                };
             let options = CaptureOptions { target: target(p)?, kind, region, fps, show_cursor };
             // The host crops each frame to the region it was started with, so the recorder gets
             // no second copy of it: a region applied twice would crop the already-cropped frame.
@@ -461,6 +475,31 @@ mod tests {
             let e = target(&malformed).expect_err("not a target id").to_string();
             assert!(e.contains("`target`"), "{malformed}: {e}");
         }
+    }
+
+    /// A start carrying the show's document and displayed slide binds the take to that slide even
+    /// when the editor's selection is another slide.
+    #[test]
+    fn an_explicit_show_destination_inserts_on_the_displayed_slide() {
+        let frames = std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let mut s = ui_session();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("second slide");
+        s.execute("slide.go", &json!({"index": 0})).expect("select the first slide");
+        let (uid, second) = {
+            let st = s.active().expect("document");
+            (st.uid, st.doc.slides[1].id.0)
+        };
+        assert_eq!(s.active().unwrap().selection.slide, 0, "the editor selection stays on the first slide");
+        s.set_screen_host(Some(Box::new(FakeScreen { frames: frames.clone() })));
+        s.execute(CMD, &json!({"fps": 30, "docUid": uid, "slideId": second})).expect("start");
+        frames.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 2, 3, 255]));
+        s.screen_tick(0.0);
+        s.execute(CMD, &json!({"action": "stop"})).expect("stop");
+        assert!(pump_until_inserted(&mut s, 1), "the take is inserted on the displayed slide");
+        assert!(
+            s.active().unwrap().doc.slides[0].shapes.iter().all(|sh| !matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
+            "the editor's selected slide is untouched"
+        );
     }
 
     #[test]

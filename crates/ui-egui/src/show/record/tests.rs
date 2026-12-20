@@ -18,6 +18,33 @@ fn doc_with(slides: usize) -> Arc<Presentation> {
     session.active().unwrap().doc.clone()
 }
 
+/// A control-channel stop/pause finalizes the capture segment immediately, even with no visible
+/// Record pass: the timing is stashed and capture ends before the reply.
+#[test]
+fn control_stop_and_pause_finalize_without_a_visible_pass() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let uid = app.session.active().unwrap().uid;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.slide_id = Some(doc.slides[0].id);
+    show.record_view.devices.mic.status = devices::DeviceStatus::Off;
+    let mut rec = std::mem::take(&mut show.record_view);
+    rec.start(&mut show, 0.0);
+    show.record_view = rec;
+    let v = super::control_now(&mut app, &mut show, super::RecordControl::Pause, 2.0).unwrap();
+    assert_eq!(v["status"], "paused");
+    assert_eq!(show.record_view.status, RecordStatus::Paused);
+    assert_eq!(show.timings.len(), 1, "Pause finalized the slide timing");
+    assert!(!show.capturing, "Pause ended capture");
+    let v = super::control_now(&mut app, &mut show, super::RecordControl::Stop, 3.0).unwrap();
+    assert_eq!(v["status"], "idle");
+    assert_eq!(show.record_view.status, RecordStatus::Idle);
+    assert!(!show.capturing, "Stop ended capture");
+}
+
 #[test]
 fn the_capture_clock_starts_pauses_resumes_and_stops() {
     let doc = doc_with(1);

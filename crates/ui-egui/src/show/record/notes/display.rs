@@ -188,6 +188,19 @@ mod tests {
         for expected in ["Introduction", "1. First", "2. Second", "1. Nested one", "2. Nested two", "3. Third", "End", "1. Restarted"] {
             assert!(job.text.contains(expected), "missing {expected:?} in {:?}", job.text);
         }
+        let scheme = |name: &str| ParaProps { bullet: Some(Bullet::AutoNum { scheme: name.into(), start_at: 1 }), ..Default::default() };
+        let body = TextBody {
+            paragraphs: vec![
+                Paragraph { props: scheme("romanUcPeriod"), runs: vec![Run::new("Roman")], ..Default::default() },
+                Paragraph { props: scheme("arabicParenR"), runs: vec![Run::new("Paren")], ..Default::default() },
+                Paragraph { props: scheme("alphaUcPeriod"), runs: vec![Run::new("Alpha")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
+        for expected in ["I. Roman", "1) Paren", "A. Alpha"] {
+            assert!(job.text.contains(expected), "missing {expected:?} in {:?}", job.text);
+        }
     }
 
     #[test]

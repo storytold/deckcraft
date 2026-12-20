@@ -150,6 +150,15 @@ fn a_narrow_strip_keeps_every_swatch_inside_the_strip() {
         assert!(r.swatches.expand(0.5).contains_rect(sw), "swatch {i} {sw:?} escapes the palette area");
         rects_seen.push(sw);
     }
+    let tight = Rect::from_min_size(pos2(0.0, 500.0), vec2(350.0, 96.0));
+    let r = rects(tight, 218.0);
+    for rect in [r.prev, r.next, r.count, r.tools, r.swatches] {
+        assert!(tight.contains_rect(rect), "{rect:?} escapes the 350-point strip {tight:?}");
+    }
+    for i in 0..INK_COLORS.len() {
+        assert!(tight.contains_rect(r.swatch(i)), "swatch {i} escapes the 350-point strip");
+    }
+    assert!(r.tools.max.y <= r.count.min.y, "the wrapped tools clear the navigation/count row: {:?} vs {:?}", r.tools, r.count);
     assert_ne!(rects_seen[0].min.y, rects_seen[5].min.y, "the palette wraps to two rows");
     assert_eq!(rects_seen[5].max.y - rects_seen[9].min.y > SWATCH * 0.9, true, "the second row is below the first");
 }

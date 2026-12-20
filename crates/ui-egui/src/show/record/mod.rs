@@ -36,8 +36,8 @@ pub(super) enum RecordStatus {
     Paused,
 }
 
-/// A `record.*` control command waiting for the Record shell's next pass, where the frame clock
-/// and the take's lifecycle hooks (stashing ink, draining the microphone) are available.
+/// The `record.*` control commands applied immediately (without waiting for a visible shell
+/// pass) with the same lifecycle hooks as the Record buttons.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RecordControl {
     Toggle,
@@ -121,8 +121,6 @@ pub(crate) struct RecordView {
     /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
     /// clock, exactly as its Record button does.
     pub(crate) pending_start: bool,
-    /// A control command (`record.pause` etc.) waiting for the shell's next pass.
-    pub(crate) pending_cmd: Option<RecordControl>,
     /// The Discard take button asked for the registered discard command after the shell restores.
     pub(crate) pending_discard: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
@@ -155,7 +153,6 @@ impl Default for RecordView {
             captured: false,
             awaiting_retry: false,
             pending_start: false,
-            pending_cmd: None,
             pending_discard: false,
             close_confirm: false,
             undo_elapsed: None,
@@ -397,6 +394,45 @@ fn views_rect(bottom: Rect) -> Rect {
     Rect::from_min_size(pos2(bottom.max.x - EDGE - 118.0, bottom.min.y + 58.0), vec2(118.0, 30.0))
 }
 
+/// Apply a control-channel `record.*` transition immediately on the current clock: finalize the
+/// intended capture segment (draining the mic, stashing ink/laser and timing) before replying,
+/// and open the microphone when the transition enters Recording. Works with the window hidden.
+pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordControl, now: f64) -> Result<serde_json::Value, String> {
+    if !show.record || show.recording_preview {
+        return Err("the Record view is not open".into());
+    }
+    let doc = show
+        .doc_uid
+        .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))
+        .map(|d| d.doc.clone())
+        .or_else(|| app.session.active().map(|d| d.doc.clone()))
+        .ok_or_else(|| "no presentation open".to_string())?;
+    let was_recording = show.record_view.status == RecordStatus::Recording;
+    let mut rec = std::mem::take(&mut show.record_view);
+    match cmd {
+        RecordControl::Toggle => rec.toggle_record(show, now),
+        RecordControl::Pause => rec.pause(show, now),
+        RecordControl::Resume => rec.resume(show, now),
+        RecordControl::Stop => rec.stop(show, now),
+        RecordControl::Reset => rec.reset(now),
+        RecordControl::Undo => {
+            rec.undo(now);
+        }
+    }
+    show.record_view = rec;
+    if was_recording && show.record_view.status != RecordStatus::Recording {
+        show.finalize_take_segment(app, &doc, now);
+    }
+    if show.record_view.status == RecordStatus::Recording && show.record_view.devices.mic.status == devices::DeviceStatus::On && !show.mic_tried {
+        show.open_mic(app.services.mic.as_deref_mut());
+        if !show.mic_ok {
+            show.record_view.devices.mic.status = devices::DeviceStatus::Unavailable;
+            show.record_view.devices.mic.failed = true;
+        }
+    }
+    Ok(show.record_view.state_json(show.state.slide, now))
+}
+
 /// Draw the shell. Returns false when Edit asked to leave the Record view (the show's normal
 /// finish path then saves the recording and returns to the editor).
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {
@@ -411,20 +447,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     devices::connect(&mut rec, &app.services, app.session.screen.host_installed());
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
-    // Control-channel `record.*` commands run here, where the frame clock and the lifecycle
-    // hooks that finalize a pause/stop exist; the transition below sees a status they changed.
-    if let Some(cmd) = rec.pending_cmd.take() {
-        match cmd {
-            RecordControl::Toggle => rec.toggle_record(show, now),
-            RecordControl::Pause => rec.pause(show, now),
-            RecordControl::Resume => rec.resume(show, now),
-            RecordControl::Stop => rec.stop(show, now),
-            RecordControl::Reset => rec.reset(now),
-            RecordControl::Undo => {
-                rec.undo(now);
-            }
-        }
-    }
     let mut keep = true;
     paint_backdrop(ui, layout);
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
@@ -441,18 +463,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // narration, its ink, its laser trace and its time — moves into the take now, and nothing
     // gathered afterwards may join it. Resume starts a fresh microphone buffer.
     if was_recording && rec.status != RecordStatus::Recording {
-        // A microphone this take never started cannot have failed for it.
-        if show.mic_tried
-            && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
-        {
-            show.note_mic_failure(e);
-        }
-        take_narration(app.services.mic.as_deref_mut(), show, now);
-        app.stop_mic();
-        show.mic_ok = false;
-        show.stash_ink(doc, now);
-        show.stash_laser(doc, true);
-        show.end_take_timing(now);
+        show.finalize_take_segment(app, doc, now);
     }
     // The microphone follows the take's lifecycle: open it after a start or resume, report a
     // stream that stopped (and a buffer that filled) while capturing, and close it when the user

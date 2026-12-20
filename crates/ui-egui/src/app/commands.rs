@@ -250,10 +250,6 @@ impl SlideApp {
                 return self.session.execute("show.record", p).map_err(|e| e.to_string());
             }
             "record.toggle" | "record.pause" | "record.resume" | "record.stop" | "record.reset" | "record.undo" => {
-                let Some(show) = self.show.as_mut() else { return Err("the Record view is not open".into()) };
-                if !show.record || show.recording_preview {
-                    return Err("the Record view is not open".into());
-                }
                 let cmd = match id {
                     "record.toggle" => crate::show::record::RecordControl::Toggle,
                     "record.pause" => crate::show::record::RecordControl::Pause,
@@ -262,10 +258,11 @@ impl SlideApp {
                     "record.reset" => crate::show::record::RecordControl::Reset,
                     _ => crate::show::record::RecordControl::Undo,
                 };
-                show.record_view.pending_cmd = Some(cmd);
-                let now = show.last_now;
-                let slide = show.state.slide;
-                return Ok(show.record_view.state_json(slide, now));
+                let now = self.clock.now();
+                let mut show = self.show.take().ok_or_else(|| "the Record view is not open".to_string())?;
+                let result = crate::show::record::control_now(self, &mut show, cmd, now);
+                self.show = Some(show);
+                return result;
             }
             "record.discard" => {
                 let discarded = if let Some(show) = self.show.as_mut() {

@@ -44,6 +44,8 @@ pub(super) enum FrameKey {
         size: (u32, u32),
         /// Old background/content, then new background/content.
         part: usize,
+        /// Recorded-ink reveal cutoff for the transition images (None outside a recording preview).
+        ink_until_ms: Option<u32>,
     },
 }
 
@@ -581,6 +583,7 @@ fn prepare_transition(
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
+            ink_until_ms: frame.key.ink_until_ms,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -605,13 +608,20 @@ fn prepare_transition(
         frame.morph = Some(key);
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
-            let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
+            let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part {
+                doc: frame.key.doc,
+                from: tr.from,
+                to: slide,
+                size,
+                part,
+                ink_until_ms: frame.key.ink_until_ms,
+            });
             let missing = keys
                 .iter()
                 .enumerate()
                 .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, frame.key.ink_until_ms)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }
