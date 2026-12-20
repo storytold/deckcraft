@@ -202,7 +202,7 @@ pub struct Show {
     /// Automatic clips waiting for their slide-start delay: (shape, due time, scheduled slide id).
     pub(crate) pending_media: Vec<(ShapeId, f64, SlideId)>,
     /// A show started through the external control channel (agent/automation) must not open the
-    /// local camera without a user-initiated show.
+    /// local camera or start recording without a local user action.
     pub(crate) agent_started: bool,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
@@ -1412,24 +1412,6 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         }
         show.take_sealed = true;
     }
-    let mut omitted_ink = 0usize;
-    if show.record {
-        let mut touched_est: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
-        touched_est.extend(show.recorded.iter().map(|(i, ..)| *i));
-        touched_est.extend(show.narration.iter().map(|(i, ..)| *i));
-        touched_est.extend(show.laser_saved.iter().map(|(i, _)| *i));
-        touched_est.sort_unstable();
-        touched_est.dedup();
-        let mut timing_slides: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
-        timing_slides.sort_unstable();
-        timing_slides.dedup();
-        let fixed = touched_est.len() + timing_slides.len() + show.narration.len() + merged_lasers(show).len() + 1;
-        let room = 10_000usize.saturating_sub(fixed);
-        if show.recorded.len() > room {
-            omitted_ink = show.recorded.len() - room;
-            show.recorded.truncate(room);
-        }
-    }
     let mut commands: Vec<serde_json::Value> = Vec::new();
     let narration_ready: std::collections::HashSet<usize> =
         show.narration.iter().filter_map(|(i, rate, samples)| narration_wav(*rate, samples).map(|_| *i)).collect();
@@ -1507,15 +1489,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
                     MAX_NARRATION_BYTES as f64 / 1_000_000.0
                 ))
             };
-            let mut status = match (&show.mic_error, &limit) {
+            let status = match (&show.mic_error, &limit) {
                 (Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),
                 (Some(e), None) => format!("Recording saved, but the microphone stopped: {e}"),
                 (None, Some(l)) => format!("Recording saved, but {l}"),
                 (None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
             };
-            if omitted_ink > 0 {
-                status.push_str(&format!(" ({omitted_ink} ink stroke(s) omitted: the take exceeds the 10,000-command limit)"));
-            }
             app.set_status(status);
         }
     } else if failed.is_empty() {

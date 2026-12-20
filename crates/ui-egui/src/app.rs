@@ -198,6 +198,7 @@ impl SlideApp {
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
+            next_show_from_control: false,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             backstage: None,

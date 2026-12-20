@@ -541,6 +541,7 @@ impl SlideApp {
 
     /// Act on requests commands left for the UI.
     pub(super) fn drain_requests(&mut self) {
+        let from_control = std::mem::take(&mut self.next_show_from_control);
         for r in std::mem::take(&mut self.session.ui_requests) {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
@@ -554,8 +555,12 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
+                    let previous = self.show_instance;
                     self.start_show(from, false);
-                    if let Some(show) = self.show.as_mut() {
+                    if self.show_instance != previous
+                        && let Some(show) = self.show.as_mut()
+                    {
+                        show.agent_started = from_control;
                         show.recording_preview = preview;
                         show.record = record && !preview;
                     }

@@ -97,17 +97,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
     let p = &req.params;
     let s = |k: &str| p.get(k).and_then(Value::as_str);
     match req.method.as_str() {
-        "engine.execute" | "ui.menu.invoke" | "command" => {
-            let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
-            let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            let result = app.run(id, params);
-            if id == "show.start"
-                && let Some(show) = app.show.as_mut()
-            {
-                show.agent_started = true;
-            }
-            wrap(result)
-        }
+        "engine.execute" | "ui.menu.invoke" | "command" => run_control_command(app, p),
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
         "ui.inspect" => ok(inspect(app, ctx)),
@@ -574,6 +564,55 @@ fn hold_show(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
     Ok(json!({"t": time}))
 }
 
+fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
+    let Some(id) = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str) else { return err("missing `command`") };
+    let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+    if camera_preview_command_starts(id, &params) {
+        return err("camera preview can only be enabled locally");
+    }
+    let starts_show = show_start_command(id, &params);
+    let previous_instance = app.show_instance;
+    let queued = app.session.ui_requests.len();
+    let result = app.run(id, params);
+    if starts_show && result.is_ok() {
+        if id == "show.start" {
+            if app.show_instance != previous_instance
+                && let Some(show) = app.show.as_mut()
+            {
+                show.agent_started = true;
+            }
+        } else if app.session.ui_requests.iter().skip(queued).any(|r| matches!(r, deckcraft_engine::UiRequest::StartShow { .. })) {
+            app.next_show_from_control = true;
+        }
+    }
+    wrap(result)
+}
+
+fn camera_preview_command_starts(id: &str, params: &Value) -> bool {
+    if id == "cameo.preview" {
+        return params.get("on").and_then(Value::as_bool) != Some(false);
+    }
+    id == "edit.batch"
+        && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+            commands.iter().any(|c| {
+                c.get("id").and_then(Value::as_str) == Some("cameo.preview")
+                    && c.get("params").and_then(|p| p.get("on")).and_then(Value::as_bool) != Some(false)
+            })
+        })
+}
+
+fn show_start_command(id: &str, params: &Value) -> bool {
+    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview"];
+    if STARTS.contains(&id) {
+        return true;
+    }
+    id == "edit.batch"
+        && params
+            .get("commands")
+            .and_then(Value::as_array)
+            .is_some_and(|commands| commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_some_and(|id| STARTS.contains(&id))))
+}
+
 fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result<Value, String> {
     let flag = |key: &str| match params.get(key) {
         None => Ok(false),
@@ -597,6 +636,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if app.session.active().is_none() {
         return Err("no presentation open".into());
     }
+    let previous_instance = app.show_instance;
     let custom = match params.get("custom") {
         None | Some(Value::Null) => None,
         Some(value) => Some(value.as_str().ok_or("`custom` must be text")?).filter(|name| !name.is_empty()),
@@ -616,17 +656,17 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         app.start_show_with(from, reading, presenter);
     }
     if let Some(show) = app.show.as_mut() {
-        show.agent_started = true;
+        if app.show_instance != previous_instance {
+            show.agent_started = true;
+        }
         show.rehearse |= rehearse;
         show.record = record && !preview;
         show.recording_preview = preview;
-        if show.record {
-            if let Some(document) = app.session.active() {
-                show.refresh_take_slides(&document.doc);
-            }
-            let mut rec = std::mem::take(&mut show.record_view);
-            rec.start(show, ctx.input(|input| input.time));
-            show.record_view = rec;
+        // A control-started take stays idle until the local user presses Record.
+        if show.record
+            && let Some(document) = app.session.active()
+        {
+            show.refresh_take_slides(&document.doc);
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));
