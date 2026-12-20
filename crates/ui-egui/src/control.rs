@@ -101,14 +101,17 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             let roots = deckcraft_engine::file_access::current();
-            let before = app.session.prefs.subtitles.clone();
+            let before_prefs = app.session.prefs.subtitles.clone();
+            let before_show = app.show.as_ref().map(|show| show.instance);
             let result = app.run(id, params);
             if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "view.reading") {
-                // A no-op subtitle setter must not replace the grant of the command that actually
-                // started or changed the show.
-                let changed = id != "show.subtitles" || app.session.prefs.subtitles != before;
+                let after_show = app.show.as_ref().map(|show| show.instance);
+                let changed = match id {
+                    "show.subtitles" => app.session.prefs.subtitles != before_prefs,
+                    _ => after_show != before_show,
+                };
                 if changed {
-                    app.subtitles.remember_start_grant(roots);
+                    app.subtitles.remember_start_grant_for(roots, after_show);
                 }
             }
             wrap(result)
@@ -261,11 +264,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => {
             // The show start can begin model reconciliation in a later pass; keep its authority
-            // only once the dispatch succeeded.
+            // only when the dispatch actually started a show.
+            let before = app.show.as_ref().map(|show| show.instance);
             let roots = deckcraft_engine::file_access::current();
             let result = start_show(app, ctx, p);
-            if result.is_ok() {
-                app.subtitles.remember_start_grant(roots);
+            if result.is_ok()
+                && let Some(show) = app.show.as_ref().map(|show| show.instance)
+                && Some(show) != before
+            {
+                app.subtitles.remember_start_grant_for(roots, Some(show));
             }
             wrap(result)
         }

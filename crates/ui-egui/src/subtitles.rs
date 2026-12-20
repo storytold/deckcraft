@@ -105,6 +105,8 @@ pub struct Subtitles {
     discovery_grant: Option<Arc<file_access::AutomationRoots>>,
     /// The grant of the command that changed the settings; startup and retries keep it.
     start_roots: Option<Arc<file_access::AutomationRoots>>,
+    /// The show instance the remembered grant started; `None` means a command before the show.
+    start_roots_show: Option<u64>,
 }
 
 impl Default for Subtitles {
@@ -133,6 +135,7 @@ impl Default for Subtitles {
             discovery_confined: false,
             discovery_grant: None,
             start_roots: None,
+            start_roots_show: None,
         }
     }
 }
@@ -271,8 +274,10 @@ impl Subtitles {
     }
 
     /// A direct command carries the authority it ran with into the later startup pass.
-    pub(crate) fn remember_start_grant(&mut self, roots: Option<Arc<file_access::AutomationRoots>>) {
+    /// Remember a grant for the specific show instance the command started.
+    pub(crate) fn remember_start_grant_for(&mut self, roots: Option<Arc<file_access::AutomationRoots>>, show: Option<u64>) {
         self.start_roots = roots;
+        self.start_roots_show = show;
     }
 
     /// A new show instance starts a fresh provider even when the settings did not change.
@@ -821,7 +826,12 @@ impl Subtitles {
         // pass's grant) must remain in force through startup.
         if !self.model_dir.as_os_str().is_empty() {
             let manifest = whisper_tiny();
-            let roots = file_access::current().or_else(|| self.start_roots.clone());
+            let roots = file_access::current().or_else(|| {
+                self.start_roots.clone().filter(|_| match self.start_roots_show {
+                    None => true,
+                    Some(show) => self.show_instance == Some(show),
+                })
+            });
             let readable = file_access::confine(roots.as_ref(), || {
                 file_access::check_read_path(&self.model_dir).is_ok()
                     && manifest

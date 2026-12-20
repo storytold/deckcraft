@@ -449,7 +449,7 @@ fn a_command_grant_is_kept_for_provider_startup() {
     let settings = on(SubtitleSettings::default());
     let mut subs = Subtitles::default();
     subs.set_model_dir(outside.clone());
-    subs.remember_start_grant(Some(roots));
+    subs.remember_start_grant_for(Some(roots), None);
     let message = subs.sync(&settings, true).expect("the startup is refused");
     assert!(message.contains("read grant"), "{message}");
     assert!(!subs.is_running(), "a confined command cannot start a provider outside its grant");
