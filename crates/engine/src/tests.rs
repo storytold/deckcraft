@@ -647,8 +647,9 @@ fn grouping_preserves_placeholder_text_colour_fallback() {
     Arc::make_mut(&mut doc.masters[0]).title_style.levels[0].as_mut().unwrap().run.fill = None;
     doc.default_text_style.levels[0].as_mut().unwrap().run.fill = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent1)));
     let before = first_run_colour(&s, title);
-    let rect = s.execute("shape.insert", &json!({"preset": "rect"})).unwrap();
-    s.execute("edit.select", &json!({"ids": [title.0, rect["id"]]})).unwrap();
+    s.execute("shape.insert", &json!({"preset": "rect", "text": "Control"})).unwrap();
+    let rect = s.doc().unwrap().selection.shapes[0];
+    s.execute("edit.select", &json!({"ids": [title.0, rect.0]})).unwrap();
     for command in ["arrange.group", "arrange.ungroup"] {
         s.execute(command, &json!({})).unwrap();
         assert_eq!(first_run_colour(&s, title), before, "{command}");
@@ -656,7 +657,13 @@ fn grouping_preserves_placeholder_text_colour_fallback() {
 
     let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
     Arc::make_mut(&mut doc.slides[0]).color_map = swapped_colour_map();
-    assert_ne!(first_run_colour(&s, title), before, "the detached title still follows the theme");
+    let remapped = first_run_colour(&s, title);
+    assert_ne!(remapped, before, "the detached title still follows the theme");
+
+    // Apply the same accent text style to the detached title and an ordinary shape.
+    s.execute("shape.quickStyle", &json!({"ids": [title.0, rect.0], "index": 15})).unwrap();
+    assert_ne!(first_run_colour(&s, title), remapped, "the quick style replaces the fallback");
+    assert_eq!(first_run_colour(&s, title), first_run_colour(&s, rect));
 }
 
 /// Keep Source Formatting fixes a copy's theme colours as the source drew them: through the colour
