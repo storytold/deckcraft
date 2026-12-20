@@ -172,6 +172,8 @@ pub struct SlideApp {
     /// The slide text editor that already asked for the keyboard; it asks once per edit session, so a
     /// later click on a ribbon control keeps its focus.
     clock: craft::platform::clock::Clock,
+    /// The current pass's runtime clock (`frame::clock`), the time base the show uses.
+    pub(crate) frame_now: f64,
     /// The token-size configuration keeps one identity across frames.
     root: craft::ui::runtime::env::RootEnv,
     #[cfg(not(target_arch = "wasm32"))]

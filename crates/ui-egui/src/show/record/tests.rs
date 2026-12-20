@@ -43,6 +43,46 @@ fn control_stop_and_pause_finalize_without_a_visible_pass() {
     assert_eq!(v["status"], "idle");
     assert_eq!(show.record_view.status, RecordStatus::Idle);
     assert!(!show.capturing, "Stop ended capture");
+
+    // A queued show.record start is cancelled by Stop/Pause, consumed when Toggle starts a take,
+    // and cannot be left pending for a later visible pass to restart.
+    show.record_view.pending_start = true;
+    let v = super::control_now(&mut app, &mut show, super::RecordControl::Stop, 4.0).unwrap();
+    assert_eq!(v["status"], "idle");
+    assert!(!show.record_view.pending_start, "Stop cancels a queued start");
+    show.record_view.pending_start = true;
+    let v = super::control_now(&mut app, &mut show, super::RecordControl::Pause, 5.0).unwrap();
+    assert_eq!(v["status"], "idle");
+    assert!(!show.record_view.pending_start, "Pause cancels a queued start");
+    show.record_view.pending_start = true;
+    let v = super::control_now(&mut app, &mut show, super::RecordControl::Toggle, 6.0).unwrap();
+    assert_eq!(v["status"], "recording");
+    assert!(!show.record_view.pending_start, "Toggle consumes the queued start instead of leaving it to restart the take");
+}
+
+/// Record control times follow the show's clock policy (a held show clock), not the raw frame clock.
+#[test]
+fn control_times_follow_the_show_hold_clock() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let uid = app.session.active().unwrap().uid;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.started = true;
+    show.show_start = 0.0;
+    show.set_hold(Some(0.5));
+    show.slide_id = Some(doc.slides[0].id);
+    show.record_view.devices.mic.status = devices::DeviceStatus::Off;
+    let mut rec = std::mem::take(&mut show.record_view);
+    rec.start(&mut show, 0.5);
+    show.record_view = rec;
+    let raw = 100.0;
+    let now = show.clock(raw);
+    assert!((now - 0.5).abs() < 1e-9, "the held show clock reads 0.5 s for a raw 100 s");
+    super::control_now(&mut app, &mut show, super::RecordControl::Pause, now).unwrap();
+    assert!((show.timings[0].1 - 0.0).abs() < 1e-6, "the held time subtracts from the held slide start: {:?}", show.timings);
 }
 
 #[test]

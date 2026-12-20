@@ -166,6 +166,7 @@ impl SlideApp {
             injected_target: None,
             twist_frame: None,
             clock: Default::default(),
+            frame_now: 0.0,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
@@ -439,6 +440,7 @@ impl SlideApp {
         if !Self::root_viewport_admitted(ctx) {
             return;
         }
+        self.frame_now = craft::ui::runtime::frame::clock(ctx);
         self.sync_ui_caller(ctx);
         self.tick_hidden_show(ctx, web_time::Instant::now());
         if WindowHost::of(ctx).injected_idle() {
@@ -525,6 +527,7 @@ impl SlideApp {
 
     /// Lays out the title, ribbon, status and document, or the one active full-window page.
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.frame_now = craft::ui::runtime::frame::clock(ui.ctx());
         let roots = self.agent_scope();
         deckcraft_engine::file_access::confine(roots.as_ref(), || self.ui_pass(ui));
         self.settle_agent_input(ui.ctx());

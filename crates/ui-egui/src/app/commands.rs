@@ -258,8 +258,9 @@ impl SlideApp {
                     "record.reset" => crate::show::record::RecordControl::Reset,
                     _ => crate::show::record::RecordControl::Undo,
                 };
-                let now = self.clock.now();
+                let raw = self.frame_now;
                 let mut show = self.show.take().ok_or_else(|| "the Record view is not open".to_string())?;
+                let now = show.clock(raw);
                 let result = crate::show::record::control_now(self, &mut show, cmd, now);
                 self.show = Some(show);
                 return result;

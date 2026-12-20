@@ -409,6 +409,12 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
         .ok_or_else(|| "no presentation open".to_string())?;
     let was_recording = show.record_view.status == RecordStatus::Recording;
     let mut rec = std::mem::take(&mut show.record_view);
+    // Resolve a queued show.record start: Stop/Pause cancels it; Toggle starts on its own; a
+    // Reset/Undo/Resume applies after starting the queued take.
+    let queued_start = std::mem::take(&mut rec.pending_start);
+    if queued_start && rec.status == RecordStatus::Idle && !matches!(cmd, RecordControl::Toggle | RecordControl::Pause | RecordControl::Stop) {
+        rec.start(show, now);
+    }
     match cmd {
         RecordControl::Toggle => rec.toggle_record(show, now),
         RecordControl::Pause => rec.pause(show, now),
@@ -442,7 +448,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // `save_take` keeps it at show end.
     if rec.pending_start {
         rec.pending_start = false;
-        rec.start(show, now);
+        // A queued start must never restart an already active take (a control command may have
+        // started it while no Record pass was running).
+        if rec.status == RecordStatus::Idle {
+            rec.start(show, now);
+        }
     }
     devices::connect(&mut rec, &app.services, app.session.screen.host_installed());
     rec.read_total(doc);

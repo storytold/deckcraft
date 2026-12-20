@@ -189,19 +189,28 @@ pub(super) fn part_textures(
     from: Option<usize>,
     to: usize,
     size: (u32, u32),
-    ink_until_ms: Option<u32>,
+    from_ink_until_ms: Option<u32>,
+    to_ink_until_ms: Option<u32>,
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
-    let opts = RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ink_until_ms, ..Default::default() };
-    let tex = |i: usize, part: SlidePart| {
-        let img = deckcraft_render::render_slide_part(doc, i, part, &opts);
+    let opts = |ink_until_ms| RenderOpts {
+        scale: size.0 as f64 / doc.slide_size.width.max(1.0),
+        size: Some(size),
+        threads,
+        ink_until_ms,
+        ..Default::default()
+    };
+    let tex = |i: usize, part: SlidePart, opts: &RenderOpts| {
+        let img = deckcraft_render::render_slide_part(doc, i, part, opts);
         crate::textures::to_color_image(&img, false)
     };
+    let from_opts = opts(from_ink_until_ms);
+    let to_opts = opts(to_ink_until_ms);
     [
-        from.map(|i| tex(i, SlidePart::Backdrop)),
-        from.map(|i| tex(i, SlidePart::Content)),
-        Some(tex(to, SlidePart::Backdrop)),
-        Some(tex(to, SlidePart::Content)),
+        from.map(|i| tex(i, SlidePart::Backdrop, &from_opts)),
+        from.map(|i| tex(i, SlidePart::Content, &from_opts)),
+        Some(tex(to, SlidePart::Backdrop, &to_opts)),
+        Some(tex(to, SlidePart::Content, &to_opts)),
     ]
 }

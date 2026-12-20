@@ -522,7 +522,7 @@ pub(crate) fn prepare(
         Some(overlay)
     };
     let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
-    prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
+    prepare_transition(show, doc, ctx, now, preview_ms, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
         show.frames.prefetch_backdrop(ctx, doc, back_key);
@@ -557,6 +557,7 @@ fn prepare_transition(
     doc: &Arc<Presentation>,
     ctx: &Context,
     now: f64,
+    preview_ms: Option<u32>,
     tl: &super::Timeline,
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
@@ -567,6 +568,10 @@ fn prepare_transition(
         return;
     }
     let (slide, size) = (frame.key.slide, frame.key.size);
+    // The arriving slide's cutoff comes from the prepared frame; the outgoing slide keeps its
+    // own last visible reveal state for the departing parts of a slide-parts transition.
+    let to_cutoff = frame.key.ink_until_ms;
+    let from_cutoff = preview_ms.and_then(|ms| tr.from.and_then(|f| doc.slides.get(f)).map(|sl| super::frames::ink_reveal(sl, ms).0)).flatten();
     if tr.kind == "morph"
         && let Some(from) = tr.from
         && let Some(a) = doc.slides.get(from)
@@ -583,7 +588,7 @@ fn prepare_transition(
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
-            ink_until_ms: frame.key.ink_until_ms,
+            ink_until_ms: to_cutoff,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -614,14 +619,14 @@ fn prepare_transition(
                 to: slide,
                 size,
                 part,
-                ink_until_ms: frame.key.ink_until_ms,
+                ink_until_ms: if part < 2 { from_cutoff } else { to_cutoff },
             });
             let missing = keys
                 .iter()
                 .enumerate()
                 .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, frame.key.ink_until_ms)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, from_cutoff, to_cutoff)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }

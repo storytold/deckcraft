@@ -901,14 +901,10 @@ fn schedule_owed(active: &mut Active, now: f64, interval: f64) -> Option<String>
         scheduled = n;
         why = e;
     }
-    // Only the pictures the queue took move the schedule: the rest stay owed and are tried
-    // again on the next tick.
-    active.next_at += f64::from(scheduled) * interval;
-    if owed > MAX_CATCH_UP {
-        // The backlog past the cap is dropped, not split into bursts: a one minute stall
-        // must not keep the encoder busy for minutes afterwards.
-        active.next_at = now + interval;
-    }
+    // Only the pictures the queue took move the schedule, and only the backlog above the
+    // catch-up allowance is dropped: refused intervals within it stay owed for the next tick.
+    let dropped = owed.saturating_sub(MAX_CATCH_UP);
+    active.next_at += f64::from(dropped.saturating_add(scheduled)) * interval;
     why
 }
 
@@ -1437,6 +1433,50 @@ mod tests {
             30,
             "the one accepted picture advances the schedule by one interval; the 30 refused repeats stay owed"
         );
+        drop(job_rx);
+    }
+
+    /// The live schedule drops only the backlog above the catch-up allowance; refused intervals
+    /// within it stay owed for the next tick.
+    #[test]
+    fn a_live_capped_schedule_keeps_the_allowance_owed() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(JOB_QUEUE);
+        let (_event_tx, event_rx) = channel::<Event>();
+        for _ in 0..JOB_QUEUE {
+            job_tx.try_send(Job::Repeat(1)).expect("a full queue");
+        }
+        let interval = 1.0 / 30.0;
+        let now = f64::from(MAX_CATCH_UP) * interval;
+        let mut active = Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 1,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: None,
+            paused_frame: None,
+            draining: false,
+            drain_from: None,
+            stopping: false,
+            reason: String::new(),
+        };
+        assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
+        assert!(schedule_owed(&mut active, now, interval).is_none());
+        assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP, "only the one excess interval is dropped; the allowance stays owed");
         drop(job_rx);
     }
 
