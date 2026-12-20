@@ -550,7 +550,7 @@ mod tests {
     #[test]
     fn a_terminal_failure_survives_a_full_channel() {
         let mut fake = FakeCamera::default().frames_on_start(1);
-        let mut session = fake.start(&CameraRequest::default()).expect("start");
+        let session = fake.start(&CameraRequest::default()).expect("start");
         // Opened and the initial frame fill the two-slot channel.
         fake.fail(CameraError::InUse);
         assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Opened(_))));
