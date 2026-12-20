@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use super::edit::walk_mut;
 use super::insert::first_free_name;
 use super::{CommandSpec, NO_ID_SPACE, always, bad, bool_or, cmd, edit_shapes, has_doc, has_slide, opt_usize_param, rect_param, str_param, targets};
-use crate::{Result, Session};
+use crate::{Result, Session, Target};
 
 /// Default side of an inserted cameo: 2.25 in.
 pub const DEFAULT_SIZE: f64 = 162.0;
@@ -108,8 +108,9 @@ fn center_shadow() -> Shadow {
 /// user's Camera Shape choice), exactly as the gallery's first tile reads.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
     if id == "none" {
-        sh.line = None;
-        sh.effects = None;
+        // Explicit empty overrides stop a theme style from re-supplying a frame or shadow.
+        sh.line = Some(Line::none());
+        sh.effects = Some(Effects::default());
         return true;
     }
     let Some(st) = look(id) else { return false };
@@ -207,6 +208,9 @@ fn slide_names(shapes: &[Shape]) -> (std::collections::HashSet<String>, usize) {
 }
 
 fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
+    if s.active().is_some_and(|d| d.selection.target != Target::Slides) {
+        return Err(bad("insert.cameo", "Cameos can only be inserted on slides"));
+    }
     let all = bool_or(p, "all", false);
     let wanted = opt_usize_param(p, "slide", "insert.cameo")?;
     let rect = rect_param(p, "rect");

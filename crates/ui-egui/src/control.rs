@@ -250,7 +250,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 if saved {
                     show.record_view.finish_capture();
                 } else {
-                    show.record_view.captured = true;
+                    show.record_view.stage_failed_take();
+                    show.capturing = false;
+                    show.end_recording();
                 }
                 app.show = Some(show);
                 if !saved {

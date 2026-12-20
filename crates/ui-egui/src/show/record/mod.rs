@@ -166,6 +166,13 @@ impl RecordView {
         self.pending = None;
     }
 
+    /// Hold a failed take for retry while making the controls show that capture is stopped.
+    pub(crate) fn stage_failed_take(&mut self) {
+        self.status = RecordStatus::Idle;
+        self.captured = true;
+        self.close_confirm = false;
+    }
+
     /// The deck's timed length, or zero when no slide carries a recorded advance.
     pub(super) fn total_seconds(&self) -> f64 {
         if self.total.is_finite() && self.total >= 0.0 { self.total } else { 0.0 }
