@@ -128,7 +128,9 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
 pub fn style_of(sh: &Shape) -> Option<&'static str> {
     let no_line = sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
     let no_effects = sh.effects.as_ref().is_none_or(|e| *e == Effects::default());
-    if no_line && no_effects {
+    // A theme style can still supply the frame/effect the renderer draws; only an explicitly
+    // unstyled shape is "No Style".
+    if no_line && no_effects && sh.style.is_none() {
         return Some("none");
     }
     let preset = sh.geom.preset_name()?;

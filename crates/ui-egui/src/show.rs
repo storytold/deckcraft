@@ -1381,7 +1381,13 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         for (i, pts) in &show.laser_saved {
             laser_by_slide.entry(*i).or_default().extend_from_slice(pts);
         }
-        for (i, pts) in laser_by_slide {
+        for (i, mut pts) in laser_by_slide {
+            pts.sort_by_key(|(_, _, t)| *t);
+            if pts.len() > 4096 {
+                // Keep the whole time span while bounding the replacement trace.
+                let last = pts.len() - 1;
+                pts = (0..4096).map(|k| pts[k * last / 4095]).collect();
+            }
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
