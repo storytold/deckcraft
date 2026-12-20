@@ -174,8 +174,15 @@ impl Subtitles {
     }
 
     fn locate(&mut self) {
-        // An agent's open or recheck may only discover models it can read.
-        let roots: Vec<PathBuf> = model::default_roots().into_iter().filter(|root| file_access::check_read_path(root).is_ok()).collect();
+        // An agent's open or recheck may only discover models it can read. Keep the root fields
+        // (ordered candidates) rather than flattening them: the discovery and install APIs take
+        // `ModelRoots`.
+        let mut roots = model::default_roots();
+        if file_access::current().is_some() {
+            let allowed = |root: Option<PathBuf>| root.filter(|path| file_access::check_read_path(path).is_ok());
+            roots =
+                model::ModelRoots { env: allowed(roots.env), config: allowed(roots.config), exe: allowed(roots.exe), source: allowed(roots.source) };
+        }
         let manifest = whisper_tiny();
         let (status, dir) = model::discover_files(&roots, &manifest);
         self.install_dir = model::install_dir(&roots, &manifest);

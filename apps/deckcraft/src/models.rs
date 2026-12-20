@@ -11,6 +11,7 @@ use std::path::Path;
 
 use deckcraft_asr::model::{self, ModelFile, ModelManifest};
 use deckcraft_engine::file_access;
+use ureq::ResponseExt;
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
 /// goes, and write the provenance sidecar.
@@ -55,8 +56,9 @@ where
 /// thread forever, while the body budget stays generous for 151 MB on a slow link.
 fn download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        // The allowlist is checked on the manifest URL; a redirect could leave the hub.
-        .max_redirects(0)
+        // The final URI is checked against the same allowlist after the CDN hop.
+        .max_redirects(5)
+        .save_redirect_history(true)
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
         // Each read resets; this is the stall guard in the middle of a body.
@@ -79,6 +81,11 @@ fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mu
         return Err(format!("{name}: refusing to write through a symlink"));
     }
     let mut response = download_agent().get(&file.url).call().map_err(|e| format!("{name}: {e}"))?;
+    // A redirect may leave the initial URL; the final host must still be on the model-hub allowlist.
+    if !model::model_url_allowed(&response.get_uri().to_string()) {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("{name}: the final source is not HTTPS on the model hub"));
+    }
     if !response.status().is_success() {
         let _ = std::fs::remove_file(&part);
         return Err(format!("{name}: the server answered {}", response.status()));
