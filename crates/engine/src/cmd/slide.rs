@@ -17,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Slide",
             ["Home", "Slides"],
             Some("Cmd+Shift+N"),
-            "{layout?: layout name or kind (title, titleAndContent, sectionHeader, twoContent, comparison, titleOnly, blank, contentWithCaption, pictureWithCaption), at?: index, title?: text, body?: text}",
+            "{layout?: layout name or kind (title, titleAndContent, sectionHeader, twoContent, comparison, titleOnly, blank, contentWithCaption, pictureWithCaption), at?: index, title?: text, body?: text} (nonempty title or body requires a matching text placeholder or no slide is added)",
             has_doc,
             new
         ),
@@ -126,20 +126,24 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
             }
         };
         let mut slide = defaults::new_slide(doc, layout).ok_or_else(|| bad("slide.new", NO_ID_SPACE))?;
-        if let Some(t) = str_param(p, "title")
-            && let Some(sh) = slide.shapes.iter_mut().find(|x| x.ph_type().is_some_and(|k| k.is_title()))
-        {
-            sh.text = Some(TextBody::from_text(t));
-        }
-        if let Some(b) = str_param(p, "body")
-            && let Some(sh) = body_placeholder(&mut slide.shapes)
-        {
-            let mut body = TextBody::from_text(b);
-            // Leading tabs set the outline level, as in text.set.
-            for para in &mut body.paragraphs {
-                super::text::apply_leading_tabs(para);
+        if let Some(t) = str_param(p, "title") {
+            if let Some(sh) = slide.shapes.iter_mut().find(|x| x.ph_type().is_some_and(|k| k.is_title())) {
+                sh.text = Some(TextBody::from_text(t));
+            } else if !t.is_empty() {
+                return Err(bad("slide.new", "layout has no placeholder for the title"));
             }
-            sh.text = Some(body);
+        }
+        if let Some(b) = str_param(p, "body") {
+            if let Some(sh) = body_placeholder(&mut slide.shapes) {
+                let mut body = TextBody::from_text(b);
+                // Leading tabs set the outline level, as in text.set.
+                for para in &mut body.paragraphs {
+                    super::text::apply_leading_tabs(para);
+                }
+                sh.text = Some(body);
+            } else if !b.is_empty() {
+                return Err(bad("slide.new", "layout has no placeholder for body text"));
+            }
         }
         let at = usize_param(p, "at").unwrap_or(if doc.slides.is_empty() { 0 } else { sel.slide + 1 }).min(doc.slides.len());
         let id = slide.id;
@@ -176,18 +180,16 @@ fn holds_text(kind: deckcraft_model::PhType) -> bool {
 }
 
 /// The placeholder a new slide's `body` goes into: the layout's main content placeholder.
-/// Prefers a text placeholder over a picture/chart/table one (Picture with Caption has its
-/// picture at `idx="1"`), then `idx="1"` (the content slot PowerPoint fills), then a full-size
-/// placeholder over a `half`/`quarter` one; ties keep shape order, so a layout with a single
-/// body placeholder behaves as before.
+/// Among non-title text placeholders, prefer `idx="1"` (the content slot PowerPoint fills),
+/// then a full-size placeholder over a `half`/`quarter` one. Ties keep shape order.
 fn body_placeholder(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::Shape> {
     let rank = |sh: &deckcraft_model::Shape| {
         let ph = sh.ph.as_ref()?;
-        if ph.kind.is_title() {
+        if ph.kind.is_title() || !holds_text(ph.kind) {
             return None;
         }
         let small = matches!(ph.size.as_deref(), Some("half" | "quarter"));
-        Some((!holds_text(ph.kind), ph.idx != 1, small))
+        Some((ph.idx != 1, small))
     };
     let best = shapes.iter().enumerate().filter_map(|(i, sh)| rank(sh).map(|r| (r, i))).min()?.1;
     shapes.get_mut(best)
@@ -1147,6 +1149,38 @@ mod tests {
         assert_eq!(all.len(), 4);
         assert_eq!(sec, &all, "section order must match slide order");
         assert_eq!(sec.first(), Some(&orig));
+    }
+
+    #[test]
+    fn new_slide_rejects_text_without_a_matching_placeholder() {
+        let (mut s, ids) = deck(1);
+        let before = selected(&s);
+        for (params, key) in [
+            (json!({"layout": "blank", "title": "Heading", "body": "Detail"}), "title"),
+            (json!({"layout": "titleOnly", "title": "Heading", "body": "Detail"}), "body"),
+        ] {
+            let err = s.execute("slide.new", &params).expect_err("missing placeholder");
+            assert!(err.to_string().contains(key), "{err}");
+            assert_eq!(order(&s), ids);
+            assert_eq!(selected(&s), before);
+        }
+        s.execute("slide.new", &json!({"layout": "blank", "title": "", "body": ""})).expect("empty strings need no placeholders");
+        assert_eq!(order(&s).len(), ids.len() + 1);
+    }
+
+    #[test]
+    fn new_slide_rejects_body_when_only_a_picture_can_be_inserted() {
+        let mut s = Session::with_new();
+        let doc = std::sync::Arc::make_mut(&mut s.doc_mut().expect("doc").doc);
+        let layout = std::sync::Arc::make_mut(&mut doc.masters[0])
+            .layouts
+            .iter_mut()
+            .find(|l| l.kind == deckcraft_model::LayoutType::PictureWithCaption)
+            .expect("layout");
+        layout.shapes.retain(|sh| sh.ph_type() == Some(deckcraft_model::PhType::Picture));
+        assert!(!layout.shapes.is_empty());
+        let err = s.execute("slide.new", &json!({"layout": "pictureWithCaption", "body": "Caption"})).expect_err("no caption slot");
+        assert!(err.to_string().contains("body"), "{err}");
     }
 
     #[test]
