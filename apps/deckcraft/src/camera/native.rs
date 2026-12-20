@@ -258,6 +258,9 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
             return None;
         }
     };
+    // The backend selects a native media type and reports the rate it actually negotiated; the
+    // requested/clamped estimate can differ (e.g. a 60 fps type for a 30 fps request).
+    let fps = applied_fps(camera.config.framerate, fps);
     Some(Running { camera, events, device: desc(device), fps, seq: 0, opened: false })
 }
 
@@ -322,6 +325,12 @@ fn send_terminal(events: &SyncSender<CameraEvent>, mut event: CameraEvent) {
             _ => return,
         }
     }
+}
+
+/// The rate the opened stream reports, falling back to the estimate when the backend did not
+/// publish one.
+fn applied_fps(opened: u32, estimated: f32) -> f32 {
+    if opened > 0 { opened as f32 } else { estimated }
 }
 
 fn stream_config(request: &CameraRequest) -> cameras::StreamConfig {

@@ -1154,8 +1154,11 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let owned = Arc::new(bytes);
     let info = deckcraft_media::probe(&owned).map_err(|e| bad("show.narration", e.to_string()))?;
-    if info.audio.is_none() {
+    let Some(audio) = &info.audio else {
         return Err(bad("show.narration", format!("{name} has no audio")));
+    };
+    if !audio.decodable {
+        return Err(bad("show.narration", format!("{} audio cannot be played here ({} is not decodable)", name, audio.codec)));
     }
     let duration_ms = info.duration_ms.min(u32::MAX as u64) as u32;
     if duration_ms < 200 {
@@ -3049,5 +3052,48 @@ mod accessibility_contrast_tests {
             "the alt text survives the round trip: {slide}"
         );
         assert_eq!(file_name_issue_count(&mut s), 1, "the spaced media name is still reported after the round trip");
+    }
+}
+
+#[cfg(test)]
+mod narration_tests {
+    use serde_json::json;
+
+    use crate::Session;
+
+    /// A minimal ASF header carrying one WMA stream: enough for the probe to report an audio
+    /// stream with `decodable: false`, which is the case the narration command must refuse.
+    fn wma() -> Vec<u8> {
+        const FILE_PROPS: [u8; 16] = [0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65];
+        const STREAM_PROPS: [u8; 16] = [0x91, 0x07, 0xDC, 0xB7, 0xB7, 0xA9, 0xCF, 0x11, 0x8E, 0xE6, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65];
+        const AUDIO_MEDIA: [u8; 16] = [0x40, 0x9E, 0x69, 0xF8, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B];
+        let mut b = vec![0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
+        b.extend_from_slice(&0u64.to_le_bytes());
+        b.resize(30, 0);
+        let mut file_props = vec![0u8; 64];
+        file_props[40..48].copy_from_slice(&10_000_000u64.to_le_bytes());
+        b.extend_from_slice(&FILE_PROPS);
+        b.extend_from_slice(&(24u64 + 64).to_le_bytes());
+        b.extend_from_slice(&file_props);
+        let mut stream = vec![0u8; 64];
+        stream[..16].copy_from_slice(&AUDIO_MEDIA);
+        stream[54..56].copy_from_slice(&0x0161u16.to_le_bytes());
+        stream[56..58].copy_from_slice(&1u16.to_le_bytes());
+        stream[58..62].copy_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&STREAM_PROPS);
+        b.extend_from_slice(&(24u64 + 64).to_le_bytes());
+        b.extend_from_slice(&stream);
+        let len = b.len() as u64;
+        b[16..24].copy_from_slice(&len.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn narration_refuses_an_audio_stream_that_cannot_be_decoded() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+        let data = crate::cmd::base64_encode(&wma());
+        let err = s.execute("show.narration", &json!({"data": data, "name": "take.wma"})).expect_err("an undecodable take is refused");
+        assert!(err.to_string().contains("cannot be played") && err.to_string().contains("WMA"), "{err}");
     }
 }

@@ -53,15 +53,10 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
     let r = layout.views;
     let resp = ui.interact(r, ui.scope_id().with("record_views"), Sense::click());
     painter.rect_filled(r, CornerRadius::same(5), if resp.hovered() { Color32::from_gray(58) } else { Color32::from_gray(38) });
-    painter.text(
-        pos2(r.min.x + 10.0, r.center().y),
-        egui::Align2::LEFT_CENTER,
-        format!("Views: {}", rec.view.label()),
-        theme::font(12.0),
-        Color32::from_gray(220),
-    );
+    let label = format!("Views: {}", rec.view.label());
+    painter.text(pos2(r.min.x + 10.0, r.center().y), egui::Align2::LEFT_CENTER, &label, theme::font(12.0), Color32::from_gray(220));
     painter.text(pos2(r.max.x - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, "▾", theme::font(12.0), Color32::from_gray(200));
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Views"));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
     let popup = egui::Popup::menu(&resp).width(190.0);
     popup.show(|ui| {
         for view in [ViewKind::Teleprompter, ViewKind::Presenter, ViewKind::Slide] {

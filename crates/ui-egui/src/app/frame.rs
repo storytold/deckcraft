@@ -51,6 +51,11 @@ impl SlideApp {
         if let Some(message) = self.camera.tick(ctx) {
             self.notify(message);
         }
+        // The commands and the control channel read the engine's copy, not the host's: mirror
+        // every transition (start, failure, terminal end, stop) so `cameo.preview.state` and the
+        // registered stop guard agree with what the preview is doing.
+        self.session.camera_status = self.camera.status().clone();
+        self.session.camera_device = self.camera.device().cloned();
     }
 
     /// Media clocks. Voices belong to the open presentation: closing the last one, or switching

@@ -100,8 +100,10 @@ fn center_shadow() -> Shadow {
 /// user's Camera Shape choice), exactly as the gallery's first tile reads.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
     if id == "none" {
-        sh.line = None;
-        sh.effects = None;
+        // Explicit empty overrides: `None` lets the shape's `quickStyle` and its theme fill these
+        // back in, while an explicit no-line / empty-effects wins over the style reference.
+        sh.line = Some(Line::none());
+        sh.effects = Some(Effects::default());
         return true;
     }
     let Some(st) = look(id) else { return false };
@@ -198,10 +200,11 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"style": id}))
 }
 
-fn copy_format(from: &Shape, to: &mut Shape) {
+fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape) {
     to.geom = from.geom.clone();
-    to.line = from.line.clone();
-    to.effects = from.effects.clone();
+    to.line = Some(line.clone());
+    // An explicit empty effect list keeps the target's own style reference from adding a shadow.
+    to.effects = Some(effects.cloned().unwrap_or_default());
 }
 
 fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -218,6 +221,17 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         // as the PPTX import numbers each slide afresh.
         doc.shape(id).filter(|sh| sh.is_cameo()).cloned().ok_or_else(|| bad("camera.applyToAll", "select a Cameo"))?
     };
+    // Resolve the source in its own slide context first: a theme-derived outline is not in
+    // `source.line`, and a target with its own style reference would otherwise keep a different
+    // frame or an inherited shadow.
+    let resolved = {
+        let doc = s.doc()?;
+        let slide = doc.doc.slides.get(doc.selection.slide).ok_or_else(|| bad("camera.applyToAll", "no slide"))?;
+        let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide).ok_or_else(|| bad("camera.applyToAll", "no master"))?;
+        let (line, _) = deckcraft_model::resolve::line(&ctx, &source);
+        let (effects, _) = deckcraft_model::resolve::effects(&ctx, &source);
+        (line, effects)
+    };
     let styled = s.edit(|doc, _| {
         let mut styled = 0usize;
         for slide in &mut doc.slides {
@@ -230,7 +244,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for id in existing {
                 if let Some(sh) = slide.shape_mut(id) {
-                    copy_format(&source, sh);
+                    copy_format(&source, &resolved.0, resolved.1.as_ref(), sh);
                     styled += 1;
                 }
             }
@@ -272,6 +286,7 @@ pub fn has_cameo_or_preview(s: &Session) -> std::result::Result<(), String> {
 mod tests {
     use serde_json::json;
 
+    use super::{Effects, Line};
     use crate::Session;
 
     fn cameo_shapes(s: &Session) -> Vec<deckcraft_model::Shape> {
@@ -418,6 +433,24 @@ mod tests {
         assert_ne!(plain.geom.preset_name(), Some("ellipse"));
     }
 
+    /// A `quickStyle` outline is theme-derived: `applyToAll` must copy it resolved, or the target
+    /// (which has no matching style reference) silently keeps no outline.
+    #[test]
+    fn apply_to_all_copies_a_theme_derived_frame() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).expect("slide");
+        s.execute("insert.cameo", &json!({"all": true})).expect("cameo");
+        let slide = s.doc().expect("doc").selection.slide;
+        let id = s.doc().expect("doc").doc.slides[slide].shapes.iter().find(|sh| sh.is_cameo()).expect("cameo on the current slide").id.0;
+        s.execute("selection.select", &json!({"ids": [id]})).expect("select");
+        s.execute("shape.quickStyle", &json!({"index": 1})).expect("quick style");
+        s.execute("camera.applyToAll", &json!({})).expect("apply");
+        for sh in cameo_shapes(&s) {
+            assert!(sh.line.as_ref().is_some_and(|l| !matches!(l.fill, None)), "the theme outline is explicit on every Cameo: {:?}", sh.line);
+            assert!(sh.effects.is_some(), "effects are explicit so a target style cannot add one");
+        }
+    }
+
     #[test]
     fn style_rejects_an_unknown_name_and_a_non_cameo() {
         let mut s = Session::with_new();
@@ -461,7 +494,8 @@ mod tests {
         s.execute("camera.style", &json!({"style": "none"})).expect("none");
         let sh = &cameo_shapes(&s)[0];
         assert_eq!(sh.geom.preset_name(), Some("diamond"), "No Style keeps the user's Camera Shape");
-        assert!(sh.line.is_none() && sh.effects.is_none());
+        assert_eq!(sh.line, Some(Line::none()), "an explicit no-line overrides the style reference");
+        assert_eq!(sh.effects, Some(Effects::default()), "an explicit empty effect list overrides the style reference");
         assert_eq!(super::style_of(sh), Some("none"));
     }
 

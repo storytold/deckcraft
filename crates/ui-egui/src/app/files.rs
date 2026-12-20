@@ -691,6 +691,18 @@ impl SlideApp {
         let Some(idx) = self.session.documents().iter().position(|d| d.uid == *doc) else {
             return Err(format!("{name} was not applied: the presentation it was chosen for is closed"));
         };
+        // The capture most often lands where the user still is. Dispatching directly keeps the
+        // command's own selection (an inserted take is selected); the restore path below is only
+        // for a target the user navigated away from.
+        let current = self.session.active_index() == Some(idx)
+            && self.locate_place(place).ok().is_some_and(|located| {
+                self.session
+                    .active()
+                    .is_some_and(|d| d.selection.target == located.target && located.slide.is_none_or(|slide| d.selection.slide == slide))
+            });
+        if current {
+            return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
+        }
         let view = self.session.active_index();
         let saved = self.session.documents().get(idx).map(|d| d.selection.clone());
         self.session.set_active(idx);

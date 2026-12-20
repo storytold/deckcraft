@@ -175,7 +175,8 @@ fn open_capture_into(
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
     // stream errors must not fail the take that replaced it.
-    let is_current = move || live.load(Ordering::Relaxed) == generation;
+    let live_gate = Arc::clone(&live);
+    let is_current = move || live_gate.load(Ordering::Relaxed) == generation;
     let err = move |e: cpal::StreamError| {
         if !is_current() {
             return;
@@ -228,7 +229,7 @@ fn open_capture_into(
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
     // which `Recorder::tick` discards and the take loses its beginning.
-    if this.is_current() {
+    if live.load(Ordering::Relaxed) == generation {
         rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     }
     stream.play().map_err(|e| e.to_string())?;

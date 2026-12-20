@@ -90,14 +90,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let slide = show.state.slide;
     // The draft is bound to the presentation it was written in, not only to its slide.
     let uid = app.session.active().map(|d| d.uid).unwrap_or(0);
-    if rect.height() < 1.0 || rec.view == ViewKind::Slide {
-        // Leaving the pane must not lose an edit, and a script written on this slide is kept
-        // for the next time the pane opens.
-        edit::flush(app, rec, doc, slide);
-        return;
-    }
-    // Follow the slide and the view: a draft belongs to the slide it was written on, and a
-    // teleprompter take restarts at the top when it is shown again.
+    let hidden = rect.height() < 1.0 || rec.view == ViewKind::Slide;
+    // Follow the slide and the view before the visibility check: hiding the pane must not leave
+    // the teleprompter showing the previous slide's script at the previous slide's offset.
     let slide_id = doc.slides.get(slide).map(|s| s.id);
     // A new presentation can reuse the old slide id, so the document counts too.
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
@@ -105,6 +100,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.notes_edit.reset_in(uid, slide_id);
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
+    } else if hidden {
+        // Leaving the pane must not lose an edit.
+        edit::flush(app, rec, doc, slide);
+    }
+    if hidden {
+        return;
     }
 
     let painter = ui.painter();
