@@ -115,7 +115,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.last_now = now;
     if show.record && !show.recording_preview {
         let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
-        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+        // Record controls run on the unheld frame time: Pause/Resume must see elapsed wall time,
+        // while slide playback continues to use the held `now` above.
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, frame::clock(&ctx), &layout);
     }
     finish(app, show, now, out.keep);
 }
@@ -558,8 +560,12 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             && let Some(doc) = app.session.active().map(|d| d.doc.clone())
             && !crate::show::save_take(app, &mut show, &doc, now)
         {
-            // Keep the Record view and the staged take open so the failed save can be retried.
+            // Keep the sealed take staged but freeze capture: no mic, ink or laser may join a
+            // take that the retry path will save unchanged.
             show.record_view.captured = true;
+            show.record_view.status = super::record::RecordStatus::Idle;
+            show.capturing = false;
+            show.end_recording();
             app.show = Some(show);
             return;
         }

@@ -168,20 +168,21 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
-        show.last_now = show_time;
         let keep = show.advance_hidden(&doc, show_time);
+        let effective = show.clock(show_time);
+        show.last_now = effective;
         if !keep {
             self.show = None;
             return;
         }
         // A hidden pass has no media paint of its own: dispatch the pending starts here too, or
         // a clip due while hidden stays silent until the window is visible again.
-        crate::show::media::show_media(self, &mut show, doc_uid, &doc, show_time);
-        crate::show::media::run_pending_media(self, &mut show, doc_uid, &doc, show_time);
-        if let Some(deadline) = show.next_wake(&doc, show_time) {
+        crate::show::media::show_media(self, &mut show, doc_uid, &doc, effective);
+        crate::show::media::run_pending_media(self, &mut show, doc_uid, &doc, effective);
+        if let Some(deadline) = show.next_wake(&doc, effective) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
-            frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
+            frame::request_repaint_after(ctx, (deadline - effective).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
         self.show = Some(show);
     }
