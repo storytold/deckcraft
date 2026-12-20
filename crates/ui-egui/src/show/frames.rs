@@ -633,7 +633,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         }
     }
     let order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
-    let mut videos: Vec<(usize, ShapeId, Rect, [f64; 4])> = Vec::new();
+    let mut videos: Vec<(usize, ShapeId, deckcraft_geom::Xfrm, Rect, deckcraft_model::MediaClip)> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
         if !clip.video || frame.hidden.contains(&id) || media.texture(id).is_none() {
             continue;
@@ -643,7 +643,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         } else {
             Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
         };
-        videos.push((order(id), id, rect, clip.crop));
+        videos.push((order(id), id, x, rect, clip));
     }
     let mut layers: Vec<(usize, bool, usize)> = (0..videos.len())
         .map(|i| (videos[i].0, false, i))
@@ -684,10 +684,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.
-            let (_, id, rect, crop) = videos[*i];
+            let (_, id, x, rect, clip) = &videos[*i];
             let mut video_shapes = Vec::new();
-            if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
-                rects.push(rect);
+            if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (*x, *rect), clip) {
+                if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect) {
+                    meshes.push(mask);
+                } else {
+                    rects.push(*rect);
+                }
                 cx.painter.extend(video_shapes);
             }
         }

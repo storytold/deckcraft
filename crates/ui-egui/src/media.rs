@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, TextureStoreOptions};
 use deckcraft_engine::{MediaStatus, Session};
-use deckcraft_geom::Xfrm;
+use deckcraft_geom::{Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
@@ -465,48 +465,6 @@ pub fn cameo_clip(shape: &Shape) -> Option<MediaClip> {
     })
 }
 
-/// The outline a recorded Cameo's playing frame is clipped to, in 0–1 of the shape's box: its
-/// Camera Shape (a round Cameo stays round while its clip plays). `None` when the geometry is not
-/// a single convex body, which needs no clip (a rectangle) or cannot be fanned (a custom path).
-pub fn cameo_outline(shape: &Shape, w: f64, h: f64) -> Option<Vec<(f32, f32)>> {
-    let (w, h) = (w.max(1.0), h.max(1.0));
-    let geom = deckcraft_render::shape_geometry(shape, w, h);
-    let [body] = geom.paths.as_slice() else { return None };
-    let mut points: Vec<(f64, f64)> = Vec::new();
-    deckcraft_geom::preset_flatten(&body.path, &mut |el| match el {
-        deckcraft_geom::PathEl::MoveTo(p) | deckcraft_geom::PathEl::LineTo(p) => points.push((p.x, p.y)),
-        _ => {}
-    });
-    // Flatten ends a closed sub-path back at its start; the fan closes it itself.
-    if points.len() > 1
-        && points.first().is_some_and(|a| (a.0 - points[points.len() - 1].0).abs() < 1e-6 && (a.1 - points[points.len() - 1].1).abs() < 1e-6)
-    {
-        points.pop();
-    }
-    if points.len() < 3 || !is_convex(&points) {
-        return None;
-    }
-    Some(points.into_iter().map(|(x, y)| ((x / w) as f32, (y / h) as f32)).collect())
-}
-
-/// Whether the polygon is convex, so a triangle fan from its centroid covers it.
-fn is_convex(points: &[(f64, f64)]) -> bool {
-    let mut sign = 0.0f64;
-    for i in 0..points.len() {
-        let (a, b, c) = (points[i], points[(i + 1) % points.len()], points[(i + 2) % points.len()]);
-        let cross = (b.0 - a.0) * (c.1 - b.1) - (b.1 - a.1) * (c.0 - b.0);
-        if cross.abs() < 1e-12 {
-            continue;
-        }
-        if sign == 0.0 {
-            sign = cross.signum();
-        } else if cross.signum() != sign {
-            return false;
-        }
-    }
-    sign != 0.0
-}
-
 /// Whether the voice `id`, playing `clip` (the clip it was started with), keeps playing on slide
 /// `to`: the clip plays across slides and `to` doesn't hold another clip under the same id.
 pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize) -> bool {
@@ -514,44 +472,57 @@ pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize
 }
 
 /// Media shapes directly on slide `index`, and recorded Cameos (a picture whose recorded clip
-/// plays in its frame): (id, box in slide points, clip).
+/// plays in its frame): (id, box in slide points, clip). Hidden recorded Cameos, including ones
+/// inside a hidden group, stay out of the list so their frame is not painted over the base slide.
 pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
     let mut out = Vec::new();
-    collect_media(&s.shapes, deckcraft_geom::Affine::IDENTITY, &mut out);
+    collect_media(&s.shapes, None, false, &mut out);
     out
 }
 
 /// Media shapes and recorded Cameos at any nesting depth, in paint order, with the group chain's
-/// transform applied: a grouped Cameo still enters with its slide, takes its click where it is
-/// topmost, and paints in the box the group draws — the poster no longer sits there unplayed.
-fn collect_media(shapes: &[Shape], parent: deckcraft_geom::Affine, out: &mut Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)>) {
+/// composed transform applied: a grouped Cameo still enters with its slide, takes its click
+/// where it is topmost, and paints in the box the group draws — including a parent group's turn
+/// and flips, which the live-camera path composes the same way.
+fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, hidden: bool, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
     if out.len() >= 10_000 {
         return;
     }
     for sh in shapes {
-        match (&sh.kind, sh.xfrm) {
-            (ShapeKind::Media(m), Some(x)) => out.push((sh.id, map_xfrm(parent, x), m.clone())),
-            (ShapeKind::Picture { .. }, Some(x)) => {
-                if let Some(c) = cameo_clip(sh) {
-                    out.push((sh.id, map_xfrm(parent, x), c));
+        let hidden = hidden || sh.hidden;
+        match &sh.kind {
+            ShapeKind::Group { children, child } => {
+                let gx = sh.xfrm.unwrap_or_default();
+                let placed = match group {
+                    Some((pg, pch)) => deckcraft_engine::cmd::arrange::child_to_parent(&pg, &pch, &gx),
+                    None => gx,
+                };
+                collect_media(children, Some((placed, *child)), hidden, out);
+            }
+            ShapeKind::Media(m) => {
+                if let Some(x) = sh.xfrm {
+                    let x = match group {
+                        Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
+                        None => x,
+                    };
+                    out.push((sh.id, x, m.clone()));
                 }
             }
-            (ShapeKind::Group { children, child }, gx) => {
-                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
-                let base = parent * deckcraft_geom::group_child_affine(&gx.unwrap_or_default(), ch);
-                collect_media(children, base, out);
+            ShapeKind::Picture { .. } if !hidden => {
+                if let Some(x) = sh.xfrm
+                    && let Some(c) = cameo_clip(sh)
+                {
+                    let x = match group {
+                        Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
+                        None => x,
+                    };
+                    out.push((sh.id, x, c));
+                }
             }
             _ => {}
         }
     }
-}
-
-/// A shape's frame in slide points: the box its group chain draws it in. The shape's own turn and
-/// flips are kept; a group's turn shows up through the mapped corners.
-fn map_xfrm(parent: deckcraft_geom::Affine, x: deckcraft_geom::Xfrm) -> deckcraft_geom::Xfrm {
-    let r = parent.transform_rect_bbox(deckcraft_geom::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h));
-    deckcraft_geom::Xfrm { x: r.x0, y: r.y0, w: r.width(), h: r.height(), rot: x.rot, flip_h: x.flip_h, flip_v: x.flip_v }
 }
 
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
@@ -581,49 +552,56 @@ pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId,
 }
 
 /// Draw the playing clip of shape `id` into `rect`: a media shape's video as [`paint_frame`] does,
-/// a recorded Cameo's clip filling the picture's frame and clipped to its Camera Shape, so a round
-/// Cameo stays round while its recording plays and its crop still applies.
+/// a recorded Cameo's clip filling the picture's frame and clipped to its Camera Shape, so a round,
+/// concave or holed Cameo keeps its outline while its recording plays and its crop still applies.
+/// `placement` is the composed slide-space transform the group chain draws the shape with.
 pub fn paint_clip(
     shapes: &mut Vec<egui::Shape>,
     host: &MediaHost,
     doc: &Presentation,
     slide: usize,
     id: ShapeId,
-    rect: Rect,
+    placed: (Xfrm, Rect),
     clip: &MediaClip,
 ) -> bool {
+    let (placement, rect) = placed;
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some_and(|c| c.media == clip.media));
     let Some(shape) = shape else { return paint_frame(shapes, host, id, rect, clip.crop) };
     let Some(tex) = host.texture(id) else { return false };
-    // Mesh UVs live in the atlas: compose the crop window with the texture's cached region.
-    let region = tex.uv();
-    let crop = crop_uv(clip.crop);
-    let uv = Rect::from_min_max(region.min + crop.min.to_vec2() * region.size(), region.min + crop.max.to_vec2() * region.size());
-    let (turned, points) = recorded_clip_geometry(shape, rect);
-    paint_clipped(shapes, tex.id, rect, uv, &turned, &points);
+    let mesh = recorded_clip_mesh(shape, placement, rect, tex.id, tex.uv(), clip.crop);
+    shapes.push(egui::Shape::mesh(mesh));
     true
 }
 
-/// A round Camera Shape clips the frame; a rectangular one is its own four corners. Either way
-/// the picture's turn and flips apply to the video, so playback matches the poster: turned points
-/// for the painted frame, its own points for the texture mapping.
-fn recorded_clip_geometry(shape: &Shape, rect: Rect) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
-    let xfrm = shape.xfrm.unwrap_or_default();
-    let outline = cameo_outline(shape, xfrm.w.max(1.0), xfrm.h.max(1.0));
-    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
-    let points = outline.unwrap_or_else(|| corners.to_vec());
-    let turned: Vec<(f32, f32)> = points.iter().map(|p| turn(*p, rect, xfrm.rot, xfrm.flip_h, xfrm.flip_v)).collect();
-    (turned, points)
+/// The screen-space mesh of a recorded Cameo's playing frame: the Camera Shape's filled geometry
+/// (including concave outlines and holes) mapped through the composed placement and the picture's
+/// crop, with the atlas region applied to the local UVs.
+fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::TextureId, region: Rect, crop: [f64; 4]) -> egui::Mesh {
+    let w = placement.w.max(1e-6);
+    let h = placement.h.max(1e-6);
+    let to_screen = |p: Point| {
+        let u = (p.x / w) as f32;
+        let v = (p.y / h) as f32;
+        let (tu, tv) = turn((u, v), rect, placement.rot, placement.flip_h, placement.flip_v);
+        pos2(rect.min.x + tu * rect.width(), rect.min.y + tv * rect.height())
+    };
+    let crop = crop_uv(crop);
+    let uv_at = |p: Point| {
+        let u = (p.x / w).clamp(0.0, 1.0) as f32;
+        let v = (p.y / h).clamp(0.0, 1.0) as f32;
+        let cu = crop.min.x + u * crop.width();
+        let cv = crop.min.y + v * crop.height();
+        pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
+    };
+    crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, Color32::WHITE, &to_screen, &uv_at)
 }
 
 /// The screen-space mesh of a recorded Cameo's playing frame, for masking an overlay to the frame
-/// it actually painted: a round Camera Shape leaves the box corners untouched and a turned frame
-/// extends past its unrotated box.
-pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, rect: Rect) -> Option<egui::Mesh> {
+/// it actually painted: its Camera Shape outline under the same composed placement.
+pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, placement: Xfrm, rect: Rect) -> Option<egui::Mesh> {
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some())?;
-    let (outline, points) = recorded_clip_geometry(shape, rect);
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    Some(clip_mesh(egui::TextureId::Managed(0), rect, full, &outline, &points))
+    Some(recorded_clip_mesh(shape, placement, rect, egui::TextureId::Managed(0), full, [0.0; 4]))
 }
 
 /// A point in 0–1 of a picture's box after the picture's own turn: mirror the flips, then rotate
@@ -643,30 +621,6 @@ fn turn(p: (f32, f32), rect: Rect, rot: f64, flip_h: bool, flip_v: bool) -> (f32
         (x, y) = (x * cos - y * sin, x * sin + y * cos);
     }
     (0.5 + x / w, 0.5 + y / h)
-}
-
-/// Paint `tex` over `rect` showing `uv`, clipped to `outline` (points in 0–1 of `rect`): a triangle
-/// fan from the outline's centroid, so a convex Camera Shape is covered exactly.
-fn clip_mesh(tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) -> egui::Mesh {
-    let pos = |p: (f32, f32)| rect.min + vec2(p.0 * rect.width(), p.1 * rect.height());
-    let texel = |p: (f32, f32)| pos2(uv.min.x + p.0 * uv.width(), uv.min.y + p.1 * uv.height());
-    let at = |p: (f32, f32), t: (f32, f32)| egui::epaint::Vertex { pos: pos(p), uv: texel(t), color: Color32::WHITE };
-    let n = outline.len() as u32;
-    let mid = outline.iter().fold((0.0f32, 0.0f32), |a, p| (a.0 + p.0, a.1 + p.1));
-    let mid = (mid.0 / n as f32, mid.1 / n as f32);
-    let mid_texel = texels.iter().fold((0.0f32, 0.0f32), |a, p| (a.0 + p.0, a.1 + p.1));
-    let mid_texel = (mid_texel.0 / n as f32, mid_texel.1 / n as f32);
-    let mut mesh = egui::Mesh::with_texture(tex);
-    mesh.vertices.push(at(mid, mid_texel));
-    mesh.vertices.extend(outline.iter().zip(texels).map(|(p, t)| at(*p, *t)));
-    for i in 0..n {
-        mesh.indices.extend([0, 1 + i, 1 + (i + 1) % n]);
-    }
-    mesh
-}
-
-fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) {
-    shapes.push(egui::Shape::mesh(clip_mesh(tex, rect, uv, outline, texels)));
 }
 
 /// Changes whenever a GIF shows another frame (part of the slide texture's cache key).
@@ -746,7 +700,7 @@ mod tests {
         };
         Arc::make_mut(&mut doc.slides[0]).shapes.push(shape);
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0));
-        let mask = cameo_clip_mask(&doc, 0, id, rect).expect("a recorded Cameo has a mask");
+        let mask = cameo_clip_mask(&doc, 0, id, Xfrm::new(0.0, 0.0, 100.0, 100.0), rect).expect("a recorded Cameo has a mask");
         let centre = rect.center();
         assert!(mask.vertices.iter().all(|v| v.pos.distance(centre) <= 50.5), "the mask stays inside the round Camera Shape, not its box corners");
     }
@@ -1003,9 +957,11 @@ mod tests {
         assert_eq!(clip.volume, 0.4, "an imported level is kept, so the clip's sound plays");
         assert_eq!(clip.duration_ms, 2_500, "the accepted length limits playback");
         assert_eq!(find_clip(&doc, id, None).map(|c| c.media), Some(media), "a media cue finds it too");
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
+        let mask = cameo_clip_mask(&doc, 0, id, *x, rect).expect("a round Camera Shape clips its playing frame");
         assert!(
-            crate::media::cameo_outline(doc.slides[0].shape(id).expect("shape"), 120.0, 100.0).is_some(),
-            "a round Camera Shape clips its playing frame"
+            mask.vertices.iter().all(|v| v.pos.distance(rect.center()) <= 50.5 || v.pos.distance(rect.center()) <= 60.0),
+            "the mask has the round shape"
         );
     }
 
@@ -1058,17 +1014,60 @@ mod tests {
 
     #[test]
     fn a_round_camera_shape_clips_the_playing_frame_and_a_rectangle_does_not() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
         let (round, id, _) = cameo_deck(true, true);
-        let ellipse = cameo_outline(round.slides[0].shape(id).expect("shape"), 120.0, 100.0).expect("an ellipse has an outline");
-        assert!(ellipse.len() > 4, "the curve is flattened, not four corners");
-        assert!(ellipse.iter().all(|(x, y)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y)), "0–1 of the box");
-        assert!(ellipse.iter().any(|(x, y)| (x - 0.5).abs() < 0.06 && *y < 0.02), "the top of the circle");
-        assert!(ellipse.iter().any(|(x, _)| x < &0.02), "its leftmost point");
+        let (_, placement, _) = slide_media(&round, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
+        let ellipse = cameo_clip_mask(&round, 0, id, placement, rect).expect("a round Cameo has a mask");
+        assert!(ellipse.vertices.len() > 4, "the curve is flattened, not four corners");
+        assert!(ellipse.vertices.iter().all(|v| v.pos.distance(rect.center()) <= 50.5), "the mask stays inside the ellipse");
 
         let (square, id, _) = cameo_deck(false, true);
-        let rect = cameo_outline(square.slides[0].shape(id).expect("shape"), 120.0, 100.0).expect("a rectangle has an outline");
-        assert_eq!(rect.len(), 4, "a rectangle is its own corners");
-        assert_eq!(rect, vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]);
+        let (_, placement, _) = slide_media(&square, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
+        let box_mask = cameo_clip_mask(&square, 0, id, placement, rect).expect("a rectangle has a mask");
+        assert!(box_mask.vertices.iter().any(|v| v.pos.distance(rect.center()) > 60.0), "the rectangular mask reaches the box corners");
+    }
+
+    #[test]
+    fn hidden_recorded_cameos_are_not_playback_layers() {
+        let (mut hidden, id, _) = cameo_deck(true, true);
+        Arc::make_mut(&mut hidden.slides[0]).shape_mut(id).expect("shape").hidden = true;
+        assert!(slide_media(&hidden, 0).iter().all(|(i, ..)| *i != id), "a directly hidden Cameo does not paint");
+
+        let (doc, id, _) = cameo_deck(true, true);
+        let inner = doc.slides[0].shape(id).expect("cameo").clone();
+        let mut grouped = Presentation::default();
+        std::sync::Arc::make_mut(&mut grouped.slides[0]).shapes = vec![Shape {
+            id: ShapeId(78),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 200.0)),
+            kind: ShapeKind::Group { children: vec![inner], child: Xfrm::new(0.0, 0.0, 200.0, 200.0) },
+            hidden: true,
+            ..Default::default()
+        }];
+        assert!(slide_media(&grouped, 0).iter().all(|(i, ..)| *i != id), "a Cameo in a hidden group does not paint");
+    }
+
+    #[test]
+    fn a_grouped_recordings_placement_carries_the_groups_flip() {
+        let (doc, id, _) = cameo_deck(false, true);
+        let inner = doc.slides[0].shape(id).expect("cameo").clone();
+        let mut grouped = Presentation::default();
+        let gx = Xfrm { flip_h: true, ..Xfrm::new(100.0, 100.0, 240.0, 200.0) };
+        let ch = Xfrm::new(0.0, 0.0, 240.0, 200.0);
+        std::sync::Arc::make_mut(&mut grouped.slides[0]).shapes =
+            vec![Shape { id: ShapeId(79), xfrm: Some(gx), kind: ShapeKind::Group { children: vec![inner], child: ch }, ..Default::default() }];
+        let (_, placement, _) = slide_media(&grouped, 0).into_iter().find(|(i, _, _)| *i == id).expect("the nested Cameo is listed");
+        assert!(placement.flip_h, "the group flip reaches the recorded clip and its overlay mask");
+    }
+
+    #[test]
+    fn a_concave_recorded_cameo_keeps_its_camera_shape() {
+        let (mut doc, id, _) = cameo_deck(false, true);
+        let shape = Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("shape");
+        shape.geom = deckcraft_model::Geom::preset("star5");
+        let (_, placement, _) = slide_media(&doc, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
+        let mask = cameo_clip_mask(&doc, 0, id, placement, rect).expect("a concave Cameo has a mask");
+        assert!(mask.indices.len() > 6, "a star is tessellated beyond a rectangle's two triangles: {} indices", mask.indices.len());
     }
 
     /// Past `MAX_VIDEO_FEEDS` live decoders a video shape plays without a picture, and gets a

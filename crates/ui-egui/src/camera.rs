@@ -48,9 +48,10 @@ pub struct CameraHost {
     wanted: bool,
     /// Editor overlays of the shapes stacked above live frames, one per slice so content between
     /// two live frames paints at its stack position: slide identity, texture size, skipped ids,
-    /// grayscale, GIF frames, edited shape, texture, and whether the animation preview moved them.
+    /// grayscale, GIF frames, edited shape, texture, whether the animation preview moved them,
+    /// and the master/theme identity that supplies the rendered colours.
     #[allow(clippy::type_complexity)]
-    over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
+    over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, usize)>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -463,10 +464,13 @@ fn overlay_texture(
     let gifs = app.session.active().map(|d| app.media.gifs(d.uid, &d.doc, idx, now, &app.session.gif_paused)).unwrap_or_default();
     let times: Vec<(ShapeId, f64)> = gifs.iter().map(|g| (g.id, g.t)).collect();
     let gkey = crate::media::gif_key(&gifs);
+    // `design.theme` and the other design commands replace the master without touching the
+    // slide's Arc, so the cache key includes the master identities that supply the theme.
+    let theme = doc.masters.iter().fold(0usize, |h, m| h.wrapping_mul(1_099_511_628_211) ^ (std::sync::Arc::as_ptr(m) as usize));
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
-    let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)| {
-        o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing
+    let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, usize)| {
+        o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing && o.8 == theme
     };
     let pos = app.camera.over.iter().position(slot);
     let fresh = pos.is_some_and(|p| app.camera.over[p].7 == animated);
@@ -489,21 +493,24 @@ fn overlay_texture(
         let ci = crate::textures::to_color_image(&img, gray);
         match pos {
             Some(p) => {
-                let (_, _, _, _, _, _, tex, moving) = &mut app.camera.over[p];
+                let (_, _, _, _, _, _, tex, moving, _) = &mut app.camera.over[p];
                 crate::textures::replace(ctx, tex, ci);
                 *moving = animated;
             }
             None => {
-                // Keep only this slide, size and GIF frame: another GIF frame's slices are
-                // obsolete and would otherwise retain one full-slide texture each.
-                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.4 == gkey);
+                // Keep only this slide, size, GIF frame and theme: obsolete slices would
+                // otherwise retain one full-slide texture each.
+                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.4 == gkey && o.8 == theme);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
-                app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated));
+                app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated, theme));
             }
         }
     }
-    let pos =
-        app.camera.over.iter().position(|o| o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing)?;
+    let pos = app
+        .camera
+        .over
+        .iter()
+        .position(|o| o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing && o.8 == theme)?;
     Some(app.camera.over[pos].6.clone())
 }
 
@@ -726,6 +733,31 @@ fn cameo_mesh(
             pos2(cover.min.x + u * cover.width(), cover.min.y + v * cover.height())
         }
     };
+    cameo_mesh_with_fills(fills, tex, tint, to_screen, &uv_at)
+}
+
+/// A textured mesh covering `shape`'s Camera Shape fills, with the caller's screen mapping and
+/// texture coordinates: the shared triangulator for live frames and recorded playback.
+pub(crate) fn cameo_mesh_with(
+    shape: &Shape,
+    w: f64,
+    h: f64,
+    tex: egui::TextureId,
+    tint: Color32,
+    to_screen: &dyn Fn(Point) -> Pos2,
+    uv_at: &dyn Fn(Point) -> Pos2,
+) -> Mesh {
+    let fills = cameo_fills(shape, w, h);
+    cameo_mesh_with_fills(&fills, tex, tint, to_screen, uv_at)
+}
+
+fn cameo_mesh_with_fills(
+    fills: &[CameoFill],
+    tex: egui::TextureId,
+    tint: Color32,
+    to_screen: &dyn Fn(Point) -> Pos2,
+    uv_at: &dyn Fn(Point) -> Pos2,
+) -> Mesh {
     let mut mesh = Mesh::with_texture(tex);
     for fill in fills {
         let screen: Vec<Vec<Pos2>> = fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect();

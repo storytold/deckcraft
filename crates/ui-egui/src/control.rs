@@ -241,11 +241,19 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
             if let Some(mut show) = app.show.take() {
-                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                    let now = ctx.input(|input| input.time);
-                    crate::show::save_take(app, &mut show, &doc, now);
+                let now = show.take_close_time();
+                let saved = crate::show::save_take(app, &mut show, now);
+                if saved {
+                    show.record_view.finish_capture();
+                    show.record = false;
+                    show.rehearse = false;
+                } else {
+                    show.record_view.captured = true;
                 }
                 app.show = Some(show);
+                if !saved {
+                    return err("the recording could not be saved; the take is still open");
+                }
             }
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
@@ -552,6 +560,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }
 
+    if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+        return Err("finish or discard the current recording take before starting another show".into());
+    }
     let reading = flag("reading")? || preview;
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
@@ -580,6 +591,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
+            if let Some(document) = app.session.active() {
+                show.refresh_take_slides(&document.doc);
+            }
             show.begin_recording(ctx.input(|input| input.time));
             // The shell's Record button sets this too: save_take gates on it, so a control-only
             // take would otherwise be discarded at show.end.

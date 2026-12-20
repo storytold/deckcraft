@@ -137,6 +137,14 @@ impl Default for RecordView {
 }
 
 impl RecordView {
+    /// The take was saved and the Record view can return to idle.
+    pub(crate) fn finish_capture(&mut self) {
+        self.status = RecordStatus::Idle;
+        self.captured = false;
+        self.close_confirm = false;
+        self.pending = None;
+    }
+
     /// Seconds recorded so far. A paused view keeps the value it had when it was paused.
     /// Capture time so far. A view opens with a paused clock, so nothing is counted until Record.
     pub(super) fn elapsed(&self, now: f64) -> f64 {
@@ -368,6 +376,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
     show.record_view = rec;
+    if !keep && show.record_view.captured {
+        if crate::show::save_take(app, show, now) {
+            show.record_view.finish_capture();
+        } else {
+            // The save failed: hold the Record view open with the take staged for a retry.
+            keep = true;
+        }
+    }
     keep
 }
 

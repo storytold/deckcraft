@@ -209,6 +209,7 @@ impl crate::SlideApp {
             let mut show = show::Show::new(&d.doc, from, reading, false);
             show.presenter_start = if presenter == show::PresenterStart::Setting && reading { show::PresenterStart::Off } else { presenter };
             show.instance = self.show_instance;
+            show.doc_uid = d.uid;
             show.keep_cursor = self.ui.show_keep_cursor;
             self.show = Some(show);
         }

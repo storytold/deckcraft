@@ -66,6 +66,73 @@ fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
     assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
 }
 
+/// A take is saved into the presentation it was recorded in, even when another deck is active
+/// when the show ends; the active view is restored afterwards.
+#[test]
+fn a_take_saves_into_its_own_deck_when_another_is_active() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc_a = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc_a, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.session.execute("file.new", &json!({})).expect("second deck");
+    let other = app.session.documents().iter().position(|d| d.uid != uid).expect("a second document");
+    app.session.set_active(other);
+    let active_uid = app.session.active().unwrap().uid;
+    assert!(super::save_take(&mut app, &mut show, 1.0), "the take saves to its own deck");
+    let original = app.session.documents().iter().find(|d| d.uid == uid).expect("original deck");
+    assert_eq!(
+        original.doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the take reached the deck it was recorded in"
+    );
+    let active = app.session.documents().iter().find(|d| d.uid == active_uid).expect("active deck");
+    assert!(active.doc.slides[0].transition.is_none(), "the active deck received nothing from the take");
+    assert_eq!(app.session.active().unwrap().uid, active_uid, "the active view is restored");
+}
+
+/// A failed save keeps the take open instead of silently dropping the capture.
+#[test]
+fn a_failed_take_save_keeps_the_take_open() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::new(), Services::default());
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    assert!(!super::save_take(&mut app, &mut show, 1.0), "no active deck can hold the take");
+    assert!(show.record_view.captured, "the take stays staged for a retry");
+    assert!(show.take_save_failed(), "the failed save is remembered for the close guard");
+    assert!(app.status.as_ref().is_some_and(|s| s.0.contains("not saved")), "{:?}", app.status);
+}
+
+/// A close request on a clean document commits the staged take before the dirty guard sees it,
+/// so Save and Don't Save both operate on a document that holds the take.
+#[test]
+fn closing_commits_a_staged_take_before_the_dirty_guard() {
+    let mut harness = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.slide_start = 0.0;
+    show.last_now = 1.0;
+    harness.state_mut().show = Some(show);
+    let decision = harness.state_mut().close_decision();
+    assert_eq!(decision, craft::ui::shell::embed::CloseDecision::Hold, "the committed take makes the document dirty");
+    assert_eq!(
+        harness.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the take is in the document before any close answer"
+    );
+    assert!(harness.state().show.is_none(), "the committed show leaves the closing guard to the document");
+}
+
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
 #[test]
 fn a_still_cursor_hides_over_a_clickable_shape() {

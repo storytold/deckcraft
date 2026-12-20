@@ -231,7 +231,15 @@ impl SlideApp {
                 }
             }
             "show.end" => {
-                self.show = None;
+                if let Some(mut show) = self.show.take() {
+                    let now = show.take_close_time();
+                    if !crate::show::save_take(self, &mut show, now) {
+                        show.record_view.captured = true;
+                        self.show = Some(show);
+                        return Err("the recording could not be saved; the take is still open".into());
+                    }
+                    show.record_view.finish_capture();
+                }
                 self.media.stop_owned(media::Owner::Show);
             }
             "animation.preview" => {
