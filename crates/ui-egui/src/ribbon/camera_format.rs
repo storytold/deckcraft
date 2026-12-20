@@ -454,6 +454,9 @@ pub(super) mod widgets {
         let start_key = key.with("start");
         let mut text: String = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| fmt_num(value, suffix));
         let mut out = None;
+        // The value a spinner arrow steps from: the pending typed edit when it committed in this
+        // same frame, else the shape's current value.
+        let mut base = value;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let value_name = crate::i18n::fmt(tl!("{label} value"), &[("label", label)]);
@@ -489,6 +492,7 @@ pub(super) mod widgets {
                     let num: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
                     if let Ok(v) = num.parse::<f64>() {
                         out = Some(v);
+                        base = v;
                     }
                 }
             }
@@ -514,10 +518,10 @@ pub(super) mod widgets {
             p.line_segment([pos2(c.x - 3.0, c.y + 3.0), pos2(c.x, c.y + 6.0)], Stroke::new(1.0, t.text_dim));
             p.line_segment([pos2(c.x, c.y + 6.0), pos2(c.x + 3.0, c.y + 3.0)], Stroke::new(1.0, t.text_dim));
             if up.clicked() {
-                out = Some(value + step);
+                out = Some(base + step);
             }
             if down.clicked() {
-                out = Some(value - step);
+                out = Some(base - step);
             }
         });
         out
@@ -573,6 +577,7 @@ pub(super) mod galleries {
         for color in ["tx1", "accent1", "accent2"] {
             let label = crate::i18n::fmt(tl!("Color {color}"), &[("color", color)]);
             if ui.button(label).clicked() {
+                app.last_outline = json!(color);
                 run(app, "shape.line", json!({"color": color, "ids": ids}));
             }
         }

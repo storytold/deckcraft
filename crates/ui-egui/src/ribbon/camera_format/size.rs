@@ -186,6 +186,39 @@ mod tests {
         assert_eq!(fields["lock"].as_bool(), Some(true), "the Cameo aspect is locked");
     }
 
+    /// A typed edit and an arrow press/release in one frame steps from the committed value, not
+    /// the stale pre-edit value that would overwrite the typed width.
+    #[test]
+    fn an_arrow_click_steps_from_a_typed_value_committed_in_the_same_frame() {
+        let (mut h, id) = cameo_app(1600.0);
+        let before = xfrm(h.state(), id);
+        h.get_by_label("Width value").click();
+        h.run_steps(1);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("50".into()));
+        h.run_steps(1);
+        let rect = h.get_by_label("Increase Width").rect();
+        h.event(egui::Event::PointerMoved(rect.center()));
+        h.event(egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.event(egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(1);
+        let after = xfrm(h.state(), id);
+        let ppu = h.state().session.prefs.units.points_per_unit();
+        let expected = 50.1 * ppu;
+        assert!((after.w - expected).abs() < 2.0, "the step builds on the committed value: expected ~{expected}, got {}", after.w);
+        assert!(after.w > before.w * 2.0, "the typed value replaced the stale field value");
+    }
+
     /// A middle-click paste into an unfocused Width field inserts and focuses in one pass; losing
     /// focus must still commit that edit rather than reset the field to the shape's old width.
     #[test]

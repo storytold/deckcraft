@@ -216,17 +216,24 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // The draft is bound to the show's presentation (the document the displayed slides belong
     // to), not whichever tab is active.
     let uid = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid)).unwrap_or(0);
+    // Follow the slide and the view: a draft belongs to the slide it was written on, and a
+    // teleprompter take restarts at the top when the script changes. A new presentation can
+    // reuse the old slide id, so the document counts too. Processed before the hidden-pane
+    // return: the overlay still draws while the pane is hidden.
+    let slide_id = doc.slides.get(slide).map(|s| s.id);
+    let changed = rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid);
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
         // for the next time the pane opens.
         edit::flush(app, rec, doc, slide);
+        if changed {
+            rec.notes_edit.reset_in(uid, slide_id);
+            rec.notes_scroll = 0.0;
+            rec.teleprompter.rewind();
+        }
         return;
     }
-    // Follow the slide and the view: a draft belongs to the slide it was written on, and a
-    // teleprompter take restarts at the top when it is shown again.
-    let slide_id = doc.slides.get(slide).map(|s| s.id);
-    // A new presentation can reuse the old slide id, so the document counts too.
-    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
+    if changed {
         edit::flush(app, rec, doc, slide);
         rec.notes_edit.reset_in(uid, slide_id);
         rec.notes_scroll = 0.0;

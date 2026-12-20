@@ -371,6 +371,7 @@ fn devices_report_unavailable_instead_of_faking_success() {
     let mut h = harness(app_with(1));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.devices.camera.status, devices::DeviceStatus::Unavailable);
+    assert!(!h.state().show.as_ref().unwrap().record_view.camera_bubble, "the camera placeholder starts hidden until a camera surface is available");
     // The buttons are disabled without a host, so a click cannot turn a missing camera on.
     h.get_by_label("Camera").click();
     h.run_steps(2);

@@ -56,6 +56,9 @@ pub(crate) struct LiveStroke {
     pub in_take: Vec<bool>,
     /// Slide-relative milliseconds at which each point was collected.
     pub at_ms: Vec<u32>,
+    /// How many points have already been converted into the take's ink buffer by a flush before
+    /// a slide change or save, so a later release cannot save the same run twice.
+    pub recorded: usize,
 }
 
 pub(crate) type MicSlot = Option<Box<dyn MicIn>>;
@@ -950,23 +953,50 @@ impl Show {
         self.after_enter(doc, now);
     }
 
-    /// Record the parts of a live stroke collected while a take was capturing, splitting at
-    /// capture changes so points drawn while paused stay out and captured points survive a later
-    /// pause before release.
-    pub(crate) fn record_live_stroke(&mut self, doc: &Presentation, stroke: &LiveStroke, now: f64) {
+    /// Record the captured runs of `stroke` starting at point `from` and return how many points
+    /// are now consumed. Runs already flushed are skipped, so a later release or flush only
+    /// picks up points added since and never saves the same run twice.
+    fn record_live_stroke_from(&mut self, doc: &Presentation, stroke: &LiveStroke, from: usize, now: f64) -> usize {
+        let n = stroke.points.len();
         let mut start = None;
-        for i in 0..=stroke.points.len() {
+        for i in from.min(n)..=n {
             let captured = stroke.in_take.get(i).copied().unwrap_or(false);
             match (start, captured) {
                 (None, true) => start = Some(i),
-                (Some(from), false) => {
-                    if i - from >= 2 {
-                        let at_ms = stroke.at_ms.get(from).copied().unwrap_or_else(|| self.ink_at_ms(now));
-                        self.push_ink_stroke(doc, &stroke.points[from..i], true, at_ms);
+                (Some(at), false) => {
+                    if i - at >= 2 {
+                        let at_ms = stroke.at_ms.get(at).copied().unwrap_or_else(|| self.ink_at_ms(now));
+                        self.push_ink_stroke(doc, &stroke.points[at..i], true, at_ms);
                     }
                     start = None;
                 }
                 _ => {}
+            }
+        }
+        n
+    }
+
+    /// Record the parts of a live stroke collected while a take was capturing, splitting at
+    /// capture changes so points drawn while paused stay out and captured points survive a later
+    /// pause before release. Points already flushed are skipped.
+    pub(crate) fn record_live_stroke(&mut self, doc: &Presentation, stroke: &LiveStroke, now: f64) {
+        let from = stroke.recorded;
+        self.record_live_stroke_from(doc, stroke, from, now);
+    }
+
+    /// Convert the captured part of a pen drag still in progress into the take's ink buffer
+    /// before navigation or saving clears or consumes it, marking those points consumed so a
+    /// later release cannot save them twice. Uncaptured points stay out.
+    fn flush_live_ink(&mut self, doc: &Presentation, now: f64) {
+        for i in 0..self.strokes.len() {
+            let Some(stroke) = self.strokes.get(i).cloned() else { continue };
+            let from = stroke.recorded.min(stroke.points.len());
+            if from >= stroke.points.len() {
+                continue;
+            }
+            let consumed = self.record_live_stroke_from(doc, &stroke, from, now);
+            if let Some(current) = self.strokes.get_mut(i) {
+                current.recorded = consumed;
             }
         }
     }
@@ -1113,7 +1143,10 @@ impl Show {
                     }
                 }
                 // Material gathered on the outgoing slide belongs to that slide, not the one the
-                // new slide ID would name after the assignment below.
+                // new slide ID would name after the assignment below. A pen drag still held when
+                // the slide changes is flushed first so its captured run is not lost when live
+                // strokes are cleared.
+                self.flush_live_ink(doc, now);
                 self.stash_ink(doc, now);
                 self.stash_laser(doc, live);
                 let from = self.frames.shown_slide();
@@ -1704,6 +1737,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             app.stop_mic();
         }
         show.mic_ok = false;
+        // A pen drag still held when the show ends is part of the take; flush it before consuming
+        // the ink buffer. Its flush mark keeps a later release from saving the run again.
+        show.flush_live_ink(&doc, now);
         show.stash_ink(&doc, now);
         show.stash_laser(&doc, live);
         if live {

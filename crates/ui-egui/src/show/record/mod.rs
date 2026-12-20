@@ -150,7 +150,7 @@ impl Default for RecordView {
             ink: InkState::default(),
             devices: devices::Devices::default(),
             overlay: None,
-            camera_bubble: true,
+            camera_bubble: false,
             camera_preview: false,
             pending: None,
             captured: false,
@@ -409,7 +409,7 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     // device availability now (preserving an existing selection or failure). An automation start
     // has playback authority only: it leaves an installed microphone Off (the user can turn it on).
     if app.session.ui_caller() {
-        devices::connect(&mut show.record_view, &app.services, app.session.screen.host_installed());
+        devices::connect(&mut show.record_view, &app.services, &app.session.screen);
     } else {
         let mic = &mut show.record_view.devices.mic;
         if app.services.mic.is_none() {
@@ -417,6 +417,7 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
         } else if mic.status == devices::DeviceStatus::Unavailable && !mic.failed {
             mic.status = devices::DeviceStatus::Off;
         }
+        devices::connect_screen(&mut show.record_view, &app.session.screen);
     }
     let doc = show
         .doc_uid
@@ -484,7 +485,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             rec.start(show, now);
         }
     }
-    devices::connect(&mut rec, &app.services, app.session.screen.host_installed());
+    devices::connect(&mut rec, &app.services, &app.session.screen);
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let status_before = rec.status;

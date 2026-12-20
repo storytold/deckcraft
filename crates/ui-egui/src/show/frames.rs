@@ -596,7 +596,7 @@ fn prepare_transition(
             let state = state_for(tl, id, 0, 0.0, &[], &[]);
             !state.visible || state.opacity <= 0.0 || frame.hidden.contains(&id)
         };
-        let morph = deckcraft_anim::morph_frame(doc, a, b, p, &hidden);
+        let morph = morph_frame_filtered(doc, a, b, p, from_cutoff, to_cutoff, &hidden);
         let state = |id| ShapeState { opacity: morph.opacity_of(id), ..Default::default() };
         let opts = RenderOpts {
             scale: size.0 as f64 / doc.slide_size.width.max(1.0),
@@ -621,14 +621,7 @@ fn prepare_transition(
                 t: morph.mix,
             })
             .collect();
-        // The blend renderer has one option set for both sides, so filter each side's ink here
-        // with its own reveal cutoff before morphing (including strokes nested in groups).
-        let mut shapes = morph.shapes.clone();
-        for (shape, from_old) in &mut shapes {
-            let cutoff = if *from_old { from_cutoff } else { to_cutoff };
-            filter_ink_recursive(shape, cutoff);
-        }
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &shapes, &text, &paths, &opts);
+        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
         let key = FrameKey::Morph(frame.key.clone(), from);
         put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
         frame.morph = Some(key);
@@ -671,6 +664,33 @@ fn prepare_transition(
         frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
     }
     ctx.request_repaint();
+}
+
+/// Morph one frame between `a` and `b` with each side's recorded ink filtered by its own reveal
+/// cutoff before shapes are paired. Two slides that share an identical named ink shape would
+/// otherwise pair on the unfiltered content and emit one incoming clone, losing the outgoing
+/// side's reveal state; filtering separate clones keeps each side's visible strokes.
+pub(super) fn morph_frame_filtered(
+    doc: &Presentation,
+    a: &deckcraft_model::Slide,
+    b: &deckcraft_model::Slide,
+    p: f64,
+    from_cutoff: Option<u32>,
+    to_cutoff: Option<u32>,
+    hidden: &dyn Fn(ShapeId) -> bool,
+) -> deckcraft_anim::MorphFrame {
+    if from_cutoff.is_none() && to_cutoff.is_none() {
+        return deckcraft_anim::morph_frame(doc, a, b, p, hidden);
+    }
+    let mut from_slide = a.clone();
+    let mut to_slide = b.clone();
+    for shape in &mut from_slide.shapes {
+        filter_ink_recursive(shape, from_cutoff);
+    }
+    for shape in &mut to_slide.shapes {
+        filter_ink_recursive(shape, to_cutoff);
+    }
+    deckcraft_anim::morph_frame(doc, &from_slide, &to_slide, p, hidden)
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.

@@ -4,6 +4,7 @@
 //! Nothing here invents a device: with no backend the state stays [`DeviceStatus::Unavailable`]
 //! and the button reports why it cannot change anything.
 
+use deckcraft_engine::screen::ScreenState;
 use egui::{Color32, RichText, Ui};
 
 use super::RecordView;
@@ -16,6 +17,8 @@ pub(in crate::show) enum DeviceStatus {
     Unavailable,
     /// A device is present and switched off.
     Off,
+    /// A device is present and its capture is held.
+    Paused,
     /// A device is present and capturing.
     On,
 }
@@ -31,7 +34,7 @@ pub(in crate::show) struct DeviceState {
 
 impl DeviceState {
     pub(in crate::show) fn is_on(&self) -> bool {
-        self.status == DeviceStatus::On
+        matches!(self.status, DeviceStatus::On | DeviceStatus::Paused)
     }
 
     pub(super) fn can_toggle(&self) -> bool {
@@ -50,18 +53,52 @@ pub(in crate::show) struct Devices {
 /// Attach the presentation services' device hosts to the shell once per frame. The microphone
 /// follows the capture service — absent, the control reads unavailable; present, it starts on,
 /// as PowerPoint's narration capture does — and the take honours the user's toggle.
-pub(super) fn connect(rec: &mut RecordView, services: &crate::Services, screen_available: bool) {
+pub(super) fn connect(rec: &mut RecordView, services: &crate::Services, screen: &ScreenState) {
     let mic = &mut rec.devices.mic;
     if services.mic.is_none() {
         mic.status = DeviceStatus::Unavailable;
     } else if mic.status == DeviceStatus::Unavailable && !mic.failed {
         mic.status = DeviceStatus::On;
     }
-    let screen = &mut rec.devices.screen;
-    if !screen_available {
-        screen.status = DeviceStatus::Unavailable;
-    } else if screen.status == DeviceStatus::Unavailable && !screen.failed {
-        screen.status = DeviceStatus::Off;
+    connect_screen(rec, screen);
+}
+
+/// Read the session's actual screen capture: host presence is only availability, while the
+/// displayed label follows the active take (including its pause state).
+pub(super) fn connect_screen(rec: &mut RecordView, screen: &ScreenState) {
+    let shown = &mut rec.devices.screen;
+    if !screen.host_installed() {
+        shown.status = DeviceStatus::Unavailable;
+    } else if screen.is_finishing() || screen.is_recording() {
+        shown.status = if screen.is_paused() { DeviceStatus::Paused } else { DeviceStatus::On };
+    } else {
+        shown.status = DeviceStatus::Off;
+    }
+}
+
+fn state_label(state: &DeviceState, name: &str) -> String {
+    match state.status {
+        DeviceStatus::On => format!("{name} on"),
+        DeviceStatus::Paused => format!("{name} paused"),
+        DeviceStatus::Off => format!("{name} off"),
+        DeviceStatus::Unavailable => format!("{name} — unavailable"),
+    }
+}
+
+fn status_color(status: DeviceStatus) -> Color32 {
+    match status {
+        DeviceStatus::On => Color32::from_rgb(120, 200, 140),
+        DeviceStatus::Paused => Color32::from_rgb(230, 190, 120),
+        DeviceStatus::Off | DeviceStatus::Unavailable => Color32::from_gray(200),
+    }
+}
+
+fn state_detail(state: &DeviceState) -> &'static str {
+    match state.status {
+        DeviceStatus::Unavailable if state.failed => "The device could not be opened",
+        DeviceStatus::Unavailable => "No device found",
+        DeviceStatus::Paused => "Capture is paused",
+        DeviceStatus::On | DeviceStatus::Off => "Device is available",
     }
 }
 
@@ -73,36 +110,83 @@ pub(super) fn mic_button(ui: &mut Ui, rec: &mut RecordView, _now: f64, allowed: 
     toggle(ui, &mut rec.devices.mic, "Microphone", allowed)
 }
 
+/// The screen button reports the session's capture state; a click opens the picker/control
+/// window, so the displayed state is never toggled locally.
 pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.screen, "Screen recording", true)
+    let state = &rec.devices.screen;
+    let label = state_label(state, "Screen recording");
+    let usable = state.status != DeviceStatus::Unavailable || state.failed;
+    let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(status_color(state.status))).frame(false));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), "Screen recording"));
+    resp.on_hover_text(state_detail(state)).clicked()
 }
 
 /// One status-capable toggle. Returns whether the requested state changed; an unavailable,
 /// denied or busy device never flips to a fake "on". A toggle a caller may not change (an
 /// automation click on the microphone) leaves the state untouched and reports no change.
 fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allowed: bool) -> bool {
-    let label = match state.status {
-        DeviceStatus::On => format!("{name} on"),
-        DeviceStatus::Off => format!("{name} off"),
-        DeviceStatus::Unavailable => format!("{name} — unavailable"),
-    };
-    let color = if state.status == DeviceStatus::On { Color32::from_rgb(120, 200, 140) } else { Color32::from_gray(200) };
+    let label = state_label(state, name);
     // A refused device is still clickable: the click asks it to open again.
     let usable = state.can_toggle() || state.failed;
-    let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(color)).frame(false));
+    let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(status_color(state.status))).frame(false));
     // The enabled flag is `usable`, not the on/off state: an Off or refused device is still a
     // working control, and the state itself rides along as `selected`.
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
-    let detail = match state.status {
-        DeviceStatus::Unavailable if state.failed => "The device could not be opened",
-        DeviceStatus::Unavailable => "No device found",
-        DeviceStatus::On | DeviceStatus::Off => "Device is available",
-    };
-    let resp = resp.on_hover_text(detail);
+    let resp = resp.on_hover_text(state_detail(state));
     if resp.clicked() && allowed {
         state.failed = false;
         state.status = if state.status == DeviceStatus::On { DeviceStatus::Off } else { DeviceStatus::On };
         return true;
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+    use deckcraft_screen::{CaptureOptions, CaptureStatus, RecorderConfig, ScreenError, ScreenFrame, ScreenIn};
+
+    struct Fake;
+    impl ScreenIn for Fake {
+        fn status(&mut self) -> CaptureStatus {
+            CaptureStatus::Ready
+        }
+        fn targets(&mut self) -> Result<Vec<deckcraft_screen::CaptureTarget>, ScreenError> {
+            Ok(vec![])
+        }
+        fn start(&mut self, _o: &CaptureOptions) -> Result<(), ScreenError> {
+            Ok(())
+        }
+        fn frame(&mut self) -> Result<Option<ScreenFrame>, ScreenError> {
+            Ok(None)
+        }
+        fn stop(&mut self) {}
+    }
+
+    /// The screen control reads the session's capture state, including pause, rather than only
+    /// host availability.
+    #[test]
+    fn the_screen_label_follows_the_active_capture_and_its_pause() {
+        let mut screen = deckcraft_engine::screen::ScreenState::default();
+        let mut rec = RecordView::default();
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::Unavailable);
+        screen.set_host(Some(Box::new(Fake)));
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::Off);
+        screen.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::On);
+        screen.pause().expect("pause");
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::Paused);
+        screen.resume().expect("resume");
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::On);
+        assert!(screen.cancel());
+        connect_screen(&mut rec, &screen);
+        assert_eq!(rec.devices.screen.status, DeviceStatus::Off);
+    }
 }

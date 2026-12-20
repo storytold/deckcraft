@@ -161,6 +161,26 @@ fn teleprompter_speed_and_overlay_are_controls() {
     assert!(!view(&h).teleprompter.overlay);
 }
 
+/// The teleprompter overlay still runs with the notes pane hidden, so a slide change must
+/// rewind it there too.
+#[test]
+fn hiding_the_notes_pane_still_rewinds_the_teleprompter_on_slide_change() {
+    let long: String = (1..=40).map(|i| format!("Line {i} of the script")).collect::<Vec<_>>().join("\n");
+    let mut h = harness(app_with(&[&long, &long]));
+    open_record(&mut h, 0);
+    h.state_mut().show.as_mut().unwrap().record_view.notes_open = false;
+    h.run_steps(2);
+    h.get_by_label("Record").click();
+    h.run_steps(10);
+    let before = view(&h).teleprompter.offset;
+    assert!(before > 0.0, "the overlay scrolls while the pane is hidden");
+    assert!(!view(&h).notes_open);
+    h.get_by_label("Next slide").click();
+    h.run_steps(2);
+    assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
+    assert!(view(&h).teleprompter.offset < before, "the new slide's script starts at the top: {}", view(&h).teleprompter.offset);
+}
+
 #[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(app_with(&["Keep this"]));

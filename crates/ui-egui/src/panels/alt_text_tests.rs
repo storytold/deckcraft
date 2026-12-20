@@ -70,6 +70,31 @@ fn a_save_writes_the_description_the_pane_holds() {
     assert_eq!(descr(&h, id), "Kept on save", "the save writes what the pane holds");
 }
 
+/// Save All flushes a typed Alt Text draft before collecting dirty documents, so a clean
+/// document whose only change is the draft is included in the save.
+#[test]
+fn save_all_writes_the_description_the_pane_holds() {
+    let (mut h, id) = pane();
+    let original = descr(&h, id);
+    let uid = h.state().session.active().unwrap().uid;
+    {
+        let st = h.state_mut().session.active_mut().unwrap();
+        st.saved_doc = st.doc.clone();
+    }
+    assert!(!h.state().session.active().unwrap().is_dirty(), "the document itself is clean");
+    h.state_mut().ui.alt_text_draft = Some(AltTextDraft {
+        uid,
+        shape: id.0,
+        target: AltTextTree::Slides,
+        slide: h.state().session.active().unwrap().doc.slides.first().map(|sl| sl.id),
+        base: original.clone(),
+        text: "Kept by Save All".into(),
+    });
+    let _ = h.state_mut().save_all();
+    assert_eq!(descr(&h, id), "Kept by Save All", "Save All writes the draft it holds");
+    assert!(h.state().ui.alt_text_draft.is_none());
+}
+
 /// A draft typed for a master or layout object commits to that tree, not only to slides, and
 /// puts the previous selection back afterwards.
 #[test]

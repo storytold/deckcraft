@@ -2,7 +2,7 @@
 use egui::{RichText, Ui};
 
 use super::super::{RecordStatus, RecordView};
-use super::RED;
+use super::RED_LABEL;
 use crate::show::Show;
 
 /// The button's face. Idle offers a new take; a running or paused take offers Stop, so a pause
@@ -25,7 +25,7 @@ fn hint(status: RecordStatus) -> &'static str {
 /// Draw Record/Stop. Returns whether the take changed state this frame.
 pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
     let enabled = !rec.awaiting_retry;
-    let button = ui.add_enabled(enabled, egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED)).frame(false));
+    let button = ui.add_enabled(enabled, egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED_LABEL)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = match rec.status {
         RecordStatus::Idle => "Record",
@@ -50,6 +50,19 @@ mod tests {
         let session = deckcraft_engine::Session::with_new();
         let doc = session.active().unwrap().doc.clone();
         Show::new(&doc, 0, false, false)
+    }
+
+    /// The Record/Stop label keeps at least WCAG 4.5:1 contrast on the toolbar background.
+    #[test]
+    fn the_label_is_readable_on_the_toolbar() {
+        fn channel(c: u8) -> f64 {
+            let v = f64::from(c) / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        }
+        let lum = |c: egui::Color32| 0.2126 * channel(c.r()) + 0.7152 * channel(c.g()) + 0.0722 * channel(c.b());
+        let (fg, bg) = (lum(RED_LABEL), lum(egui::Color32::from_rgb(30, 30, 34)));
+        let ratio = (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+        assert!(ratio >= 4.5, "the Record/Stop label contrast is {ratio:.2}:1");
     }
 
     /// The face follows the capture cycle: Record while idle, Stop once a take exists.

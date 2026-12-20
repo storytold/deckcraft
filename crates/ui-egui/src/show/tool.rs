@@ -162,7 +162,7 @@ impl CanvasTool for ShowTool<'_> {
             }
             let captured = self.show.captures_ink();
             let at_ms = self.show.ink_at_ms(cx.time);
-            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured], at_ms: vec![at_ms] });
+            self.show.strokes.push(LiveStroke { points: vec![at], in_take: vec![captured], at_ms: vec![at_ms], recorded: 0 });
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -206,6 +206,10 @@ impl CanvasTool for ShowTool<'_> {
             } else if let Some(stroke) = self.show.strokes.last().cloned() {
                 let now = self.time(cx);
                 self.show.record_live_stroke(self.doc, &stroke, now);
+                // The release consumed every point: a later flush or save must not save them again.
+                if let Some(last) = self.show.strokes.last_mut() {
+                    last.recorded = stroke.points.len();
+                }
             }
             return;
         }

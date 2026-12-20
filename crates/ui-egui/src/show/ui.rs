@@ -557,9 +557,17 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
     }
     if show.state.playing {
         let step = show.state.step;
-        show.cue_media(doc, step, now - show.step_start);
+        // A paused recording holds the playback clock: collect cues at the held step time so a
+        // future effect is not queued while the visible frame stays frozen.
+        show.cue_media(doc, step, cue_elapsed(show, now));
     }
     super::dispatch_media(app, show, doc_uid, doc, now);
+}
+
+/// The step time to collect media cues at: the held playback clock while a recording is paused,
+/// and the ordinary running clock otherwise.
+fn cue_elapsed(show: &Show, now: f64) -> f64 {
+    show.playback_time(now) - show.step_start
 }
 
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
@@ -590,5 +598,52 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         }
     } else {
         let _ = app.run("slide.go", json!({"index": last}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Services;
+    use deckcraft_anim::ShowAction;
+
+    /// Collecting media cues while a recording is paused uses the held playback clock, so a
+    /// future effect (2 s into the step) is not queued while the frame stays held at 0.5 s.
+    #[test]
+    fn paused_recording_collects_media_cues_on_the_held_clock() {
+        let s = deckcraft_engine::Session::with_new();
+        let mut doc = s.active().unwrap().doc.clone();
+        let shape = doc.slides[0].shapes[0].id;
+        let fade = deckcraft_model::Animation {
+            shape,
+            class: deckcraft_model::AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 5000,
+            ..Default::default()
+        };
+        let play = deckcraft_model::Animation {
+            shape,
+            class: deckcraft_model::AnimClass::Media,
+            effect: "play".into(),
+            duration_ms: 5000,
+            delay_ms: 2000,
+            ..Default::default()
+        };
+        std::sync::Arc::make_mut(&mut std::sync::Arc::make_mut(&mut doc).slides[0]).animations = vec![fade, play];
+        let mut show = Show::new(&doc, 0, false, false);
+        assert!(show.apply(ShowAction::Slide(0), &doc, 0.0));
+        let a = show.state.next(&doc);
+        assert_eq!(a, ShowAction::PlayStep(0));
+        assert!(show.apply(a, &doc, 0.0));
+        show.begin_recording(0.0);
+        show.pause_recording(0.5);
+        let mut app = crate::test_harness::test_app(s, Services::default());
+        let doc_uid = app.session.active().unwrap().uid;
+        let mut out = Out { keep: true, actions: vec![] };
+        advance(&mut app, &mut show, doc_uid, &doc, 3.0, &mut out);
+        assert_eq!(show.media_clock, Some((0, 0.5)), "the held clock stops cue collection at the pause instant");
+        show.record_paused_at = None;
+        advance(&mut app, &mut show, doc_uid, &doc, 4.5, &mut out);
+        assert_eq!(show.media_clock, Some((0, 4.5)), "ordinary playback advances the cue clock to wall time");
     }
 }

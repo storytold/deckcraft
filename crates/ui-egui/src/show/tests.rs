@@ -691,6 +691,23 @@ fn a_slow_first_frame_does_not_use_up_the_transition() {
     assert_eq!(tr.start, 10.0);
 }
 
+/// The Record canvas fit keeps a valid portrait slide's real ratio instead of clamping it to
+/// landscape; only invalid dimensions fall back to 16:9.
+#[test]
+fn fitting_the_record_canvas_keeps_a_valid_portrait_aspect() {
+    let s = deckcraft_engine::Session::with_new();
+    let mut doc = (*s.active().unwrap().doc).clone();
+    let room = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
+    doc.slide_size = deckcraft_model::Size::new(72.0, 4032.0);
+    let fit = super::render::fit(room, &doc);
+    let expected = 72.0 / 4032.0;
+    assert!((fit.width() / fit.height() - expected).abs() < 1e-4, "portrait aspect kept: {fit:?}");
+    assert!(fit.width() <= room.width() + 1e-6 && fit.height() <= room.height() + 1e-6);
+    doc.slide_size = deckcraft_model::Size::new(0.0, 0.0);
+    let fallback = super::render::fit(room, &doc);
+    assert!((fallback.width() / fallback.height() - 16.0 / 9.0).abs() < 1e-4, "invalid dimensions fall back to 16:9");
+}
+
 #[test]
 fn going_back_plays_the_left_slides_transition_reversed() {
     // #1531: Back plays the transition of the slide being left, in reverse.
@@ -2002,6 +2019,7 @@ fn restarting_a_take_clears_captured_flags_on_live_strokes() {
         points: vec![craft::behavior::kurbo::Point::new(1.0, 1.0), craft::behavior::kurbo::Point::new(2.0, 2.0)],
         in_take: vec![true, true],
         at_ms: vec![0, 0],
+        recorded: 0,
     });
     show.begin_recording(1.0);
     assert!(show.strokes[0].in_take.iter().all(|captured| !captured), "the previous take's captured points are cleared");
@@ -2533,6 +2551,104 @@ fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() 
     assert!((secs - 2.0).abs() < 1e-9, "the timing is measured from resume, not negative: {secs}");
 }
 
+/// A pen drag still held when the slide changes is flushed into the take for the outgoing slide
+/// before live ink is cleared.
+#[test]
+fn leaving_a_slide_flushes_the_active_captured_stroke() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let first = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.slide_id = Some(first);
+    show.set_ink_mode(super::InkMode::Pen);
+    show.strokes.push(super::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
+        in_take: vec![true, true, true],
+        at_ms: vec![100, 200, 300],
+        recorded: 0,
+    });
+    assert!(show.apply(super::ShowAction::Slide(1), &doc, 1.0));
+    assert!(show.strokes.is_empty(), "the slide change clears live ink");
+    assert_eq!(show.recorded.len(), 1, "the active captured stroke joined the take before the clear");
+    assert_eq!(show.recorded[0].0, first, "the stroke belongs to the slide it was drawn on");
+    assert_eq!(show.recorded[0].1.len(), 3);
+}
+
+/// A pen drag still held when the show saves is part of the take, and a later release cannot
+/// record the same points a second time.
+#[test]
+fn saving_before_release_keeps_the_active_stroke_once() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.record = true;
+    show.record_view.captured = true;
+    show.slide_id = Some(slide);
+    show.set_ink_mode(super::InkMode::Pen);
+    show.strokes.push(super::LiveStroke {
+        points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0)],
+        in_take: vec![true, true],
+        at_ms: vec![100, 200],
+        recorded: 0,
+    });
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    show.doc_uid = Some(app.session.active().unwrap().uid);
+    show.record_view.status = super::record::RecordStatus::Recording;
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
+    assert!(saved, "the stroke held at save time is recorded on the slide");
+    let stroke = show.strokes[0].clone();
+    assert_eq!(stroke.recorded, 2, "the flush consumed the held points");
+    let before = show.ink_strokes.len();
+    show.record_live_stroke(&doc, &stroke, 2.1);
+    assert_eq!(show.ink_strokes.len(), before, "a later release cannot save the flushed points twice");
+}
+
+/// A Morph between two slides with the same named ink shape filters each side's reveal state
+/// before pairing, so the departing slide's visible stroke does not vanish at the start.
+#[test]
+fn morph_keeps_each_slides_ink_reveal_state() {
+    use deckcraft_model::{ShapeId, ShapeKind};
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[10.0, 10.0], [20.0, 20.0]], "at": 5000})).unwrap();
+    let doc_arc = s.active().unwrap().doc.clone();
+    let mut doc = (*doc_arc).clone();
+    let mut other = (*doc.slides[0]).clone();
+    other.id = deckcraft_model::SlideId(9999);
+    for (i, shape) in other.shapes.iter_mut().enumerate() {
+        shape.id = ShapeId(1000 + i as u32);
+        if matches!(shape.kind, ShapeKind::Ink { .. }) {
+            shape.name = "Recorded Ink".into();
+        }
+    }
+    for shape in &mut std::sync::Arc::make_mut(&mut doc.slides[0]).shapes {
+        if matches!(shape.kind, ShapeKind::Ink { .. }) {
+            shape.name = "Recorded Ink".into();
+        }
+    }
+    doc.slides.push(std::sync::Arc::new(other));
+    let (a, b) = (&doc.slides[0], &doc.slides[1]);
+    let frame = super::frames::morph_frame_filtered(&doc, a, b, 0.0, Some(5000), Some(0), &|_| false);
+    let ink = |from_old: bool| -> Vec<usize> {
+        frame
+            .shapes
+            .iter()
+            .filter(|(sh, old)| *old == from_old && matches!(sh.kind, ShapeKind::Ink { .. }))
+            .map(|(sh, _)| match &sh.kind {
+                ShapeKind::Ink { strokes } => strokes.len(),
+                _ => 0,
+            })
+            .collect()
+    };
+    assert_eq!(ink(true), vec![1], "the departing slide keeps its already-revealed stroke");
+    assert_eq!(ink(false), vec![0], "the arriving slide's cutoff hides its not-yet-due stroke");
+}
+
 /// A captured ink run uses the timestamp of its points when collected, not the time the pen is
 /// released after a pause.
 #[test]
@@ -2549,6 +2665,7 @@ fn captured_ink_keeps_its_collection_time_across_a_pause() {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
         in_take: vec![true, true, false],
         at_ms: vec![100, 200, 5_000],
+        recorded: 0,
     };
     show.record_live_stroke(&doc, &stroke, 5.0);
     assert_eq!(show.ink_strokes.len(), 1);
@@ -2572,6 +2689,7 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
         points: vec![Point::new(10.0, 10.0), Point::new(20.0, 20.0), Point::new(30.0, 30.0)],
         in_take: vec![true, true, false],
         at_ms: vec![100, 200, 300],
+        recorded: 0,
     };
     show.record_live_stroke(&doc, &stroke, 1.0);
     show.pause_recording(1.0);

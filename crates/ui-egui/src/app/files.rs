@@ -474,6 +474,9 @@ impl SlideApp {
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
+        // The Alt Text pane can hold a typed description the document does not have yet: write it
+        // before collecting dirty documents so Save All includes the document it dirtied.
+        crate::panels::flush_alt_text(self);
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
         let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
         for uid in dirty {

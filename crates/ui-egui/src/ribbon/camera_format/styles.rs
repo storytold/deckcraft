@@ -232,4 +232,29 @@ mod tests {
         assert!(sh.line.as_ref().and_then(|l| l.width).is_some(), "Camera Border gives the cameo a frame");
         assert_eq!(style_of(sh), None, "a hand-picked border is not one of the presets");
     }
+
+    /// A colour picked from the Camera Border arrow menu becomes the remembered outline, so the
+    /// main button re-applies it instead of reversing the choice.
+    #[test]
+    fn a_border_colour_pick_is_remembered_for_the_main_button() {
+        let (mut h, id) = camera_format(1920.0, 1);
+        let accent = |h: &Harness<'_, SlideApp>| {
+            let doc = h.state().session.active().unwrap();
+            let sh = doc.shape(id).unwrap();
+            matches!(
+                sh.line.as_ref().and_then(|l| l.fill.as_ref()),
+                Some(deckcraft_model::Fill::Solid { color })
+                    if matches!(color.base, deckcraft_model::ColorBase::Scheme { slot: deckcraft_model::SchemeSlot::Accent1 })
+            )
+        };
+        h.get_by_label("Camera Border options").click();
+        h.run_steps(2);
+        h.get_by_label("Color accent1").click();
+        h.run_steps(2);
+        assert_eq!(h.state().last_outline, json!("accent1"), "the picked colour is remembered");
+        assert!(accent(&h), "the border uses the picked colour");
+        h.get_by_label("Camera Border").click();
+        h.run_steps(2);
+        assert!(accent(&h), "Camera Border re-applies the picked colour instead of reversing it");
+    }
 }

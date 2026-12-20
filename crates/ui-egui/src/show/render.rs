@@ -6,7 +6,10 @@ pub(super) fn render_threads() -> u16 {
 
 /// Fit the slide into `room` for the Record view's canvas, keeping its aspect ratio.
 pub(super) fn fit(room: Rect, doc: &Presentation) -> Rect {
-    let aspect = super::zoom::slide_aspect(doc);
+    // Keep any valid portrait slide (e.g. 72×4032) at its real ratio; only invalid dimensions
+    // fall back to 16:9.
+    let ratio = (doc.slide_size.width / doc.slide_size.height) as f32;
+    let aspect = if ratio.is_finite() && ratio > 0.0 { ratio } else { 16.0 / 9.0 };
     let (w, h) =
         if room.width() / room.height().max(1.0) > aspect { (room.height() * aspect, room.height()) } else { (room.width(), room.width() / aspect) };
     Rect::from_center_size(room.center(), egui::vec2(w, h))

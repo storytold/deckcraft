@@ -31,6 +31,8 @@ pub(super) struct Out {
 const FG: Color32 = Color32::from_gray(226);
 const DIM: Color32 = Color32::from_gray(150);
 const RED: Color32 = Color32::from_rgb(224, 62, 62);
+/// A readable foreground for 13-point action labels on the toolbar (>= 4.5:1 against `30,30,34`).
+const RED_LABEL: Color32 = Color32::from_rgb(255, 120, 120);
 
 /// What a top-bar shortcut asks for. Kept apart from the widgets so the mapping is testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +137,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
         if app.session.screen.host_installed() {
-            rec.devices.screen.status = devices::DeviceStatus::Off;
             crate::screen::pick_for_show(app, show.doc_uid, show.slide_id.map(|id| id.0));
         } else {
             app.notify("Screen recording is not available here.");
