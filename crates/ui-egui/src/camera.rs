@@ -869,6 +869,7 @@ fn clip_triangle(tri: [Corner; 3], [l, t, r, b]: [f64; 4]) -> Vec<Corner> {
     poly
 }
 
+#[allow(clippy::too_many_arguments)] // the recursive tessellator threads the contour, fill rule and uv mapping
 fn emit_filled(
     mesh: &mut Mesh,
     [a, b, c]: [Corner; 3],

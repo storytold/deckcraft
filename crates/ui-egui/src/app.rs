@@ -262,7 +262,7 @@ impl SlideApp {
             }
             return false;
         };
-        let mut show = self.show.take().expect("checked above");
+        let Some(mut show) = self.show.take() else { return false };
         let now = show.take_close_time();
         let saved = crate::show::save_take(self, &mut show, &doc, now);
         if saved {
