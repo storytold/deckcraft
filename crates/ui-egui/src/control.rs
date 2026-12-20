@@ -243,53 +243,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             ok(Value::Null)
         }
         "show.start" => wrap(start_show(app, ctx, p)),
-        "show.end" => {
-            // Ending playback through automation has no authority to commit a user's pending take
-            // (microphone narration, timings, ink, laser): the window's Show End does that.
-            if let Some(problem) = open_take_refusal(app) {
-                return err(problem);
-            }
-            if let Some(mut show) = app.show.take() {
-                let now = show.end_time();
-                match crate::show::save_take(app, &mut show, now) {
-                    crate::show::SaveOutcome::Retry(problem) => {
-                        // The take is retained in the show: leave it open so ending it again retries.
-                        app.show = Some(show);
-                        return err(problem);
-                    }
-                    crate::show::SaveOutcome::Failed(problem) => {
-                        if let Some(host) = app.services.presenter.as_mut() {
-                            host.close();
-                        }
-                        app.media.stop_owned(crate::media::Owner::Show);
-                        return err(problem);
-                    }
-                    crate::show::SaveOutcome::Saved => {
-                        // Terminal cleanup directly instead of injecting Escape: the audience
-                        // Cancel path depends on what is open (a grid would swallow it) and did
-                        // not end the show after a successful save.
-                        if let Some(host) = app.services.presenter.as_mut() {
-                            host.close();
-                        }
-                        app.media.stop_owned(crate::media::Owner::Show);
-                        let last = show.state.slide;
-                        if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
-                            let previous = app.session.active_index();
-                            if previous != Some(idx) {
-                                app.session.set_active(idx);
-                            }
-                            let _ = app.run("slide.go", json!({"index": last}));
-                            if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
-                                app.session.set_active(prev);
-                            }
-                        } else {
-                            let _ = app.run("slide.go", json!({"index": last}));
-                        }
-                    }
-                }
-            }
-            ok(Value::Null)
-        }
+        "show.end" => end_show_automation(app),
         "ui.show.hold" => wrap(hold_show(app, p)),
         "app.open" => wrap(open_request(app, p)),
         "ui.notify" => {
@@ -486,6 +440,50 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(wrap(result));
     }
     None
+}
+
+/// End playback through automation: it may not commit an unsaved user take; otherwise it
+/// performs terminal cleanup directly instead of state-dependent Escape injection.
+fn end_show_automation(app: &mut SlideApp) -> Reply {
+    if let Some(problem) = open_take_refusal(app) {
+        return err(problem);
+    }
+    if let Some(mut show) = app.show.take() {
+        let now = show.end_time();
+        match crate::show::save_take(app, &mut show, now) {
+            crate::show::SaveOutcome::Retry(problem) => {
+                app.show = Some(show);
+                return err(problem);
+            }
+            crate::show::SaveOutcome::Failed(problem) => {
+                if let Some(host) = app.services.presenter.as_mut() {
+                    host.close();
+                }
+                app.media.stop_owned(crate::media::Owner::Show);
+                return err(problem);
+            }
+            crate::show::SaveOutcome::Saved => {
+                if let Some(host) = app.services.presenter.as_mut() {
+                    host.close();
+                }
+                app.media.stop_owned(crate::media::Owner::Show);
+                let last = show.state.slide;
+                if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
+                    let previous = app.session.active_index();
+                    if previous != Some(idx) {
+                        app.session.set_active(idx);
+                    }
+                    let _ = app.run("slide.go", json!({"index": last}));
+                    if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
+                        app.session.set_active(prev);
+                    }
+                } else {
+                    let _ = app.run("slide.go", json!({"index": last}));
+                }
+            }
+        }
+    }
+    ok(Value::Null)
 }
 
 /// The refusal an automation close must report while a user take is pending.
