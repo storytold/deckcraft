@@ -137,7 +137,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Record Narration",
             ["Slide Show", "Record"],
             None,
-            "{data: base64 wav | path | staged token, name?, index?: slide} → replaces the slide's Narration audio",
+            "{data: base64 wav | path | token (a staged media token), name?, index?: slide} → replaces the slide's Narration audio",
             has_slide,
             narration
         ),
