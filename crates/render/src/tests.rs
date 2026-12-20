@@ -2616,6 +2616,22 @@ fn group_child_scale_does_not_scale_line_widths() {
     }
 }
 
+#[test]
+fn hidden_category_labels_do_not_paint_over_the_plot() {
+    for kind in [ChartType::Column, ChartType::Radar] {
+        let draw = |hidden, name: &str| {
+            let mut c = Chart::sample(kind);
+            c.cat_hidden = hidden;
+            c.categories[0] = name.into();
+            let sh =
+                Shape { id: ShapeId(634), xfrm: Some(Xfrm::new(0.0, 0.0, 480.0, 300.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+            render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() }).pixels
+        };
+        assert!(draw(false, "Q1") != draw(false, "Q2"), "visible labels should change the image for {kind:?}");
+        assert!(draw(true, "Q1") == draw(true, "Q2"), "hidden labels still affect {kind:?}");
+    }
+}
+
 /// #2067: a legend entry with its own text colour, size and weight (`c:legendEntry/c:txPr`) draws
 /// its name so; the other entries keep the legend's.
 #[test]
@@ -2641,6 +2657,7 @@ fn a_legend_entry_draws_its_own_text_colour_and_size() {
     };
     let entry = |size: Option<f64>| deckcraft_model::chart::LegendEntry {
         idx: 0,
+        deleted: false,
         size,
         bold: Some(true),
         color: Some(ColorRef::rgb(deckcraft_color::Rgba::rgb(0, 200, 0))),
@@ -2648,6 +2665,8 @@ fn a_legend_entry_draws_its_own_text_colour_and_size() {
     let none = green(&draw(None));
     let own = green(&draw(Some(entry(None))));
     let big = green(&draw(Some(entry(Some(20.0)))));
+    let deleted = deckcraft_model::chart::LegendEntry { deleted: true, ..entry(Some(20.0)) };
+    assert_eq!(green(&draw(Some(deleted))), none, "deleted entry text must not be painted");
     assert_eq!(none, 0, "no green in a chart without the entry");
     assert!(own > 40, "the first entry's name is drawn in its own colour ({own})");
     assert!(big > own * 2, "and at its own size ({own} at 10 pt, {big} at 20 pt)");

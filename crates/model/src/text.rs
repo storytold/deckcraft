@@ -517,6 +517,9 @@ pub struct RunProps {
     pub reflection: Option<crate::style::Reflection>,
     /// Soft-edge radius in points (`a:softEdge`).
     pub soft_edge: Option<f64>,
+    /// An explicit run effect list replaces inherited effects, even when empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_effects: Option<bool>,
     /// Spelling/grammar errors are not flagged.
     pub no_proof: Option<bool>,
     pub normalize_height: Option<bool>,
@@ -556,14 +559,16 @@ impl RunProps {
             hover,
             lang,
             alt_lang,
-            shadow,
-            inner_shadow,
-            glow,
-            reflection,
-            soft_edge,
             no_proof,
             normalize_height
         );
+        if self.own_effects != Some(true) {
+            take!(shadow, inner_shadow, glow, reflection, soft_edge);
+            // An explicit list at the nearest style stops inheritance from more distant ones.
+            if self.own_effects.is_none() || p.own_effects == Some(true) {
+                self.own_effects = p.own_effects;
+            }
+        }
     }
 }
 

@@ -324,8 +324,7 @@ pub struct Chart {
     pub legend: Option<String>,
     /// `c:legend/c:overlay`: the legend is drawn over the plot instead of shrinking it.
     pub legend_overlay: bool,
-    /// `c:legend/c:legendEntry`: entries whose text has its own size, weight or colour, over
-    /// the legend's.
+    /// `c:legend/c:legendEntry`: entries omitted from the legend or given their own text style.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub legend_entries: Vec<LegendEntry>,
     /// Text size in points of the axis labels and legend (from their `c:txPr`, else the chart's);
@@ -358,11 +357,18 @@ pub struct Chart {
     pub y_log_base: Option<f64>,
     /// The value axis' number format (an Excel format code such as `#,##0` or `0.0%`).
     pub y_format: Option<String>,
-    /// The value axis is deleted (`c:delete`): no labels, though gridlines may stay.
+    /// Value tick labels are hidden, either separately or because the axis was deleted.
     pub y_hidden: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub y_deleted: bool,
     /// The category axis runs backwards (`c:orientation val="maxMin"`): right to left, or on a
     /// horizontal bar chart top to bottom (the default puts the first category at the bottom).
     pub cat_reversed: bool,
+    /// Category tick labels may be hidden without deleting the axis.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_hidden: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cat_deleted: bool,
     /// A combo chart's secondary value axis: bounds, major unit and number format.
     pub y2_min: Option<f64>,
     pub y2_max: Option<f64>,
@@ -411,6 +417,9 @@ pub struct Chart {
 pub struct LegendEntry {
     /// The entry's place in the legend, from 0 (`c:idx`).
     pub idx: u32,
+    /// Omit this entry without renumbering the others.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
     /// Text size in points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f64>,
@@ -494,7 +503,10 @@ impl Default for Chart {
             y_log_base: None,
             y_format: None,
             y_hidden: false,
+            y_deleted: false,
             cat_reversed: false,
+            cat_hidden: false,
+            cat_deleted: false,
             y2_min: None,
             y2_max: None,
             y2_major: None,

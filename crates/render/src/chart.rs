@@ -426,7 +426,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     };
     let gutter = if horiz {
         base * 4.5
-    } else if c.y_hidden {
+    } else if c.y_hidden || c.y_deleted {
         base * 0.5
     } else {
         clamp_soft(label_w(false, (min, max, step)), base * 1.5, area.width() * 0.3)
@@ -605,34 +605,40 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
     let rctx = draw.rctx;
     let c = draw.chart;
     let m = draw.transform;
-    let legend_items = draw.items;
     let base = draw.base;
     let text_col = draw.text_color;
     let width = draw.width;
-    let Some(pos) = c.legend.as_ref().filter(|_| !legend_items.is_empty()) else { return area };
+    let Some(pos) = c.legend.as_ref() else { return area };
     let vertical = matches!(pos.as_str(), "l" | "r" | "tr");
-    // Each entry's text: its own size, weight and colour (`c:legendEntry`) over the legend's.
-    let own = |i: usize| c.legend_entries.iter().find(|e| usize::try_from(e.idx).ok() == Some(i));
-    let styles: Vec<(f64, bool, Rgba)> = (0..legend_items.len())
-        .map(|i| {
-            let e = own(i);
+    // Resolve styles by original index before removing deleted entries from both layout and paint.
+    let visible: Vec<_> = draw
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let e = c.legend_entries.iter().find(|e| usize::try_from(e.idx).ok() == Some(i));
+            if e.is_some_and(|e| e.deleted) {
+                return None;
+            }
             let size = e.and_then(|e| e.size).filter(|v| v.is_finite() && *v > 0.0).map_or(base, |v| v.min(400.0));
             let col = e.and_then(|e| e.color.as_ref()).map_or(text_col, |cr| rctx.color(cr, None));
-            (size, e.and_then(|e| e.bold).unwrap_or(false), col)
+            Some((item, size, e.and_then(|e| e.bold).unwrap_or(false), col))
         })
         .collect();
-    let item_ws: Vec<f64> = legend_items.iter().zip(&styles).map(|((n, _, _), (sz, _, _))| n.chars().count() as f64 * sz * 0.55 + sz * 1.6).collect();
-    let tallest = styles.iter().map(|s| s.0).fold(base, f64::max);
+    if visible.is_empty() {
+        return area;
+    }
+    let item_ws = visible.iter().map(|((n, _, _), sz, _, _)| n.chars().count() as f64 * sz * 0.55 + sz * 1.6);
+    let tallest = visible.iter().map(|s| s.1).fold(base, f64::max);
     let size = if vertical {
-        (item_ws.iter().copied().fold(0.0, f64::max).min(width * 0.4), styles.iter().map(|s| s.0 * 1.5).sum::<f64>())
+        (item_ws.fold(0.0, f64::max).min(width * 0.4), visible.iter().map(|s| s.1 * 1.5).sum::<f64>())
     } else {
-        (item_ws.iter().sum::<f64>().min(width * 0.9), tallest * 1.4)
+        (item_ws.sum::<f64>().min(width * 0.9), tallest * 1.4)
     };
     let (origin, plot_area) = legend_layout(pos, size, area, base, c.legend_overlay);
     area = plot_area;
     let (mut x, mut y) = (origin.x, origin.y);
-    for ((name, paint, outline), (sz, bold, col)) in legend_items.iter().zip(&styles) {
-        let (sz, bold, col) = (*sz, *bold, *col);
+    for ((name, paint, outline), sz, bold, col) in visible {
         let key = Rect::new(x, y + sz * 0.3, x + sz * 0.7, y + sz);
         fill_with(ctx, paint, key, m);
         if let Some((oc, ow)) = outline.filter(|o| o.1 > 0.0) {
@@ -765,7 +771,7 @@ fn draw_gridlines(ctx: &mut RenderContext, draw: &GridlineDrawing<'_, '_>) {
     // Gridlines and value labels.
     for &v in primary_ticks {
         let pos = to_v(v);
-        let text = if c.y_hidden { String::new() } else { c.axis_label(false, v) };
+        let text = if c.y_hidden || c.y_deleted { String::new() } else { c.axis_label(false, v) };
         let mut g = BezPath::new();
         if horiz {
             g.move_to((pos, plot.y0));
@@ -839,6 +845,9 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     let xscale = draw.xscale;
     let base = draw.base;
     let text_col = draw.text_color;
+    if c.cat_hidden || c.cat_deleted {
+        return;
+    }
     let ticks = axis_ticks;
     if let Some(sc) = xscale {
         for v in ticks(sc) {
@@ -896,8 +905,9 @@ fn draw_axis_titles(ctx: &mut RenderContext, rctx: &Ctx, draw: &AxisTitleDrawing
     let horiz = draw.horiz;
     // Axis titles: the left one turned to read upwards, the bottom one centred under the axis.
     // On a horizontal bar chart the category axis is the left one.
-    let (left_title, bottom_title) =
-        if horiz { (c.axis_titles.0.as_deref(), c.axis_titles.1.as_deref()) } else { (c.axis_titles.1.as_deref(), c.axis_titles.0.as_deref()) };
+    let cat = c.axis_titles.0.as_deref().filter(|_| !c.cat_deleted);
+    let value = c.axis_titles.1.as_deref().filter(|_| !c.y_deleted);
+    let (left_title, bottom_title) = if horiz { (cat, value) } else { (value, cat) };
     let band_h = base * 1.6;
     if let Some(t) = bottom_title.filter(|t| !t.is_empty()) {
         let r = Rect::new(area.x0, area.y1 - band_h, area.x1, area.y1);
