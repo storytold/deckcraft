@@ -101,9 +101,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
             let roots = deckcraft_engine::file_access::current();
+            let before = app.session.prefs.subtitles.clone();
             let result = app.run(id, params);
-            if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart") {
-                app.subtitles.remember_start_grant(roots);
+            if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "view.reading") {
+                // A no-op subtitle setter must not replace the grant of the command that actually
+                // started or changed the show.
+                let changed = id != "show.subtitles" || app.session.prefs.subtitles != before;
+                if changed {
+                    app.subtitles.remember_start_grant(roots);
+                }
             }
             wrap(result)
         }
