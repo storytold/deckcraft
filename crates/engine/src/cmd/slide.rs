@@ -168,20 +168,26 @@ fn new(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
-/// The placeholder a new slide's `body` goes into: the layout's main content placeholder.
-/// Prefers `idx="1"` (the content slot PowerPoint fills), then a full-size text placeholder over
-/// a `half`/`quarter` one, then a text placeholder over a picture/chart/table one; ties keep
-/// shape order, so a layout with a single body placeholder behaves as before.
-fn body_placeholder(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::Shape> {
+/// Whether a placeholder of this kind holds text (a picture, chart, table, diagram or media
+/// placeholder holds only its object).
+fn holds_text(kind: deckcraft_model::PhType) -> bool {
     use deckcraft_model::PhType;
+    kind.is_title() || matches!(kind, PhType::Body | PhType::Obj | PhType::SubTitle)
+}
+
+/// The placeholder a new slide's `body` goes into: the layout's main content placeholder.
+/// Prefers a text placeholder over a picture/chart/table one (Picture with Caption has its
+/// picture at `idx="1"`), then `idx="1"` (the content slot PowerPoint fills), then a full-size
+/// placeholder over a `half`/`quarter` one; ties keep shape order, so a layout with a single
+/// body placeholder behaves as before.
+fn body_placeholder(shapes: &mut [deckcraft_model::Shape]) -> Option<&mut deckcraft_model::Shape> {
     let rank = |sh: &deckcraft_model::Shape| {
         let ph = sh.ph.as_ref()?;
         if ph.kind.is_title() {
             return None;
         }
-        let text = matches!(ph.kind, PhType::Body | PhType::Obj | PhType::SubTitle);
         let small = matches!(ph.size.as_deref(), Some("half" | "quarter"));
-        Some((ph.idx != 1, small, !text))
+        Some((!holds_text(ph.kind), ph.idx != 1, small))
     };
     let best = shapes.iter().enumerate().filter_map(|(i, sh)| rank(sh).map(|r| (r, i))).min()?.1;
     shapes.get_mut(best)
@@ -523,11 +529,14 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
     let mut out = vec![];
     for (id, ls) in fresh {
         let Some(lph) = ls.ph.clone() else { continue };
-        // Find matching old placeholder: same idx, else same title-ness/compatible type.
-        let k = old
-            .iter()
-            .position(|o| o.ph.as_ref().is_some_and(|p| p.kind == lph.kind && (p.idx == lph.idx || lph.kind.is_title())))
-            .or_else(|| old.iter().position(|o| o.ph.as_ref().is_some_and(|p| p.kind.is_title() == lph.kind.is_title() && !p.kind.is_footer_kind())));
+        // Find matching old placeholder: same idx, else same title-ness/compatible type. Text
+        // never moves into a placeholder that holds only a picture, chart, table or media.
+        let fits = |o: &deckcraft_model::Shape| holds_text(lph.kind) || !matches!(o.kind, deckcraft_model::ShapeKind::Shape);
+        let k =
+            old.iter().position(|o| o.ph.as_ref().is_some_and(|p| p.kind == lph.kind && (p.idx == lph.idx || lph.kind.is_title()))).or_else(|| {
+                old.iter()
+                    .position(|o| fits(o) && o.ph.as_ref().is_some_and(|p| p.kind.is_title() == lph.kind.is_title() && !p.kind.is_footer_kind()))
+            });
         match k {
             Some(k) => {
                 let mut o = old.remove(k);
@@ -1138,6 +1147,33 @@ mod tests {
         let got: Vec<(u8, String)> = paras.iter().map(|p| (p.level, p.text())).collect();
         let want = [(0, "Level one"), (1, "Level two"), (2, "Level three"), (0, "Level one again")];
         assert_eq!(got, want.iter().map(|(l, t)| (*l, t.to_string())).collect::<Vec<_>>());
+    }
+
+    /// The current slide's placeholder texts by kind, leaving out empty ones.
+    fn texts_by_kind(s: &Session) -> Vec<(deckcraft_model::PhType, String)> {
+        let st = s.doc().expect("doc");
+        let slide = st.doc.slides.get(st.selection.slide).expect("slide");
+        slide.shapes.iter().filter_map(|x| Some((x.ph.as_ref()?.kind, x.text.as_ref()?.text()))).filter(|(_, t)| !t.is_empty()).collect()
+    }
+
+    #[test]
+    fn new_slide_body_skips_a_picture_placeholder() {
+        // Picture with Caption has its picture placeholder at idx 1; the body is the caption.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "pictureWithCaption", "title": "T", "body": "Caption"})).expect("new slide");
+        let texts = texts_by_kind(&s);
+        assert!(texts.contains(&(deckcraft_model::PhType::Body, "Caption".into())), "{texts:?}");
+        assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    #[test]
+    fn layout_change_does_not_put_text_in_a_picture_placeholder() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "One\nTwo"})).expect("new slide");
+        s.execute("slide.layout", &json!({"layout": "pictureWithCaption"})).expect("layout");
+        let texts = texts_by_kind(&s);
+        assert!(texts.contains(&(deckcraft_model::PhType::Body, "One\nTwo".into())), "{texts:?}");
+        assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
     }
 
     fn deck_of(n: usize) -> Session {
