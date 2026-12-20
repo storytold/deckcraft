@@ -516,6 +516,9 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
     // A step started by this click restarts its clock before the clock is read.
     for a in out.actions.drain(..) {
+        if matches!(a, deckcraft_anim::ShowAction::Slide(_)) {
+            show.stash_annotations(doc, now);
+        }
         super::before_slide_change(app, show, &a);
         if !show.apply(a, doc, now) {
             out.keep = false;
@@ -528,6 +531,9 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {
+        if matches!(a, deckcraft_anim::ShowAction::Slide(_)) {
+            show.stash_annotations(doc, now);
+        }
         super::before_slide_change(app, show, &a);
         if !show.apply(a, doc, now) {
             out.keep = false;

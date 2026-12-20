@@ -676,6 +676,16 @@ impl Show {
         self.start_mic(mic, enabled);
     }
 
+    /// Move recorded ink and laser to the slide they were drawn on before navigation replaces
+    /// the logical index.
+    pub(crate) fn stash_annotations(&mut self, doc: &Presentation, now: f64) {
+        if self.capturing {
+            let slide = self.logical_slide;
+            self.stash_ink(doc, slide, true, now);
+            self.stash_laser(slide, true);
+        }
+    }
+
     /// Snapshot the slide identities as capture starts, not as the show opens: edits made while
     /// the view is idle are fine, edits after Record are not.
     pub(crate) fn bind_take_doc(&mut self, uid: u64) {
