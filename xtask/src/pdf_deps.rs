@@ -7,7 +7,8 @@ use std::process::Command;
 use serde_json::Value;
 
 const SHARED_REPO: &str = "https://github.com/storytold/craft-libs";
-const SHARED_REV: &str = "c7f3ca30aba60683533097983e3a3a18eace6348";
+// Keep the writer source allowlist in sync when adopting a new workspace SDK.
+const SHARED_REV: &str = "157b024ae1a16324712da6000e53287b01c191ed";
 const REGISTRY: &str = "registry+https://github.com/rust-lang/crates.io-index";
 
 pub fn run(root: &Path) -> Result<(), String> {
