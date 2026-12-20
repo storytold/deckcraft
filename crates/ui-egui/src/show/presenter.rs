@@ -203,10 +203,11 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
             show.zoom_at(at, zoom);
         }
-        Command::Pan { slide, x, y } if slide == show.state.slide && x.is_finite() && y.is_finite() => {
-            // A popup may still be displaying the previous snapshot. Bound the request against
-            // the current audience crop and ignore a drag after zoom has been dismissed.
+        Command::Pan { slide, x, y } | Command::PanBy { slide, dx: x, dy: y } if slide == show.state.slide && x.is_finite() && y.is_finite() => {
             if let Some(frame) = zoom_frame(show, zoom) {
+                // Several presses can arrive between popup snapshots. Apply each to the current
+                // audience crop, while a drag still places its centre absolutely.
+                let (x, y) = if matches!(command, Command::PanBy { .. }) { (frame.x + x * frame.span, frame.y + y * frame.span) } else { (x, y) };
                 let half = f64::from(frame.span) / 2.0;
                 let unit = |value: f32| f64::from(value).clamp(half, 1.0 - half);
                 show.view.center = Point::new(unit(x) * zoom.size.width, unit(y) * zoom.size.height);

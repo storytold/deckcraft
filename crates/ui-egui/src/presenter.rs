@@ -166,6 +166,15 @@ pub enum Command {
         /// Requested vertical centre.
         y: f32,
     },
+    /// Nudge the live crop by a fraction of its width and height.
+    PanBy {
+        /// Slide shown when the button was pressed.
+        slide: usize,
+        /// Horizontal displacement in viewport widths.
+        dx: f32,
+        /// Vertical displacement in viewport heights.
+        dy: f32,
+    },
     /// A slide chosen in the presenter window's All slides grid (#1866).
     Goto {
         /// Zero-based slide index.
@@ -179,7 +188,7 @@ impl Command {
     pub fn from_payload(text: &str) -> Option<Self> {
         let command = serde_json::from_str(text).ok()?;
         match command {
-            Self::Zoom { x, y } | Self::Pan { x, y, .. } if !x.is_finite() || !y.is_finite() => None,
+            Self::Zoom { x, y } | Self::Pan { x, y, .. } | Self::PanBy { dx: x, dy: y, .. } if !x.is_finite() || !y.is_finite() => None,
             _ => Some(command),
         }
     }
@@ -243,7 +252,7 @@ pub fn merge(previous: Option<Snapshot>, delta: SnapshotDelta) -> Snapshot {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn snapshot() -> Snapshot {
@@ -460,6 +469,18 @@ mod tests {
         harness
     }
 
+    /// Press twice while the popup still has the same audience snapshot.
+    pub(crate) fn pan_right_twice(snapshot: Snapshot) -> Vec<Command> {
+        use egui_kittest::kittest::Queryable;
+        let mut h = popup_harness(snapshot);
+        h.run_steps(2);
+        for _ in 0..2 {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, "Pan right").click();
+            h.run_steps(2);
+        }
+        std::mem::take(&mut h.state_mut().sent)
+    }
+
     #[test]
     fn popup_input_is_forwarded_once_without_advancing_its_own_state() {
         use crate::show::commands::ShowCommands;
@@ -610,6 +631,7 @@ mod tests {
             r#"{"Zoom":{"x":1e39,"y":0.5}}"#,
             r#"{"Zoom":{"x":0.5,"y":-1e39}}"#,
             r#"{"Pan":{"slide":0,"x":1e39,"y":0.5}}"#,
+            r#"{"PanBy":{"slide":0,"dx":0.25,"dy":1e39}}"#,
         ] {
             assert!(Command::from_payload(text).is_none(), "refuse {text}");
         }

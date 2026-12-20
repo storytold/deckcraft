@@ -1957,6 +1957,12 @@ fn popup_pan_tracks_the_fitted_picture_and_rejects_stale_moves() {
     let before = h.state().show.as_ref().unwrap().view;
     assert!((before.center - fitted.center).hypot() < 0.001, "a pan for another slide is stale");
     assert!((f64::from(frame.span) * before.zoom - fitted.zoom).abs() < 0.001);
+    let presses = crate::presenter::tests::pan_right_twice(bridge.borrow().last.clone().unwrap());
+    assert_eq!(presses.len(), 2);
+    bridge.borrow_mut().commands.extend(presses);
+    step_until(&mut h, || bridge.borrow().last.as_ref().and_then(|s| s.zoom_frame).is_some_and(|f| f.x > frame.x));
+    let twice = bridge.borrow().last.as_ref().unwrap().zoom_frame.unwrap();
+    assert!((twice.x - frame.x - frame.span / 2.0).abs() < 0.001, "two quarter-frame steps must accumulate");
     bridge.borrow_mut().commands.push(pan(0));
     step_until(&mut h, || bridge.borrow().last.as_ref().and_then(|s| s.zoom_frame).is_some_and(|f| f.x > frame.x && f.y < frame.y));
     let corner = bridge.borrow().last.as_ref().unwrap().zoom_frame.unwrap();

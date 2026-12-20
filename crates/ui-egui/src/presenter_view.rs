@@ -123,13 +123,13 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
                     ToggleButton::command(command).show(ui);
                 }
-                if let Some(frame) = model.zoom_frame {
-                    let step = frame.span / 4.0;
+                if model.zoom_frame.is_some() {
+                    let step = 0.25;
                     for (label, dx, dy) in
                         [(tl!("Pan left"), -step, 0.0), (tl!("Pan right"), step, 0.0), (tl!("Pan up"), 0.0, -step), (tl!("Pan down"), 0.0, step)]
                     {
                         if Button::new(label).show(ui).clicked() {
-                            out.push(Command::Pan { slide: model.slide, x: frame.x + dx, y: frame.y + dy });
+                            out.push(Command::PanBy { slide: model.slide, dx, dy });
                         }
                     }
                 }
