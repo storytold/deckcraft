@@ -177,15 +177,22 @@ impl Subtitles {
         // An agent's open or recheck may only discover models it can read. Keep the root fields
         // (ordered candidates) rather than flattening them: the discovery and install APIs take
         // `ModelRoots`.
-        let mut roots = model::default_roots();
+        let host_roots = model::default_roots();
+        let mut roots = host_roots.clone();
         if file_access::current().is_some() {
             let allowed = |root: Option<PathBuf>| root.filter(|path| file_access::check_read_path(path).is_ok());
-            roots =
-                model::ModelRoots { env: allowed(roots.env), config: allowed(roots.config), exe: allowed(roots.exe), source: allowed(roots.source) };
+            roots = model::ModelRoots {
+                env: allowed(roots.env.clone()),
+                config: allowed(roots.config.clone()),
+                exe: allowed(roots.exe.clone()),
+                source: allowed(roots.source.clone()),
+            };
         }
         let manifest = whisper_tiny();
-        let (status, dir) = model::discover_files(&roots, &manifest);
-        self.install_dir = model::install_dir(&roots, &manifest);
+        let (status, discovered) = model::discover_files(&roots, &manifest);
+        // The install destination is the host's canonical choice, not the caller's filtered view.
+        self.install_dir = model::install_dir(&host_roots, &manifest);
+        let dir = if status.state == ModelState::Absent { self.install_dir.clone() } else { discovered };
         self.adopted = None;
         self.model = status;
         self.model_dir = dir;
@@ -589,6 +596,11 @@ impl Subtitles {
         // `applied` is set before starting, so a failure is not retried until they change again.
         let applied = self.applied.as_ref().is_some_and(|applied| applied.provider_equivalent(settings));
         if !applied {
+            // A cancelled install suppresses a retry of this show; only an explicit recheck,
+            // a new folder, or a new show clears that suppression.
+            if self.suppress_retry && self.provider.is_none() {
+                return None;
+            }
             self.stop();
             // The line belongs to the old stream (and possibly the old language); do not leave it
             // on screen looking live while the replacement starts or when it fails to.
@@ -692,6 +704,14 @@ impl Subtitles {
         // Starting a show reads and hashes the model; an agent's start must stay inside its read grant.
         if !self.model_dir.as_os_str().is_empty() {
             file_access::check_read_path(&self.model_dir)?;
+            let manifest = whisper_tiny();
+            if !manifest
+                .files
+                .iter()
+                .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()))
+            {
+                return Err("the model files are outside the agent's read grant".into());
+            }
         }
         let found = model::check_dir_files(&self.model_dir, &manifest);
         if found.state != ModelState::Ready {

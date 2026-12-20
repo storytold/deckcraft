@@ -11,7 +11,6 @@ use std::path::Path;
 
 use deckcraft_asr::model::{self, ModelFile, ModelManifest};
 use deckcraft_engine::file_access;
-use ureq::ResponseExt;
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
 /// goes, and write the provenance sidecar.
@@ -56,9 +55,8 @@ where
 /// thread forever, while the body budget stays generous for 151 MB on a slow link.
 fn download_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
-        // The final URI is checked against the same allowlist after the CDN hop.
-        .max_redirects(5)
-        .save_redirect_history(true)
+        // Redirects are followed by `fetch`, one allowlisted hop at a time.
+        .max_redirects(0)
         .timeout_connect(Some(std::time::Duration::from_secs(20)))
         .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
         // Each read resets; this is the stall guard in the middle of a body.
@@ -80,18 +78,48 @@ fn fetch(file: &ModelFile, dir: &Path, total: u64, done: &mut u64, progress: &mu
     if std::fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{name}: refusing to write through a symlink"));
     }
-    let mut response = download_agent().get(&file.url).call().map_err(|e| format!("{name}: {e}"))?;
-    // A redirect may leave the initial URL; the final host must still be on the model-hub allowlist.
-    if !model::model_url_allowed(&response.get_uri().to_string()) {
-        let _ = std::fs::remove_file(&part);
-        return Err(format!("{name}: the final source is not HTTPS on the model hub"));
+    let mut url = file.url.clone();
+    let mut response = None;
+    for _ in 0..=5 {
+        if !model::model_url_allowed(&url) {
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("{name}: the source is not HTTPS on the model hub"));
+        }
+        let current = download_agent().get(&url).call().map_err(|e| format!("{name}: {e}"))?;
+        if current.status().is_redirection() {
+            let location = current
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .ok_or_else(|| format!("{name}: a redirect has no usable location"))?;
+            url = redirect_target(&url, location).ok_or_else(|| format!("{name}: a redirect leaves the allowed model hosts"))?;
+            continue;
+        }
+        response = Some(current);
+        break;
     }
+    let mut response = response.ok_or_else(|| format!("{name}: too many redirects"))?;
     if !response.status().is_success() {
         let _ = std::fs::remove_file(&part);
         return Err(format!("{name}: the server answered {}", response.status()));
     }
     let reader = response.body_mut().as_reader();
     store(file, &part, &dest, reader, total, done, progress)
+}
+
+/// Resolve a redirect target and require every hop to stay on the model-hub allowlist.
+fn redirect_target(base: &str, location: &str) -> Option<String> {
+    let candidate = if location.starts_with("https://") {
+        location.to_string()
+    } else if let Some(rest) = location.strip_prefix("//") {
+        format!("https:{rest}")
+    } else if location.starts_with('/') {
+        let authority = base.strip_prefix("https://")?.split(['/', '?', '#']).next()?;
+        format!("https://{authority}{location}")
+    } else {
+        return None;
+    };
+    model::model_url_allowed(&candidate).then_some(candidate)
 }
 
 /// Write `reader` to `part`, verify it against `file`, then rename it over `dest`. Every failure
