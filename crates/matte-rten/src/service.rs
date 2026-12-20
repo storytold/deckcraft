@@ -115,25 +115,32 @@ impl Service {
         // changed (a model installed under another root, or a stale worker from a previous path):
         // replacing the file in place keeps the same path, and re-hashing 191 MB on every probe
         // would be worse than keeping the cached failure until the user installs again.
-        let load_failed = self.worker.as_ref().is_some_and(|w| matches!(w.error(), Some(MatteError::Unavailable(_))));
-        if let ModelState::Ready { path, .. } = &state
-            && load_failed
-        {
+        let load_failure = self.worker.as_ref().and_then(|w| match w.error() {
+            Some(MatteError::Unavailable(detail)) => Some(detail),
+            _ => None,
+        });
+        let load_failed = load_failure.is_some();
+        if let ModelState::Ready { path, .. } = &state {
+            if self.worker_path.as_deref() == Some(path.as_str()) && load_failed {
+                // A worker that already failed to load this path is the current answer even before
+                // a frame consumes its error: publish that failure now, keep the worker (so the
+                // file is not hashed again), and remember the path.
+                if let Some(detail) = load_failure {
+                    self.state = ModelState::Failed { detail };
+                }
+                self.failed_load_path = Some(path.clone());
+                return;
+            }
             if self.failed_load_path.as_deref() == Some(path.as_str()) {
                 // The worker's failure is the current answer for this path: keep it, or the panel
                 // would alternate between Ready and Failed every probe interval.
                 return;
             }
-            // A worker that already failed to load this path is the current answer even before a
-            // frame consumes its error: remember the path and keep it. Only a worker created for
-            // another path is stale and may be dropped.
-            if self.worker_path.as_deref() == Some(path.as_str()) {
-                self.failed_load_path = Some(path.clone());
-                return;
+            if load_failed {
+                self.worker = None;
+                self.worker_path = None;
+                self.failed_load_path = None;
             }
-            self.worker = None;
-            self.worker_path = None;
-            self.failed_load_path = None;
         }
         // Only a file-job failure is sticky: the panel should keep showing why the job failed
         // until the user acts on it. A wrong-size file or a load failure is re-probed, so deleting
@@ -538,6 +545,11 @@ mod tests {
         s.refresh();
         assert!(s.worker.is_some(), "the failed worker for this path is kept");
         assert!(s.failed_load_path.is_some(), "the failed path is remembered");
+        assert!(
+            matches!(&s.state, ModelState::Failed { .. }),
+            "the refresh publishes the worker's failure before another frame consumes it: {:?}",
+            s.state
+        );
         let f = RgbaFrame::solid(8, 8, [1, 2, 3, 255]).expect("frame");
         let opts = CompositeOptions::new(deckcraft_model::CameraBackgroundMode::Removed);
         assert!(matches!(s.process(&f, &opts, None), Err(MatteError::Unavailable(_))), "the kept worker reports its failure");
