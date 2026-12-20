@@ -2335,7 +2335,7 @@ fn a_pen_drag_is_recorded_and_saved() {
     show.record_view.captured = true;
     show.record_view.status = super::record::RecordStatus::Recording;
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(|sh| deckcraft_engine::cmd::is_recorded_ink(sh));
+    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
     assert!(saved, "the recorded pen stroke is saved");
 }
 
@@ -2538,7 +2538,7 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
     let mut app = crate::test_harness::test_app(session, Services::default());
     show.doc_uid = Some(app.session.active().unwrap().uid);
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
-    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(|sh| deckcraft_engine::cmd::is_recorded_ink(sh));
+    let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
     assert!(saved, "captured ink is saved when the take stops from Paused");
 }
 

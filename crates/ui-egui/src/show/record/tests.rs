@@ -336,7 +336,7 @@ fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
     assert!(!show.mic_ok, "the microphone is off");
     assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
     assert!(
-        show.narration.iter().any(|n| n.samples.iter().any(|s| *s == 0.25)),
+        show.narration.iter().any(|n| n.samples.contains(&0.25)),
         "the buffered speech is kept: {:?}",
         show.narration.iter().map(|n| n.samples.len()).collect::<Vec<_>>()
     );

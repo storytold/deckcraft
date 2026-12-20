@@ -160,7 +160,7 @@ fn a_narrow_strip_keeps_every_swatch_inside_the_strip() {
     }
     assert!(r.tools.max.y <= r.count.min.y, "the wrapped tools clear the navigation/count row: {:?} vs {:?}", r.tools, r.count);
     assert_ne!(rects_seen[0].min.y, rects_seen[5].min.y, "the palette wraps to two rows");
-    assert_eq!(rects_seen[5].max.y - rects_seen[9].min.y > SWATCH * 0.9, true, "the second row is below the first");
+    assert!(rects_seen[5].max.y - rects_seen[9].min.y > SWATCH * 0.9, "the second row is below the first");
 }
 
 #[test]
