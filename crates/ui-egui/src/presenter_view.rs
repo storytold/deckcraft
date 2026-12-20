@@ -1,6 +1,6 @@
 //! The presenter body shared by a local window and the browser popup.
 
-use crate::presenter::Command;
+use crate::presenter::{Command, ZoomFrame};
 use crate::show::commands::ShowCommands;
 use crate::show::{Blank, GridSource};
 use craft::i18n::{DateStyle, DateTime, TimeZone, Word, WordTemplate};
@@ -67,7 +67,7 @@ pub struct PresenterModel<'a> {
     /// Whether the audience sees a zoomed part of the slide.
     pub zoomed: bool,
     /// Audience zoom bounds in unit coordinates over the current picture.
-    pub zoom_frame: Option<craft::behavior::kurbo::Rect>,
+    pub zoom_frame: Option<ZoomFrame>,
     /// The frame shown to the audience.
     pub current: PreviewPic<'a>,
     /// The whole next slide, its pending state, or the end of the show.
@@ -123,6 +123,16 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 for command in [ShowCommands::Black, ShowCommands::White, ShowCommands::Grid, ShowCommands::Zoom] {
                     ToggleButton::command(command).show(ui);
                 }
+                if let Some(frame) = model.zoom_frame {
+                    let step = frame.span / 4.0;
+                    for (label, dx, dy) in
+                        [(tl!("Pan left"), -step, 0.0), (tl!("Pan right"), step, 0.0), (tl!("Pan up"), 0.0, -step), (tl!("Pan down"), 0.0, step)]
+                    {
+                        if Button::new(label).show(ui).clicked() {
+                            out.push(Command::Pan { slide: model.slide, x: frame.x + dx, y: frame.y + dy });
+                        }
+                    }
+                }
             });
             let aspect = slide_aspect(model.aspect);
             if model.grid {
@@ -152,6 +162,40 @@ pub(crate) fn slide_aspect(aspect: f32) -> f32 {
     if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 }
 }
 
+impl ZoomFrame {
+    fn on_picture(self, rect: egui::Rect) -> egui::Rect {
+        let center = rect.min + egui::vec2(self.x * rect.width(), self.y * rect.height());
+        egui::Rect::from_center_size(center, rect.size() * self.span)
+    }
+
+    fn drag(self, ui: &mut egui::Ui, picture: &egui::Response, slide: usize, out: &mut Vec<Command>) {
+        let rect = picture.rect;
+        if !rect.is_positive() || craft::ui::runtime::measure::active(ui.ctx()) {
+            return;
+        }
+        let mark = self.on_picture(rect);
+        let id = picture.id.with(("pan", slide));
+        let hit = ui.interact(mark, id, egui::Sense::DRAG).on_hover_and_drag_cursor(egui::CursorIcon::Move);
+        hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tl!("Audience view")));
+        let primary = egui::PointerButton::Primary;
+        // Keep the original grab point even while the web popup is waiting for a new audience
+        // snapshot. Absolute positions also make a repeated layout pass harmless.
+        if hit.drag_started_by(primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            ui.ctx().data_mut(|data| data.insert_temp(id, origin - mark.center()));
+        }
+        if (hit.dragged_by(primary) || hit.drag_stopped_by(primary))
+            && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO)
+            && let Some(point) = hit.interact_pointer_pos()
+            && let Some(offset) = ui.ctx().data(|data| data.get_temp::<egui::Vec2>(id))
+        {
+            let center = point - offset - rect.min;
+            out.push(Command::Pan { slide, x: center.x / rect.width(), y: center.y / rect.height() });
+        }
+    }
+}
+
 fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32, out: &mut Vec<Command>) {
     const COLUMNS: &[craft::behavior::ColumnWidth] = &[craft::behavior::ColumnWidth::fill(62.0), craft::behavior::ColumnWidth::fill(38.0)];
     Grid::new(COLUMNS).fill().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
@@ -172,10 +216,10 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
                         cx.surface(rect, SurfaceKind::Sunken, craft::ui::style::Corners::None);
                     }
                     cx.with_draw(|draw| {
-                        if let Some(window) = model.zoom_frame {
-                            let point = |x: f64, y: f64| egui::pos2(rect.min.x + x as f32 * rect.width(), rect.min.y + y as f32 * rect.height());
-                            let mark = egui::Rect::from_min_max(point(window.x0, window.y0), point(window.x1, window.y1));
-                            draw.stroke(&PaintShape::Rect(mark, egui::CornerRadius::ZERO), StrokeWidth::Medium, DataColor::new(egui::Color32::WHITE));
+                        if let Some(frame) = model.zoom_frame {
+                            let mark = PaintShape::Rect(frame.on_picture(rect), egui::CornerRadius::ZERO);
+                            draw.stroke(&mark, StrokeWidth::Medium, DataColor::new(egui::Color32::BLACK));
+                            draw.stroke(&mark, StrokeWidth::Thin, DataColor::new(egui::Color32::WHITE));
                         }
                         if let Some(blank) = model.blank {
                             let color = match blank {
@@ -191,17 +235,17 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
                 if model.zoom_armed {
                     let hit = ui.interact(response.rect, response.id.with("zoom"), egui::Sense::click());
                     hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, zoom_label.as_str()));
-                    if !craft::ui::runtime::measure::active(ui.ctx())
-                        && hit.clicked()
-                        && let Some(point) = hit.interact_pointer_pos()
-                        && response.rect.width() > 0.0
-                        && response.rect.height() > 0.0
+                    if !craft::ui::runtime::measure::active(ui.ctx()) && hit.clicked() && response.rect.width() > 0.0 && response.rect.height() > 0.0
                     {
+                        // Keyboard and assistive activation have no pointer position.
+                        let point = hit.interact_pointer_pos().unwrap_or_else(|| response.rect.center());
                         out.push(Command::Zoom {
                             x: (point.x - response.rect.min.x) / response.rect.width(),
                             y: (point.y - response.rect.min.y) / response.rect.height(),
                         });
                     }
+                } else if let Some(frame) = model.zoom_frame {
+                    frame.drag(ui, &response, model.slide, out);
                 }
             });
         });

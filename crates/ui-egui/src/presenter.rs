@@ -39,6 +39,17 @@ impl Preview {
         Some(egui::ColorImage::from_rgba_unmultiplied([self.width, self.height], &self.rgba))
     }
 }
+/// Audience crop in unit slide coordinates. The fitted picture keeps its aspect at every zoom.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ZoomFrame {
+    /// Horizontal centre.
+    pub x: f32,
+    /// Vertical centre.
+    pub y: f32,
+    /// Fraction of each slide dimension on screen.
+    pub span: f32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Document slide aspect used by both shown and pending presenter pictures.
@@ -59,6 +70,9 @@ pub struct Snapshot {
     /// The audience sees a zoomed part of the slide.
     #[serde(default)]
     pub zoomed: bool,
+    /// Absent when there is no movable crop or the sender predates panning.
+    #[serde(default)]
+    pub zoom_frame: Option<ZoomFrame>,
     pub current: Option<Preview>,
     pub next: Option<Preview>,
     /// The All slides thumbnails, in slide order, while `grid` is on. `None` in a sent delta
@@ -143,6 +157,15 @@ pub enum Command {
         /// Vertical coordinate over the picture.
         y: f32,
     },
+    /// Move the audience crop without changing magnification.
+    Pan {
+        /// Slide whose preview was dragged.
+        slide: usize,
+        /// Requested horizontal centre in unit slide coordinates.
+        x: f32,
+        /// Requested vertical centre.
+        y: f32,
+    },
     /// A slide chosen in the presenter window's All slides grid (#1866).
     Goto {
         /// Zero-based slide index.
@@ -156,7 +179,7 @@ impl Command {
     pub fn from_payload(text: &str) -> Option<Self> {
         let command = serde_json::from_str(text).ok()?;
         match command {
-            Self::Zoom { x, y } if !x.is_finite() || !y.is_finite() => None,
+            Self::Zoom { x, y } | Self::Pan { x, y, .. } if !x.is_finite() || !y.is_finite() => None,
             _ => Some(command),
         }
     }
@@ -187,6 +210,12 @@ impl SnapshotDelta {
     /// Reads the envelope, requiring boolean change flags and a usable document aspect.
     pub fn from_payload(text: &str) -> Option<Self> {
         let delta: Self = serde_json::from_str(text).ok()?;
+        if let Some(ZoomFrame { x, y, span }) = delta.snapshot.zoom_frame {
+            let centers = span / 2.0..=1.0 - span / 2.0;
+            if !(delta.snapshot.zoomed && span > 0.0 && span < 1.0 && centers.contains(&x) && centers.contains(&y)) {
+                return None;
+            }
+        }
         (delta.snapshot.aspect.is_finite() && delta.snapshot.aspect > 0.0).then_some(delta)
     }
 
@@ -231,6 +260,7 @@ mod tests {
             grid: false,
             zoom_armed: false,
             zoomed: false,
+            zoom_frame: None,
             current: Some(Preview { width: 1, height: 1, rgba: vec![255; 4] }),
             next: Some(Preview { width: 1, height: 1, rgba: vec![0; 4] }),
             slides: None,
@@ -410,7 +440,7 @@ mod tests {
                                     grid: snapshot.grid,
                                     zoom_armed: snapshot.zoom_armed,
                                     zoomed: snapshot.zoomed,
-                                    zoom_frame: None,
+                                    zoom_frame: snapshot.zoom_frame,
                                     current: PreviewPic::Pending,
                                     next: NextPic::Pending,
                                     slides: crate::show::GridSource::Pictures(&pictures),
@@ -449,6 +479,29 @@ mod tests {
         h.run_steps(2);
         assert_eq!(h.state().sent, vec![next.clone(), next], "Space and the focused button must emit one action per press");
         assert_eq!(h.state().snapshot.slide, original_slide, "only an audience snapshot changes the displayed position");
+    }
+
+    #[test]
+    fn dragging_the_frame_keeps_the_grab_offset_between_popup_snapshots() {
+        use egui::{Event, Modifiers, PointerButton, vec2};
+        use egui_kittest::kittest::Queryable;
+        let mut data = snapshot();
+        data.zoomed = true;
+        data.zoom_frame = Some(ZoomFrame { x: 0.5, y: 0.5, span: 0.5 });
+        let mut h = popup_harness(data);
+        h.run_steps(2);
+        let frame = h.get_by_label("Audience view").rect();
+        let start = frame.center() + vec2(frame.width() * 0.3, 0.0);
+        h.event(Event::PointerMoved(start));
+        h.step();
+        h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        h.step();
+        for dx in [0.1, 0.3] {
+            h.event(Event::PointerMoved(start + vec2(dx * frame.width(), -0.25 * frame.height())));
+            h.step();
+            assert!(matches!(h.state().sent.last(), Some(Command::Pan { slide: 0, x, y })
+                if (x - (0.5 + dx / 2.0)).abs() < 0.001 && (y - 0.375).abs() < 0.001));
+        }
     }
 
     #[test]
@@ -556,6 +609,7 @@ mod tests {
             r#"{"Zoom":{"x":null,"y":0.5}}"#,
             r#"{"Zoom":{"x":1e39,"y":0.5}}"#,
             r#"{"Zoom":{"x":0.5,"y":-1e39}}"#,
+            r#"{"Pan":{"slide":0,"x":1e39,"y":0.5}}"#,
         ] {
             assert!(Command::from_payload(text).is_none(), "refuse {text}");
         }
@@ -575,6 +629,10 @@ mod tests {
         assert_eq!(decoded.current_changed, envelope.current_changed);
         assert_eq!(decoded.next_changed, envelope.next_changed);
         let valid: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        let mut malformed = valid.clone();
+        malformed["snapshot"]["zoomed"] = serde_json::json!(true);
+        malformed["snapshot"]["zoom_frame"] = serde_json::json!({"x":0.5, "y":0.5, "span":-1});
+        assert!(SnapshotDelta::from_payload(&malformed.to_string()).is_none());
         for flag in ["currentChanged", "nextChanged"] {
             let mut omitted = valid.clone();
             omitted.as_object_mut().unwrap().remove(flag);

@@ -88,7 +88,12 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
-        out.keep &= presenter_pass(ui, app, &mut show, &doc, now);
+        let center = show.view.center;
+        out.keep &= presenter_pass(ui, app, &mut show, &doc, now, &pass.zoom);
+        // The audience canvas already painted this pass. Show the new crop immediately.
+        if center != show.view.center {
+            ctx.request_repaint();
+        }
     }
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
