@@ -126,7 +126,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // Right-hand group, laid out from the right edge inward.
     let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
     let mut right_ui = ui.new_child(UiBuilder::new().max_rect(right).layout(EguiLayout::right_to_left(Align::Center)));
-    right_ui.spacing_mut().item_spacing.x = 6.0;
+    right_ui.spacing_mut().item_spacing.x = 4.0;
     right_ui.visuals_mut().override_text_color = Some(FG);
 
     if export::ui(&mut right_ui, rec) {

@@ -299,7 +299,9 @@ pub(super) fn layout(full: Rect, doc: &Presentation, rec: &RecordView) -> Layout
 
 fn top_rect(full: Rect) -> Rect {
     let top_h = 48.0;
-    let top_w = (full.width() * 0.82).clamp(520.0, 1280.0).min(full.width().max(1.0));
+    // 0.9 leaves the right-hand control group (eight right-to-left controls) enough room at
+    // 1280 px; at 0.82 the leftmost controls crossed the group's left edge over the clock.
+    let top_w = (full.width() * 0.9).clamp(520.0, 1440.0).min(full.width().max(1.0));
     Rect::from_center_size(pos2(full.center().x, full.min.y + 10.0 + top_h / 2.0), vec2(top_w, top_h))
 }
 
