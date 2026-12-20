@@ -249,12 +249,13 @@ impl SlideApp {
         // refusal holds the close with the show intact, and a saved take makes the deck dirty so
         // the existing dialog runs and Cancel keeps the saved take.
         let has_take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry);
-        if has_take && !self.close_take_refused {
-            if let Err(problem) = self.finish_take_for_close() {
-                self.close_take_refused = true;
-                self.set_status(problem);
-                return embed::CloseDecision::Hold;
-            }
+        if has_take
+            && !self.close_take_refused
+            && let Err(problem) = self.finish_take_for_close()
+        {
+            self.close_take_refused = true;
+            self.set_status(problem);
+            return embed::CloseDecision::Hold;
         }
         if self.close_take_refused {
             if has_take {
