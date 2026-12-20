@@ -79,11 +79,25 @@ struct Take {
 #[derive(Default)]
 pub(crate) struct Recorder {
     take: Option<Take>,
+    /// A finished WAV whose insertion failed: keep it for a retry or explicit discard.
+    pending: Option<(Vec<u8>, crate::FileTarget)>,
 }
 
 impl Recorder {
     pub(crate) fn is_recording(&self) -> bool {
         self.take.is_some()
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn take_pending(&mut self) -> Option<(Vec<u8>, crate::FileTarget)> {
+        self.pending.take()
+    }
+
+    pub(crate) fn stash_pending(&mut self, wav: Vec<u8>, target: crate::FileTarget) {
+        self.pending = Some((wav, target));
     }
 
     /// Seconds captured so far.
@@ -237,6 +251,13 @@ impl SlideApp {
 
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
+        if let Some((wav, target)) = self.record.take_pending() {
+            if let Err(e) = self.insert_audio(wav.clone(), target.clone()) {
+                self.record.stash_pending(wav, target);
+                return Err(e);
+            }
+            return Ok(());
+        }
         let (wav, target) = match self.record.finish(self.services.mic.as_deref_mut()) {
             Ok(done) => done,
             Err(e) => {
@@ -244,6 +265,18 @@ impl SlideApp {
                 return Err(e);
             }
         };
+        match self.insert_audio(wav.clone(), target.clone()) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.record.stash_pending(wav, target);
+                Err(e)
+            }
+        }
+    }
+
+    /// Insert one encoded take at its capture target, falling back to the current slide only when
+    /// that target's presentation is gone.
+    fn insert_audio(&mut self, wav: Vec<u8>, target: crate::FileTarget) -> Result<(), String> {
         let name = self.next_recording_name();
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
         // Inserted where the take started, not where the user happens to be now. When that slide

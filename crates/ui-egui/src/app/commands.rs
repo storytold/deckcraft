@@ -29,15 +29,17 @@ fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engi
         "slide.new" | "slide.duplicate" | "slide.delete" | "slide.move" | "slide.fromOutline" | "slide.reuse" | "section.move" | "file.new"
         | "file.open" | "app.open" | "edit.undo" | "edit.redo" => true,
         "edit.delete" | "edit.cut" => {
-            params.get("ids").is_none() && active.is_some_and(|d| d.selection.text.is_none()) && slides_scope(params, active)
+            !params.get("ids").is_some_and(Value::is_array) && active.is_some_and(|d| d.selection.text.is_none()) && slides_scope(params, active)
         }
         "section.remove" => params.get("slides").and_then(Value::as_bool) == Some(true),
         "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
             commands.iter().any(|command| {
                 let id = command.get("id").and_then(Value::as_str).unwrap_or_default();
                 // Execution can change the selection between entries; conservatively refuse a
-                // batch that contains a selection-dependent Delete/Cut.
-                matches!(id, "edit.delete" | "edit.cut") || changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null), active)
+                // batch that contains a selection-dependent Delete/Cut. A non-array `ids` is
+                // treated as absent, as the engine does.
+                (matches!(id, "edit.delete" | "edit.cut") && !command.get("params").and_then(|p| p.get("ids")).is_some_and(Value::is_array))
+                    || changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null), active)
             })
         }),
         _ => false,

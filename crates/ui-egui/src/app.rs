@@ -233,7 +233,7 @@ impl SlideApp {
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         // A standalone Audio take lives outside the document until Stop inserts it.
-        if self.audio_recording() && self.stop_audio_recording().is_err() {
+        if (self.audio_recording() || self.record.has_pending()) && self.stop_audio_recording().is_err() {
             self.set_status("The audio recording is still being saved; stop it before quitting");
             return embed::CloseDecision::Hold;
         }
