@@ -66,6 +66,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
+    show.drain_pending_narration(app.services.mic.as_deref_mut());
     if !show.started {
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
@@ -106,7 +107,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
-    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+    let record_escape =
+        show.record && !show.recording_preview && (show.record_view.status != super::record::RecordStatus::Idle || show.record_view.close_confirm);
+    if out.keep && !record_escape && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
@@ -428,7 +431,7 @@ fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid
     frames::prepare(show, doc, &app.media, &app.camera, ctx, now, &gifs, room_px)
 }
 
-fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
+fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
     if !doc.show.show_media_controls || !show.pointer_awake(now) || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
         return;
     }
@@ -436,7 +439,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
     if let Some(at) = pointer.map(|p| view.to_doc(p)) {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
-            media_bar(app, ui, doc, doc_uid, id, &clip, rect);
+            media_bar(app, ui, show, (doc, doc_uid, id, &clip, rect));
         }
     }
     if show.pen || show.laser {
@@ -466,12 +469,10 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
 fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,
-    doc: &Presentation,
-    doc_uid: u64,
-    id: deckcraft_model::ShapeId,
-    clip: &deckcraft_model::MediaClip,
-    rect: Rect,
+    show: &mut Show,
+    placed: (&Presentation, u64, deckcraft_model::ShapeId, &deckcraft_model::MediaClip, Rect),
 ) {
+    let (doc, doc_uid, id, clip, rect) = placed;
     let status = app.media.status(id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
@@ -486,6 +487,10 @@ fn media_bar(
     }
     let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
     let result = controls.show(&mut child);
+    let changed = result.toggle || result.seek.landed().is_some() || result.nudge.is_some();
+    if changed {
+        super::media::cancel_pending_media(show, id);
+    }
     if result.toggle {
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
     }
@@ -525,6 +530,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
             out.keep = false;
         }
     }
+    show.drain_pending_narration(app.services.mic.as_deref_mut());
     if show.state.playing {
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);

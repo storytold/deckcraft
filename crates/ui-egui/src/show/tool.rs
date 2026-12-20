@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkStroke, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -111,6 +111,10 @@ impl CanvasTool for ShowTool<'_> {
             self.show.zoom_arm = armed;
             cx.set_view(self.show.view);
         }
+        if let Some(pointer) = cx.pointer {
+            let at = self.show.view.to_doc(pointer.pos);
+            self.show.record_laser(at.x, at.y, now);
+        }
         if !self.show.zoomed
             && !self.show.pen
             && !self.show.grid
@@ -154,6 +158,19 @@ impl CanvasTool for ShowTool<'_> {
                 return ToolAction::Ignored;
             }
             self.show.strokes.push(vec![at]);
+            if self.show.keeps_recording() {
+                let now = self.time(cx);
+                let w = self.doc.slide_size.width.max(1.0) as f32;
+                let h = self.doc.slide_size.height.max(1.0) as f32;
+                self.show.ink_strokes.push(InkStroke {
+                    points: vec![egui::pos2((at.x / w as f64) as f32, (at.y / h as f64) as f32)],
+                    mode: self.show.ink_mode,
+                    color: self.show.ink_color,
+                    width: f64::from(INK_WIDTH) * self.show.ink_mode.width_scale(),
+                    at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                    in_take: true,
+                });
+            }
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -169,6 +186,13 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
+            if let Some(ink) = self.show.ink_strokes.last_mut()
+                && ink.in_take
+            {
+                let w = self.doc.slide_size.width.max(1.0) as f32;
+                let h = self.doc.slide_size.height.max(1.0) as f32;
+                ink.points.push(egui::pos2((at.x / w as f64) as f32, (at.y / h as f64) as f32));
+            }
             cx.request_repaint();
         }
     }
@@ -190,6 +214,9 @@ impl CanvasTool for ShowTool<'_> {
             // A press without movement leaves no ink geometry behind.
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
+                if self.show.ink_strokes.last().is_some_and(|stroke| stroke.points.len() < 2) {
+                    self.show.ink_strokes.pop();
+                }
             }
             return;
         }
@@ -256,6 +283,7 @@ impl CanvasTool for ShowTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
+            self.show.ink_strokes.pop();
             cx.request_repaint();
         }
     }

@@ -359,6 +359,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // gathered afterwards may join it. Resume starts a fresh microphone buffer.
     if was_recording && rec.status != RecordStatus::Recording {
         // A microphone this take never started cannot have failed for it.
+        show.drain_pending_narration(app.services.mic.as_deref_mut());
         if show.mic_tried
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
         {
@@ -382,6 +383,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             }
         } else if show.mic_ok {
             if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
+                take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
                 show.mic_error = Some(e);
                 show.mic_ok = false;
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;

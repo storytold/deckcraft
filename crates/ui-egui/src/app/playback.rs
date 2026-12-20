@@ -38,19 +38,22 @@ impl SlideApp {
 
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
-    pub fn start_show(&mut self, from: usize, reading: bool) {
-        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
+    pub fn start_show(&mut self, from: usize, reading: bool) -> bool {
+        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off })
     }
 
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
-    pub fn start_custom_show(&mut self, name: &str, reading: bool) {
+    pub fn start_custom_show(&mut self, name: &str, reading: bool) -> bool {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
-        let Some(state) = state else { return };
+        let Some(state) = state else { return false };
         let from = state.slide;
-        self.start_show(from, reading);
+        if !self.start_show(from, reading) {
+            return false;
+        }
         if let Some(show) = self.show.as_mut() {
             show.state = state;
         }
+        true
     }
 
     /// The current slide's animations are playing on the editor canvas.
@@ -148,6 +151,14 @@ impl SlideApp {
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
         let visible = WindowHost::of(ctx).visible();
+        // Hidden playback must read the show's own deck, never whichever presentation became
+        // active while the window was hidden.
+        if let Some(uid) = self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0)
+            && self.session.active().is_some_and(|d| d.uid != uid)
+            && let Some(i) = self.session.documents().iter().position(|d| d.uid == uid)
+        {
+            self.session.set_active(i);
+        }
         let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return };
         let Some(show) = self.show.as_mut() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
@@ -204,7 +215,13 @@ impl crate::SlideApp {
 
 impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
-    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> bool {
+        // The shared replacement boundary covers control, engine commands and OS-open autoplay:
+        // an unsaved take must never be dropped by a successor show.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            self.set_status("Finish or discard the current recording take before starting another show");
+            return false;
+        }
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
         if self.show.take().is_some_and(|old| old.mic_tried) {
@@ -218,6 +235,9 @@ impl crate::SlideApp {
             show.doc_uid = d.uid;
             show.keep_cursor = self.ui.show_keep_cursor;
             self.show = Some(show);
+            true
+        } else {
+            false
         }
     }
 }

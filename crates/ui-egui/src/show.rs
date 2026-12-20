@@ -82,6 +82,11 @@ pub struct Show {
     /// and step) is a new instance, so a queued click cannot cross an ABA transition.
     pub(crate) instance: u64,
     pub state: ShowState,
+    /// The slide the show last applied or started on; navigation mutates `state` before the
+    /// action is applied, so this preserves the departing slide for narration and timing.
+    current_slide: usize,
+    /// The departing slide whose microphone buffer still needs to be drained into narration.
+    pending_departure: Option<usize>,
     pub reading: bool,
     pub presenter: bool,
     /// Preview from the Transitions/Animations tab: exits after the current slide.
@@ -287,6 +292,7 @@ impl Show {
     /// Initialise show state at the requested slide with reading/presenter modes; an out-of-range
     /// slide starts an ended show.
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
+        let state = ShowState::start_at(doc, from);
         Show {
             view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, Point::ORIGIN, 1.0),
             zoomed: false,
@@ -297,7 +303,9 @@ impl Show {
             remote_images: Default::default(),
             hold: None,
             instance: 0,
-            state: ShowState::start_at(doc, from),
+            current_slide: state.slide,
+            pending_departure: None,
+            state,
             reading,
             presenter,
             preview_only: false,
@@ -434,7 +442,7 @@ impl Show {
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
-    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mut mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
+    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
         let now = self.clock(now);
         self.last_now = self.last_now.max(now);
         self.tick_triggers(doc, now);
@@ -445,15 +453,11 @@ impl Show {
         let mut actions = Vec::new();
         let mut keep = self.queue_clock_actions(doc, now, &mut actions);
         for action in actions {
-            // The visible path hands off the departing slide's narration before navigating; a
-            // hidden auto-advance must do the same or its buffer lands on the next slide.
-            if self.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-                take_narration(mic.as_deref_mut(), self, self.state.slide);
-            }
             if !self.apply(action, doc, now) {
                 keep = false;
             }
         }
+        self.drain_pending_narration(mic);
         if self.state.playing {
             let step = self.state.step;
             self.cue_media(doc, step, now - self.step_start);
@@ -633,6 +637,14 @@ impl Show {
         self.mic_ok = false;
     }
 
+    /// Drain the microphone buffer into the slide the show departed from. Navigation mutates
+    /// `ShowState` before the action is applied, so the departure is recorded when `apply` runs.
+    pub(crate) fn drain_pending_narration(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+        if let Some(slide) = self.pending_departure.take() {
+            take_narration(mic, self, slide);
+        }
+    }
+
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
     #[allow(dead_code)]
     fn record_chrome(&self) -> bool {
@@ -641,6 +653,8 @@ impl Show {
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     pub(crate) fn begin_recording(&mut self, now: f64) {
+        self.current_slide = self.state.slide;
+        self.pending_departure = None;
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -766,7 +780,15 @@ impl Show {
         }
     }
 
-    #[allow(dead_code)]
+    /// Sample live laser movement into the take while a recording is capturing.
+    pub(crate) fn record_laser(&mut self, x: f64, y: f64, now: f64) {
+        if !self.laser || !self.keeps_recording() || self.blank.is_some() || self.ended {
+            return;
+        }
+        let t_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        self.note_laser(x, y, t_ms);
+    }
+
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
         if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
             return;
@@ -822,12 +844,19 @@ impl Show {
             }
             ShowAction::Slide(i) => {
                 self.ended = false;
+                let departing = self.current_slide;
+                self.current_slide = i;
+                if self.rehearse || (self.record && self.record_view.captured) {
+                    self.timings.push((departing, now - self.slide_start));
+                }
+                if self.keeps_recording() {
+                    self.pending_departure.get_or_insert(departing);
+                    self.stash_ink(doc, departing, true, now);
+                    self.stash_laser(departing, true);
+                }
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                if self.rehearse {
-                    self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
-                }
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -1183,7 +1212,7 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        take_narration(mic.as_deref_mut(), show, show.state.slide);
+        take_narration(mic.as_deref_mut(), show, show.current_slide);
     }
 }
 
@@ -1305,6 +1334,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         return TakeSave::Discarded;
     }
     if !show.take_sealed {
+        show.drain_pending_narration(app.services.mic.as_deref_mut());
         let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
         if show.mic_tried
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
