@@ -279,6 +279,8 @@ impl Subtitles {
     pub(crate) fn forget_applied(&mut self) {
         self.applied = None;
         self.suppress_retry = false;
+        // A remembered command grant belongs to the show instance that received it.
+        self.start_roots = None;
     }
 
     /// The folder the user chose by hand this session, if any. The dialog labels it as

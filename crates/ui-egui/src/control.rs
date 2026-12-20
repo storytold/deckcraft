@@ -100,10 +100,12 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            if matches!(id, "show.subtitles" | "show.start" | "show.fromStart") {
-                app.subtitles.remember_start_grant(deckcraft_engine::file_access::current());
+            let roots = deckcraft_engine::file_access::current();
+            let result = app.run(id, params);
+            if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart") {
+                app.subtitles.remember_start_grant(roots);
             }
-            wrap(app.run(id, params))
+            wrap(result)
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
@@ -242,9 +244,14 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             ok(Value::Null)
         }
         "show.start" => {
-            // The show start can begin model reconciliation in a later pass; keep its authority.
-            app.subtitles.remember_start_grant(deckcraft_engine::file_access::current());
-            wrap(start_show(app, ctx, p))
+            // The show start can begin model reconciliation in a later pass; keep its authority
+            // only once the dispatch succeeded.
+            let roots = deckcraft_engine::file_access::current();
+            let result = start_show(app, ctx, p);
+            if result.is_ok() {
+                app.subtitles.remember_start_grant(roots);
+            }
+            wrap(result)
         }
         "show.end" => {
             if app.show.is_some() {
