@@ -21,6 +21,23 @@ fn cameo_app(width: f32) -> (Harness<'static, SlideApp>, ShapeId) {
     (h, ShapeId(u32::try_from(id).unwrap()))
 }
 
+/// A toggle with no `on` resolves against the running preview before any device change, so one
+/// request that names another device while preview runs turns preview off instead of restarting.
+#[test]
+fn a_toggle_off_request_does_not_restart_on_the_named_device() {
+    use deckcraft_media::camera::testing::FakeCamera;
+    let fake = FakeCamera::default();
+    let mut app = crate::test_harness::test_app(Session::with_new(), Services { camera_in: Some(Box::new(fake.clone())), ..Default::default() });
+    app.camera.set_device(Some("B".into()));
+    app.camera.set_preview(true);
+    assert!(app.camera.preview_on());
+    let starts = fake.starts();
+    app.apply_camera_request(None, Some("C".into()));
+    assert!(!app.camera.preview_on(), "the toggle resolved to off");
+    assert_eq!(fake.starts(), starts, "no restart happened on C");
+    assert_eq!(app.camera.device().map(String::as_str), Some("B"), "the running device was not replaced before the off decision");
+}
+
 fn cameos(app: &SlideApp) -> Vec<deckcraft_model::Shape> {
     app.session
         .active()
