@@ -292,9 +292,9 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
 - **Evidence:** a Cameo's four background modes (`alf:backgroundProps`: Normal/Removed/Blur/Custom)
   are now structured model state, round-trip through `.deckcraft` and PPTX, and the segmentation
   pipeline runs offscreen with a user-installed BiRefNet Lite 512 model
-  ([camera-backgrounds.md](camera-backgrounds.md)). There is still no camera capture and no live
-  composited preview: issue #1837 owns the capture seam, and `MatteService::process` is the hook it
-  feeds.
+  ([camera-backgrounds.md](camera-backgrounds.md)). Raw camera capture runs on supported desktop
+  hosts (`SystemCamera`, Enable Camera Preview); the live composited preview is still missing, and
+  issue #1837 owns that seam (`MatteService::process` is the hook it feeds).
 - **Impact:** a background can be chosen and saved (and imported from PowerPoint) but not seen on a
   live feed yet. On wasm the controls are disabled with the message.
 - **Estimate:** capture is #1837's scope; wiring its frames through the existing `MatteService` seam

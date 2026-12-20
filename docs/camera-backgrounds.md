@@ -16,7 +16,8 @@ and **Custom** (a replacement picture). A Cameo is an ordinary picture with the 
 | Engine commands | `cameo.background`, `cameo.background.state`, `cameo.backgroundApplyToAll`, `cameo.backgroundPreview` |
 | Offscreen pipeline proof | `cameo.backgroundPreview` (base64 `frame` in, base64 PNG out) and `deckcraft-cli camera-background` |
 | Native inference | `crates/matte-rten`: RTen 0.27 on a worker thread, CPU only |
-| Live camera capture and the live composited preview | **not yet**: issue #1837 owns capture. `Services.matte` exposes `MatteService::process` for the seam; the UI says so |
+| Live camera capture (raw frames in a Cameo) | yes on supported desktop hosts: `SystemCamera` and Enable Camera Preview draw the raw feed |
+| Live background compositing over the capture | **not yet**: issue #1837 owns the live composited preview. `Services.matte` exposes `MatteService::process` for the seam; the UI says so |
 
 The background mode is document state and never needs the model: `cameo.background` stores
 Normal, Removed, Blur or Custom (a PPTX can import Blur or Removed) with or without one.
@@ -177,8 +178,9 @@ does not feed live frames into it, so the desktop app has no live composited pre
 - OOXML's livefeed schema gives `Custom` only an `extLst`: it has no colour and no replacement-image
   relationship. PowerPoint therefore keeps the Custom mode but cannot carry DeckCraft's replacement
   picture or colour. Both stay in the `.deckcraft` file, and a PPTX round trip keeps the mode.
-- Live capture (#1837) is not in this PR. The compositing seam (`MatteService::process`) and the
-  offscreen preview are, so the capture work only has to feed frames into it.
+- Live background compositing (#1837) is not in this PR. Raw capture already runs on supported
+  desktop hosts; the compositing seam (`MatteService::process`) and the offscreen preview are here,
+  so the live compositing only has to feed the captured frames into it.
 - The model is 192 MB and is not in the repository or release packages.
 
 ## Revision history
