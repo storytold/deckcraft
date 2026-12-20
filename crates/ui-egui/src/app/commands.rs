@@ -116,6 +116,9 @@ struct BatchResolution {
     text_editing: bool,
     text_notes: bool,
     text_range: bool,
+    text_anchor: usize,
+    text_caret: usize,
+    text_len: usize,
     text_shape: Option<ShapeId>,
     text_cell: Option<(usize, usize)>,
     range_anchor: Option<(SlideId, SlideId)>,
@@ -128,15 +131,35 @@ struct BatchResolution {
     unsettled: bool,
 }
 
+/// Flatten a `(paragraph, char)` text position to a character offset.
+fn flat_text_offset(body: &deckcraft_model::text::TextBody, pos: (usize, usize)) -> usize {
+    let mut offset = 0;
+    for (index, paragraph) in body.paragraphs.iter().enumerate() {
+        if index == pos.0 {
+            return offset + pos.1.min(paragraph.char_len());
+        }
+        offset += paragraph.char_len() + 1;
+    }
+    offset
+}
+
 impl BatchResolution {
     fn from_session(session: &deckcraft_engine::Session) -> Self {
         let Some(d) = session.active() else { return BatchResolution::default() };
+        let metrics = d.selection.text.as_ref().and_then(|text| {
+            deckcraft_engine::cmd::text::body_of(d, text)
+                .map(|body| (flat_text_offset(body, text.anchor), flat_text_offset(body, text.caret), body.text().chars().count()))
+        });
+        let (text_anchor, text_caret, text_len) = metrics.unwrap_or_default();
         BatchResolution {
             slide: d.selection.slide,
             shapes: d.selection.shapes.clone(),
             text_editing: d.selection.text.is_some(),
             text_notes: d.selection.text.as_ref().is_some_and(|t| t.notes),
             text_range: d.selection.text.as_ref().is_some_and(|t| t.is_range()),
+            text_anchor,
+            text_caret,
+            text_len,
             text_shape: d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape),
             text_cell: d.selection.text.as_ref().and_then(|t| t.cell),
             range_anchor: d.selection.range_anchor,
@@ -268,6 +291,11 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.shapes = vec![id];
                 }
                 // An id that names no shape makes the child fail: leave the state as it was.
+                if state.text_editing {
+                    state.text_len = selected_text_len(&app.session, state).unwrap_or(0);
+                    state.text_anchor = 0;
+                    state.text_caret = 0;
+                }
             }
             "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last" => {
                 let Some(d) = app.session.active() else { return false };
@@ -393,18 +421,33 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 {
                     let caret = pos(params.get("caret")).unwrap_or(anchor);
                     state.text_range = anchor != caret;
+                    state.text_anchor = 0;
+                    state.text_caret = usize::from(state.text_range);
                 }
             }
             "text.selectAll" => {
                 if state.text_editing {
-                    state.text_range = selected_text_len(&app.session, state).is_some_and(|len| len > 0);
+                    state.text_len = selected_text_len(&app.session, state).unwrap_or(0);
+                    state.text_anchor = 0;
+                    state.text_caret = state.text_len;
+                    state.text_range = state.text_len > 0;
                 }
             }
             "text.move" => {
                 if state.text_editing {
-                    // A move that changes nothing (e.g. extend right at the end of the text)
-                    // leaves a collapsed selection; preserving the clipboard is the safe result.
-                    state.text_range = false;
+                    let to = params.get("to").and_then(Value::as_str).unwrap_or("right");
+                    let caret = match to {
+                        "end" | "lineEnd" | "paraEnd" => state.text_len,
+                        "start" | "lineStart" | "paraStart" => 0,
+                        "left" | "wordLeft" | "paraUp" | "up" => state.text_caret.saturating_sub(1),
+                        _ => state.text_caret.saturating_add(1).min(state.text_len),
+                    };
+                    let extend = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
+                    state.text_caret = caret;
+                    if !extend {
+                        state.text_anchor = caret;
+                    }
+                    state.text_range = state.text_anchor != state.text_caret;
                 }
             }
             "edit.copy" | "edit.cut" => {
