@@ -489,9 +489,9 @@ fn overlay_texture(
                 *moving = animated;
             }
             None => {
-                // A long edit would accrue one full-slide texture per live prefix; keep the
-                // slices of this slide and size only.
-                app.camera.over.retain(|o| o.0 == ptr && o.1 == size);
+                // Keep only this slide, size and GIF frame: another GIF frame's slices are
+                // obsolete and would otherwise retain one full-slide texture each.
+                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.4 == gkey);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
                 app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated));
             }

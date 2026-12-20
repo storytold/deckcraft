@@ -77,7 +77,9 @@ fn a_rehearsal_with_many_revisits_saves_one_timing_per_slide() {
     show.rehearse = true;
     show.timings = vec![(0, 1.5); 12_000];
     let app = harness.state_mut();
-    super::save_take(app, &mut show, &doc, 10.0);
+    // `save_take` appends the live visit at `now - slide_start`: keep that at the same 1.5 s so the
+    // consolidated entry is still 1500 ms.
+    super::save_take(app, &mut show, &doc, 1.5);
     assert_eq!(app.status.as_ref().map(|s| s.0.as_str()), Some("Slide timings recorded."), "{:?}", app.status);
     let saved = app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
     assert_eq!(saved, Some(1500), "the last timing for the slide is persisted");
