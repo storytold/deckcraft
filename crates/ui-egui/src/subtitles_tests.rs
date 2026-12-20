@@ -449,3 +449,46 @@ fn a_spawn_failure_leaves_the_model_unavailable() {
     assert!(!subs.available(), "a model whose hash check never started is not available");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A model verified before a file disappeared must not keep reporting Ready: the start path stores
+/// the fresh presence diagnosis so availability and Download follow the disk.
+#[test]
+fn a_vanished_model_file_clears_a_cached_ready_state() {
+    let dir = temp_dir("vanished-model");
+    let _ = std::fs::remove_dir_all(&dir);
+    let settings = on(SubtitleSettings::default());
+    let mut subs = Subtitles::default();
+    subs.set_cached_model(ModelStatus { state: ModelState::Ready, dir: Some(dir.clone()), problem: None });
+    let message = subs.sync(&settings, true).expect("a missing model is reported");
+    assert!(message.contains("not installed"), "{message}");
+    assert_ne!(subs.presence_state(), ModelState::Ready, "the cached Ready diagnosis is corrected");
+    assert!(!subs.available(), "the model is not available after its files disappeared");
+}
+
+/// A cancelled download must not make a failed show start retry when the worker still finishes
+/// successfully; the install is withdrawn rather than activated.
+#[test]
+fn a_cancelled_download_does_not_retry_a_failed_start() {
+    use std::sync::Arc;
+    let settings = on(SubtitleSettings::default());
+    let dir = temp_dir("cancelled-download");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut subs = Subtitles::default();
+    subs.set_model_dir(dir.clone());
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        assert!(subs.sync(&settings, true).is_some(), "the missing model is reported once");
+        let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _| Ok(()));
+        subs.begin_download(hook);
+        subs.cancel_download();
+        let mut reported = None;
+        for _ in 0..200 {
+            reported = subs.sync(&settings, true);
+            if reported.is_some() || subs.download.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(reported, None, "a cancelled download must not activate its result or retry the start");
+    }
+}

@@ -431,6 +431,14 @@ impl Subtitles {
         self.checked = false;
     }
 
+    /// A stale, checked diagnosis, to model a model that was verified before its files vanished.
+    #[cfg(test)]
+    pub(crate) fn set_cached_model(&mut self, status: ModelStatus) {
+        self.model_dir = status.dir.clone().unwrap_or_default();
+        self.model = status;
+        self.checked = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn is_checked(&self) -> bool {
         self.checked
@@ -479,9 +487,9 @@ impl Subtitles {
             // The worker has exited: only now is the job no longer busy, so a retry cannot share
             // its `.part` path with it.
             self.download = None;
-            if cancelled && result.is_err() {
-                // A cancelled attempt with an error is silent; one that finished still has
-                // verified files on disk and must refresh the model state.
+            if cancelled {
+                // A cancelled install must not activate its result: the worker may have finished
+                // the transfer, but the user withdrew it, so the current show keeps its state.
                 return;
             }
             match result {
@@ -643,11 +651,25 @@ impl Subtitles {
         }
         let found = model::check_dir_files(&self.model_dir, &manifest);
         if found.state != ModelState::Ready {
+            // The files can disappear between shows. Store the fresh non-Ready diagnosis so
+            // `available()` and the dialog stop reporting the cached Ready state.
+            self.model = found.clone();
+            self.checked = true;
+            self.verify_error = None;
             return Err(format!("{} ({})", found.summary(), self.model_dir.display()));
         }
         let mut provider = deckcraft_asr_candle::WhisperTranscriber::new(self.model_dir.clone(), settings.clone());
         self.explicit_check = false;
-        provider.start().map_err(|e| e.message().to_string())?;
+        if let Err(error) = provider.start() {
+            // `start` repeats the presence check; if that is what failed, keep its diagnosis.
+            let found = model::check_dir_files(&self.model_dir, &manifest);
+            if found.state != ModelState::Ready {
+                self.model = found;
+                self.checked = true;
+                self.verify_error = None;
+            }
+            return Err(error.message().to_string());
+        }
         self.status = provider.status();
         self.provider = Some(Box::new(provider));
         Ok(())
