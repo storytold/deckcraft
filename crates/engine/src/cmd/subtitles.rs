@@ -123,10 +123,16 @@ fn state(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn report(s: &Session) -> Value {
     let settings = &s.prefs.subtitles;
+    // A confined caller gets the provider state but not the host's diagnostic detail, which can
+    // name a model path outside its grant. The operator's status line still shows the detail.
+    let mut provider = s.subtitle_status.clone();
+    if crate::file_access::current().is_some() {
+        provider.detail = None;
+    }
     // One source for the switch (`settings.on`): a duplicated top-level `on` could disagree.
     json!({
         "settings": settings,
-        "provider": &s.subtitle_status,
+        "provider": provider,
     })
 }
 
@@ -229,6 +235,17 @@ mod tests {
         assert!(s.execute("show.subtitles.state", &json!(null)).is_ok());
         assert!(s.execute("show.subtitles.state", &json!({"ons": true})).is_err(), "a misspelled field is an error");
         assert!(s.execute("show.subtitles.state", &json!({"on": true})).is_err());
+    }
+
+    #[test]
+    fn a_confined_caller_does_not_get_the_host_detail() {
+        let mut s = session();
+        s.subtitle_status = deckcraft_asr::ProviderStatus::failed("/home/operator/models/whisper-tiny: not installed");
+        let roots = crate::file_access::AutomationRoots::none();
+        let confined = crate::file_access::confine(Some(&roots), || s.execute("show.subtitles.state", &json!({})).unwrap());
+        assert!(confined["provider"].get("detail").is_none(), "a confined caller must not receive the host path");
+        let operator = s.execute("show.subtitles.state", &json!({})).unwrap();
+        assert!(operator["provider"]["detail"].as_str().is_some_and(|detail| detail.contains("/home/operator")), "the operator keeps the diagnostic");
     }
 
     #[test]

@@ -279,8 +279,6 @@ impl Subtitles {
     pub(crate) fn forget_applied(&mut self) {
         self.applied = None;
         self.suppress_retry = false;
-        // A remembered command grant belongs to the show instance that received it.
-        self.start_roots = None;
     }
 
     /// The folder the user chose by hand this session, if any. The dialog labels it as
@@ -685,6 +683,11 @@ impl Subtitles {
             // rather than every frame of this one.
             self.applied = None;
             self.suppress_retry = false;
+            // A remembered command grant belongs to the show it started; a replacement show's
+            // grant must survive until that show itself ends.
+            if self.show_instance.is_some() {
+                self.start_roots = None;
+            }
             if !settings.on {
                 if self.status.state != ProviderState::Idle {
                     self.status = ProviderStatus::idle();
