@@ -76,6 +76,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let mut fitted = CanvasView::new(canvas_room, Point::ZERO, 1.0);
     let inherited = bcx.env.get::<ZoomScheme>();
     ViewCommands::FitOnScreen.apply(&mut fitted, &target, None, pixels_per_point, &inherited);
+    show.fitted_zoom = fitted.zoom;
     let mut scheme = ZoomScheme::PHOTOSHOP.with_hundred(zoom::device(&fitted, pixels_per_point));
     scheme.floor = ZoomFloor::Fixed(1.0);
     scheme.max = 4.0;

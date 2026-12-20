@@ -26,6 +26,8 @@ pub(crate) use ui::ui;
 /// Playback state shared by the audience and presenter windows.
 pub struct Show {
     view: craft::behavior::CanvasView,
+    /// Scale of the fitted picture in the last audience layout, in the same units as view.zoom.
+    fitted_zoom: f64,
     zoomed: bool,
     frames: frames::ShowFrames,
     next_preview: Option<(std::sync::Arc<Presentation>, usize)>,
@@ -203,6 +205,7 @@ impl Show {
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
         Show {
             view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, Point::ORIGIN, 1.0),
+            fitted_zoom: 0.0,
             zoomed: false,
             frames: Default::default(),
             next_preview: None,

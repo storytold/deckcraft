@@ -80,19 +80,43 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
 
 /// The audience paints black bands over the canvas outside the fitted slide. Only the fitted
 /// picture, not the entire visible canvas, contributes to the preview rectangle.
-fn zoom_frame(show: &Show, zoom: &ShowZoomInputs<'_>) -> Option<ZoomFrame> {
+fn zoom_frame(show: &Show, doc: &Presentation) -> Option<ZoomFrame> {
     if !show.zoomed || show.zoom_arm || show.ended || show.grid || show.presenter_grid || show.blank.is_some() {
         return None;
     }
-    let size = zoom.size;
-    let span = (zoom.scheme.hundred / craft::behavior::canvas::zoom::device(&show.view, zoom.pixels_per_point)) as f32;
-    if !(size.width > 0.0 && size.height > 0.0 && size.is_finite() && show.view.center.is_finite() && span > 0.0 && span < 1.0) {
+    let size = doc.slide_size;
+    let span = (show.fitted_zoom / show.view.zoom) as f32;
+    if !(size.width > 0.0 && size.height > 0.0 && size.width.is_finite() && size.height.is_finite()) {
+        return None;
+    }
+    if !(show.view.center.is_finite() && span > 0.0 && span < 1.0) {
         return None;
     }
     let half = span / 2.0;
     let x = (show.view.center.x / size.width) as f32;
     let y = (show.view.center.y / size.height) as f32;
     Some(ZoomFrame { x: x.clamp(half, 1.0 - half), y: y.clamp(half, 1.0 - half), span })
+}
+
+impl Show {
+    /// Shared by both presenter windows and the control channel. Each step starts from the live
+    /// crop, even when several arrive between popup snapshots. A drag is an absolute target.
+    pub(crate) fn pan(&mut self, doc: &Presentation, command: Command) -> Option<ZoomFrame> {
+        let mut frame = zoom_frame(self, doc)?;
+        let (slide, x, y) = match command {
+            Command::Pan { slide, x, y } => (slide, x, y),
+            Command::PanBy { slide, dx, dy } => (slide, frame.x + dx * frame.span, frame.y + dy * frame.span),
+            _ => return None,
+        };
+        if slide != self.state.slide || !x.is_finite() || !y.is_finite() {
+            return None;
+        }
+        let half = frame.span / 2.0;
+        frame.x = x.clamp(half, 1.0 - half);
+        frame.y = y.clamp(half, 1.0 - half);
+        self.view.center = Point::new(f64::from(frame.x) * doc.slide_size.width, f64::from(frame.y) * doc.slide_size.height);
+        Some(frame)
+    }
 }
 
 /// Shows one presenter pass and returns whether the audience show continues.
@@ -145,7 +169,7 @@ pub(super) fn presenter_pass(
                 grid: show.presenter_grid,
                 zoom_armed: show.zoom_arm,
                 zoomed: show.zoomed,
-                zoom_frame: zoom_frame(show, zoom),
+                zoom_frame: zoom_frame(show, doc),
                 current: show.frames.current_texture().map_or(PreviewPic::Pending, PreviewPic::Shown),
                 next: match next {
                     None => NextPic::End,
@@ -203,15 +227,8 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             let at = Point::new(f64::from(x.clamp(0.0, 1.0)) * zoom.size.width, f64::from(y.clamp(0.0, 1.0)) * zoom.size.height);
             show.zoom_at(at, zoom);
         }
-        Command::Pan { slide, x, y } | Command::PanBy { slide, dx: x, dy: y } if slide == show.state.slide && x.is_finite() && y.is_finite() => {
-            if let Some(frame) = zoom_frame(show, zoom) {
-                // Several presses can arrive between popup snapshots. Apply each to the current
-                // audience crop, while a drag still places its centre absolutely.
-                let (x, y) = if matches!(command, Command::PanBy { .. }) { (frame.x + x * frame.span, frame.y + y * frame.span) } else { (x, y) };
-                let half = f64::from(frame.span) / 2.0;
-                let unit = |value: f32| f64::from(value).clamp(half, 1.0 - half);
-                show.view.center = Point::new(unit(x) * zoom.size.width, unit(y) * zoom.size.height);
-            }
+        Command::Pan { .. } | Command::PanBy { .. } => {
+            let _ = show.pan(doc, command);
         }
         Command::Goto { slide } if show.presenter_grid && slide < doc.slides.len() => {
             show.presenter_grid = false;
@@ -278,7 +295,7 @@ fn remote_pass(
             grid: show.presenter_grid,
             zoom_armed: show.zoom_arm,
             zoomed: show.zoomed,
-            zoom_frame: zoom_frame(show, zoom),
+            zoom_frame: zoom_frame(show, doc),
             current,
             next: next_preview,
             slides: show.presenter_grid.then(|| show.remote_grid.clone()),
