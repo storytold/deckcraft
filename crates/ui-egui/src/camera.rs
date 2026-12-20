@@ -714,6 +714,7 @@ fn dedup_contour(points: &[Point]) -> Vec<Point> {
 /// the shape transform (flips, rotation, animation) inside `to_screen`, so points arrive here in
 /// shape-local space. Triangles whose centre falls in a hole under the contour's fill rule are
 /// dropped, so the image and the backing keep the shape's transparency.
+#[cfg(test)]
 fn cameo_mesh(
     fills: &[CameoFill],
     x: Xfrm,

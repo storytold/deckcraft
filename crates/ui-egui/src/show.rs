@@ -1322,10 +1322,8 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
     let mut failed: Vec<String> = Vec::new();
-    let mut batch_refused = false;
     if !commands.is_empty() {
         if commands.len() > 10_000 {
-            batch_refused = true;
             failed.push("the take is larger than the 10,000-command batch limit".to_string());
         } else {
             match app.run("edit.batch", json!({"commands": commands})) {
