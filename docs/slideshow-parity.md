@@ -59,8 +59,8 @@ ready** (estimated), **10–16 h** to parity.
 | Feature | PowerPoint | DeckCraft |
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
-| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | recording still no; the Cameo itself shows the live camera in the show, captured by the desktop host behind `CameraIn` |
-| Clear timing / narration | yes | timings only |
+| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | yes: timings, narration, ink, laser and Cameo capture through `CameraIn`; video export remains separate |
+| Clear timing / narration | yes | yes (timing, narration, recording media and Cameo reset) |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View

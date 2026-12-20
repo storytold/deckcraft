@@ -477,3 +477,13 @@ impl SlideApp {
         }
     }
 }
+
+#[cfg(test)]
+mod slide_guard_tests {
+    use super::*;
+
+    #[test]
+    fn revert_is_a_layout_change_during_a_take() {
+        assert!(changes_slide_layout("file.revert", &json!({}), None));
+    }
+}
