@@ -810,8 +810,14 @@ impl Show {
 
     #[allow(dead_code)]
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
-        if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
+        if !x.is_finite() || !y.is_finite() {
             return;
+        }
+        // Keep accepting new samples: when the buffer is full, halve the old trace so the whole
+        // movement span stays represented instead of discarding the rest of the take.
+        if self.laser_live.len() >= 4096 {
+            let old = std::mem::take(&mut self.laser_live);
+            self.laser_live = old.into_iter().step_by(2).collect();
         }
         if let Some((px, py, pt)) = self.laser_live.last() {
             let moved = (x - px).hypot(y - py) >= 1.5;
@@ -877,7 +883,10 @@ impl Show {
                 // A new visit to a slide replaces that slide's earlier narration; Pause/Resume
                 // within one visit keeps appending because no Slide action occurs.
                 if self.record && self.capturing && i != source {
+                    // A replacement visit also replaces the earlier visit's annotations.
                     self.narration.retain(|(index, _, _)| *index != i);
+                    self.recorded.retain(|(index, ..)| *index != i);
+                    self.laser_saved.retain(|(index, _)| *index != i);
                 }
                 self.narration_source = Some(source);
                 self.logical_slide = i;
