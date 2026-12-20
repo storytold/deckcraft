@@ -789,18 +789,12 @@ fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
 }
 
 fn read_slide_ink_times(bytes: &[u8]) -> Option<Vec<Option<u32>>> {
-    let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:ink")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let inner_end = xml[tag_end..].find("</dc:ink>")? + tag_end;
-    let mut rest = &xml[tag_end..inner_end];
+    let el = craft_drawingml::xmlx::parse(bytes).ok()?;
     let mut times = Vec::new();
-    while let Some(i) = rest.find("<dc:s") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let tag = &rest[i..i + end];
-        let t = tag.find("t=\"").and_then(|j| tag[j + 3..].find('"').map(|k| &tag[j + 3..j + 3 + k]));
-        times.push(t.and_then(|v| v.parse::<u32>().ok()).map(|ms| ms.min(3_600_000)));
-        rest = &rest[i + end + 2..];
+    for ext in el.descendants().filter(|e| e.local() == "ext" && attr_local(&e.attrs, "uri") == Some(INK_EXT_URI)) {
+        for stroke in ext.descendants().filter(|e| e.local() == "s") {
+            times.push(attr_local(&stroke.attrs, "t").and_then(|v| v.parse::<u32>().ok()).map(|ms| ms.min(3_600_000)));
+        }
     }
     (!times.is_empty()).then_some(times)
 }
@@ -838,40 +832,32 @@ fn apply_ink_times(shapes: &mut [deckcraft_model::Shape], times: &[Option<u32>])
 }
 
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
-    let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:laser")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let tag = &xml[at..=tag_end];
-    let attr = |name: &str| -> u8 {
-        let marker = format!("{name}=\"");
-        tag.find(&marker)
-            .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
-            .and_then(|v| v.parse::<u16>().ok())
-            .map(|v| v.min(255) as u8)
-            .unwrap_or(255)
-    };
-    let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
-    let mut points = Vec::new();
-    let scan = &xml[tag_end..];
-    let bound = scan.find("</dc:laser>").unwrap_or(scan.len());
-    let mut rest = &scan[..bound];
-    while let Some(i) = rest.find("<dc:pt") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let pt = &rest[i..i + end];
-        let number = |name: &str| -> Option<f64> {
-            let marker = format!("{name}=\"");
-            pt.find(&marker)
-                .and_then(|j| pt[j + marker.len()..].find('"').map(|k| &pt[j + marker.len()..j + marker.len() + k]))
-                .and_then(|v| v.parse::<f64>().ok())
-        };
-        if let (Some(x), Some(y)) = (number("x"), number("y")) {
-            let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
-            points.push(deckcraft_model::LaserSample { x, y, t_ms });
+    let el = craft_drawingml::xmlx::parse(bytes).ok()?;
+    let mut trace = None;
+    for ext in el.descendants().filter(|e| e.local() == "ext" && attr_local(&e.attrs, "uri") == Some(LASER_EXT_URI)) {
+        for laser in ext.descendants().filter(|e| e.local() == "laser") {
+            let color = deckcraft_model::Rgba::rgb(
+                attr_local(&laser.attrs, "r").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+                attr_local(&laser.attrs, "g").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+                attr_local(&laser.attrs, "b").and_then(|v| v.parse::<u16>().ok()).map_or(255, |v| v.min(255) as u8),
+            );
+            let mut points: Vec<_> = laser
+                .descendants()
+                .filter(|e| e.local() == "pt")
+                .filter_map(|pt| {
+                    let x = attr_local(&pt.attrs, "x")?.parse::<f64>().ok()?;
+                    let y = attr_local(&pt.attrs, "y")?.parse::<f64>().ok()?;
+                    let t_ms = attr_local(&pt.attrs, "t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0).min(3_600_000.0) as u32;
+                    Some(deckcraft_model::LaserSample { x, y, t_ms })
+                })
+                .collect();
+            points.sort_by_key(|p| p.t_ms);
+            if !points.is_empty() {
+                trace = Some(deckcraft_model::LaserTrace { color, points });
+            }
         }
-        rest = &rest[i + end + 2..];
     }
-    points.sort_by_key(|p| p.t_ms);
-    (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
+    trace
 }
 
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
