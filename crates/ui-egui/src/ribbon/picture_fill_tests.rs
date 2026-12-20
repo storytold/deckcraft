@@ -57,10 +57,10 @@ fn picture_fill_tab_edits_the_fill_by_keyboard_and_undo_restores_the_shape() -> 
     assert_eq!(shape(&h, id)?, before);
     h.get_by_role_and_label(Role::Button, "Transparency").click();
     h.run_steps(3);
-    h.get_by_role_and_label(Role::MenuItem, "50%").click();
+    h.get_by_role_and_label(Role::MenuItem, "15%").click();
     h.run_steps(3);
     let Some(Fill::Picture(fill)) = shape(&h, id)?.fill else { return Err("picture fill was lost".into()) };
-    assert_eq!(fill.alpha, Some(0.5));
+    assert_eq!(fill.alpha, Some(0.85));
     h.get_by_role_and_label(Role::Button, "Picture Fill Options").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::CheckBox, "Tile picture as texture");
