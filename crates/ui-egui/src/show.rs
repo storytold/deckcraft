@@ -874,6 +874,11 @@ impl Show {
                 if self.rehearse || (self.record && self.capturing) {
                     self.timings.push((source, now - self.slide_start));
                 }
+                // A new visit to a slide replaces that slide's earlier narration; Pause/Resume
+                // within one visit keeps appending because no Slide action occurs.
+                if self.record && self.capturing && i != source {
+                    self.narration.retain(|(index, _, _)| *index != i);
+                }
                 self.narration_source = Some(source);
                 self.logical_slide = i;
                 if from != Some(i) {
