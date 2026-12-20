@@ -139,7 +139,7 @@ pub fn install_from(source: &Path, root: &Path) -> Result<PathBuf, String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("the model is {} bytes, {} gave {copied}", manifest::MANIFEST.bytes, source.display()));
     }
-    commit_part(&tmp, &target)?;
+    commit_part(&tmp, &target, None)?;
     // Best effort: the provenance sidecar the shared policy names.
     write_manifest(root);
     Ok(target)
@@ -178,10 +178,15 @@ fn refuse_symlink(path: &Path, what: &str) -> Result<(), String> {
 /// Verify a temporary file this process created and rename it into place. One cleanup point: every
 /// failure removes the temporary file, so a short body, a hash mismatch or a failed rename never
 /// leaves 192 MB behind under a name that later looks installed.
-fn commit_part(tmp: &Path, target: &Path) -> Result<(), String> {
-    let result = manifest::verify_file(tmp)
-        .map_err(|e| e.to_string())
-        .and_then(|()| std::fs::rename(tmp, target).map_err(|e| format!("cannot install {}: {e}", target.display())));
+fn commit_part(tmp: &Path, target: &Path, control: Option<&DownloadControl>) -> Result<(), String> {
+    let result = manifest::verify_file(tmp).map_err(|e| e.to_string()).and_then(|()| {
+        // Verification reads the whole file; a cancel can land while it runs. Check again before
+        // the rename so "Download cancelled" never races an install.
+        if let Some(reason) = control.and_then(DownloadControl::stopped) {
+            return Err(reason);
+        }
+        std::fs::rename(tmp, target).map_err(|e| format!("cannot install {}: {e}", target.display()))
+    });
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
     }
@@ -292,7 +297,7 @@ fn download_into(target: &Path, control: &DownloadControl, on_progress: &mut dyn
         let _ = std::fs::remove_file(&tmp);
         return Err(reason);
     }
-    commit_part(&tmp, target)
+    commit_part(&tmp, target, Some(control))
 }
 
 fn transfer(tmp: &Path, file: &mut std::fs::File, control: &DownloadControl, on_progress: &mut dyn FnMut(u64, u64)) -> Result<(), String> {
@@ -386,7 +391,7 @@ impl RtenSegmenter {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            identity ^= meta.file_index().unwrap_or(0).rotate_left(37);
+            identity ^= meta.creation_time().rotate_left(37);
         }
         Some(identity)
     }
@@ -531,7 +536,7 @@ mod tests {
         let (tmp, mut file) = create_part(target.parent().expect("parent"), &target).expect("part");
         std::io::Write::write_all(&mut file, b"a short body").expect("write");
         drop(file);
-        let err = commit_part(&tmp, &target).expect_err("wrong size");
+        let err = commit_part(&tmp, &target, None).expect_err("wrong size");
         assert!(err.contains("bytes"), "{err}");
         assert!(!tmp.exists(), "the temporary file is gone");
         assert!(!target.exists(), "nothing was renamed into place");

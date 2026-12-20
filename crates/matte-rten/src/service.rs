@@ -216,7 +216,7 @@ impl Service {
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            let marker = meta.file_index().unwrap_or(0);
+            let marker = meta.creation_time();
             return Some(FileIdentity { modified, size, marker });
         }
         #[cfg(not(any(unix, windows)))]

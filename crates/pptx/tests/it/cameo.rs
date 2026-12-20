@@ -235,6 +235,99 @@ fn changing_the_mode_rewrites_a_kept_feed_and_keeps_unknown_children() {
     assert!(xml.contains("<x:keep xmlns:x=\"urn:unknown\"/>"), "unknown children survive: {xml}");
 }
 
+fn cameo_background_of(bytes: &[u8]) -> Option<CameraBackground> {
+    let q = deckcraft_pptx::import(bytes).expect("import");
+    let mut found = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if sh.name == "Camera 1" {
+            found = Some(sh.clone());
+        }
+    });
+    found.expect("cameo").cameo.and_then(|c| c.background)
+}
+
+fn with_raw_feed(raw: &str, background: Option<CameraBackground>) -> Presentation {
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+                c.background = background.clone();
+            }
+        }
+    }
+    p
+}
+
+/// The plain Normal marker is self-closing; selecting Blur afterwards must expand it instead of
+/// returning the unchanged marker.
+#[test]
+fn a_self_closing_feed_gains_the_selected_mode() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:backgroundProps><alf:Blur/></alf:backgroundProps>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Blur), "{xml}");
+}
+
+/// A self-closing `backgroundProps` gets the mode too.
+#[test]
+fn a_self_closing_background_props_gains_the_mode() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundProps/></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:backgroundProps><alf:Removed/></alf:backgroundProps>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Removed));
+}
+
+/// Only the direct mode child is replaced; a nested `x:Blur` in unknown extension metadata is kept.
+#[test]
+fn changing_the_mode_replaces_only_the_direct_mode_child() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\">",
+        "<alf:backgroundProps><a:extLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:ext uri=\"{1}\"><x:Blur xmlns:x=\"urn:vendor\"/></a:ext></a:extLst><alf:Normal/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<x:Blur xmlns:x=\"urn:vendor\"/>"), "nested metadata survives: {xml}");
+    assert!(!xml.contains("<alf:Normal/>"), "the direct mode was replaced: {xml}");
+    assert!(xml.contains("<alf:Blur/>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Blur));
+}
+
+/// A mode element with children is replaced whole, with its qualified closing tag.
+#[test]
+fn a_mode_element_with_children_is_replaced_whole() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\">",
+        "<alf:backgroundProps><alf:Blur><a:extLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"/></alf:Blur></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:Removed/>"), "{xml}");
+    assert!(!xml.contains("</alf:Blur>") && !xml.contains("<alf:Blur>"), "the old element is gone: {xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Removed));
+}
+
+/// A foreign-namespace mode child is metadata, not the Cameo's background.
+#[test]
+fn a_foreign_namespace_mode_is_not_read() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:x=\"urn:vendor\">",
+        "<alf:backgroundProps><x:Blur/><alf:Normal/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let p = with_raw_feed(raw, None);
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Normal));
+}
+
 #[test]
 fn an_ordinary_svg_picture_is_not_a_cameo() {
     let mut p = deck("plain.svg", svg());

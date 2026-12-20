@@ -607,61 +607,91 @@ fn empty_feed(background: Option<&deckcraft_model::CameraBackground>) -> String 
 }
 
 /// Replace the mode element inside a kept feed's `alf:backgroundProps` with the structured mode,
-/// keeping unknown children. A feed without `backgroundProps` gets one before its closing tag.
+/// keeping unknown children. A self-closing feed or `backgroundProps` is expanded first.
 fn merge_background(feed: String, background: Option<&deckcraft_model::CameraBackground>) -> String {
     let Some(bg) = background else { return feed };
     let Some(root_prefix) = feed.strip_prefix('<').and_then(|s| s.split_once(':').map(|(p, _)| p)) else { return feed };
     let mode = bg.mode.xml_name();
+    // A feed imported with the plain Normal marker is self-closing: expand it so the mode can live
+    // inside it instead of returning the unchanged marker.
+    if feed.trim_end().ends_with("/>") && feed.rfind("</").is_none() {
+        let Some(at) = feed.rfind("/>") else { return feed };
+        return format!(
+            "{}><{root_prefix}:backgroundProps><{root_prefix}:{mode}/></{root_prefix}:backgroundProps></{root_prefix}:liveFeedProps>",
+            &feed[..at]
+        );
+    }
     let Some(bp_pos) = feed.find(":backgroundProps") else {
         let close = format!("</{root_prefix}:liveFeedProps>");
         let Some(end) = feed.rfind(&close) else { return feed };
-        return format!(
-            "{}{}<{root_prefix}:backgroundProps><{root_prefix}:{mode}/></{root_prefix}:backgroundProps>{}",
-            &feed[..end],
-            "",
-            &feed[end..]
-        );
+        return format!("{}<{root_prefix}:backgroundProps><{root_prefix}:{mode}/></{root_prefix}:backgroundProps>{}", &feed[..end], &feed[end..]);
     };
     let start = feed[..bp_pos].rfind('<').unwrap_or(0);
     let Some(tag_end) = feed[start..].find('>') else { return feed };
-    let inner_start = start + tag_end + 1;
     let bp_prefix = feed[start + 1..].split_once(':').map(|(p, _)| p).unwrap_or(root_prefix);
+    if feed[start..=start + tag_end].trim_end().ends_with("/>") {
+        return format!(
+            "{}<{bp_prefix}:backgroundProps><{bp_prefix}:{mode}/></{bp_prefix}:backgroundProps>{}",
+            &feed[..start],
+            &feed[start + tag_end + 1..]
+        );
+    }
+    let inner_start = start + tag_end + 1;
     let close = format!("</{bp_prefix}:backgroundProps>");
     let Some(inner_end) = feed[inner_start..].find(&close).map(|o| inner_start + o) else { return feed };
     let inner = replace_mode_child(&feed[inner_start..inner_end], bp_prefix, mode);
     format!("{}{}{}", &feed[..inner_start], inner, &feed[inner_end..])
 }
 
-/// Replace the first `Normal`/`Removed`/`Blur`/`Custom` child in `backgroundProps` with the mode,
-/// copying every other child (including unknown ones) unchanged.
+/// Replace the first direct `Normal`/`Removed`/`Blur`/`Custom` child of `backgroundProps` with the
+/// mode, copying every other child (including nested extension payloads) unchanged. Only
+/// top-level children are modes; a nested `x:Blur` inside `a:extLst` is unknown metadata.
 fn replace_mode_child(inner: &str, prefix: &str, mode: &str) -> String {
     const MODES: [&str; 4] = ["Normal", "Removed", "Blur", "Custom"];
     let mut out = String::new();
     let mut rest = inner;
+    let mut depth = 0usize;
     let mut replaced = false;
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         let after = &rest[lt + 1..];
         let Some(gt) = after.find('>') else {
             out.push_str(&rest[lt..]);
-            return out;
+            break;
         };
         let tag = &after[..gt];
-        let local = tag.split_once(':').map(|(_, r)| r).unwrap_or(tag);
-        let local = local.trim_end_matches('/').trim();
-        if !replaced && MODES.contains(&local) {
+        let trimmed = tag.trim();
+        if trimmed.starts_with('/') {
+            depth = depth.saturating_sub(1);
+            out.push('<');
+            out.push_str(tag);
+            out.push('>');
+            rest = &after[gt + 1..];
+            continue;
+        }
+        let name = trimmed.trim_end_matches('/').trim();
+        let self_close = trimmed.ends_with('/');
+        let local = name.split_once(':').map(|(_, l)| l).unwrap_or(name);
+        if depth == 0 && !replaced && MODES.contains(&local) {
             out.push_str(&format!("<{prefix}:{mode}/>"));
             replaced = true;
-            if tag.ends_with('/') {
+            if self_close {
                 rest = &after[gt + 1..];
             } else {
-                let close = format!("</{local}>");
-                rest = match rest[lt..].find(&close) {
-                    Some(pos) => &rest[lt + pos + close.len()..],
-                    None => &rest[lt + gt + 1..],
-                };
+                // Replace the whole balanced element, qualified closing tag included.
+                let close = format!("</{name}>");
+                match rest[lt..].find(&close) {
+                    Some(pos) => rest = &rest[lt + pos + close.len()..],
+                    None => {
+                        out.push_str(&rest[lt..]);
+                        rest = "";
+                    }
+                }
             }
         } else {
+            if !self_close {
+                depth += 1;
+            }
             out.push('<');
             out.push_str(tag);
             out.push('>');
@@ -673,6 +703,20 @@ fn replace_mode_child(inner: &str, prefix: &str, mode: &str) -> String {
         out.insert_str(0, &format!("<{prefix}:{mode}/>"));
     }
     out
+}
+
+/// Whether a prefix resolves to the livefeed namespace through the declarations we can see on the
+/// element and its enclosing feed/ext. PowerPoint's conventional unbound `alf` is accepted.
+fn resolves_to_livefeed(prefix: &str, chain: &[&craft_xml::El]) -> bool {
+    if prefix.is_empty() {
+        return false;
+    }
+    for el in chain {
+        if let Some(uri) = el.attr(&format!("xmlns:{prefix}")) {
+            return uri.eq_ignore_ascii_case(NS_ALF);
+        }
+    }
+    prefix == "alf"
 }
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
@@ -716,9 +760,13 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             continue;
         }
         let background = feed_el.child(craft_xml::Local("backgroundProps")).and_then(|props| {
-            props
-                .elements()
-                .find_map(|child| deckcraft_model::CameraBackgroundMode::from_xml_name(child.local()).map(deckcraft_model::CameraBackground::new))
+            if !resolves_to_livefeed(props.prefix(), &[props, feed_el, ext]) {
+                return None;
+            }
+            props.elements().find_map(|child| {
+                let mode = deckcraft_model::CameraBackgroundMode::from_xml_name(child.local())?;
+                resolves_to_livefeed(child.prefix(), &[child, props, feed_el, ext]).then(|| deckcraft_model::CameraBackground::new(mode))
+            })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };
         set_cameo_by_id(shapes, id, cameo);
