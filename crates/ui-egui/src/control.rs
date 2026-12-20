@@ -109,7 +109,17 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
-        "ui.inspect" => ok(inspect(app, ctx)),
+        "ui.inspect" => {
+            let mut view = inspect(app, ctx);
+            // App status can carry a host model path from a failed startup; a confined caller
+            // gets the view without that diagnostic.
+            if deckcraft_engine::file_access::current().is_some()
+                && let Some(object) = view.as_object_mut()
+            {
+                object.insert("status".into(), Value::Null);
+            }
+            ok(view)
+        }
         "ui.pointer" => {
             let Some(events) = p.get("events").and_then(Value::as_array) else { return err("missing `events`") };
             let base = p.get("mods").map(mods_from).unwrap_or_default();
