@@ -244,6 +244,9 @@ pub(crate) struct BackKey {
 struct Transition {
     /// The slide left behind, whose shapes Morph matches.
     from: Option<usize>,
+    /// The departing slide's recorded-ink reveal cutoff when the transition began (None outside
+    /// a recording preview): its outgoing image keeps the strokes that were visible before leaving.
+    from_ink_until_ms: Option<u32>,
     /// The time of the key press. A hidden show, which draws nothing, expires the transition
     /// from it.
     start: f64,
@@ -402,7 +405,7 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition { from, from_ink_until_ms: None, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
         } else {
             None
         };
@@ -1060,8 +1063,16 @@ impl Show {
                 // Morph needs no reversing: a Morph from the old slide to the new one is the
                 // reversed Morph.
                 let reverse = back && kind != "morph";
+                let from_ink_until_ms = if self.recording_preview {
+                    from.and_then(|f| doc.slides.get(f)).and_then(|sl| {
+                        let ms = ((self.playback_time(now) - self.slide_start).max(0.0) * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32;
+                        frames::ink_reveal(sl, ms).0
+                    })
+                } else {
+                    None
+                };
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    Some(Transition { from, from_ink_until_ms, start: now, clock: None, primed: false, kind, option, dur, reverse })
                 } else {
                     None
                 };

@@ -104,9 +104,6 @@ struct WantedPreview {
 
 struct PaintFrame {
     key: Key,
-    /// Recording-preview time in ms (None outside a preview), used to derive the departing
-    /// slide's last visible ink reveal state.
-    preview_ms: Option<u32>,
     hidden: Vec<ShapeId>,
     overlay: Option<FrameKey>,
     morph: Option<FrameKey>,
@@ -524,8 +521,7 @@ pub(crate) fn prepare(
         }
         Some(overlay)
     };
-    let mut prepared =
-        PaintFrame { key: key.clone(), preview_ms, hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+    let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
@@ -571,11 +567,10 @@ fn prepare_transition(
         return;
     }
     let (slide, size) = (frame.key.slide, frame.key.size);
-    // The arriving slide's cutoff comes from the prepared frame; the outgoing slide keeps its
-    // own last visible reveal state for the departing parts of a slide-parts transition.
+    // The arriving slide's cutoff comes from the prepared frame; the departing slide's cutoff
+    // was captured when the transition began, so it keeps that slide's last visible reveal state.
     let to_cutoff = frame.key.ink_until_ms;
-    let preview_ms = frame.preview_ms;
-    let from_cutoff = preview_ms.and_then(|ms| tr.from.and_then(|f| doc.slides.get(f)).map(|sl| super::frames::ink_reveal(sl, ms).0)).flatten();
+    let from_cutoff = tr.from_ink_until_ms;
     if tr.kind == "morph"
         && let Some(from) = tr.from
         && let Some(a) = doc.slides.get(from)
@@ -592,7 +587,6 @@ fn prepare_transition(
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
-            ink_until_ms: to_cutoff,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -611,7 +605,16 @@ fn prepare_transition(
                 t: morph.mix,
             })
             .collect();
-        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &morph.shapes, &text, &paths, &opts);
+        // The blend renderer has one option set for both sides, so filter each side's ink here
+        // with its own reveal cutoff before morphing.
+        let mut shapes = morph.shapes.clone();
+        for (shape, from_old) in &mut shapes {
+            let cutoff = if *from_old { from_cutoff } else { to_cutoff };
+            if let (Some(until), deckcraft_model::ShapeKind::Ink { strokes }) = (cutoff, &mut shape.kind) {
+                strokes.retain(|stroke| stroke.at_ms.is_none_or(|at| at <= until));
+            }
+        }
+        let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &shapes, &text, &paths, &opts);
         let key = FrameKey::Morph(frame.key.clone(), from);
         put_picture(store, ctx, key.clone(), doc, crate::textures::to_color_image(&image, false));
         frame.morph = Some(key);
@@ -643,9 +646,10 @@ fn prepare_transition(
             let mut key = entry_key(doc, from, size);
             key.step = step;
             key.hidden.clear();
+            key.ink_until_ms = from_cutoff;
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, from_cutoff);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
