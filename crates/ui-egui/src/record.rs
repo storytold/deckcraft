@@ -79,11 +79,17 @@ struct Take {
 #[derive(Default)]
 pub(crate) struct Recorder {
     take: Option<Take>,
+    /// A validated WAV whose insertion failed: kept so Stop can retry or Cancel discard it.
+    pending: Option<(Vec<u8>, crate::FileTarget)>,
 }
 
 impl Recorder {
     pub(crate) fn is_recording(&self) -> bool {
-        self.take.is_some()
+        self.take.is_some() || self.pending.is_some()
+    }
+
+    pub(crate) fn clear_pending(&mut self) {
+        self.pending = None;
     }
 
     /// Seconds captured so far.
@@ -141,6 +147,9 @@ impl Recorder {
     /// the caller can retry or discard it, and a rejected take keeps the microphone running: no
     /// error path here ends the recording state without the caller choosing it.
     pub(crate) fn finish(&mut self, mut mic: Option<&mut (dyn MicIn + '_)>) -> Result<(Vec<u8>, crate::FileTarget), String> {
+        if let Some((wav, target)) = &self.pending {
+            return Ok((wav.clone(), *target));
+        }
         if let Some(mic) = mic.as_mut() {
             self.tick(Some(&mut **mic));
         }
@@ -164,7 +173,10 @@ impl Recorder {
             mic.stop();
         }
         match encode(take.rate, &take.samples) {
-            Ok(wav) => Ok((wav, take.target)),
+            Ok(wav) => {
+                self.pending = Some((wav.clone(), take.target));
+                Ok((wav, take.target))
+            }
             Err(e) => {
                 self.take = Some(take);
                 Err(e)
@@ -175,6 +187,7 @@ impl Recorder {
     /// Stop the microphone and throw the take away.
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
         self.take = None;
+        self.pending = None;
         if let Some(mic) = mic {
             mic.stop();
         }
@@ -250,17 +263,21 @@ impl SlideApp {
         // or its presentation has gone the audio is still real, so keep the take on the slide in
         // view; any other failure keeps its own error.
         match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
-            Ok(()) => self.set_status("Recording inserted on the slide it was made for"),
+            Ok(()) => {
+                self.record.clear_pending();
+                self.set_status("Recording inserted on the slide it was made for");
+            }
             Err(e) if target_gone(&e) => {
                 if let Err(again) = self.session.execute("insert.audio", &params).map(|_| ()) {
-                    let text = format!("Couldn't insert the recording: {again}");
+                    let text = format!("Couldn't insert the recording: {again}. Press Stop to retry or Cancel.");
                     self.set_status(text.clone());
                     return Err(text);
                 }
+                self.record.clear_pending();
                 self.set_status("Recording inserted on the current slide: the one it was made for is gone");
             }
             Err(e) => {
-                self.set_status(format!("Couldn't insert the recording: {e}"));
+                self.set_status(format!("Couldn't insert the recording: {e}. Press Stop to retry or Cancel."));
                 return Err(e);
             }
         }

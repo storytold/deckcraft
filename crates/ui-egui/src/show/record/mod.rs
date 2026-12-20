@@ -121,6 +121,9 @@ pub(crate) struct RecordView {
     /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
     /// clock, exactly as its Record button does.
     pub(crate) pending_start: bool,
+    /// Whether the current start/resume may open the microphone (window-initiated only;
+    /// automation start/resume keeps it off).
+    pub(crate) mic_authorized: bool,
     /// The Discard take button asked for the registered discard command after the shell restores.
     pub(crate) pending_discard: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
@@ -153,6 +156,7 @@ impl Default for RecordView {
             captured: false,
             awaiting_retry: false,
             pending_start: false,
+            mic_authorized: true,
             pending_discard: false,
             close_confirm: false,
             undo_elapsed: None,
@@ -438,13 +442,18 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
             rec.undo(now);
         }
     }
+    let ui_caller = app.session.ui_caller();
+    if rec.status == RecordStatus::Recording && (!was_recording || matches!(cmd, RecordControl::Resume)) {
+        rec.mic_authorized = ui_caller;
+    }
     show.record_view = rec;
     if was_recording && show.record_view.status != RecordStatus::Recording {
         show.finalize_take_segment(app, &doc, now);
     }
     // Only the window's own start/resume opens the microphone; automation cannot resume speech
     // capture on an existing On-microphone take.
-    if app.session.ui_caller()
+    if ui_caller
+        && show.record_view.mic_authorized
         && show.record_view.status == RecordStatus::Recording
         && show.record_view.devices.mic.status == devices::DeviceStatus::On
         && !show.mic_tried
@@ -476,6 +485,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     devices::connect(&mut rec, &app.services, app.session.screen.host_installed());
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
+    let status_before = rec.status;
     let mut keep = true;
     paint_backdrop(ui, layout);
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.
@@ -488,6 +498,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
     canvas::bubble(ui, &rec, layout);
     views::ui(ui, &mut rec, layout);
+    // A start/resume from the Record shell (user or synthetic click) only authorizes microphone
+    // capture when the window itself owns the caller.
+    if rec.status == RecordStatus::Recording && status_before != RecordStatus::Recording {
+        rec.mic_authorized = app.session.ui_caller();
+    }
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
     // narration, its ink, its laser trace and its time — moves into the take now, and nothing
     // gathered afterwards may join it. Resume starts a fresh microphone buffer.
@@ -497,7 +512,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // The microphone follows the take's lifecycle: open it after a start or resume, report a
     // stream that stopped (and a buffer that filled) while capturing, and close it when the user
     // turns the device off. Samples already taken are kept by the pause/stop path above.
-    if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
+    if rec.mic_authorized && rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
         if !show.mic_tried {
             show.open_mic(app.services.mic.as_deref_mut());
             if !show.mic_ok {
