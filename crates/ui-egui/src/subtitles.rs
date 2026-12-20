@@ -35,6 +35,8 @@ pub struct DownloadJob {
     pub total: u64,
     /// The grant in force when the download was started; completion is verified under it.
     roots: Option<Arc<file_access::AutomationRoots>>,
+    /// The show that started the download; a late cancellation must not suppress a successor.
+    show_instance: Option<u64>,
 }
 
 enum DownloadEvent {
@@ -422,6 +424,7 @@ impl Subtitles {
         // grant: otherwise it could write the model outside the folder the person allowed.
         let roots = file_access::current();
         let job_roots = roots.clone();
+        let job_show = self.show_instance;
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -440,7 +443,8 @@ impl Subtitles {
         match spawned {
             Ok(_) => {
                 self.download_error = None;
-                self.download = Some(DownloadJob { rx, cancel, done: 0, total: whisper_tiny().total_bytes(), roots: job_roots });
+                self.download =
+                    Some(DownloadJob { rx, cancel, done: 0, total: whisper_tiny().total_bytes(), roots: job_roots, show_instance: job_show });
             }
             Err(e) => self.download_error = Some(format!("cannot start the download: {e}")),
         }
@@ -537,6 +541,7 @@ impl Subtitles {
             // The worker has exited: only now is the job no longer busy, so a retry cannot share
             // its `.part` path with it. Completion keeps the grant of the job that started it.
             let job_roots = self.download.as_ref().and_then(|job| job.roots.clone());
+            let job_show = self.download.as_ref().and_then(|job| job.show_instance);
             self.download = None;
             if cancelled {
                 // A failed cancelled install has no result to take over the operator's chosen
@@ -545,7 +550,9 @@ impl Subtitles {
                 if result.is_err() {
                     return;
                 }
-                self.suppress_retry = true;
+                // Only the show that owned the cancellation is suppressed; a successor keeps its
+                // own start path and may recover from the completed files.
+                self.suppress_retry = self.show_instance == job_show;
                 self.adopted = None;
                 let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
                 self.verify_off_thread_under(dir, job_roots);
@@ -716,13 +723,20 @@ impl Subtitles {
         }
         // Starting a show reads and hashes the model; an agent's start must stay inside its read grant.
         if !self.model_dir.as_os_str().is_empty() {
-            file_access::check_read_path(&self.model_dir)?;
             let manifest = whisper_tiny();
-            if !manifest
-                .files
-                .iter()
-                .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()))
-            {
+            let readable = file_access::check_read_path(&self.model_dir).is_ok()
+                && manifest
+                    .files
+                    .iter()
+                    .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()));
+            if !readable {
+                self.model = ModelStatus {
+                    state: ModelState::Incomplete,
+                    dir: Some(self.model_dir.clone()),
+                    problem: Some("the model files are outside the read grant".into()),
+                };
+                self.checked = true;
+                self.verify_error = None;
                 return Err("the model files are outside the agent's read grant".into());
             }
         }

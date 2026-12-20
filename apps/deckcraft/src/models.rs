@@ -286,13 +286,15 @@ mod tests {
     }
 
     #[test]
-    fn the_download_loop_reports_a_fetch_failure_and_writes_no_sidecar() {
+    fn the_download_loop_commits_provenance_before_a_fetch_failure() {
         let d = temp("failure");
         let manifest = manifest_with(b"weights", "https://huggingface.co/owner/test/model.safetensors");
         let model_dir = d.join(&manifest.id);
         let err = download_with(&manifest, &model_dir, &mut |_, _| {}, |_, _, _, _, _| Err("the server answered 503".into())).unwrap_err();
         assert!(err.contains("503"), "{err}");
-        assert!(!model_dir.join("manifest.json").exists(), "a failed download leaves no provenance");
+        assert!(model_dir.join("manifest.json").is_file(), "provenance is committed before the model files");
+        assert!(!model_dir.join("model.safetensors").exists(), "the failed fetch leaves no model file");
+        assert!(!model_dir.join(format!("manifest.json.{}.tmp", std::process::id())).exists(), "the sidecar temporary is gone");
     }
 
     #[test]

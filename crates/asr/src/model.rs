@@ -436,10 +436,19 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> std::io::Result<Pa
         return Err(std::io::Error::other("refusing to reuse the sidecar temporary file"));
     }
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    out.write_all(&json)?;
-    out.sync_all()?;
+    let written = (|| -> std::io::Result<()> {
+        out.write_all(&json)?;
+        out.sync_all()
+    })();
     drop(out);
-    std::fs::rename(&tmp, &path)?;
+    if let Err(error) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
+    if let Err(error) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error);
+    }
     Ok(path)
 }
 
