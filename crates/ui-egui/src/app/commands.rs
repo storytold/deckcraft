@@ -71,32 +71,53 @@ fn text_body_for_state<'a>(session: &'a deckcraft_engine::Session, state: &Batch
         return None;
     }
     let d = session.active()?;
+    let slide = d.doc.slides.get(state.slide)?;
     if state.text_notes {
-        return d.doc.slides.get(state.slide).map(|slide| &slide.notes);
+        return Some(&slide.notes);
     }
-    let target =
-        deckcraft_engine::TextSel { shape: state.text_shape?, anchor: (0, 0), caret: (0, 0), cell: state.text_cell, notes: false, line_end: None };
-    deckcraft_engine::cmd::text::body_of(d, &target)
+    let id = state.text_shape?;
+    let mut shape = None;
+    deckcraft_model::walk(&slide.shapes, &mut |candidate, _| {
+        if candidate.id == id {
+            shape = Some(candidate);
+        }
+    });
+    let shape = shape?;
+    if let (Some((row, col)), deckcraft_model::ShapeKind::Table(table)) = (state.text_cell, &shape.kind) {
+        return table.cell(row, col).map(|cell| &cell.text);
+    }
+    shape.text.as_ref()
+}
+
+/// Start offset of the paragraph holding `caret`.
+fn paragraph_start(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
+    let mut offset = 0;
+    for paragraph in &body.paragraphs {
+        let end = offset + paragraph.char_len();
+        if caret <= end {
+            return offset;
+        }
+        offset = end + 1;
+    }
+    offset
+}
+
+/// End offset of the paragraph holding `caret`.
+fn paragraph_end(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
+    let mut offset = 0;
+    for paragraph in &body.paragraphs {
+        let end = offset + paragraph.char_len();
+        if caret <= end {
+            return end;
+        }
+        offset = end + 1;
+    }
+    offset
 }
 
 /// Character length of the batch's current edited text body, when it can be resolved.
 fn selected_text_len(session: &deckcraft_engine::Session, state: &BatchResolution) -> Option<usize> {
-    if !state.text_editing {
-        return None;
-    }
-    let d = session.active()?;
-    if state.text_notes {
-        return d.doc.slides.get(state.slide).map(|slide| slide.notes.text().chars().count());
-    }
-    let target = deckcraft_engine::TextSel {
-        shape: state.text_shape.unwrap_or_default(),
-        anchor: (0, 0),
-        caret: (0, 0),
-        cell: state.text_cell,
-        notes: false,
-        line_end: None,
-    };
-    deckcraft_engine::cmd::text::body_of(d, &target).map(|body| body.text().chars().count())
+    text_body_for_state(session, state).map(|body| body.text().chars().count())
 }
 
 /// Whether `id` names a shape on `slide`.
@@ -455,9 +476,12 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "text.move" => {
                 if state.text_editing {
                     let to = params.get("to").and_then(Value::as_str).unwrap_or("right");
+                    let body = text_body_for_state(&app.session, state);
                     let caret = match to {
-                        "end" | "lineEnd" | "paraEnd" => state.text_len,
-                        "start" | "lineStart" | "paraStart" => 0,
+                        "end" => state.text_len,
+                        "lineEnd" | "paraEnd" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
+                        "start" => 0,
+                        "lineStart" | "paraStart" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
                         "left" | "wordLeft" | "paraUp" | "up" => state.text_caret.saturating_sub(1),
                         _ => state.text_caret.saturating_add(1).min(state.text_len),
                     };

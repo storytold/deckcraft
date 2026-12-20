@@ -86,7 +86,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 // document snapshot is serialized. Cancel at the question never reaches this
                 // branch, so both stay intact until the user has chosen Save. A failed commit keeps
                 // the operation pending and asks again instead of granting Quit and losing the take.
-                if let Err(reason) = finalize_audio_for(app, uid) {
+                // An orphaned recording already answered Don't Save stays retained until Quit is
+                // confirmed, but must not block saving another presentation in the meantime.
+                if !(closing.orphan_discarded && app.audio_orphaned())
+                    && let Err(reason) = finalize_audio_for(app, uid)
+                {
                     closing.reason = Some(reason);
                     step = closing.guard.retry_after_failure();
                     continue;
