@@ -221,7 +221,6 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         && let Some(at) = at
         && ruler::on_dial(&r, view.to_doc(at))
     {
-        let slide = view.to_doc(at);
         grab = Some(Grab::Turn { last: at, at, moved: false });
     }
     if pressed
