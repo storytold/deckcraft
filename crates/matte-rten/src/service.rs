@@ -105,8 +105,7 @@ impl Service {
 
     /// Re-read the model directory. The panel calls this when it opens.
     pub fn refresh(&mut self) {
-        let (root, state) =
-            if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
+        let (root, state) = if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
         self.root = root;
         if self.job.is_some() {
             return;
