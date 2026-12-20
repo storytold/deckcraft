@@ -185,6 +185,10 @@ fn open_capture_into(state: Arc<CaptureState>, generation: u64, live: Arc<Atomic
         }
         keep_stream_error(&err_state.error, &e);
     };
+    // `try_lock` keeps the realtime callback non-blocking. If the UI holds the buffer during a
+    // drain, that callback's frames wait in `spill`: they join the next buffer or, when the
+    // stream stops first, are lost. The shift/loss is bounded by the callbacks that lost the
+    // race; it is accepted here rather than blocking the audio thread.
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
@@ -295,6 +299,8 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
+                        // The device is open: stop() may join this worker promptly from now on.
+                        let _ = tx.send(Ok(()));
                         let (lock, cv) = &*worker_stop;
                         let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         while !*done {

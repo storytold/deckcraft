@@ -157,6 +157,10 @@ fn region_after_reload(region: [i64; 4], same_target: bool, t: &TargetRow) -> [i
 }
 
 fn start(app: &mut SlideApp) {
+    if app.screen.chosen_id.is_some() && app.screen.selected.is_none() {
+        app.screen.error = Some(crate::tl!("Select the display again: the previously chosen display could not be rediscovered").to_string());
+        return;
+    }
     let mut p = serde_json::json!({
         "action": "start",
         "fps": app.screen.fps.max(1),
@@ -193,8 +197,8 @@ fn command(app: &mut SlideApp, action: &str) -> bool {
 
 /// Whether the picker can start a take: the host is ready and either lists a target or chooses the
 /// source itself (`implicit`, as on Linux where `scap` lists none).
-fn can_record(status: &str, targets: usize, implicit: bool, selected: bool) -> bool {
-    status == "ready" && (implicit || (targets > 0 && selected))
+fn can_record(status: &str, targets: usize, implicit: bool, selected: bool, remembered: bool) -> bool {
+    status == "ready" && if remembered { targets > 0 && selected } else { implicit || (targets > 0 && selected) }
 }
 
 fn clock(ms: u64) -> String {
@@ -398,7 +402,13 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     quality.on_hover_text("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better");
                 });
                 ui.add_space(8.0);
-                let ready = can_record(&app.screen.status, app.screen.targets.len(), app.screen.implicit, app.screen.selected.is_some());
+                let ready = can_record(
+                    &app.screen.status,
+                    app.screen.targets.len(),
+                    app.screen.implicit,
+                    app.screen.selected.is_some(),
+                    app.screen.chosen_id.is_some(),
+                );
                 if ui.add_enabled(ready, egui::Button::new(RichText::new("Record").color(Color32::WHITE)).fill(accent)).clicked() {
                     begin = true;
                 }
@@ -513,12 +523,14 @@ mod tests {
     /// disable Record for a missing list (Linux, where `scap` chooses when the recorder is built).
     #[test]
     fn the_picker_starts_without_a_listed_target_when_the_host_picks() {
-        assert!(can_record("ready", 0, true, false), "a self-picking host needs no target");
-        assert!(!can_record("ready", 0, false, false), "a host with neither a target nor a choice cannot record");
-        assert!(can_record("ready", 1, false, true), "a listed target is enough once selected");
-        assert!(!can_record("ready", 1, false, false), "a listed target with no confirmed selection cannot record");
-        assert!(!can_record("unavailable", 1, true, true), "an unsupported host stays unavailable");
-        assert!(!can_record("permissionDenied", 0, true, false), "so does one without permission");
+        assert!(can_record("ready", 0, true, false, false), "a self-picking host needs no target");
+        assert!(!can_record("ready", 0, false, false, false), "a host with neither a target nor a choice cannot record");
+        assert!(can_record("ready", 1, false, true, false), "a listed target is enough once selected");
+        assert!(!can_record("ready", 1, false, false, false), "a listed target with no confirmed selection cannot record");
+        assert!(!can_record("ready", 0, true, false, true), "a remembered unresolved target blocks implicit capture");
+        assert!(can_record("ready", 1, false, true, true), "a remembered target that returned can record");
+        assert!(!can_record("unavailable", 1, true, true, false), "an unsupported host stays unavailable");
+        assert!(!can_record("permissionDenied", 0, true, false, false), "so does one without permission");
     }
 
     /// A failed Refresh clears the visible list but keeps the chosen target id and the fact that
@@ -569,6 +581,19 @@ mod tests {
         super::reload(&mut app, true);
         assert_eq!(app.screen.selected, None, "a gone chosen identity requires a new selection");
         assert_eq!(app.screen.chosen_id, Some(1), "the chosen id is remembered until the user picks another");
+        assert!(
+            !super::can_record(
+                &app.screen.status,
+                app.screen.targets.len(),
+                app.screen.implicit,
+                app.screen.selected.is_some(),
+                app.screen.chosen_id.is_some()
+            ),
+            "a remembered unresolved target keeps Record disabled"
+        );
+        super::start(&mut app);
+        assert!(app.screen.error.as_deref().is_some_and(|e| e.contains("Select the display again")), "{:?}", app.screen.error);
+        assert!(!app.session.screen.is_recording(), "no take starts without the remembered display");
     }
 
     /// Refresh keeps a target that is still listed; when the chosen display's identity changed and
