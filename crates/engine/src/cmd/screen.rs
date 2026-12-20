@@ -15,7 +15,7 @@ use crate::screen::ScreenState;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
-        "show.screenRecord",
+        query "show.screenRecord",
         "Screen Recording",
         ["Record", "Record"],
         None,
@@ -308,7 +308,12 @@ pub(crate) fn insert_take(
 }
 
 /// Insert the finished MP4 on `slide` (the active document's tree) and tag it as a recording.
+/// The editor's selection is put back on both the successful and failed path, so a take
+/// finishing while the user works on another slide does not move them back or clear their
+/// selected shapes; `insert.video` still receives the destination slide as its selection.
 fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::path::Path) -> crate::Result<Value> {
+    let saved = s.active().map(|st| st.selection.clone());
+    let target_slide = slide.or_else(|| saved.as_ref().map(|sel| sel.slide));
     if let Some(slide) = slide
         && let Some(st) = s.active_mut()
     {
@@ -321,13 +326,19 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
     }
     // A failed insert keeps the take; the caller's message names the kept file (see
     // `Session::screen_tick`), not a second message here that would replace that path.
-    let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})))?;
+    let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})));
+    if let Some(saved) = saved
+        && let Some(st) = s.active_mut()
+    {
+        st.selection = saved;
+    }
+    let inserted = inserted?;
     let _ = std::fs::remove_file(file);
     // Tag the shape so Clear Recording can remove takes without touching ordinary videos.
     if let Some(id) = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) {
         let id = deckcraft_model::ShapeId(id);
         let _ = s.edit(|doc, sel| {
-            if let Some(slide) = doc.slides.get_mut(sel.slide) {
+            if let Some(slide) = doc.slides.get_mut(target_slide.unwrap_or(sel.slide)) {
                 let slide = std::sync::Arc::make_mut(slide);
                 if let Some(shape) = slide.shape_mut(id) {
                     shape.tags.push(("deckcraft.recording".into(), "media".into()));
@@ -751,6 +762,76 @@ mod tests {
                 );
             }
             s.execute("text.exit", &json!({})).unwrap();
+        }
+    }
+
+    /// Screen capture controls are not document edits: a metadata request (`targets`) must not
+    /// settle or clear the user's open text-edit Cancel boundary, and none of them journals an
+    /// undo step (the finished take gets its own step through `insert.video`).
+    #[test]
+    fn screen_controls_keep_the_open_text_edit_and_are_not_document_edits() {
+        let mut s = ui_session();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"})).unwrap()["id"].as_u64().unwrap();
+        let text = |s: &Session| {
+            s.doc()
+                .unwrap()
+                .shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap()))
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        s.execute("text.edit", &json!({"id": shape})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.insert", &json!({"text": "changed"})).unwrap();
+        let _ = s.execute(CMD, &json!({"action": "targets"})).expect("targets lists host state");
+        s.finish_text_edit_session(true).unwrap();
+        assert_eq!(text(&s), "orig", "Cancel Text still restores the edit after a capture query");
+        let spec = crate::cmd::find_command(CMD).expect("registered");
+        assert!(!spec.journal && !spec.undoable, "screen capture controls are not document edits");
+        s.execute("text.exit", &json!({})).unwrap();
+    }
+
+    /// A take finishing while the user works on another slide puts the editor's selection back
+    /// after inserting on its destination slide, and leaves it alone when the insert fails.
+    #[test]
+    fn a_background_insert_keeps_the_users_slide_and_selection() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let doc_uid = s.active().unwrap().uid;
+        let slide0 = s.doc().unwrap().doc.slides[0].id;
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 100, 50]})).unwrap()["id"].as_u64().unwrap();
+        let shape = deckcraft_model::ShapeId(u32::try_from(shape).unwrap());
+        let before = s.active().unwrap().selection.clone();
+        assert_eq!(before.slide, 1);
+        assert_eq!(before.shapes, vec![shape]);
+        for missing in [true, false] {
+            let path = std::env::temp_dir().join(format!("deckcraft-bg-take-{}-{missing}.mp4", std::process::id()));
+            if !missing {
+                let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
+                std::fs::copy(fixture, &path).unwrap();
+            }
+            let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
+            let result = insert_take(&mut s, &stopped, Some((doc_uid, slide0)));
+            assert_eq!(result.is_ok(), !missing, "missing={missing}: {result:?}");
+            let after = s.active().unwrap().selection.clone();
+            assert_eq!(after.slide, before.slide, "the user's slide stays selected (missing={missing})");
+            assert_eq!(after.shapes, before.shapes, "the user's selected shape stays selected (missing={missing})");
+            assert_eq!(after.target, before.target);
+            assert_eq!(after.slides, before.slides);
+            assert_eq!(after.text, before.text);
+            assert_eq!(after.cells, before.cells);
+            let landed = s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_)));
+            assert_eq!(landed, !missing, "the take lands on its destination slide only when it inserts");
+            if !missing {
+                assert!(
+                    s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))
+                        && sh.tags.iter().any(|(k, v)| k == "deckcraft.recording" && v == "media")),
+                    "the inserted take is tagged on the destination slide"
+                );
+            }
         }
     }
 }

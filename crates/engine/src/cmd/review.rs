@@ -1203,19 +1203,24 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             duration_ms,
             ..Default::default()
         };
-        // Only a clip this command wrote before is replaced: a shape merely named "Narration"
+        // Only clips this command wrote before are replaced: a shape merely named "Narration"
         // may be the user's text box, picture or group, and its content must survive. A take
-        // grouped with other shapes keeps its tag and must still be found and replaced.
-        let mut found: Option<(ShapeId, bool)> = None;
+        // grouped with other shapes keeps its tag and must still be found and replaced; a
+        // duplicated group can leave several flagged clips on the slide, so every one is
+        // collected: the first is replaced in place and the rest are removed with their
+        // animations, and all their bytes are released unless something else still uses them.
+        let mut found: Vec<(ShapeId, bool, deckcraft_model::MediaId, Option<deckcraft_model::MediaId>)> = Vec::new();
         if let Some(sl) = doc.slides.get(index) {
             deckcraft_model::walk(&sl.shapes, &mut |sh, depth| {
-                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
-                    found = Some((sh.id, depth > 0));
+                if let ShapeKind::Media(c) = &sh.kind
+                    && c.narration
+                {
+                    found.push((sh.id, depth > 0, c.media, c.poster));
                 }
             });
         }
-        let (existing, nested) = match found {
-            Some((id, nested)) => (Some(id), nested),
+        let (existing, nested) = match found.first() {
+            Some((id, nested, _, _)) => (Some(*id), *nested),
             None => (None, false),
         };
         let id = if let Some(id) = existing {
@@ -1238,11 +1243,8 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(sl) = doc.slides.get_mut(index) else {
             return Err(bad("show.narration", format!("no slide {index}")));
         };
-        let mut replaced = None;
-        if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
-            if let ShapeKind::Media(old) = &sh.kind {
-                replaced = Some(old.media);
-            }
+        let sl = Arc::make_mut(sl);
+        if let Some(sh) = deckcraft_model::find_shape_mut(&mut sl.shapes, id) {
             sh.name = "Narration".into();
             sh.hidden = true;
             // A grouped take stays in its owning group's coordinate space; the slide-space
@@ -1252,11 +1254,18 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             }
             sh.kind = ShapeKind::Media(clip);
         }
-        // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
-        // file with nothing drawing it.
-        if let Some(old) = replaced {
-            drop_unused_media(doc, vec![old]);
+        let superseded: Vec<ShapeId> = found.iter().skip(1).map(|(id, ..)| *id).collect();
+        if !superseded.is_empty() {
+            remove_shapes_and_animations(sl, &superseded);
         }
+        // Every replaced take's bytes go with it: old clips' media would otherwise stay in the
+        // file with nothing drawing them.
+        let mut old_media = Vec::new();
+        for (_, _, media, poster) in &found {
+            old_media.push(*media);
+            old_media.extend(poster);
+        }
+        drop_unused_media(doc, old_media);
         Ok(id.0)
     })?;
     Ok(json!({"index": index, "id": id, "bytes": bytes_len, "durationMs": duration_ms}))
@@ -2193,6 +2202,62 @@ mod tests {
         assert_eq!(clip.duration_ms, 1000);
     }
 
+    /// Duplicating a group can leave several narration-flagged clips on the slide: the next
+    /// take replaces one, removes the rest with their animations, and drops the old bytes.
+    #[test]
+    fn narration_replaces_every_flagged_clip_on_the_slide() {
+        use deckcraft_model::Animation;
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let first = s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(4000))})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let first_media = narrations(&s, 0)[0].media;
+        let (second, second_media) = s
+            .edit(|doc, _| {
+                let media = doc.add_media("narration.wav", "audio/wav", tone(8000)).ok_or_else(|| bad("test", "no media id"))?;
+                let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("test", "no id"))?);
+                let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+                sl.shapes.push(Shape {
+                    id,
+                    name: "Narration".into(),
+                    hidden: true,
+                    kind: ShapeKind::Media(MediaClip {
+                        media,
+                        video: false,
+                        volume: 1.0,
+                        autoplay: true,
+                        narration: true,
+                        hide_while_not_playing: true,
+                        duration_ms: 1000,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                });
+                sl.animations.push(Animation { shape: id, ..Default::default() });
+                Ok((id, media))
+            })
+            .unwrap();
+        assert_eq!(narrations(&s, 0).len(), 2);
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(12000))})).unwrap();
+        let after = narrations(&s, 0);
+        assert_eq!(after.len(), 1, "one flagged clip survives: {after:?}");
+        assert_eq!(after[0].duration_ms, 1500);
+        let st = s.doc().unwrap();
+        assert!(st.shape(ShapeId(first as u32)).is_some(), "the first clip is replaced in place");
+        assert!(st.shape(second).is_none(), "the duplicated flagged clip is removed");
+        assert!(st.doc.slides[0].animations.iter().all(|a| a.shape != second), "its animation is removed");
+        assert!(st.doc.media(second_media).is_none(), "the duplicated clip's bytes are dropped");
+        assert!(st.doc.media(first_media).is_none(), "the replaced take's bytes are dropped");
+        s.execute("edit.undo", &json!({})).unwrap();
+        let undone = s.doc().unwrap();
+        assert_eq!(narrations(&s, 0).len(), 2, "undo restores both flagged clips");
+        assert!(undone.shape(second).is_some());
+        assert!(undone.shape(ShapeId(first as u32)).is_some());
+        assert!(undone.doc.media(second_media).is_some());
+        assert!(undone.doc.media(first_media).is_some());
+    }
+
     #[test]
     fn narration_rejects_short_junk_and_a_missing_slide() {
         let mut s = Session::new();
@@ -2438,7 +2503,8 @@ mod tests {
         assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the hyperlink sound keeps the shared bytes");
     }
 
-    /// A text run's click sound keeps its bytes through the same cleanup path.
+    /// A text run's click sound keeps its bytes through the same cleanup path: the narration
+    /// clip stays flagged and is removed, and a separate surviving text shape carries the sound.
     #[test]
     fn clear_narration_keeps_a_shared_text_run_sound() {
         use deckcraft_model::text::{Action, Hyperlink, Paragraph, Run, RunProps, TextBody};
@@ -2447,11 +2513,17 @@ mod tests {
         let wav = tone(4000);
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
         let clip = narrations(&s, 0)[0].clone();
+        let narration = s.doc().unwrap().doc.slides[0]
+            .shapes
+            .iter()
+            .find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration))
+            .expect("narration shape")
+            .id;
         s.edit(|doc, _| {
+            let id = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("test", "no id"))?);
             let Some(sl) = doc.slides.first_mut() else { return Err(crate::cmd::bad("test", "no slide")) };
             let sl = Arc::make_mut(sl);
-            let sh = sl.shapes.iter_mut().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration)).expect("narration shape");
-            let body = sh.text.get_or_insert(TextBody::default());
+            let mut body = TextBody::default();
             body.paragraphs.push(Paragraph {
                 runs: vec![Run::with(
                     "play",
@@ -2469,16 +2541,14 @@ mod tests {
                 )],
                 ..Default::default()
             });
-            // Drop the narration flag in place: the bytes stay shared without removing the
-            // shape, so the surviving run's sound is the only user left to count.
-            if let ShapeKind::Media(m) = &mut sh.kind {
-                m.narration = false;
-            }
+            sl.shapes.push(Shape { id, xfrm: Some(Xfrm::new(10.0, 10.0, 120.0, 40.0)), text: Some(body), ..Default::default() });
             Ok(())
         })
         .unwrap();
         s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
-        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
+        assert!(narrations(&s, 0).is_empty(), "the narration clip is removed");
+        assert!(s.doc().unwrap().shape(narration).is_none(), "its shape is gone");
+        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the surviving run's sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the
     /// narration must keep the media item the cell hyperlink still points at.
