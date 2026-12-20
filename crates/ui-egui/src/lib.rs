@@ -224,6 +224,10 @@ pub struct SlideApp {
     /// in seconds (`Instant::now` panics on wasm). The probe touches several roots, so it runs when
     /// the tab opens and then on a throttle, not on every ribbon draw.
     pub(crate) camera_background_checked: Option<f64>,
+    /// What the Camera Format panel last mirrored into the engine's loader cache, so `Ready` on
+    /// every draw does not clear a real load failure.
+    pub(crate) camera_background_ready: Option<bool>,
+    pub(crate) camera_background_generation: Option<u64>,
     /// Persisted window preferences.
     pub ui: UiState,
     /// Spelling marks checked through the installed host's job service.

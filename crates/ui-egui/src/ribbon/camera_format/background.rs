@@ -41,10 +41,16 @@ pub(super) fn background_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         }
         let state = app.matte.as_mut().map(|m| m.state());
         let ready = state.as_ref().is_some_and(|s| s.is_ready());
+        let generation = app.matte.as_ref().map(|m| m.generation());
         // The session loads the model by itself for `cameo.backgroundPreview` and
-        // `cameo.background.state`; a model installed or removed since then must be retried, so tell
-        // the session what the service above reports.
-        app.session.sync_segmenter(ready);
+        // `cameo.background.state`; a model installed, removed or repaired since then must be
+        // retried. Synchronize on a real readiness/generation change, not on every `Ready` draw:
+        // an unusable but expected-size model stays `Ready` while its loader failure is cached.
+        if app.camera_background_ready != Some(ready) || app.camera_background_generation != generation {
+            app.camera_background_ready = Some(ready);
+            app.camera_background_generation = generation;
+            app.session.sync_segmenter(ready);
+        }
         let can_edit = commands::resolve(ui.ctx(), "cameo.background").enabled;
         let current = current_mode(app);
         for (mode, icon) in [

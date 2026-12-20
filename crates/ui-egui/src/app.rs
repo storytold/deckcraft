@@ -94,6 +94,7 @@ impl SlideApp {
     pub fn new(ctx: &egui::Context, platform: Platform) -> Result<Self, AppError> {
         crate::icons::register();
         let Platform { mut install, host, settings: location, intake, audio_out, mut services, matte, control, frame, at_exit } = platform;
+        let camera_in = services.camera_in.take();
         install.jobs = Some(host.jobs_shared().clone());
         let fonts = ui_fonts().ui_language(host.language_code());
         embed::install(ctx, install, &fonts)?;
@@ -181,7 +182,7 @@ impl SlideApp {
             last_outline: json!("tx1"),
             table_pen: json!({"width": 1.0}),
             session,
-            services: Services::default(),
+            services,
             ui: saved.ui,
             squiggles,
             thesaurus_query: String::new(),
@@ -189,9 +190,11 @@ impl SlideApp {
             anim_preview: None,
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
-            camera: camera::CameraHost::new(services.camera_in.take()),
+            camera: camera::CameraHost::new(camera_in),
             matte,
             camera_background_checked: None,
+            camera_background_ready: None,
+            camera_background_generation: None,
             record: crate::record::Recorder::default(),
             status: None,
             toast: None,
