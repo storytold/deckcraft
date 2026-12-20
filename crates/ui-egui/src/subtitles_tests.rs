@@ -445,7 +445,7 @@ fn a_command_grant_is_kept_for_provider_startup() {
     for name in ["model.safetensors", "config.json", "tokenizer.json"] {
         std::fs::write(outside.join(name), b"not the model").expect("write");
     }
-    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
     let settings = on(SubtitleSettings::default());
     let mut subs = Subtitles::default();
     subs.set_model_dir(outside.clone());
@@ -469,7 +469,7 @@ fn a_confined_recheck_checks_the_grant_before_presence() {
     for name in ["model.safetensors", "config.json", "tokenizer.json"] {
         std::fs::write(outside.join(name), b"not the model").expect("write");
     }
-    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
     let mut subs = Subtitles::default();
     subs.set_model_dir(outside);
     file_access::confine(Some(&roots), || subs.recheck());
@@ -486,7 +486,7 @@ fn a_confined_caller_does_not_see_another_grants_cached_verdict() {
     let allowed = temp_dir("scope-mask");
     let _ = std::fs::remove_dir_all(&allowed);
     std::fs::create_dir_all(&allowed).expect("granted folder");
-    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
     let operator = std::path::PathBuf::from("/models/operator-verified");
     let mut subs = Subtitles::default();
     subs.set_cached_model(ModelStatus { state: ModelState::Ready, dir: Some(operator.clone()), problem: None });
@@ -582,8 +582,8 @@ fn an_agent_folder_grant_confines_the_model_download() {
     let allowed = temp_dir("agent-root");
     let _ = std::fs::remove_dir_all(&allowed);
     std::fs::create_dir_all(&allowed).expect("granted folder");
-    let roots = AutomationRoots::new(&[], &[allowed.clone()]).expect("roots").expect("some");
-    let hook: crate::services::ModelDownloadFn = Arc::new(|_, dir, _| file_access::check_write_path(dir).map_err(|e| e));
+    let roots = AutomationRoots::new(&[], std::slice::from_ref(&allowed)).expect("roots").expect("some");
+    let hook: crate::services::ModelDownloadFn = Arc::new(|_, dir, _| file_access::check_write_path(dir));
     let mut subs = Subtitles::default();
     file_access::confine(Some(&roots), || subs.begin_download(hook));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
