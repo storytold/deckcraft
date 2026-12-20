@@ -642,6 +642,11 @@ impl Show {
     /// A failed start is kept for the status line; a missing or disabled device leaves a
     /// timing-only take, so no samples reach `take_narration` and none are reported as lost.
     pub(crate) fn start_mic(&mut self, mic: &mut MicSlot, enabled: bool) {
+        // A failed save keeps its take staged; do not reopen input for a resume that the retry
+        // path cannot drain or stop.
+        if self.take_save_failed {
+            return;
+        }
         self.mic_tried = false;
         self.mic_ok = false;
         let Some(mic) = mic.as_deref_mut() else { return };

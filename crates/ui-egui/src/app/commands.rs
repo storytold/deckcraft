@@ -270,7 +270,22 @@ impl SlideApp {
                 }
             }
             "show.end" => {
-                self.show = None;
+                if let Some(mut show) = self.show.take() {
+                    let now = show.last_now;
+                    let saved = if let Some(doc) = self.session.active().map(|d| d.doc.clone()) {
+                        crate::show::save_take(self, &mut show, &doc, now)
+                    } else {
+                        false
+                    };
+                    if saved {
+                        show.record_view.finish_capture();
+                        self.show = None;
+                    } else {
+                        show.record_view.captured = true;
+                        self.show = Some(show);
+                        return Err("the recording could not be saved; the take is still open".into());
+                    }
+                }
                 self.media.stop_owned(media::Owner::Show);
             }
             "animation.preview" => {
