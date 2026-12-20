@@ -65,21 +65,24 @@ fn shapes_on_slide(session: &deckcraft_engine::Session, slide: usize) -> Vec<(Sh
     out
 }
 
-/// Character length of the edited text body, when it can be resolved.
-fn selected_text_len(session: &deckcraft_engine::Session) -> Option<usize> {
-    let d = session.active()?;
-    let t = d.selection.text.as_ref()?;
-    if t.notes {
-        return d.doc.slides.get(d.selection.slide).map(|slide| slide.notes.text().chars().count());
+/// Character length of the batch's current edited text body, when it can be resolved.
+fn selected_text_len(session: &deckcraft_engine::Session, state: &BatchResolution) -> Option<usize> {
+    if !state.text_editing {
+        return None;
     }
-    let slide = d.doc.slides.get(d.selection.slide)?;
-    let mut len = None;
-    deckcraft_model::walk(&slide.shapes, &mut |shape, _| {
-        if shape.id == t.shape {
-            len = Some(shape.text.as_ref().map_or(0, |body| body.text().chars().count()));
-        }
-    });
-    len
+    let d = session.active()?;
+    if state.text_notes {
+        return d.doc.slides.get(state.slide).map(|slide| slide.notes.text().chars().count());
+    }
+    let target = deckcraft_engine::TextSel {
+        shape: state.text_shape.unwrap_or_default(),
+        anchor: (0, 0),
+        caret: (0, 0),
+        cell: state.text_cell,
+        notes: false,
+        line_end: None,
+    };
+    deckcraft_engine::cmd::text::body_of(d, &target).map(|body| body.text().chars().count())
 }
 
 /// Whether `id` names a shape on `slide`.
@@ -114,6 +117,7 @@ struct BatchResolution {
     text_notes: bool,
     text_range: bool,
     text_shape: Option<ShapeId>,
+    text_cell: Option<(usize, usize)>,
     range_anchor: Option<(SlideId, SlideId)>,
     slides: Vec<SlideId>,
     clipboard_slides: bool,
@@ -133,6 +137,7 @@ impl BatchResolution {
             text_notes: d.selection.text.as_ref().is_some_and(|t| t.notes),
             text_range: d.selection.text.as_ref().is_some_and(|t| t.is_range()),
             text_shape: d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape),
+            text_cell: d.selection.text.as_ref().and_then(|t| t.cell),
             range_anchor: d.selection.range_anchor,
             slides: d.selection.slides.clone(),
             clipboard_slides: !session.clipboard.slides.is_empty(),
@@ -408,16 +413,23 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 }
             }
             "text.select" => {
+                let pos = |value: Option<&Value>| {
+                    value.and_then(Value::as_array).and_then(|pair| {
+                        let para = pair.first()?.as_u64()?;
+                        let ch = pair.get(1)?.as_u64()?;
+                        Some((usize::try_from(para).ok()?, usize::try_from(ch).ok()?))
+                    })
+                };
                 if state.text_editing
-                    && let Some(anchor) = params.get("anchor")
+                    && let Some(anchor) = pos(params.get("anchor"))
                 {
-                    let caret = params.get("caret").unwrap_or(anchor);
+                    let caret = pos(params.get("caret")).unwrap_or(anchor);
                     state.text_range = anchor != caret;
                 }
             }
             "text.selectAll" => {
                 if state.text_editing {
-                    state.text_range = selected_text_len(&app.session).is_some_and(|len| len > 0);
+                    state.text_range = selected_text_len(&app.session, state).is_some_and(|len| len > 0);
                 }
             }
             "text.move" => {
