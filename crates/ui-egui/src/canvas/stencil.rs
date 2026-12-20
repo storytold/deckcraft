@@ -24,10 +24,11 @@ enum Grab {
     /// Dragging the body: each pass moves the ruler as it is then by the pointer's step since the
     /// last pass, so a concurrent `draw.ruler` write is kept instead of overwritten.
     Move { last: Point },
-    /// Dragging the dial around: the bearing of the last applied step, the press point and whether
-    /// the pointer moved past the click threshold (a click that did not is a request to type the
-    /// angle). Each turn is added to the ruler's current angle.
-    Turn { last: f64, at: Pos2, moved: bool },
+    /// Dragging the dial around: the pointer position of the last applied step, the press point and
+    /// whether the pointer moved past the click threshold (a click that did not is a request to
+    /// type the angle). Each bearing step is measured about the ruler's current centre and added
+    /// to its current angle, so a concurrent placement does not turn it.
+    Turn { last: Pos2, at: Pos2, moved: bool },
 }
 
 /// How far the pointer must move before the dial turns: a press that stays within this distance
@@ -60,6 +61,12 @@ fn dial_id(_ui: &Ui) -> egui::Id {
 /// The temp-store key of the active grab.
 fn grab_id(ui: &Ui) -> egui::Id {
     ui.scope_id().with("stencil_ruler_grab")
+}
+
+/// Drop a grab kept across a pass that does not show the overlay (an animation preview), so a
+/// release there cannot leave a stale grab for the next press.
+pub(super) fn forget_grab(ui: &Ui) {
+    ui.data_mut(|d| d.remove_temp::<Option<Grab>>(grab_id(ui)));
 }
 
 /// Wheel notches left over from the last frame: a trackpad sends a few points at a time, so the
@@ -215,7 +222,7 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         && ruler::on_dial(&r, view.to_doc(at))
     {
         let slide = view.to_doc(at);
-        grab = Some(Grab::Turn { last: atan2_deg(r.center(), slide), at, moved: false });
+        grab = Some(Grab::Turn { last: at, at, moved: false });
     }
     if pressed
         && canvas_press
@@ -224,12 +231,7 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
         && hit(&r, view, at)
     {
         let slide = view.to_doc(at);
-        grab = Some(if ruler::on_dial(&r, slide) {
-            let bearing = atan2_deg(r.center(), slide);
-            Grab::Turn { last: bearing, at, moved: false }
-        } else {
-            Grab::Move { last: slide }
-        });
+        grab = Some(if ruler::on_dial(&r, slide) { Grab::Turn { last: at, at, moved: false } } else { Grab::Move { last: slide } });
         consumed = true;
         ui.ctx().request_repaint();
     }
@@ -248,9 +250,11 @@ pub(super) fn overlay(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace, canv
                 let moved = moved || (at - press).length() > TURN_THRESHOLD;
                 let mut next = Grab::Turn { last, at: press, moved };
                 if moved {
-                    let bearing = atan2_deg(r.center(), slide);
-                    let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(r.angle + bearing - last)}));
-                    next = Grab::Turn { last: bearing, at: press, moved };
+                    // Both bearings use the ruler's current centre, so moving the ruler while the
+                    // dial is held does not turn it without pointer movement.
+                    let step = atan2_deg(r.center(), slide) - atan2_deg(r.center(), view.to_doc(last));
+                    let _ = app.run("draw.ruler", serde_json::json!({"angle": ruler::normalize_angle(r.angle + step)}));
+                    next = Grab::Turn { last: at, at: press, moved };
                 }
                 grab = Some(next);
             }

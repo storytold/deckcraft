@@ -895,9 +895,49 @@ fn an_external_ruler_write_during_a_dial_drag_is_kept() {
     h.run_steps(2);
     let after = h.state().session.view.ruler;
     assert!((after.angle - 180.0).abs() < 1e-3, "the next step applies to the client's angle: {after:?}");
+    // A concurrent placement while the pointer is stationary does not turn it either: both
+    // bearings are measured about the ruler's current centre.
+    h.state_mut().session.execute("draw.ruler", &json!({"x": 290.0})).unwrap();
+    h.run_steps(1);
+    assert!((h.state().session.view.ruler.angle - 180.0).abs() < 1e-6, "a placement did not turn the held dial: {:?}", h.state().session.view.ruler);
 }
 
-/// #1964: the degree dial is a control: the keyboard opens the angle editor as a click does.
+/// #1964: a grab held when an animation preview starts is dropped with the overlay, so the
+/// release during the preview cannot leave a stale grab for the next press.
+#[test]
+fn a_grab_is_dropped_when_an_animation_preview_takes_over() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.state_mut().session.execute("shape.insert", &json!({"preset": "rect", "rect": [50.0, 50.0, 100.0, 50.0]})).unwrap();
+    h.state_mut().session.execute("animation.set", &json!({"effect": "fade", "duration": 4000})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.view.ruler;
+    let body = screen(h.state(), 400.0, 200.0);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // The preview starts while the button is held and takes the overlay away.
+    h.state_mut().run("animation.preview", json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().anim_preview.is_some(), "the preview is running");
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    h.state_mut().run("animation.preview", json!({"on": false})).unwrap();
+    h.run_steps(1);
+    // A press away from the ruler must start fresh: the stale grab cannot move the ruler.
+    let off = screen(h.state(), 100.0, 400.0);
+    h.hover_at(off);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: off, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(off + vec2(20.0, 20.0)));
+    h.run_steps(2);
+    h.event(Event::PointerButton { pos: off + vec2(20.0, 20.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(2);
+    assert_eq!(h.state().session.view.ruler.x, before.x, "the stale grab did not move the ruler: {:?}", h.state().session.view.ruler);
+}
+
 #[test]
 fn the_dial_opens_the_angle_editor_from_the_keyboard() {
     let mut h = harness();

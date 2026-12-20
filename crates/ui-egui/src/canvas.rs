@@ -109,7 +109,11 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         picture::show(app, ui, &space);
         app.perf.render_ms = app.picture.last_render_ms;
         media::show_frames(app, ui, &space);
-        if !app.anim_preview_active() {
+        if app.anim_preview_active() {
+            // The overlay does not run during a preview: drop any grab it was holding so a
+            // release there cannot leave a stale grab for the next press.
+            stencil::forget_grab(ui);
+        } else {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
             guides::show_guides(app, ui, &space, canvas_id);
