@@ -101,6 +101,21 @@ fn max_samples_for(rate: u32) -> usize {
     (rate as usize).saturating_mul(60 * 10)
 }
 
+/// Move frames a callback parked while the UI held the buffer into the attempt's samples. The
+/// caller holds the buffer lock; the pending lock only guards this short move.
+fn append_pending(state: &CaptureState, g: &mut Capture, cap: usize) {
+    let pending = std::mem::take(&mut *state.pending.lock().unwrap_or_else(PoisonError::into_inner));
+    if pending.is_empty() {
+        return;
+    }
+    if g.samples.len() + pending.len() > cap {
+        state.dropped.store(true, Ordering::Relaxed);
+    }
+    g.written = g.written.saturating_add(pending.len());
+    let room = cap.saturating_sub(g.samples.len());
+    g.samples.extend(pending.into_iter().take(room));
+}
+
 #[derive(Default)]
 struct Capture {
     rate: u32,
@@ -115,6 +130,9 @@ struct Capture {
 #[derive(Default)]
 struct CaptureState {
     buf: Mutex<Capture>,
+    /// Frames a realtime callback could not publish because the UI held `buf`; the next callback
+    /// and every drain/stop take them, keeping them on the slide they were captured on.
+    pending: Mutex<Vec<f32>>,
     error: ErrorSlot,
     /// The device went away while capturing: the take ends, unlike a single dropped buffer.
     dead: Arc<AtomicBool>,
@@ -189,26 +207,27 @@ fn open_capture_into(state: Arc<CaptureState>, generation: u64, live: Arc<Atomic
     // The rate must be visible before the stream exists: some backends start a worker inside
     // `build_input_stream`, before `play()`.
     state.buf.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
-    // `try_lock` keeps the realtime callback non-blocking. If the UI holds the buffer during a
-    // drain, that callback's frames wait in `spill`: they join the next buffer or, when the
-    // stream stops first, are lost. The shift/loss is bounded by the callbacks that lost the
-    // race; it is accepted here rather than blocking the audio thread.
+    // `try_lock` keeps the realtime callback non-blocking on the buffer. A callback that loses
+    // the race parks its frames in the shared pending buffer, which the next callback and every
+    // drain take, so frames stay with the slide they were captured on instead of shifting.
     macro_rules! capture_stream {
         ($sample:ty) => {{
-            let mut spill: Vec<f32> = Vec::new();
             let data_state = state.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[$sample], _| {
-                    spill.extend(data.iter().map(|s| s.to_sample::<f32>()));
+                    let all: Vec<f32> = data.iter().map(|s| s.to_sample::<f32>()).collect();
                     if let Ok(mut g) = data_state.buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
+                        append_pending(&data_state, &mut g, cap);
                         let frames = all.len() / channels.max(1);
                         if g.samples.len() + frames > cap {
                             data_state.dropped.store(true, Ordering::Relaxed);
                         }
                         g.written = g.written.saturating_add(frames);
                         push_mono(&mut g.samples, &all, channels, cap);
+                    } else {
+                        let mut pending = data_state.pending.lock().unwrap_or_else(PoisonError::into_inner);
+                        push_mono(&mut pending, &all, channels, usize::MAX);
                     }
                 },
                 err,
@@ -329,11 +348,15 @@ impl MicIn for CpalIn {
     }
 
     fn take(&mut self) -> (u32, Vec<f32>) {
-        let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state.clone();
+        let mut g = state.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
+        if rate > 0 {
+            append_pending(&state, &mut g, max_samples_for(rate));
+        }
         let samples = std::mem::take(&mut g.samples);
         g.written = 0;
-        self.state.dropped.store(false, Ordering::Relaxed);
+        state.dropped.store(false, Ordering::Relaxed);
         (rate, samples)
     }
 
@@ -351,11 +374,15 @@ impl MicIn for CpalIn {
     }
 
     fn drain(&mut self) -> MicDrain {
-        let mut g = self.state.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state.clone();
+        let mut g = state.buf.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = g.rate;
+        if rate > 0 {
+            append_pending(&state, &mut g, max_samples_for(rate));
+        }
         let samples = std::mem::take(&mut g.samples);
         let written = std::mem::take(&mut g.written);
-        let dropped = self.state.dropped.swap(false, Ordering::Relaxed);
+        let dropped = state.dropped.swap(false, Ordering::Relaxed);
         let seconds = (written > 0 && rate > 0).then(|| written as f64 / f64::from(rate));
         MicDrain { rate, samples, seconds, dropped }
     }
