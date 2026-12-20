@@ -687,7 +687,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
                 meshes.push(mask);
             }
-            let clipped = cx.painter.with_clip_rect(slide_rect);
+            // A wipe reveal clips the slide's Cameo; the live layer must use the same region or it
+            // covers the still-hidden part of the shape.
+            let reveal = st.clip.map(|c| {
+                let a = to_screen(deckcraft_geom::Point::new(x.w * c[0], x.h * c[1]));
+                let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
+                Rect::from_two_pos(a, b).intersect(slide_rect)
+            });
+            let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live

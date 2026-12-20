@@ -225,7 +225,13 @@ impl CameraHost {
                     }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
-                        if !matches!(self.status, CameraStatus::Failed(_)) {
+                        // The bounded queue may have been full when the worker failed: the reason
+                        // is kept outside it so the status never degrades to a plain "off".
+                        let terminal = session.terminal.lock().ok().and_then(|mut kept| kept.take());
+                        if let Some(error) = terminal {
+                            self.notice = Some(error_text(&error));
+                            self.status = CameraStatus::Failed(error);
+                        } else if !matches!(self.status, CameraStatus::Failed(_)) {
                             self.status = CameraStatus::Off;
                         }
                         ended = true;

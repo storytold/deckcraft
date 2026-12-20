@@ -86,7 +86,11 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
             .show(ui, |ui| {
                 ui.set_max_width(520.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    let label = ui.add(egui::Label::new(egui::RichText::new(&text).font(theme::font(13.0)).color(t.text)).wrap());
+                    // A failure toast can be the only visible notice (the status bar is hidden on
+                    // the File page): a live region announces the change once, not per repaint.
+                    label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+                    ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
                     let (r, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
                     if resp.hovered() {

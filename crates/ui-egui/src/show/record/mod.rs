@@ -334,8 +334,21 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
-    ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
-    // The slide is drawn by the show before this call; the pane backgrounds sit around it.
+    // The slide is already painted when this shell runs: fill only the chrome around it, or the
+    // backdrop would cover the very content the Record view is for.
+    let full = layout.full;
+    let slide = layout.slide;
+    let backdrop = Color32::from_rgb(16, 16, 18);
+    for band in [
+        Rect::from_min_max(full.min, pos2(full.max.x, slide.min.y)),
+        Rect::from_min_max(pos2(full.min.x, slide.max.y), full.max),
+        Rect::from_min_max(pos2(full.min.x, slide.min.y), pos2(slide.min.x, slide.max.y)),
+        Rect::from_min_max(pos2(slide.max.x, slide.min.y), pos2(full.max.x, slide.max.y)),
+    ] {
+        if band.width() > 0.0 && band.height() > 0.0 {
+            ui.painter().rect_filled(band, CornerRadius::ZERO, backdrop);
+        }
+    }
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);

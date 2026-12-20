@@ -1,7 +1,7 @@
 //! Windows/macOS/Linux camera capture over `cameras` (pinned `=0.3.2`).
 
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -23,7 +23,7 @@ const TERMINAL_WAIT: Duration = Duration::from_millis(50);
 
 /// Told to the worker thread. `Start` always replaces any running camera first.
 enum Command {
-    Start(CameraRequest, SyncSender<CameraEvent>),
+    Start(CameraRequest, SyncSender<CameraEvent>, Arc<Mutex<Option<CameraError>>>),
     Stop,
     Quit,
 }
@@ -73,8 +73,9 @@ impl SystemCamera {
 /// worker thread has exited; the caller decides whether to respawn it.
 fn send_start(commands: &Sender<Command>, request: &CameraRequest) -> Result<CameraSession, ()> {
     let (events, receiver) = mpsc::sync_channel(EVENT_CAPACITY);
-    commands.send(Command::Start(request.clone(), events)).map_err(|_| ())?;
-    Ok(CameraSession { started_at: web_time::Instant::now(), events: receiver })
+    let terminal = Arc::new(Mutex::new(None));
+    commands.send(Command::Start(request.clone(), events, terminal.clone())).map_err(|_| ())?;
+    Ok(CameraSession { started_at: web_time::Instant::now(), events: receiver, terminal })
 }
 
 impl CameraIn for SystemCamera {
@@ -157,6 +158,7 @@ struct Running {
     events: SyncSender<CameraEvent>,
     device: CameraDesc,
     fps: f32,
+    terminal: Arc<Mutex<Option<CameraError>>>,
     seq: u64,
     /// Whether `Opened` has been sent (it waits for the first frame, whose size is authoritative on
     /// macOS even when `Camera::config` echoes the request).
@@ -169,14 +171,20 @@ fn run(commands: Receiver<Command>) {
         if let Some(current) = running.as_mut() {
             match cameras::next_frame(&current.camera, FRAME_WAIT) {
                 Ok(frame) => {
-                    if !deliver(current, frame) {
-                        running = None;
+                    if !deliver(current, frame)
+                        && let Some(done) = running.take()
+                    {
+                        discard(done.camera);
                     }
                 }
                 Err(cameras::Error::Timeout) => {}
                 Err(error) => {
-                    send_terminal(&current.events, CameraEvent::Failed(map_error(error)));
-                    running = None;
+                    let error = map_error(error);
+                    *current.terminal.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(error.clone());
+                    send_terminal(&current.events, CameraEvent::Failed(error));
+                    if let Some(done) = running.take() {
+                        discard(done.camera);
+                    }
                 }
             }
         }
@@ -184,12 +192,20 @@ fn run(commands: Receiver<Command>) {
         // otherwise keep `Stop` and `Quit` waiting for a timeout that does not come.
         let Some(command) = next_command(&commands, running.is_some()) else { continue };
         match command {
-            Command::Start(request, events) => {
-                // Drop the old camera before opening the new one: a device cannot be opened twice.
-                drop(running.take());
-                running = open(&request, events);
+            Command::Start(request, events, terminal) => {
+                // Replacing the device must not wait on the old backend's destructor: a stalled
+                // v4l stream joins its capture thread forever inside `cameras`' Drop. Hand the
+                // drop to a detached reaper so this worker can accept the next Start.
+                if let Some(old) = running.take() {
+                    discard(old.camera);
+                }
+                running = open(&request, events, terminal);
             }
-            Command::Stop => running = None,
+            Command::Stop => {
+                if let Some(old) = running.take() {
+                    discard(old.camera);
+                }
+            }
             Command::Quit => return,
         }
     }
@@ -218,7 +234,7 @@ fn clamp_fps(wanted: f64, min: f64, max: f64) -> f64 {
     if min.is_finite() && max.is_finite() && min <= max { wanted.clamp(min, max) } else { wanted }
 }
 
-fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Running> {
+fn open(request: &CameraRequest, events: SyncSender<CameraEvent>, terminal: Arc<Mutex<Option<CameraError>>>) -> Option<Running> {
     let devices = match cameras::devices() {
         Ok(devices) => devices,
         Err(error) => {
@@ -261,7 +277,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
     // The backend selects a native media type and reports the rate it actually negotiated; the
     // requested/clamped estimate can differ (e.g. a 60 fps type for a 30 fps request).
     let fps = applied_fps(camera.config.framerate, fps);
-    Some(Running { camera, events, device: desc(device), fps, seq: 0, opened: false })
+    Some(Running { camera, events, device: desc(device), fps, terminal, seq: 0, opened: false })
 }
 
 /// The largest frame this preview accepts, in bytes (`4 * width * height`): a device report is not
@@ -331,6 +347,12 @@ fn send_terminal(events: &SyncSender<CameraEvent>, mut event: CameraEvent) {
 /// publish one.
 fn applied_fps(opened: u32, estimated: f32) -> f32 {
     if opened > 0 { opened as f32 } else { estimated }
+}
+
+/// Drop `value` on its own thread: the camera backend's destructor can join a capture thread that
+/// never returns, and the worker must stay able to take the next command.
+fn discard<T: Send + 'static>(value: T) {
+    let _ = thread::Builder::new().name("deckcraft-camera-reaper".into()).spawn(move || drop(value));
 }
 
 fn stream_config(request: &CameraRequest) -> cameras::StreamConfig {
@@ -511,5 +533,25 @@ mod tests {
         let session = camera.start_with(&CameraRequest::default(), drain).expect("the retry spawns a new worker");
         drop(session);
         camera.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SlowDrop;
+
+    impl Drop for SlowDrop {
+        fn drop(&mut self) {
+            thread::sleep(Duration::from_millis(300));
+        }
+    }
+
+    #[test]
+    fn discard_does_not_wait_for_a_blocking_drop() {
+        let start = std::time::Instant::now();
+        discard(SlowDrop);
+        assert!(start.elapsed() < Duration::from_millis(100), "the reaper owns the blocking drop");
     }
 }

@@ -263,6 +263,9 @@ pub struct CameraSession {
     pub started_at: Instant,
     /// Bounded event channel owned by the worker. Drain with `try_recv`; never block the UI.
     pub events: Receiver<CameraEvent>,
+    /// A terminal failure kept outside the bounded frame queue: if the channel was full when the
+    /// worker ended, the host still finds the reason here after `Disconnected`.
+    pub terminal: std::sync::Arc<std::sync::Mutex<Option<CameraError>>>,
 }
 
 /// A camera backend the host injects. Implementations must be safe to create without a device and
@@ -486,7 +489,7 @@ pub mod testing {
                 seq = seq.wrapping_add(1);
             }
             self.lock().seq = seq;
-            Ok(CameraSession { started_at: Instant::now(), events: rx })
+            Ok(CameraSession { started_at: Instant::now(), events: rx, terminal: std::sync::Arc::new(std::sync::Mutex::new(None)) })
         }
 
         fn stop(&mut self) {
