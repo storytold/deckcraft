@@ -328,6 +328,64 @@ fn a_foreign_namespace_mode_is_not_read() {
     assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Normal));
 }
 
+/// A feed in the default namespace is expanded without inventing a bogus prefix.
+#[test]
+fn a_default_namespace_feed_gains_the_selected_mode() {
+    let raw = "<liveFeedProps xmlns=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<backgroundProps><Blur/></backgroundProps>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Blur));
+}
+
+/// Expanding a self-closing `backgroundProps` keeps its namespace declaration (and other attrs).
+#[test]
+fn a_self_closing_background_props_keeps_its_namespace() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><bg:backgroundProps xmlns:bg=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("xmlns:bg=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\""), "{xml}");
+    assert!(xml.contains("<bg:Removed/>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Removed));
+}
+
+/// A mode element carrying attributes is recognized and replaced whole.
+#[test]
+fn a_mode_element_with_attributes_is_replaced() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundProps><alf:Normal xmlns:x=\"urn:v\"/></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("<alf:Normal"), "the attributed mode is replaced: {xml}");
+    assert!(xml.contains("<alf:Blur/>"), "{xml}");
+}
+
+/// A direct foreign-namespace mode child is metadata; only the livefeed mode is replaced.
+#[test]
+fn a_direct_foreign_mode_child_survives() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundProps><x:Blur xmlns:x=\"urn:vendor\"/><alf:Normal/></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Blur)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<x:Blur xmlns:x=\"urn:vendor\"/>"), "{xml}");
+    assert!(!xml.contains("<alf:Normal/>"), "{xml}");
+    assert!(xml.contains("<alf:Blur/>"), "{xml}");
+}
+
+/// A nested same-name mode element does not terminate the replacement early.
+#[test]
+fn a_nested_mode_element_is_replaced_without_a_stray_close() {
+    let raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"><alf:backgroundProps><alf:Blur><alf:Blur/></alf:Blur></alf:backgroundProps></alf:liveFeedProps>";
+    let p = with_raw_feed(raw, Some(CameraBackground::new(CameraBackgroundMode::Removed)));
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(!xml.contains("</alf:Blur>"), "no stray end tag: {xml}");
+    assert!(xml.contains("<alf:Removed/>"), "{xml}");
+    assert_eq!(cameo_background_of(&bytes).map(|b| b.mode), Some(CameraBackgroundMode::Removed));
+}
+
 #[test]
 fn an_ordinary_svg_picture_is_not_a_cameo() {
     let mut p = deck("plain.svg", svg());

@@ -207,20 +207,21 @@ impl Service {
         let meta = std::fs::metadata(path).ok()?;
         let modified = meta.modified().ok()?;
         let size = meta.len();
+        let sampled = crate::model::RtenSegmenter::sampled_identity(std::path::Path::new(path)).rotate_left(41);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            let marker = meta.ino() ^ (meta.ctime() as u64).rotate_left(17) ^ meta.ctime_nsec() as u64;
+            let marker = meta.ino() ^ (meta.ctime() as u64).rotate_left(17) ^ meta.ctime_nsec() as u64 ^ sampled;
             return Some(FileIdentity { modified, size, marker });
         }
         #[cfg(windows)]
         {
             use std::os::windows::fs::MetadataExt;
-            let marker = meta.creation_time();
+            let marker = meta.creation_time() ^ sampled;
             return Some(FileIdentity { modified, size, marker });
         }
         #[cfg(not(any(unix, windows)))]
-        Some(FileIdentity { modified, size, marker: 0 })
+        Some(FileIdentity { modified, size, marker: sampled })
     }
 
     /// Create the worker, if there is not one. The model is loaded on the worker's own thread: a

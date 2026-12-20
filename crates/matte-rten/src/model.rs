@@ -380,9 +380,9 @@ impl RtenSegmenter {
     /// repairing the weights in place is adopted without a restart.
     pub fn installed_identity() -> Option<u64> {
         let path = model_roots().iter().find_map(|root| present_model(root))?;
-        let meta = std::fs::metadata(path).ok()?;
+        let meta = std::fs::metadata(&path).ok()?;
         let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
-        let mut identity = modified ^ meta.len().rotate_left(7);
+        let mut identity = modified ^ meta.len().rotate_left(7) ^ Self::sampled_identity(Path::new(&path)).rotate_left(43);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -394,6 +394,27 @@ impl RtenSegmenter {
             identity ^= meta.creation_time().rotate_left(37);
         }
         Some(identity)
+    }
+
+    /// A cheap content fingerprint: the first, middle and last 64 KiB plus the length, hashed. It
+    /// changes when a replacement preserves size and modification time, without reading all 191 MB.
+    pub(crate) fn sampled_identity(path: &Path) -> u64 {
+        use std::hash::{Hash, Hasher};
+        use std::io::{Read, Seek, SeekFrom};
+
+        let Ok(mut file) = std::fs::File::open(path) else { return 0 };
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        for pos in [0u64, len / 2, len.saturating_sub(64 * 1024)] {
+            if file.seek(SeekFrom::Start(pos)).is_err() {
+                break;
+            }
+            let Ok(n) = file.read(&mut buf) else { break };
+            buf[..n].hash(&mut hasher);
+        }
+        len.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Load from the first model root that holds a verified install.
