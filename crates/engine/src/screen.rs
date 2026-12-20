@@ -1344,7 +1344,12 @@ mod tests {
         assert!(why.contains("the capture source is gone"), "{why}");
         assert!(!s.is_recording());
         let kept = pump(&mut s);
-        assert_eq!((kept.frames, kept.width, kept.height), (1, 160, 120));
+        assert_eq!(
+            (kept.frames, kept.width, kept.height),
+            (31, 160, 120),
+            "the single recorded picture is repeated for the second the source existed before failing"
+        );
+        assert!(kept.duration_ms >= 1000, "the failure cutoff keeps the elapsed recording time: {}", kept.duration_ms);
         assert!(kept.path.is_file());
         assert_eq!(ended(&mut s), None, "the take is handed over once");
         let _ = std::fs::remove_file(&kept.path);
