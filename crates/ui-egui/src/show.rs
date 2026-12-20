@@ -874,6 +874,9 @@ impl Show {
                 self.media_slide = None;
                 let departing = self.current_slide;
                 self.current_slide = i;
+                // Entering a slide starts a new visit: drop any earlier visit's laser trace so a
+                // final visit without laser samples does not retain the old one.
+                self.laser_saved.retain(|(s, _)| *s != i);
                 let already_drained = self.drained_departure.take() == Some(departing);
                 if self.keeps_recording() {
                     self.timings.push((departing, now - self.slide_start));
@@ -1342,10 +1345,6 @@ fn merged_lasers(show: &Show) -> std::collections::BTreeMap<usize, Vec<(f64, f64
     let mut lasers: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
     for (i, pts) in &show.laser_saved {
         let entry = lasers.entry(*i).or_default();
-        let revisits = entry.last().is_some_and(|(_, _, last)| pts.first().is_some_and(|(_, _, first)| *first < *last));
-        if revisits {
-            entry.clear();
-        }
         for point in pts {
             if entry.len() < 4096 {
                 entry.push(*point);

@@ -39,9 +39,6 @@ pub struct CameraHost {
     texture: Option<(u64, TextureHandle)>,
     /// The Cameo Preview toggle in the Camera Format tab.
     preview: bool,
-    /// The running show's identity and current slide, so a new show — or an explicit jump to a
-    /// hidden slide — recomputes whether it has a cameo.
-    show_instance: Option<(u64, usize)>,
     /// The running show contains at least one cameo, so the camera is live on it.
     show_wants: bool,
     /// The last value of `preview || show_wants` a start/stop acted on.
@@ -66,7 +63,6 @@ impl Default for CameraHost {
             frame: None,
             texture: None,
             preview: false,
-            show_instance: None,
             show_wants: false,
             wanted: false,
             over: vec![],
@@ -100,12 +96,6 @@ impl CameraHost {
 
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
-    }
-
-    /// The show whose camera need is already known; the logic pass compares this to the live
-    /// show's identity and slide before cloning the presentation.
-    pub(crate) fn show_instance(&self) -> Option<(u64, usize)> {
-        self.show_instance
     }
 
     /// A sentence for a tooltip or the status bar.
@@ -187,10 +177,6 @@ impl CameraHost {
     /// Cameo only there must not start the camera. A show that contains a cameo wants the camera
     /// even when the editor's preview toggle is off, as in PowerPoint's slide show.
     pub fn set_show(&mut self, instance: Option<(u64, usize)>, doc: Option<&Presentation>) {
-        if self.show_instance == instance {
-            return;
-        }
-        self.show_instance = instance;
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
@@ -1041,9 +1027,6 @@ impl SlideApp {
 /// slide. The slide matters: an explicit jump can land on a hidden slide whose Cameo must not
 /// start the camera.
 pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)>) {
-    if app.camera.show_instance() == current {
-        return;
-    }
     let doc = if current.is_some()
         && let Some(uid) = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0)
     {
