@@ -359,7 +359,8 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 (Some(requested), Some(saved)) => Arc::ptr_eq(requested, saved),
                 _ => false,
             };
-            if !wrote_requested {
+            let wrote_live = live.as_ref().is_none_or(|live| written.as_ref().is_some_and(|saved| Arc::ptr_eq(live, saved)));
+            if !wrote_requested || !wrote_live {
                 return Some(if written.is_some() && live.is_some() { GuardStep::Save(uid) } else { closing.guard.retry_after_failure() });
             }
             if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
