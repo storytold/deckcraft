@@ -96,22 +96,24 @@ impl Session {
         Ok(())
     }
 
-    pub(super) fn execute_dup_in_place(&mut self, ids: &[ShapeId]) -> Result<()> {
+    pub(super) fn execute_dup_in_place(&mut self, ids: &[ShapeId]) -> Result<Vec<(ShapeId, Xfrm)>> {
         self.edit(|doc, sel| {
             let list = cmd::current_shapes(doc, sel).cloned().unwrap_or_default();
             let mut copies: Vec<Shape> = list.iter().filter(|x| ids.contains(&x.id)).cloned().collect();
             let boxes: Vec<Xfrm> = copies.iter().map(|c| xfrm_of(doc, sel, c)).collect();
             cmd::edit::detach_on_slide(doc, sel, &mut copies);
             cmd::edit::reid("edit.duplicate", doc, &mut copies)?;
+            // Copies follow stacking order, which can differ from the selection order.
+            let mut origins = Vec::with_capacity(copies.len());
             for (c, b) in copies.iter_mut().zip(boxes) {
                 c.xfrm = Some(b);
                 c.ph = None;
+                origins.push((c.id, b));
             }
-            let new_ids: Vec<ShapeId> = copies.iter().map(|c| c.id).collect();
             let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("duplicate", "no slide"))?;
             shapes.extend(copies);
-            sel.shapes = new_ids;
-            Ok(())
+            sel.shapes = origins.iter().map(|(id, _)| *id).collect();
+            Ok(origins)
         })
     }
 

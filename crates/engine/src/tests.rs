@@ -7700,6 +7700,62 @@ fn shift_before_pointer_down_moves_both_selected_pictures() {
 }
 
 #[test]
+fn ctrl_shift_drag_copies_once_along_the_dominant_axis() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let ids = [ShapeId(a as u32), ShapeId(b as u32)];
+    let boxes = ids.map(|id| s.doc().unwrap().shape(id).unwrap().xfrm.unwrap());
+    let before = s.doc().unwrap().doc.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    // Select the differently sized pictures in reverse stacking order for the vertical drag.
+    for (selection, dx, dy, offset) in [(vec![a], 64.0, 12.0, (64.0, 0.0)), (vec![b, a], 12.0, -64.0, (0.0, -64.0))] {
+        s.execute("edit.select", &json!({"ids": selection})).unwrap();
+        let original = s.doc().unwrap().selection.shapes.clone();
+        let event = |kind, fraction| PointerEvent { mods, ..tev(kind, 178.0 + dx * fraction, 181.0 + dy * fraction) };
+        s.pointer(event(PointerKind::Down, 0.0)).unwrap();
+        s.pointer(event(PointerKind::Drag, 0.5)).unwrap();
+        s.pointer(event(PointerKind::Drag, 1.0)).unwrap();
+        s.pointer(event(PointerKind::Up, 1.0)).unwrap();
+
+        let st = s.doc().unwrap();
+        assert_eq!(st.shapes().len(), ids.len() + original.len());
+        assert_eq!(st.selection.shapes.len(), original.len());
+        assert_eq!(ids.map(|id| st.shape(id).unwrap().xfrm.unwrap()), boxes, "originals stay put");
+        for (&id, start) in st.selection.shapes.iter().zip(boxes) {
+            let expected = model::Xfrm { x: start.x + offset.0, y: start.y + offset.1, ..start };
+            assert_eq!(st.shape(id).unwrap().xfrm, Some(expected));
+        }
+        assert_eq!(st.history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+        assert_eq!(s.doc().unwrap().selection.shapes, original);
+    }
+}
+
+#[test]
+fn ctrl_shift_click_toggles_but_a_blocked_copy_never_moves_originals() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    let event = |kind, x| PointerEvent { mods, ..tev(kind, x, 181.0) };
+    let before = s.doc().unwrap().doc.clone();
+    s.pointer(event(PointerKind::Down, 178.0)).unwrap();
+    s.pointer(event(PointerKind::Drag, 179.0)).unwrap();
+    s.pointer(event(PointerKind::Up, 179.0)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(b as u32)]);
+    assert_eq!(s.doc().unwrap().doc, before, "a small wobble is still a click");
+
+    s.execute("shape.lock", &json!({"id": b, "locked": true})).unwrap();
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    let locked = s.doc().unwrap().doc.clone();
+    for x in [178.0, 440.0] {
+        s.pointer(event(PointerKind::Down, x)).unwrap();
+        s.pointer(event(PointerKind::Drag, x + 50.0)).unwrap();
+        s.pointer(event(PointerKind::Up, x + 50.0)).unwrap();
+        assert_eq!(s.doc().unwrap().doc, locked, "pressing either picture must leave both in place");
+    }
+}
+
+#[test]
 fn shift_click_deselects_on_release_and_cancel_keeps_the_selection() {
     let (mut s, [a, b]) = two_selected_pictures();
     let both = [ShapeId(a as u32), ShapeId(b as u32)];

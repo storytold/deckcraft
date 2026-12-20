@@ -351,6 +351,7 @@ impl Session {
             self.tool.edit_vertex = None;
         }
         let st = self.doc()?;
+        let axis_copy = mods.cmd && mods.shift;
         match hit {
             Some(Hit::TableColumn { id, col }) => self.begin_table_border(id, true, col, p)?,
             Some(Hit::TableRow { id, row }) => self.begin_table_border(id, false, row, p)?,
@@ -392,8 +393,9 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
+                let duplicate = mods.alt || axis_copy;
                 self.tool.drag =
-                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None, deselect_on_click: None });
+                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate, enter_text: None, deselect_on_click: None });
             }
             Some(Hit::Warp { id, index }) => {
                 let orig = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s)).unwrap_or_default();
@@ -425,9 +427,10 @@ impl Session {
             Some(Hit::Shape { id, text }) => {
                 let selected = st.selection.shapes.contains(&id);
                 let toggle = mods.shift || mods.cmd;
-                // Shift also constrains a move. Keep a selected movable shape in the drag
-                // until release tells us this was a click.
-                let deselect_on_click = (selected && mods.shift && !mods.cmd && !mods.alt && st.shape(id).is_some_and(|s| !s.locked)).then_some(id);
+                // Shift constrains a move and Ctrl+Shift drags a copy. Keep the pressed
+                // shape in the selection until release tells us this was a click.
+                let defer_toggle = axis_copy || (mods.shift && !mods.alt && st.shape(id).is_some_and(|s| !s.locked));
+                let deselect_on_click = (selected && defer_toggle).then_some(id);
                 let ids: Vec<ShapeId> = if toggle && deselect_on_click.is_none() {
                     let mut v = st.selection.shapes.clone();
                     if selected {
@@ -442,8 +445,12 @@ impl Session {
                     vec![id]
                 };
                 // Locked objects stay put when the selection is dragged.
-                let origs: Vec<(ShapeId, Xfrm)> =
+                let mut origs: Vec<(ShapeId, Xfrm)> =
                     ids.iter().filter_map(|i| st.shape(*i).filter(|s| !s.locked).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
+                // A blocked copy must not turn into a move of the unlocked originals.
+                if axis_copy && origs.len() != ids.len() {
+                    origs.clear();
+                }
                 // A click (no drag) on text puts the caret there; unselected text boxes and
                 // placeholders take the caret straight away like PowerPoint. A click in a cell of a
                 // selected table puts the caret there; a click on its grab band keeps the table selected.
@@ -462,7 +469,7 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
-                let duplicate = mods.alt && origs.len() == ids.len();
+                let duplicate = (mods.alt || axis_copy) && origs.len() == ids.len();
                 self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
                 // Format Painter applies on click.
                 if self.painter.is_some() && !toggle {
