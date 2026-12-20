@@ -1,4 +1,4 @@
-use super::hit::{EditZone, contains_rect, edit_zone, edited_box, hit_shape, in_table_cell, is_text_first, shape_in_front};
+use super::hit::{EditZone, contains_rect, edit_zone, frame_hit, hit_shape, in_table_cell, is_text_first};
 use super::{
     Arc, DRAW_TABLE, Drag, HistoryEntry, Hit, Mods, Point, PointerEvent, PointerKind, Rect, Result, Session, ShapeId, ShapeKind, TABLE_ERASER,
     TextTarget, ToolKind, Value, Xfrm, box_handles, cmd, is_freeform_tool, json, wordart_handles, xfrm_of,
@@ -14,10 +14,10 @@ impl Session {
 
     /// What's under `p` on the current slide.
     pub fn hit_test(&self, p: Point, tol: f64) -> Option<Hit> {
-        self.hit_test_with_transform(p, tol, true)
+        self.hit_test_with_transform(p, tol, true, false)
     }
 
-    fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool) -> Option<Hit> {
+    fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool, axis_copy: bool) -> Option<Hit> {
         let st = self.active()?;
         // In Edit Points, the edited shape's vertices come first.
         if let Some(id) = self.tool.editing_points(st)
@@ -80,12 +80,8 @@ impl Session {
         }
         // The frame of the text being edited: grabbing it moves the box, unless a shape in front
         // of the text covers that spot (#931).
-        if let Some(e) = edited_box(st, p, tol)
-            && e.movable
-            && e.zone == EditZone::Frame
-            && !shape_in_front(st, st.shapes(), e.id, p, tol, 0)
-        {
-            return Some(Hit::Frame { id: e.id });
+        if let Some(frame) = frame_hit(st, p, tol, axis_copy) {
+            return Some(frame);
         }
         // Shapes, topmost first.
         // Locked objects are still picked (to format them or type in them); they just don't move.
@@ -128,7 +124,7 @@ impl Session {
                     self.tool.path_closing = closing;
                     return Ok(Value::Null);
                 }
-                self.tool.hover = self.pointer_hit(p, tol, transform_hit);
+                self.tool.hover = self.pointer_hit(p, tol, transform_hit, ev.mods.cmd && ev.mods.shift);
                 let line_tool = matches!(&self.tool.kind, ToolKind::Shape { preset } if deckcraft_geom::preset::is_line_like(preset));
                 if line_tool {
                     self.update_sites(p, tol, None);
@@ -164,11 +160,9 @@ impl Session {
         result
     }
 
-    fn pointer_hit(&self, p: Point, tol: f64, transform_hit: Option<Option<Hit>>) -> Option<Hit> {
-        match transform_hit {
-            Some(hit) => hit.or_else(|| self.hit_test_with_transform(p, tol, false)),
-            None => self.hit_test(p, tol),
-        }
+    fn pointer_hit(&self, p: Point, tol: f64, transform_hit: Option<Option<Hit>>, axis_copy: bool) -> Option<Hit> {
+        let transform = transform_hit.is_none();
+        transform_hit.flatten().or_else(|| self.hit_test_with_transform(p, tol, transform, axis_copy))
     }
 
     /// Format Painter applies once a text range is selected (drag, word or paragraph click).
@@ -315,12 +309,17 @@ impl Session {
         // Clicking inside the text being edited moves the caret / starts a text selection.
         let before = self.text_selection();
         let canonical_transform = matches!(transform_hit, Some(Some(Hit::Resize { .. } | Hit::Rotate { .. })));
-        if !canonical_transform && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)? {
+        let axis_copy = mods.cmd && mods.shift;
+        let hit = self.pointer_hit(p, tol, transform_hit, axis_copy);
+        let copy_frame = axis_copy && matches!(hit, Some(Hit::Frame { .. }));
+        if !canonical_transform
+            && !copy_frame
+            && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)?
+        {
             let press = self.doc()?.selection.text.clone();
             self.tool.drag = Some(Drag::TextSelect { shape, before, press });
             return Ok(json!({"caret": [pos.0, pos.1]}));
         }
-        let hit = self.pointer_hit(p, tol, transform_hit);
         // Edit Points: drag a vertex, Ctrl-click one to delete it or the outline to add one;
         // a click anywhere else leaves Edit Points.
         if let Some(eid) = self.doc().ok().and_then(|st| self.tool.editing_points(st)) {
@@ -351,7 +350,6 @@ impl Session {
             self.tool.edit_vertex = None;
         }
         let st = self.doc()?;
-        let axis_copy = mods.cmd && mods.shift;
         match hit {
             Some(Hit::TableColumn { id, col }) => self.begin_table_border(id, true, col, p)?,
             Some(Hit::TableRow { id, row }) => self.begin_table_border(id, false, row, p)?,

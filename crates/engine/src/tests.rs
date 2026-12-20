@@ -7754,6 +7754,19 @@ fn ctrl_shift_drag_of_edited_group_member_copies_inside_its_scaled_group() {
         let mods = Mods { cmd: true, shift: true, alt: false };
         let down = s.pointer(PointerEvent { mods, ..tev(PointerKind::Down, 250.0, 100.0) }).unwrap();
         assert_eq!(down["hit"], json!({"kind": "frame", "id": a}));
+        if !locked {
+            // Expand the group left and up on successive updates. Measure the drawn copy
+            // after each refit, not just its coordinates in the group's child space.
+            for (dx, dy) in [(-20.0, 0.0), (-60.0, 0.0), (0.0, -20.0), (0.0, -50.0)] {
+                s.pointer(PointerEvent { mods, ..tev(PointerKind::Drag, 250.0 + dx, 100.0 + dy) }).unwrap();
+                let st = s.doc().unwrap();
+                let copy = st.selection.shapes[0];
+                let (shape, to_slide) = connect::locate(&st.doc, &st.selection, st.shapes(), copy).unwrap();
+                let drawn = to_slide * shape.xfrm.unwrap().center();
+                let expected = deckcraft_geom::Point::new(200.0 + dx, 140.0 + dy);
+                assert!((drawn - expected).hypot() < 1e-6, "{drawn:?} versus {expected:?}");
+            }
+        }
         for kind in [PointerKind::Drag, PointerKind::Up] {
             s.pointer(PointerEvent { mods, ..tev(kind, 310.0, 109.0) }).unwrap();
         }
@@ -7774,6 +7787,28 @@ fn ctrl_shift_drag_of_edited_group_member_copies_inside_its_scaled_group() {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc, before);
     }
+}
+
+#[test]
+fn ctrl_shift_group_frame_uses_slide_tolerance_on_each_axis() {
+    let (mut s, [a, _]) = resize_selection_scene();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    // Stretch by 10 horizontally and 2 vertically. The first box now spans
+    // x=100..1100, y=100..260. The pointer tolerance stays three slide points.
+    s.execute("shape.resize", &json!({"id": group, "w": 1000, "h": 600})).unwrap();
+    s.pointer(tev(PointerKind::DoubleClick, 360.0, 175.0)).unwrap();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    let frame = Some(tools::Hit::Frame { id: ShapeId(a as u32) });
+    for (x, y, near) in [(1080.0, 175.0, false), (1098.0, 175.0, true), (360.0, 105.0, false), (360.0, 102.0, true)] {
+        s.pointer(PointerEvent { mods, ..tev(PointerKind::Move, x, y) }).unwrap();
+        assert_eq!(s.tool.hover == frame, near, "frame at ({x}, {y})");
+    }
+    // Releasing the modifiers restores normal hit testing at the very same place.
+    s.pointer(tev(PointerKind::Move, 360.0, 102.0)).unwrap();
+    assert_ne!(s.tool.hover, frame);
+    let down = s.pointer(tev(PointerKind::Down, 360.0, 105.0)).unwrap();
+    assert_eq!(down["hit"]["id"], group);
+    s.pointer(tev(PointerKind::Up, 360.0, 105.0)).unwrap();
 }
 
 #[test]

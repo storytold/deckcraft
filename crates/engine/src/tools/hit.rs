@@ -40,7 +40,7 @@ fn member_at(children: &[Shape], to_abs: Affine, p: Point, tol: f64) -> Option<S
 /// The box whose text is being edited on the slide (not speaker notes, not a table cell).
 pub(super) struct EditedBox {
     pub(super) id: ShapeId,
-    pub(super) zone: EditZone,
+    pub(super) xfrm: Xfrm,
     /// Its frame can be grabbed to move it: not a line (no frame to grab) and not locked.
     pub(super) movable: bool,
 }
@@ -48,6 +48,10 @@ pub(super) struct EditedBox {
 /// Whether a visible shape drawn in front of `target` is under `p`: the shapes above it in its
 /// list, topmost first, and inside a group that holds it, the members above it.
 pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: ShapeId, p: Point, tol: f64, depth: usize) -> bool {
+    covered(st, shapes, target, p, tol, depth, false)
+}
+
+fn covered(st: &crate::DocState, shapes: &[Shape], target: ShapeId, p: Point, tol: f64, depth: usize, axis_copy: bool) -> bool {
     if depth > 64 {
         return false;
     }
@@ -58,11 +62,14 @@ pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: Sha
         if let ShapeKind::Group { children, child } = &s.kind
             && deckcraft_model::find_shape(children, target).is_some()
         {
-            // Compare siblings in the same coordinate space as the edited member.
-            let x = xfrm_of(&st.doc, &st.selection, s);
-            let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
-            let local = deckcraft_geom::group_child_affine(&x, ch).inverse() * p;
-            return shape_in_front(st, children, target, local, tol, depth + 1);
+            let local = if axis_copy {
+                let x = xfrm_of(&st.doc, &st.selection, s);
+                let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                deckcraft_geom::group_child_affine(&x, ch).inverse() * p
+            } else {
+                p
+            };
+            return covered(st, children, target, local, tol, depth + 1, axis_copy);
         }
         if !s.hidden && hit_shape(st, s, p, tol).is_some() {
             return true;
@@ -71,14 +78,32 @@ pub(super) fn shape_in_front(st: &crate::DocState, shapes: &[Shape], target: Sha
     false
 }
 
-pub(super) fn edited_box(st: &crate::DocState, p: Point, tol: f64) -> Option<EditedBox> {
+pub(super) fn edited_box(st: &crate::DocState) -> Option<EditedBox> {
     let t = st.selection.text.as_ref()?;
     if t.notes || t.cell.is_some() {
         return None;
     }
-    let (sh, to_slide) = crate::connect::locate(&st.doc, &st.selection, st.shapes(), t.shape)?;
-    let zone = edit_zone(&xfrm_of(&st.doc, &st.selection, sh), to_slide.inverse() * p, tol);
-    Some(EditedBox { id: t.shape, zone, movable: !sh.is_line() && !sh.locked })
+    let sh = st.shape(t.shape)?;
+    Some(EditedBox { id: t.shape, xfrm: xfrm_of(&st.doc, &st.selection, sh), movable: !sh.is_line() && !sh.locked })
+}
+
+/// Only a copy gesture resolves a grouped frame here. Ordinary text presses must use
+/// the same coordinate space as caret placement.
+pub(super) fn frame_hit(st: &crate::DocState, p: Point, tol: f64, axis_copy: bool) -> Option<Hit> {
+    let e = edited_box(st).filter(|e| e.movable)?;
+    let zone = if axis_copy {
+        let (_, to_slide) = crate::connect::locate(&st.doc, &st.selection, st.shapes(), e.id)?;
+        let back = (to_slide * e.xfrm.affine()).inverse();
+        let local = back * p;
+        // Each row of the inverse maps a slide displacement onto one local axis.
+        // Divide by its length to measure perpendicular distance to that pair of edges.
+        let [a, b, c, d, _, _] = back.as_coeffs();
+        let (sx, sy) = (a.hypot(c), b.hypot(d));
+        box_zone(Point::new(local.x / sx, local.y / sy), e.xfrm.w / sx, e.xfrm.h / sy, tol)
+    } else {
+        edit_zone(&e.xfrm, p, tol)
+    };
+    (zone == EditZone::Frame && !covered(st, st.shapes(), e.id, p, tol, 0, axis_copy)).then_some(Hit::Frame { id: e.id })
 }
 
 /// Where a point falls against the box of the text being edited.
@@ -94,8 +119,11 @@ pub(super) enum EditZone {
 /// Classify slide point `p` against box `x`, in the box's own (rotated, flipped) frame. Inside
 /// small boxes the band narrows to a quarter of the box so their text stays reachable.
 pub(super) fn edit_zone(x: &Xfrm, p: Point, tol: f64) -> EditZone {
-    let l = x.affine().inverse() * p;
-    let (w, h) = (x.w.max(0.0), x.h.max(0.0));
+    box_zone(x.affine().inverse() * p, x.w, x.h, tol)
+}
+
+fn box_zone(l: Point, w: f64, h: f64, tol: f64) -> EditZone {
+    let (w, h) = (w.max(0.0), h.max(0.0));
     let tol = if tol.is_finite() { tol.max(0.0) } else { 0.0 };
     if !(l.x.is_finite() && l.y.is_finite()) || l.x < -tol || l.y < -tol || l.x > w + tol || l.y > h + tol {
         return EditZone::Outside;
