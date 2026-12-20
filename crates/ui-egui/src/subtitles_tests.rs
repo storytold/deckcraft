@@ -369,3 +369,83 @@ fn opening_subtitle_settings_keeps_languages_and_cancel_restores_them() {
     assert_eq!(h.state().session.prefs.subtitles.spoken, "ca", "Cancel restores the language the dialog opened with");
     assert_eq!(h.state().session.prefs.subtitles.subtitle, "fi");
 }
+
+/// Close keeps the settings applied while the window is open; only Cancel restores the baseline.
+/// The window must also stay open across frames until the user closes it.
+#[test]
+fn closing_subtitle_settings_keeps_the_changes() {
+    use egui_kittest::kittest::Queryable;
+    let mut session = deckcraft_engine::Session::with_new();
+    session.prefs.subtitles.on = false;
+    let mut h = crate::test_harness::harness(session, crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(2);
+    h.state_mut().open_dialog("subtitles", serde_json::json!({}));
+    h.run_steps(3);
+    assert!(h.state().subtitles.dialog_open, "the window stays open while the user has not closed it");
+    h.state_mut().run("show.subtitles", serde_json::json!({"spoken": "es"})).unwrap();
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(!h.state().subtitles.dialog_open, "Close closes the window");
+    assert_eq!(h.state().session.prefs.subtitles.spoken, "es", "Close keeps the change");
+}
+
+/// A failed `ui.dialog.open` for Subtitle Settings has no side effect: it rejects fields before
+/// the window opens, while a request with no fields still opens it.
+#[test]
+fn a_failed_subtitles_open_does_not_open_the_window() {
+    use serde_json::json;
+    let mut h = crate::test_harness::harness(deckcraft_engine::Session::with_new(), crate::Services::default());
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_steps(1);
+    let ctx = h.ctx.clone();
+    let error = crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "subtitles", "fields": {"spoken": "es"}}))
+        .expect("ui.dialog.open is a dialog method")
+        .expect_err("subtitles takes no fields");
+    assert!(error.contains("takes no fields"), "{error}");
+    h.run_steps(2);
+    assert!(!h.state().subtitles.dialog_open, "the rejected request must not leave the window open");
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "subtitles"}))
+        .expect("ui.dialog.open is a dialog method")
+        .expect("a request with no fields still opens Subtitle Settings");
+    h.run_steps(1);
+    assert!(h.state().subtitles.dialog_open, "a request with no fields still opens the window");
+}
+
+/// A provider started on an earlier folder keeps publishing that folder's status. After the user
+/// adopts a different folder, the old status must not revert the folder in use.
+#[test]
+fn a_provider_status_for_another_folder_does_not_revert_the_chosen_folder() {
+    let settings = on(SubtitleSettings::default());
+    let old = std::path::PathBuf::from("/models/provider-started-here");
+    let verified = ModelStatus { state: ModelState::Ready, dir: Some(old.clone()), problem: None };
+    let chosen = temp_dir("chosen-folder");
+    let _ = std::fs::remove_dir_all(&chosen);
+    std::fs::create_dir_all(&chosen).expect("temp dir");
+    let mut subs = Subtitles::default();
+    subs.adopt_dir(chosen.clone());
+    subs.install(Box::new(FakeTranscriber::scripted(&["hello"]).verified(verified)), &settings);
+    subs.sync(&settings, true);
+    assert_eq!(subs.model_dir, chosen, "the running provider's old folder must not override the chosen folder");
+    assert_ne!(subs.model().dir, Some(old), "the old folder's verification result is ignored");
+    let _ = std::fs::remove_dir_all(&chosen);
+}
+
+/// A model directory whose hash-check worker could not start is not available: presence alone
+/// is not a completed check, and the dialog must leave Download available.
+#[test]
+fn a_spawn_failure_leaves_the_model_unavailable() {
+    let dir = temp_dir("spawn-failure");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+        std::fs::write(dir.join(name), b"not the model").expect("write");
+    }
+    let mut subs = Subtitles::default();
+    subs.verify_off_thread_with(dir.clone(), |_, _, _| Err(std::io::Error::other("cannot spawn the check")));
+    assert_eq!(subs.presence_state(), ModelState::Ready, "presence is reported at once");
+    assert!(!subs.is_verifying(), "a spawn failure leaves no worker running");
+    assert!(subs.verify_error.as_deref().is_some_and(|e| e.contains("background check")), "the dialog names the failure");
+    assert!(!subs.available(), "a model whose hash check never started is not available");
+    let _ = std::fs::remove_dir_all(&dir);
+}

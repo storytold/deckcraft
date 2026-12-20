@@ -207,6 +207,39 @@ impl Drop for WhisperTranscriber {
     }
 }
 
+/// The microphone the worker loop reads: the real `cpal` capture in production, a scripted queue
+/// in tests.
+trait Mic {
+    fn device(&self) -> &str;
+    fn recv(&self, timeout: Duration) -> Option<AudioBuffer>;
+    fn take_error(&self) -> Option<String>;
+}
+
+impl Mic for Capture {
+    fn device(&self) -> &str {
+        &self.device
+    }
+
+    fn recv(&self, timeout: Duration) -> Option<AudioBuffer> {
+        Capture::recv(self, timeout)
+    }
+
+    fn take_error(&self) -> Option<String> {
+        Capture::take_error(self)
+    }
+}
+
+/// The decoder the worker loop drives: the Whisper engine in production, a scripted stub in tests.
+trait Decoder {
+    fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<String, AsrError>;
+}
+
+impl Decoder for WhisperEngine {
+    fn transcribe(&mut self, audio: &[f32], language: Option<&str>) -> Result<String, AsrError> {
+        WhisperEngine::transcribe(self, audio, language)
+    }
+}
+
 /// The shared state the worker owns: status, its own model check, and the generation that
 /// decides which status writes still count. Bundled so `run` stays within clippy's argument limit.
 struct WorkerState {
@@ -259,12 +292,28 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
         Ok(capture) => capture,
         Err(e) => return fail(&status, &current, generation, &tx, e),
     };
+    run_stream(&mut engine, &capture, &settings, &stop, WorkerState { status, model_status, current, generation }, &tx);
+}
+
+/// The streaming half of the worker: publish `running` with the opened microphone, drain and
+/// decode the capture queue, finalize on silence, and publish `stopped` when the stream ends.
+/// Split from [`run`] so the drain and finalization paths run against a scripted microphone and
+/// decoder in tests.
+fn run_stream<E: Decoder, M: Mic>(
+    engine: &mut E,
+    capture: &M,
+    settings: &SubtitleSettings,
+    stop: &AtomicBool,
+    worker: WorkerState,
+    tx: &Sender<Event>,
+) {
+    let WorkerState { status, current, generation, .. } = worker;
     // A replaced worker can still be opening the microphone while the new stream is starting:
     // only the current generation may publish, so a stale open cannot overwrite it.
     let running = {
         let caps = capabilities(settings.accelerator);
         ProviderStatus {
-            microphone: Some(capture.device.clone()),
+            microphone: Some(capture.device().to_string()),
             accelerator: Some(caps.chosen),
             capabilities: Some(caps),
             ..ProviderStatus::running(whisper_tiny().id, settings.language_hint().map(str::to_string))
@@ -286,7 +335,7 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
     let mut last_decode: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         if let Some(error) = capture.take_error() {
-            return fail(&status, &current, generation, &tx, AsrError::new(format!("the microphone stopped: {error}")));
+            return fail(&status, &current, generation, tx, AsrError::new(format!("the microphone stopped: {error}")));
         }
         // Take everything queued: a decode takes seconds, and the audio that arrives while it
         // runs must not be dropped from the capture queue.
@@ -299,7 +348,7 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
             drained = true;
         }
         if no_audio_for(signal_seen, capture_at.elapsed()) {
-            return fail(&status, &current, generation, &tx, AsrError::new(NO_MICROPHONE_AUDIO));
+            return fail(&status, &current, generation, tx, AsrError::new(NO_MICROPHONE_AUDIO));
         }
         if !drained {
             continue;
@@ -346,7 +395,7 @@ fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, wo
                 }
             }
             Ok(_) => {}
-            Err(e) => return fail(&status, &current, generation, &tx, e),
+            Err(e) => return fail(&status, &current, generation, tx, e),
         }
         last_decode = Some(Instant::now());
         // A decode takes seconds, and the audio that arrived meanwhile is still in the capture
@@ -443,6 +492,9 @@ fn fail(status: &Arc<Mutex<ProviderStatus>>, current: &AtomicU64, generation: u6
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use std::collections::VecDeque;
+    use std::sync::Condvar;
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
@@ -617,5 +669,247 @@ mod tests {
         assert!(matches!(first, Event::Error { .. }), "{first:?}");
         assert!(rx.try_recv().is_err(), "the error is reported once");
         assert_eq!(status.lock().unwrap_or_else(PoisonError::into_inner).state, ProviderState::Failed);
+    }
+
+    /// A scripted microphone: the worker loop reads chunks from this queue exactly as it reads
+    /// the real capture, without an audio device.
+    struct ScriptedMic {
+        name: String,
+        queue: Mutex<VecDeque<AudioBuffer>>,
+        ready: Condvar,
+        error: Mutex<Option<String>>,
+    }
+
+    impl ScriptedMic {
+        fn new(name: &str) -> Self {
+            ScriptedMic { name: name.to_string(), queue: Mutex::new(VecDeque::new()), ready: Condvar::new(), error: Mutex::new(None) }
+        }
+
+        fn push(&self, chunk: AudioBuffer) {
+            self.queue.lock().unwrap_or_else(PoisonError::into_inner).push_back(chunk);
+            self.ready.notify_all();
+        }
+
+        fn wait_empty(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            while !queue.is_empty() {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                queue = self.ready.wait_timeout(queue, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+            }
+            true
+        }
+    }
+
+    impl Mic for ScriptedMic {
+        fn device(&self) -> &str {
+            &self.name
+        }
+
+        fn recv(&self, timeout: Duration) -> Option<AudioBuffer> {
+            let deadline = Instant::now() + timeout;
+            let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            loop {
+                if let Some(chunk) = queue.pop_front() {
+                    self.ready.notify_all();
+                    return Some(chunk);
+                }
+                let now = Instant::now();
+                if now >= deadline {
+                    return None;
+                }
+                queue = self.ready.wait_timeout(queue, deadline - now).unwrap_or_else(PoisonError::into_inner).0;
+            }
+        }
+
+        fn take_error(&self) -> Option<String> {
+            self.error.lock().unwrap_or_else(PoisonError::into_inner).take()
+        }
+    }
+
+    struct ScriptedDecoder<F> {
+        step: F,
+    }
+
+    impl<F: FnMut(&[f32]) -> Result<String, AsrError>> Decoder for ScriptedDecoder<F> {
+        fn transcribe(&mut self, audio: &[f32], _language: Option<&str>) -> Result<String, AsrError> {
+            (self.step)(audio)
+        }
+    }
+
+    fn loud_chunk() -> AudioBuffer {
+        AudioBuffer::new(vec![0.5; 16_000], 16_000, 1)
+    }
+
+    fn quiet_chunk() -> AudioBuffer {
+        AudioBuffer::new(vec![0.0; 16_000], 16_000, 1)
+    }
+
+    fn worker(status: &Arc<Mutex<ProviderStatus>>, current: &Arc<AtomicU64>, generation: u64) -> WorkerState {
+        WorkerState { status: status.clone(), model_status: Arc::new(Mutex::new(None::<ModelStatus>)), current: current.clone(), generation }
+    }
+
+    /// A decode takes seconds; speech captured while it runs must be drained and keep the line
+    /// pending instead of finalizing at the decode boundary. This runs the worker loop, not just
+    /// the `absorb`/`finalize` helpers.
+    #[test]
+    fn the_worker_does_not_finalize_when_speech_arrives_during_a_decode() {
+        let settings = SubtitleSettings::default();
+        let mic = Arc::new(ScriptedMic::new("scripted microphone"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(ProviderStatus::idle()));
+        let current = Arc::new(AtomicU64::new(1));
+        let (tx, rx) = channel();
+        let mic_in_engine = mic.clone();
+        let mut decoder = ScriptedDecoder {
+            step: move |_audio: &[f32]| {
+                // A slow decode, with more speech captured while it ran.
+                std::thread::sleep(FINAL_AFTER + Duration::from_millis(50));
+                mic_in_engine.push(loud_chunk());
+                Ok("first line".to_string())
+            },
+        };
+        let worker_mic = mic.clone();
+        let worker_stop = stop.clone();
+        let worker_status = status.clone();
+        let worker_current = current.clone();
+        let handle = std::thread::spawn(move || {
+            run_stream(&mut decoder, worker_mic.as_ref(), &settings, &worker_stop, worker(&worker_status, &worker_current, 1), &tx);
+        });
+        mic.push(loud_chunk());
+        let first = rx.recv_timeout(Duration::from_secs(10)).expect("the first decode reports a partial");
+        assert_eq!(first, Event::partial("first line"));
+        assert!(mic.wait_empty(Duration::from_secs(5)), "the worker drains the speech captured during the decode");
+        // Let the loop run its finalization check with the drained speech recorded: the line is
+        // still being spoken, so no final line may be emitted for it.
+        mic.push(quiet_chunk());
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "speech captured during the decode keeps the line pending");
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    /// The worker emits the pending line once the speaker has gone quiet; this covers the
+    /// final-event emission path rather than only the `finalize` helper.
+    #[test]
+    fn the_worker_emits_the_final_line_after_a_pause() {
+        let settings = SubtitleSettings::default();
+        let mic = Arc::new(ScriptedMic::new("scripted microphone"));
+        let stop = Arc::new(AtomicBool::new(false));
+        let status = Arc::new(Mutex::new(ProviderStatus::idle()));
+        let current = Arc::new(AtomicU64::new(1));
+        let (tx, rx) = channel();
+        let mut decoder = ScriptedDecoder {
+            step: |_audio: &[f32]| {
+                std::thread::sleep(FINAL_AFTER + Duration::from_millis(50));
+                Ok("the line".to_string())
+            },
+        };
+        let worker_mic = mic.clone();
+        let worker_stop = stop.clone();
+        let worker_status = status.clone();
+        let worker_current = current.clone();
+        let handle = std::thread::spawn(move || {
+            run_stream(&mut decoder, worker_mic.as_ref(), &settings, &worker_stop, worker(&worker_status, &worker_current, 1), &tx);
+        });
+        mic.push(loud_chunk());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)).expect("the decode reports a partial"), Event::partial("the line"));
+        // The speaker paused while the decode ran: a quiet chunk lets the loop run the
+        // finalization check, which emits the pending line.
+        mic.push(quiet_chunk());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).expect("a final line after the pause"), Event::final_line("the line"));
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+
+    /// Restarting while the old stream's decode is in flight opens and captures on the new
+    /// stream, publishes its microphone, and never lets the retired decode overwrite its status.
+    #[test]
+    fn a_restart_during_a_decode_opens_and_captures_on_the_new_stream() {
+        let settings = SubtitleSettings::default();
+        let status = Arc::new(Mutex::new(ProviderStatus::idle()));
+        let current = Arc::new(AtomicU64::new(0));
+        let mut transcriber = WhisperTranscriber::new("/models/unused", settings.clone());
+        transcriber.status = status.clone();
+        transcriber.generation = current.clone();
+        let generation = transcriber.begin_generation(ProviderStatus::starting("whisper-tiny", None));
+
+        let (entered_tx, entered_rx) = channel();
+        let (release_tx, release_rx) = channel::<()>();
+        let mut old_decoder = ScriptedDecoder {
+            step: move |_audio: &[f32]| {
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+                Ok("old line".to_string())
+            },
+        };
+        // The old stream must reach its decode before the restart: one second of loud speech.
+        let old_mic = Arc::new(ScriptedMic::new("old microphone"));
+        old_mic.push(loud_chunk());
+        let old_stop = Arc::new(AtomicBool::new(false));
+        let (old_tx, old_rx) = channel();
+        let old_status = status.clone();
+        let old_current = current.clone();
+        let old_mic_for_thread = old_mic.clone();
+        let old_stop_for_thread = old_stop.clone();
+        let old_settings = settings.clone();
+        let old_handle = std::thread::spawn(move || {
+            run_stream(
+                &mut old_decoder,
+                old_mic_for_thread.as_ref(),
+                &old_settings,
+                &old_stop_for_thread,
+                worker(&old_status, &old_current, generation),
+                &old_tx,
+            );
+        });
+        entered_rx.recv_timeout(Duration::from_secs(10)).expect("the old stream reaches its decode");
+
+        // Restart as `stop()` followed by `start()` does: retire the old generation, begin a new
+        // one, open the new microphone and decode what it captures.
+        old_stop.store(true, Ordering::Relaxed);
+        transcriber.stop();
+        let generation2 = transcriber.begin_generation(ProviderStatus::starting("whisper-tiny", None));
+        let mut new_decoder = ScriptedDecoder { step: |_audio: &[f32]| Ok("fresh line".to_string()) };
+        let new_mic = Arc::new(ScriptedMic::new("new microphone"));
+        new_mic.push(loud_chunk());
+        let new_stop = Arc::new(AtomicBool::new(false));
+        let (new_tx, new_rx) = channel();
+        let new_status = status.clone();
+        let new_current = current.clone();
+        let new_mic_for_thread = new_mic.clone();
+        let new_stop_for_thread = new_stop.clone();
+        let new_handle = std::thread::spawn(move || {
+            run_stream(
+                &mut new_decoder,
+                new_mic_for_thread.as_ref(),
+                &settings,
+                &new_stop_for_thread,
+                worker(&new_status, &new_current, generation2),
+                &new_tx,
+            );
+        });
+        let fresh = new_rx.recv_timeout(Duration::from_secs(10)).expect("the new stream captures and decodes audio");
+        assert_eq!(fresh, Event::partial("fresh line"));
+        {
+            let live = status.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(live.state, ProviderState::Running, "the new stream is live");
+            assert_eq!(live.microphone.as_deref(), Some("new microphone"), "the new stream's microphone is reported");
+        }
+
+        // Finish the old decode now: it is retired, so neither its partial nor its exit may
+        // replace the new stream's status.
+        let _ = release_tx.send(());
+        let _ = old_handle.join();
+        assert!(matches!(old_rx.try_recv(), Ok(Event::Partial { .. })), "the old worker finished its decode");
+        {
+            let live = status.lock().unwrap_or_else(PoisonError::into_inner);
+            assert_eq!(live.state, ProviderState::Running, "a retired decode cannot overwrite the new status");
+            assert_eq!(live.microphone.as_deref(), Some("new microphone"));
+        }
+        new_stop.store(true, Ordering::Relaxed);
+        let _ = new_handle.join();
     }
 }

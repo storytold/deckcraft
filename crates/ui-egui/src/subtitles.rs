@@ -215,6 +215,21 @@ impl Subtitles {
     /// Report `dir` by presence now and run the full hash check on a worker thread; the result
     /// replaces [`Self::model`] when it arrives.
     fn verify_off_thread(&mut self, dir: PathBuf) {
+        self.verify_off_thread_with(dir, |worker_dir, worker_stop, tx| {
+            std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
+                if let Some(status) = model::check_dir_until(&worker_dir, &whisper_tiny(), &worker_stop) {
+                    let _ = tx.send(status);
+                }
+            })
+        });
+    }
+
+    /// Run the full hash check on a worker; `spawn` is injectable so the spawn-failure path is
+    /// exercised without exhausting the host's threads.
+    pub(crate) fn verify_off_thread_with<F>(&mut self, dir: PathBuf, spawn: F)
+    where
+        F: FnOnce(PathBuf, Arc<AtomicBool>, std::sync::mpsc::Sender<ModelStatus>) -> std::io::Result<JoinHandle<()>>,
+    {
         self.cancel_verification();
         self.explicit_check = false;
         self.model = model::check_dir_files(&dir, &whisper_tiny());
@@ -224,14 +239,10 @@ impl Subtitles {
         let stop = Arc::new(AtomicBool::new(false));
         let worker_stop = stop.clone();
         let worker_dir = dir.clone();
-        let spawned = std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
-            if let Some(status) = model::check_dir_until(&worker_dir, &whisper_tiny(), &worker_stop) {
-                let _ = tx.send(status);
-            }
-        });
+        let spawned = spawn(worker_dir, worker_stop, tx);
         match spawned {
             Ok(handle) => {
-                self.verify = Some(VerifyJob { dir: dir.clone(), stop, rx, handle: Some(handle) });
+                self.verify = Some(VerifyJob { dir, stop, rx, handle: Some(handle) });
                 self.verify_error = None;
             }
             Err(_) => self.verify_unavailable(),
