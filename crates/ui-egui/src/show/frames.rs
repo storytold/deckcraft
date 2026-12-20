@@ -104,6 +104,9 @@ struct WantedPreview {
 
 struct PaintFrame {
     key: Key,
+    /// Recording-preview time in ms (None outside a preview), used to derive the departing
+    /// slide's last visible ink reveal state.
+    preview_ms: Option<u32>,
     hidden: Vec<ShapeId>,
     overlay: Option<FrameKey>,
     morph: Option<FrameKey>,
@@ -521,8 +524,9 @@ pub(crate) fn prepare(
         }
         Some(overlay)
     };
-    let mut prepared = PaintFrame { key: key.clone(), hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
-    prepare_transition(show, doc, ctx, now, preview_ms, &tl, &store, &mut prepared);
+    let mut prepared =
+        PaintFrame { key: key.clone(), preview_ms, hidden, overlay, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
+    prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
     show.frames.prepared = Some(prepared);
     if !animating && !tl.is_empty() {
         show.frames.prefetch_backdrop(ctx, doc, back_key);
@@ -557,7 +561,6 @@ fn prepare_transition(
     doc: &Arc<Presentation>,
     ctx: &Context,
     now: f64,
-    preview_ms: Option<u32>,
     tl: &super::Timeline,
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
@@ -571,6 +574,7 @@ fn prepare_transition(
     // The arriving slide's cutoff comes from the prepared frame; the outgoing slide keeps its
     // own last visible reveal state for the departing parts of a slide-parts transition.
     let to_cutoff = frame.key.ink_until_ms;
+    let preview_ms = frame.preview_ms;
     let from_cutoff = preview_ms.and_then(|ms| tr.from.and_then(|f| doc.slides.get(f)).map(|sl| super::frames::ink_reveal(sl, ms).0)).flatten();
     if tr.kind == "morph"
         && let Some(from) = tr.from
