@@ -99,3 +99,16 @@ impl eframe::App for SlideApp {
         SlideApp::ui(self, ui);
     }
 }
+
+/// The width in pixels of the widest raster image in a PDF, read from its image dictionaries.
+pub(crate) fn widest_pdf_image(pdf: &[u8]) -> Option<u32> {
+    const KEY: &[u8] = b"/Width ";
+    pdf.windows(KEY.len())
+        .enumerate()
+        .filter(|(_, part)| *part == KEY)
+        .filter_map(|(at, _)| {
+            let digits: Vec<u8> = pdf[at + KEY.len()..].iter().copied().take_while(u8::is_ascii_digit).collect();
+            std::str::from_utf8(&digits).ok()?.parse::<u32>().ok()
+        })
+        .max()
+}

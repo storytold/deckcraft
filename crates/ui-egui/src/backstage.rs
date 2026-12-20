@@ -206,6 +206,8 @@ pub struct Backstage {
     pub print_landscape: bool,
     /// Zero-based page displayed by the print preview.
     pub preview_page: usize,
+    /// Uses 150 DPI for this File view's PDF export.
+    pub(crate) smaller_pdf: bool,
     /// The selected export task.
     pub export: ExportTask,
     /// Export › Change File Type / Save As: the chosen type (an [`SAVE_TYPES`] id).
@@ -237,6 +239,7 @@ impl Backstage {
             print_paper: "letter",
             print_landscape: false,
             preview_page: 0,
+            smaller_pdf: false,
             export: ExportTask::Pdf,
             file_type: "pptx",
             handouts_per_page: 3,
@@ -328,9 +331,12 @@ pub(crate) fn page(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     }
     let mut out = Outcome::default();
     let shown = view.show(ui, cx, |ui, cx| {
-        if let Some(message) = app.fresh_status() {
-            let _ = Text::new(message.to_owned()).tone(craft::theme::variant::Tone::Accent).show(ui);
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        let expiring = app.fresh_status().is_some();
+        if let Some(message) = app.shown_status() {
+            let _ = Text::new(message).tone(craft::theme::variant::Tone::Accent).show(ui);
+            if expiring {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
         }
         match bs.page {
             Page::Home => home(app, ui, cx, &mut bs, &mut out),
