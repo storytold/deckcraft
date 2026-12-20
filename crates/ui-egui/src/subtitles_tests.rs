@@ -455,11 +455,34 @@ fn a_command_grant_is_kept_for_provider_startup() {
     assert!(!subs.is_running(), "a confined command cannot start a provider outside its grant");
 }
 
+/// A confined recheck checks the read grant before the synchronous presence probe, so it cannot
+/// publish a provisional diagnosis for a folder it may not read.
+#[test]
+fn a_confined_recheck_checks_the_grant_before_presence() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    let allowed = temp_dir("recheck-grant");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let outside = temp_dir("recheck-outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+        std::fs::write(outside.join(name), b"not the model").expect("write");
+    }
+    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let mut subs = Subtitles::default();
+    subs.set_model_dir(outside);
+    file_access::confine(Some(&roots), || subs.recheck());
+    assert!(!subs.is_verifying(), "no worker is started for a folder outside the grant");
+    assert!(subs.verify_error.as_deref().is_some_and(|error| error.contains("read grant")), "{:?}", subs.verify_error);
+    assert_ne!(subs.presence_state(), ModelState::Ready, "no provisional Ready is published");
+}
+
 /// A confined caller must not see the desktop operator's cached verdict or selected folder:
 /// the cached diagnosis belongs to the grant that produced it.
 #[test]
 fn a_confined_caller_does_not_see_another_grants_cached_verdict() {
-    use deckcraft_engine::file_access::AutomationRoots;
+    use deckcraft_engine::file_access::{self, AutomationRoots};
     let allowed = temp_dir("scope-mask");
     let _ = std::fs::remove_dir_all(&allowed);
     std::fs::create_dir_all(&allowed).expect("granted folder");
@@ -554,7 +577,7 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
 /// worker cannot write the model under the host's root when that root is outside the grant.
 #[test]
 fn an_agent_folder_grant_confines_the_model_download() {
-    use deckcraft_engine::file_access::AutomationRoots;
+    use deckcraft_engine::file_access::{self, AutomationRoots};
     use std::sync::Arc;
     let allowed = temp_dir("agent-root");
     let _ = std::fs::remove_dir_all(&allowed);
