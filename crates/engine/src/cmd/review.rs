@@ -1442,7 +1442,8 @@ fn clear_narration(s: &mut Session, p: &Value) -> Result<Value> {
         }
         media.sort_by_key(|m| m.0);
         media.dedup();
-        let drop: Vec<_> = media.into_iter().filter(|id| !media_used(doc, *id)).collect();
+        let keep: std::collections::HashSet<_> = crate::media_refs::presentation_media(doc).into_iter().collect();
+        let drop: Vec<_> = media.into_iter().filter(|id| !keep.contains(id) && !media_used(doc, *id)).collect();
         doc.media.retain(|m| !drop.contains(&m.id));
         Ok(n)
     })?;
@@ -1472,6 +1473,11 @@ fn shapes_use_media(shapes: &[Shape], id: deckcraft_model::MediaId) -> bool {
 }
 
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
+    // The shared reference walk covers shape fills, table-cell pictures, notes and the rest of
+    // the model, including refs the older local walk below does not name.
+    if crate::media_refs::presentation_media(doc).contains(&id) {
+        return true;
+    }
     if doc.embedded_fonts.iter().any(|f| f.faces().contains(&Some(id))) {
         return true;
     }
@@ -1653,7 +1659,8 @@ fn has_any_cameo(s: &Session) -> std::result::Result<(), String> {
 fn drop_unused_media(doc: &mut deckcraft_model::Presentation, mut media: Vec<deckcraft_model::MediaId>) {
     media.sort_by_key(|m| m.0);
     media.dedup();
-    let drop: Vec<_> = media.into_iter().filter(|id| !media_used(doc, *id)).collect();
+    let keep: std::collections::HashSet<_> = crate::media_refs::presentation_media(doc).into_iter().collect();
+    let drop: Vec<_> = media.into_iter().filter(|id| !keep.contains(id) && !media_used(doc, *id)).collect();
     doc.media.retain(|m| !drop.contains(&m.id));
 }
 
@@ -2256,6 +2263,31 @@ mod tests {
         assert!(undone.shape(ShapeId(first as u32)).is_some());
         assert!(undone.doc.media(second_media).is_some());
         assert!(undone.doc.media(first_media).is_some());
+    }
+
+    /// A surviving shape's picture fill keeps an old take's shared media bytes alive through a
+    /// narration replacement and clearNarration cleanup.
+    #[test]
+    fn narration_replacement_keeps_media_a_surviving_shape_fill_references() {
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(4000))})).unwrap();
+        let old = narrations(&s, 0)[0].media;
+        s.edit(|doc, _| {
+            let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("test", "no id"))?);
+            let sl = Arc::make_mut(doc.slides.get_mut(0).ok_or_else(|| bad("test", "no slide"))?);
+            sl.shapes.push(Shape {
+                id,
+                fill: Some(deckcraft_model::Fill::Picture(deckcraft_model::style::PictureFill { media: old, ..Default::default() })),
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(8000))})).unwrap();
+        assert!(s.doc().unwrap().doc.media(old).is_some(), "the surviving picture fill keeps the replaced take's bytes");
+        s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        assert!(s.doc().unwrap().doc.media(old).is_some(), "clearNarration keeps the surviving picture fill's bytes");
     }
 
     #[test]

@@ -660,6 +660,11 @@ impl ScreenState {
         }
         if let Some(host) = self.host.as_mut() {
             host.stop();
+            // A frame published between the last tick and Stop is still readable by contract;
+            // preserve it as the newest pending picture so draining encodes it.
+            if let Ok(Some(frame)) = host.frame() {
+                active.pending = Some(frame);
+            }
         }
         active.reason.clear();
         // A full queue can hold the newest picture (or an owed interval) back; sending it before
@@ -679,6 +684,9 @@ impl ScreenState {
         let Some(mut active) = self.active.take() else { return false };
         if let Some(host) = self.host.as_mut() {
             host.stop();
+            // Discard any frame retained after the last tick so the host holds nothing until the
+            // next recording starts.
+            let _ = host.frame();
         }
         self.destination = None;
         active.encoder.discard();
@@ -858,6 +866,9 @@ impl ScreenState {
         let Some(active) = self.active.as_mut() else { return why.to_string() };
         if let Some(host) = self.host.as_mut() {
             host.stop();
+            if let Ok(Some(frame)) = host.frame() {
+                active.pending = Some(frame);
+            }
         }
         // The same non-blocking finish a Stop uses: the tick that follows hands the file over
         // once the encoder has written it, with this reason attached. Pictures a full queue held
@@ -1168,6 +1179,34 @@ mod tests {
         assert_eq!(stopped.frames, 2);
         assert!(stopped.duration_ms < 300, "paused time and the hold are not recorded: {}", stopped.duration_ms);
         let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// A frame published between the last tick and Stop is consumed and encoded with the take.
+    #[test]
+    fn a_stop_encodes_the_frame_retained_after_the_last_tick() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        s.stop().expect("stop");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 2, "the frame retained at Stop is encoded");
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// Cancel consumes and discards a frame retained by the host after the last tick.
+    #[test]
+    fn a_cancel_discards_the_retained_stopped_frame() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        assert!(s.cancel());
+        assert!(queue.lock().expect("queue").is_empty(), "the retained frame was consumed and discarded");
     }
 
     /// A picture sampled while paused is discarded and never reused to open the resumed segment;

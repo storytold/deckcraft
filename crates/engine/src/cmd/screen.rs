@@ -313,6 +313,8 @@ pub(crate) fn insert_take(
 /// selected shapes; `insert.video` still receives the destination slide as its selection.
 fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::path::Path) -> crate::Result<Value> {
     let saved = s.active().map(|st| st.selection.clone());
+    let saved_text = s.text_edit_session.clone();
+    let undo_before = s.active().map(|st| st.history.undo.len()).unwrap_or(0);
     let target_slide = slide.or_else(|| saved.as_ref().map(|sel| sel.slide));
     if let Some(slide) = slide
         && let Some(st) = s.active_mut()
@@ -327,15 +329,16 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
     // A failed insert keeps the take; the caller's message names the kept file (see
     // `Session::screen_tick`), not a second message here that would replace that path.
     let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})));
-    if let Some(saved) = saved
+    if let Some(saved) = saved.clone()
         && let Some(st) = s.active_mut()
     {
         st.selection = saved;
     }
-    let inserted = inserted?;
-    let _ = std::fs::remove_file(file);
-    // Tag the shape so Clear Recording can remove takes without touching ordinary videos.
-    if let Some(id) = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) {
+    // Tag the shape so Clear Recording can remove takes without touching ordinary videos. Do this
+    // before rebasing the text boundary, since the tagging edit replaces the document Arc.
+    if let Ok(inserted) = &inserted
+        && let Some(id) = inserted.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+    {
         let id = deckcraft_model::ShapeId(id);
         let _ = s.edit(|doc, sel| {
             if let Some(slide) = doc.slides.get_mut(target_slide.unwrap_or(sel.slide)) {
@@ -347,6 +350,41 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
             Ok(())
         });
     }
+    // A same-document background insertion must not drop the user's Cancel Text boundary. Rebase
+    // the boundary's before-document onto the inserted document with only the edited text body
+    // restored, so Cancel Text reverts typing while the inserted take stays in the deck.
+    if let Some(mut boundary) = saved_text {
+        if s.text_target() == Some(boundary.target) {
+            let (_, slide, target, shape, cell, notes) = boundary.target;
+            let text = crate::TextSel { shape, anchor: (0, 0), caret: (0, 0), cell, notes, line_end: None };
+            let sel = crate::Selection { slide, target, text: Some(text.clone()), ..Default::default() };
+            if let Some(st) = s.active_mut() {
+                let mut old_doc = (*boundary.before.doc).clone();
+                let mut new_doc = (*st.doc).clone();
+                if let Some(old_body) = crate::cmd::text::body_mut(&mut old_doc, &sel, &text).cloned()
+                    && let Some(body) = crate::cmd::text::body_mut(&mut new_doc, &sel, &text)
+                {
+                    *body = old_body;
+                }
+                let mut rebased = (*boundary.before).clone();
+                rebased.doc = std::sync::Arc::new(new_doc);
+                boundary.before = std::sync::Arc::new(rebased);
+                boundary.latest = st.doc.clone();
+            }
+            s.text_edit_session = Some(boundary);
+        }
+    }
+    // The insertion's undo entry must restore the editor's original selection, not the
+    // temporary destination selection this background insert used.
+    if let Some(st) = s.active_mut()
+        && st.history.undo.len() > undo_before
+        && let Some(entry) = st.history.undo.last_mut()
+        && let Some(saved) = saved.clone()
+    {
+        entry.selection = saved;
+    }
+    let inserted = inserted?;
+    let _ = std::fs::remove_file(file);
     Ok(inserted)
 }
 
@@ -833,5 +871,47 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A take finishing while the user edits text in the same document preserves the Cancel Text
+    /// boundary and stores the user's original selection in the insertion's undo entry.
+    #[test]
+    fn a_same_document_insert_preserves_the_text_edit_boundary_and_undo_selection() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_uid = s.active().unwrap().uid;
+        let slide0 = s.active().unwrap().current_slide().unwrap().id;
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let shape = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 200, 80], "text": "orig"})).unwrap()["id"].as_u64().unwrap();
+        let text = |s: &Session| {
+            s.doc()
+                .unwrap()
+                .shape(deckcraft_model::ShapeId(u32::try_from(shape).unwrap()))
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.paragraphs.iter().map(|p| p.text()).collect::<Vec<_>>().join("\n"))
+                .unwrap_or_default()
+        };
+        s.execute("text.edit", &json!({"id": shape})).unwrap();
+        s.execute("text.selectAll", &json!({})).unwrap();
+        s.execute("text.insert", &json!({"text": "changed"})).unwrap();
+        let saved = s.active().unwrap().selection.clone();
+        let path = std::env::temp_dir().join(format!("deckcraft-same-doc-take-{}.mp4", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
+        std::fs::copy(fixture, &path).unwrap();
+        let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
+        insert_take(&mut s, &stopped, Some((doc_uid, slide0))).expect("the take inserts");
+        assert_eq!(s.active().unwrap().selection, saved, "the text selection is restored");
+        assert_eq!(
+            s.active().unwrap().history.undo.last().map(|e| &e.selection),
+            Some(&saved),
+            "the insertion undo entry restores the user's selection"
+        );
+        assert_eq!(text(&s), "changed", "the typed text stays until Cancel Text");
+        s.finish_text_edit_session(true).unwrap();
+        assert_eq!(text(&s), "orig", "Cancel Text restores the text after the background insertion");
+        assert!(
+            s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
+            "Cancel Text keeps the inserted take on its destination slide"
+        );
     }
 }
