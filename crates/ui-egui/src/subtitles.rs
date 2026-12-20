@@ -160,11 +160,14 @@ impl Subtitles {
     /// Look for the model once. Presence is cheap, but it is not proof: a present directory is
     /// hashed off the UI thread, and the state stays unverified until the result arrives.
     pub fn ensure_checked(&mut self) {
-        // A Check Again result is fresher than any later automatic re-discovery.
+        let current = file_access::current();
+        // A Check Again result is fresher than any later automatic re-discovery, but the scope
+        // marker still advances so a later automatic pass uses the current grant.
         if self.explicit_check {
+            self.discovery_confined = current.is_some();
+            self.discovery_grant = current;
             return;
         }
-        let current = file_access::current();
         let same_scope = self.checked
             && self.discovery_confined == current.is_some()
             && match (&self.discovery_grant, &current) {

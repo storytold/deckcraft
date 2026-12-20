@@ -69,6 +69,9 @@ pub struct WhisperTranscriber {
     events: Option<Receiver<Event>>,
     stop: Option<Arc<AtomicBool>>,
     handle: Option<JoinHandle<()>>,
+    /// One model worker at a time: a replacement waits for the retired worker to release this,
+    /// so a burst of settings changes cannot stack model loads and decodes.
+    worker_gate: Arc<Mutex<()>>,
 }
 
 impl WhisperTranscriber {
@@ -82,6 +85,7 @@ impl WhisperTranscriber {
             events: None,
             stop: None,
             handle: None,
+            worker_gate: Arc::new(Mutex::new(())),
         }
     }
 
@@ -143,10 +147,18 @@ impl Transcriber for WhisperTranscriber {
         let worker_model = Arc::new(Mutex::new(None));
         self.model_status = worker_model.clone();
         let worker_stop = stop.clone();
+        let worker_gate = self.worker_gate.clone();
         let handle = std::thread::Builder::new()
             .name("deckcraft-subtitles".into())
             .spawn(move || {
-                run(dir, settings, worker_stop, WorkerState { status, model_status: worker_model, current: worker_generation, generation }, tx)
+                run(
+                    dir,
+                    settings,
+                    worker_stop,
+                    worker_gate,
+                    WorkerState { status, model_status: worker_model, current: worker_generation, generation },
+                    tx,
+                )
             })
             .map_err(|e| {
                 let message = format!("cannot start the subtitle worker: {e}");
@@ -250,7 +262,13 @@ struct WorkerState {
 }
 /// The worker: load, capture, and decode the last 30 seconds no faster than the decode itself
 /// allows (a 2 s floor measured from the previous decode's end).
-fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, worker: WorkerState, tx: Sender<Event>) {
+fn run(model_dir: PathBuf, settings: SubtitleSettings, stop: Arc<AtomicBool>, gate: Arc<Mutex<()>>, worker: WorkerState, tx: Sender<Event>) {
+    // Retired workers keep the gate through their in-flight load/decode; a replacement waits
+    // here instead of starting a second model worker. The UI only waits on its own thread.
+    let _gate = gate.lock().unwrap_or_else(PoisonError::into_inner);
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
     let WorkerState { status, model_status, current, generation } = worker;
     let mut engine = match WhisperEngine::load(&model_dir) {
         Ok(engine) => engine,
@@ -657,6 +675,7 @@ mod tests {
             dir,
             SubtitleSettings::default(),
             Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new(())),
             WorkerState {
                 status: status.clone(),
                 model_status: Arc::new(Mutex::new(None::<ModelStatus>)),
@@ -669,6 +688,35 @@ mod tests {
         assert!(matches!(first, Event::Error { .. }), "{first:?}");
         assert!(rx.try_recv().is_err(), "the error is reported once");
         assert_eq!(status.lock().unwrap_or_else(PoisonError::into_inner).state, ProviderState::Failed);
+    }
+
+    /// A replacement worker must wait for the retired worker's model slot instead of stacking a
+    /// second load/decode; the UI thread is not involved in the wait.
+    #[test]
+    fn a_replacement_worker_waits_for_the_retired_worker_slot() {
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().expect("hold the gate");
+        let dir = temp("gate-replacement");
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, rx) = channel();
+        let status = Arc::new(Mutex::new(ProviderStatus::idle()));
+        let worker_stop = Arc::new(AtomicBool::new(false));
+        let worker_gate = gate.clone();
+        let handle = std::thread::spawn(move || {
+            run(
+                dir,
+                SubtitleSettings::default(),
+                worker_stop,
+                worker_gate,
+                WorkerState { status, model_status: Arc::new(Mutex::new(None::<ModelStatus>)), current: Arc::new(AtomicU64::new(1)), generation: 1 },
+                tx,
+            );
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err(), "the replacement waits while the retired worker holds the slot");
+        drop(held);
+        let event = rx.recv_timeout(Duration::from_secs(5)).expect("the replacement starts after the slot is released");
+        assert!(matches!(event, Event::Error { .. }), "{event:?}");
+        let _ = handle.join();
     }
 
     /// A scripted microphone: the worker loop reads chunks from this queue exactly as it reads
