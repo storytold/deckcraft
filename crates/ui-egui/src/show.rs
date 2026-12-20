@@ -118,6 +118,8 @@ pub struct Show {
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
+    /// A slide entry happened while the take was paused; resuming restarts the slide clocks.
+    pause_entered: bool,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take.
@@ -325,6 +327,7 @@ impl Show {
             take_save_failed: false,
             record_paused_at: None,
             pause_slide: None,
+            pause_entered: false,
             last_now: 0.0,
             mic_error: None,
             timeline: None,
@@ -685,6 +688,7 @@ impl Show {
         if self.record_paused_at.is_none() {
             self.record_paused_at = Some(now);
             self.pause_slide = Some(self.state.slide);
+            self.pause_entered = false;
         }
     }
 
@@ -692,7 +696,8 @@ impl Show {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
         let dt = (now - at).max(0.0);
-        let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        let moved = self.pause_entered || self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        self.pause_entered = false;
         if moved {
             self.step_start = now;
             self.slide_start = now;
@@ -711,6 +716,7 @@ impl Show {
         self.capturing = false;
         self.record_paused_at = None;
         self.pause_slide = None;
+        self.pause_entered = false;
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {
@@ -848,6 +854,11 @@ impl Show {
             }
             ShowAction::Slide(i) => {
                 self.ended = false;
+                if self.record_paused_at.is_some() {
+                    self.pause_entered = true;
+                }
+                self.pending_media.clear();
+                self.media_slide = None;
                 let departing = self.current_slide;
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
@@ -1408,7 +1419,16 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
             }}));
         }
         let lc = doc.show.laser_color;
+        let mut lasers: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
         for (i, pts) in &show.laser_saved {
+            let entry = lasers.entry(*i).or_default();
+            for point in pts {
+                if entry.len() < 4096 {
+                    entry.push(*point);
+                }
+            }
+        }
+        for (i, pts) in lasers {
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }

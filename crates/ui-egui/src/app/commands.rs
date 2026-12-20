@@ -103,8 +103,11 @@ impl SlideApp {
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
             "view.reading" => {
-                if !self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true) {
+                if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
                     return Err("Finish or discard the current recording take before starting another show".into());
+                }
+                if !self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true) {
+                    return Err("no presentation open".into());
                 }
             }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
@@ -214,14 +217,18 @@ impl SlideApp {
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
-                let started = if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    self.start_custom_show(name, false)
+                if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+                    return Err("Finish or discard the current recording take before starting another show".into());
+                }
+                if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if !self.start_custom_show(name, false) {
+                        return Err(format!("custom show `{name}` has no playable slides"));
+                    }
                 } else {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    self.start_show(from, false)
-                };
-                if !started {
-                    return Err("Finish or discard the current recording take before starting another show".into());
+                    if !self.start_show(from, false) {
+                        return Err("no presentation open".into());
+                    }
                 }
                 if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);

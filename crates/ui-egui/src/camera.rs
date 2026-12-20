@@ -1026,7 +1026,13 @@ pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)
     if app.camera.show_instance() == current {
         return;
     }
-    let doc = app.session.active().map(|d| d.doc.clone());
+    let doc = if current.is_some()
+        && let Some(uid) = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0)
+    {
+        app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.doc.clone())
+    } else {
+        app.session.active().map(|d| d.doc.clone())
+    };
     app.camera.set_show(current, doc.as_deref());
 }
 
