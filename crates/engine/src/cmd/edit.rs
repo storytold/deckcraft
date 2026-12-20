@@ -872,7 +872,18 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // entries and carry on with the still-open document.
         if matches!(
             id,
-            "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert" | "window.next"
+            "file.close"
+                | "file.new"
+                | "file.open"
+                | "file.openBytes"
+                | "file.adopt"
+                | "file.recovery.open"
+                | "file.revert"
+                | "file.save"
+                | "file.saveAs"
+                | "file.saveTemplate"
+                | "file.export"
+                | "window.next"
         ) {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
@@ -1226,7 +1237,19 @@ mod batch_tests {
     /// entries still run against the still-open document.
     #[test]
     fn document_changing_entries_are_reported_not_run() {
-        for id in ["file.close", "file.new", "file.open", "file.openBytes", "file.adopt", "file.recovery.open", "file.revert"] {
+        for id in [
+            "file.close",
+            "file.new",
+            "file.open",
+            "file.openBytes",
+            "file.adopt",
+            "file.recovery.open",
+            "file.revert",
+            "file.save",
+            "file.saveAs",
+            "file.saveTemplate",
+            "file.export",
+        ] {
             let mut s = Session::with_new();
             s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
             let uid = s.doc().unwrap().uid;

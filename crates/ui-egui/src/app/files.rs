@@ -525,7 +525,13 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
-        let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
+        let active = self.session.active().map(|doc| doc.uid);
+        let blank = self.host_start.filter(|&uid| {
+            self.session.documents().iter().any(|doc| doc.uid == uid && doc.path.is_none() && !doc.is_dirty())
+                && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid))
+                && !crate::show::has_unsaved_notes(self.show.as_ref(), active, uid)
+                && !(self.audio_recording() && self.audio_target_uid() == Some(uid))
+        });
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
