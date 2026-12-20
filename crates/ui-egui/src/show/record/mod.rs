@@ -340,6 +340,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     let mut rec = std::mem::take(&mut show.record_view);
     devices::connect(&mut rec, &app.services);
     rec.read_total(doc);
+    // Slide identity is snapshotted while the Record view is idle: edits before Record starts
+    // belong to the upcoming take, while changes after it starts discard the take instead of
+    // writing onto different slides.
+    if rec.status == RecordStatus::Idle {
+        show.refresh_take_slides(doc);
+    }
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
     ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));

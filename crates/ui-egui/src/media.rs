@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, TextureStoreOptions};
 use deckcraft_engine::{MediaStatus, Session};
-use deckcraft_geom::{Point, Xfrm};
+use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
@@ -477,15 +477,23 @@ pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize
 pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
     let mut out = Vec::new();
-    collect_media(&s.shapes, None, false, &mut out);
+    collect_media(&s.shapes, None, Affine::IDENTITY, false, &mut out);
     out
+}
+
+/// A shape's frame in slide points: the box its group chain draws it in, for ordinary videos
+/// whose player paints an axis-aligned frame. The shape's own turn and flips are kept; a group's
+/// turn shows up through the mapped corners.
+fn map_xfrm(parent: Affine, x: Xfrm) -> Xfrm {
+    let r = parent.transform_rect_bbox(deckcraft_geom::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h));
+    Xfrm { x: r.x0, y: r.y0, w: r.width(), h: r.height(), rot: x.rot, flip_h: x.flip_h, flip_v: x.flip_v }
 }
 
 /// Media shapes and recorded Cameos at any nesting depth, in paint order, with the group chain's
 /// composed transform applied: a grouped Cameo still enters with its slide, takes its click
 /// where it is topmost, and paints in the box the group draws — including a parent group's turn
 /// and flips, which the live-camera path composes the same way.
-fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, hidden: bool, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
+fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, parent: Affine, hidden: bool, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
     if out.len() >= 10_000 {
         return;
     }
@@ -498,15 +506,13 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, hidden: bool, ou
                     Some((pg, pch)) => deckcraft_engine::cmd::arrange::child_to_parent(&pg, &pch, &gx),
                     None => gx,
                 };
-                collect_media(children, Some((placed, *child)), hidden, out);
+                let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                let base = parent * deckcraft_geom::group_child_affine(&gx, ch);
+                collect_media(children, Some((placed, *child)), base, hidden, out);
             }
             ShapeKind::Media(m) => {
                 if let Some(x) = sh.xfrm {
-                    let x = match group {
-                        Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
-                        None => x,
-                    };
-                    out.push((sh.id, x, m.clone()));
+                    out.push((sh.id, map_xfrm(parent, x), m.clone()));
                 }
             }
             ShapeKind::Picture { .. } if !hidden => {
@@ -960,8 +966,11 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
         let mask = cameo_clip_mask(&doc, 0, id, *x, rect).expect("a round Camera Shape clips its playing frame");
         assert!(
-            mask.vertices.iter().all(|v| v.pos.distance(rect.center()) <= 50.5 || v.pos.distance(rect.center()) <= 60.0),
-            "the mask has the round shape"
+            mask.vertices.iter().all(|v| {
+                let d = v.pos - rect.center();
+                (d.x / 60.0).powi(2) + (d.y / 50.0).powi(2) <= 1.02
+            }),
+            "the mask follows the 120x100 ellipse"
         );
     }
 
@@ -1019,7 +1028,13 @@ mod tests {
         let (_, placement, _) = slide_media(&round, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
         let ellipse = cameo_clip_mask(&round, 0, id, placement, rect).expect("a round Cameo has a mask");
         assert!(ellipse.vertices.len() > 4, "the curve is flattened, not four corners");
-        assert!(ellipse.vertices.iter().all(|v| v.pos.distance(rect.center()) <= 50.5), "the mask stays inside the ellipse");
+        assert!(
+            ellipse.vertices.iter().all(|v| {
+                let d = v.pos - rect.center();
+                (d.x / 60.0).powi(2) + (d.y / 50.0).powi(2) <= 1.02
+            }),
+            "the mask stays inside the 120x100 ellipse"
+        );
 
         let (square, id, _) = cameo_deck(false, true);
         let (_, placement, _) = slide_media(&square, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
@@ -1044,6 +1059,22 @@ mod tests {
             ..Default::default()
         }];
         assert!(slide_media(&grouped, 0).iter().all(|(i, ..)| *i != id), "a Cameo in a hidden group does not paint");
+    }
+
+    #[test]
+    fn a_grouped_videos_box_follows_the_groups_rotation() {
+        let mut doc = Presentation::default();
+        let media = MediaClip { media: deckcraft_model::MediaId(1), video: true, ..Default::default() };
+        let inner = Shape { id: ShapeId(80), xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 100.0)), kind: ShapeKind::Media(media), ..Default::default() };
+        let group = Shape {
+            id: ShapeId(81),
+            xfrm: Some(Xfrm { rot: 90.0, ..Xfrm::new(100.0, 100.0, 200.0, 100.0) }),
+            kind: ShapeKind::Group { children: vec![inner], child: Xfrm::new(0.0, 0.0, 200.0, 100.0) },
+            ..Default::default()
+        };
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(group);
+        let (_, x, _) = slide_media(&doc, 0).into_iter().find(|(i, ..)| *i == ShapeId(80)).expect("the grouped video is listed");
+        assert!((x.w - 100.0).abs() < 0.5 && (x.h - 200.0).abs() < 0.5, "the rotated group gives a 100x200 box: {x:?}");
     }
 
     #[test]

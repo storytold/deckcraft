@@ -240,6 +240,7 @@ impl SlideApp {
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
+                self.media.stop_owned(crate::media::Owner::Show);
                 self.show = None;
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
@@ -260,6 +261,7 @@ impl SlideApp {
         let saved = crate::show::save_take(self, &mut show, now);
         if saved {
             show.record_view.finish_capture();
+            self.media.stop_owned(crate::media::Owner::Show);
             self.show = None;
         } else {
             show.record_view.captured = true;

@@ -51,7 +51,7 @@ pub struct CameraHost {
     /// grayscale, GIF frames, edited shape, texture, whether the animation preview moved them,
     /// and the master/theme identity that supplies the rendered colours.
     #[allow(clippy::type_complexity)]
-    over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, usize)>,
+    over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, u64)>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -466,10 +466,10 @@ fn overlay_texture(
     let gkey = crate::media::gif_key(&gifs);
     // `design.theme` and the other design commands replace the master without touching the
     // slide's Arc, so the cache key includes the master identities that supply the theme.
-    let theme = doc.masters.iter().fold(0usize, |h, m| h.wrapping_mul(1_099_511_628_211) ^ (std::sync::Arc::as_ptr(m) as usize));
+    let theme = doc.masters.iter().fold(0u64, |h, m| h.wrapping_mul(1_099_511_628_211) ^ (std::sync::Arc::as_ptr(m) as usize as u64));
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
-    let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, usize)| {
+    let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool, u64)| {
         o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing && o.8 == theme
     };
     let pos = app.camera.over.iter().position(slot);

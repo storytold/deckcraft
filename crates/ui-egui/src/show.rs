@@ -436,6 +436,7 @@ impl Show {
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
+        self.last_now = self.last_now.max(now);
         self.tick_triggers(doc, now);
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
@@ -587,8 +588,8 @@ impl Show {
         self.take_save_failed
     }
 
-    /// The clock a close-time save uses: the last drawn pass, never before the current slide
-    /// started.
+    /// The clock a close-time save uses: the last drawn or hidden-logic pass, never before the
+    /// current slide started.
     pub(crate) fn take_close_time(&self) -> f64 {
         self.last_now.max(self.slide_start)
     }
