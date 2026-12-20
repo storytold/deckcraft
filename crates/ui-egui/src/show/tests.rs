@@ -16,7 +16,9 @@ use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
+use deckcraft_media::MicIn;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
@@ -83,6 +85,110 @@ fn a_rehearsal_with_many_revisits_saves_one_timing_per_slide() {
     assert_eq!(app.status.as_ref().map(|s| s.0.as_str()), Some("Slide timings recorded."), "{:?}", app.status);
     let saved = app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
     assert_eq!(saved, Some(1500), "the last timing for the slide is persisted");
+}
+
+/// A take is bound to the presentation allocation it was recorded in: another deck with the
+/// same ordered slide ids must not receive it.
+#[test]
+fn a_take_never_writes_to_another_presentation_with_the_same_slide_ids() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let doc_a = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc_a, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    let other_session = deckcraft_engine::Session::with_new();
+    let doc_b = other_session.active().unwrap().doc.clone();
+    assert_eq!(
+        doc_a.slides.iter().map(|s| s.id).collect::<Vec<_>>(),
+        doc_b.slides.iter().map(|s| s.id).collect::<Vec<_>>(),
+        "the guard is the document identity, not this slide-id coincidence"
+    );
+    assert!(!super::save_take(&mut app, &mut show, &doc_b, 1.0));
+    assert!(show.record_view.captured, "the refused take stays staged");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was written to the active deck");
+    assert!(other_session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was written to the other deck");
+}
+
+/// A failed save retains the sealed take: retrying it does not append the live slide's data twice.
+#[test]
+fn a_failed_take_save_keeps_the_take_sealed_for_a_retry() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::new(), Services::default());
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    assert!(!super::save_take(&mut app, &mut show, &doc, 1.0));
+    let timings = show.timings.len();
+    assert!(show.take_sealed, "the current slide was moved into the take once");
+    assert!(!super::save_take(&mut app, &mut show, &doc, 1.0));
+    assert_eq!(show.timings.len(), timings, "the retry does not append the same visit again");
+    assert!(show.record_view.captured, "the take is preserved");
+}
+
+/// A close request on a clean document commits the staged take before the dirty guard sees it,
+/// so Save and Don't Save both operate on a document that holds the take.
+#[test]
+fn closing_commits_a_staged_take_before_the_dirty_guard() {
+    let mut harness = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.slide_start = 0.0;
+    show.last_now = 1.0;
+    harness.state_mut().show = Some(show);
+    let decision = harness.state_mut().close_decision();
+    assert_eq!(decision, craft::ui::shell::embed::CloseDecision::Hold, "the committed take makes the document dirty");
+    assert_eq!(
+        harness.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the take is in the document before any close answer"
+    );
+    assert!(harness.state().show.is_none(), "the committed show leaves the closing guard to the document");
+}
+
+struct ClosingMic(Arc<AtomicBool>);
+
+impl MicIn for ClosingMic {
+    fn start(&mut self) -> Result<(), String> {
+        self.0.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+    fn take(&mut self) -> (u32, Vec<f32>) {
+        (0, Vec::new())
+    }
+    fn captured(&self) -> usize {
+        0
+    }
+    fn stop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// A close request stops a live take's microphone before the document question, so a cancelled
+/// Quit cannot leave capture running without its Record view.
+#[test]
+fn closing_stops_a_live_microphone_before_the_document_prompt() {
+    let running = Arc::new(AtomicBool::new(true));
+    let mut app = crate::test_harness::test_app(
+        deckcraft_engine::Session::with_new(),
+        Services { mic: Some(Box::new(ClosingMic(running.clone()))), ..Default::default() },
+    );
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.mic_tried = true;
+    show.timings = vec![(0, 1.0)];
+    show.last_now = 1.0;
+    app.show = Some(show);
+    let decision = app.close_decision();
+    assert_eq!(decision, craft::ui::shell::embed::CloseDecision::Hold);
+    assert!(!running.load(Ordering::SeqCst), "the microphone worker is stopped");
 }
 
 /// When the timing batch fails, a rehearsal reports the failure instead of claiming success.

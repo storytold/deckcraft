@@ -241,12 +241,21 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
             if let Some(mut show) = app.show.take() {
-                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+                let saved = if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
                     let now = show.clock(ctx.input(|input| input.time));
-                    crate::show::save_take(app, &mut show, &doc, now);
+                    crate::show::save_take(app, &mut show, &doc, now)
+                } else {
+                    false
+                };
+                if saved {
+                    show.record_view.finish_capture();
+                } else {
+                    show.record_view.captured = true;
                 }
-                show.record_view.finish_capture();
                 app.show = Some(show);
+                if !saved {
+                    return ok(Value::Null);
+                }
             }
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);

@@ -683,11 +683,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
-            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
+            if let Some(mask) = crate::camera::cameo_mask(shape, *x, st.clip, &to_screen) {
                 meshes.push(mask);
             }
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
+            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, st.clip, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

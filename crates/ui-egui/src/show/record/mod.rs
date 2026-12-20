@@ -418,8 +418,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     show.record_view = rec;
     if !keep && show.record_view.captured {
-        crate::show::save_take(app, show, doc, now);
-        show.record_view.finish_capture();
+        if crate::show::save_take(app, show, doc, now) {
+            show.record_view.finish_capture();
+        } else {
+            // The save failed: hold the Record view open with the take staged for a retry.
+            keep = true;
+        }
     }
     keep
 }

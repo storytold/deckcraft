@@ -536,8 +536,12 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         // write the same take twice.
         if (show.rehearse || (show.record && show.record_view.captured))
             && let Some(doc) = app.session.active().map(|d| d.doc.clone())
+            && !crate::show::save_take(app, &mut show, &doc, now)
         {
-            crate::show::save_take(app, &mut show, &doc, now);
+            // Keep the Record view and the staged take open so the failed save can be retried.
+            show.record_view.captured = true;
+            app.show = Some(show);
+            return;
         }
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));

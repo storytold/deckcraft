@@ -383,6 +383,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
+        let clip = st.as_ref().and_then(|s| s.clip);
         let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
             Some(s) => {
                 // Shape-local animation first, then the slide mapping, then the slide-space
@@ -408,7 +409,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, clip, &to_screen)));
     }
     layers
 }
@@ -535,9 +536,9 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
 }
 
 /// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
-pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
+pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
     let fills = cameo_fills(shape, x.w, x.h);
-    let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
+    let mesh = cameo_mesh_clipped(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen, clip);
     (!mesh.is_empty()).then_some(mesh)
 }
 
@@ -588,14 +589,29 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
-fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, to_screen));
+fn paint_cameo(
+    painter: &egui::Painter,
+    texture: &TextureHandle,
+    shape: &Shape,
+    x: Xfrm,
+    opacity: f64,
+    clip: Option<[f64; 4]>,
+    to_screen: &dyn Fn(Point) -> Pos2,
+) {
+    painter.extend(cameo_shapes(texture, shape, x, opacity, clip, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
-fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Vec<egui::Shape> {
+fn cameo_shapes(
+    texture: &TextureHandle,
+    shape: &Shape,
+    x: Xfrm,
+    opacity: f64,
+    clip: Option<[f64; 4]>,
+    to_screen: &dyn Fn(Point) -> Pos2,
+) -> Vec<egui::Shape> {
     let fills = cameo_fills(shape, x.w, x.h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
@@ -605,7 +621,7 @@ fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, t
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mesh = cameo_mesh_clipped(&fills, x, crop, texture.id(), texture.size(), tint, to_screen, clip);
     if mesh.is_empty() {
         return vec![];
     }
@@ -627,9 +643,10 @@ pub(crate) fn paint_cameo_clipped(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, to_screen);
+    paint_cameo(painter, texture, shape, x, opacity, clip, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -706,6 +723,31 @@ fn cameo_mesh(
     tint: Color32,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
+    cameo_mesh_clipped(fills, x, crop, tex, tex_size, tint, to_screen, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cameo_mesh_clipped(
+    fills: &[CameoFill],
+    x: Xfrm,
+    crop: [f64; 4],
+    tex: egui::TextureId,
+    tex_size: [usize; 2],
+    tint: Color32,
+    to_screen: &dyn Fn(Point) -> Pos2,
+    clip: Option<[f64; 4]>,
+) -> Mesh {
+    // `ShapeState.clip` is a shape-local unit rectangle (l, t, r, b), exactly what the slide
+    // renderer clips a Wipe/Split reveal to.
+    let clip = clip
+        .map(|[l, t, r, b]| {
+            let l = if l.is_finite() { l.clamp(0.0, 1.0) } else { 0.0 };
+            let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { 0.0 };
+            let r = if r.is_finite() { r.clamp(0.0, 1.0) } else { 1.0 };
+            let b = if b.is_finite() { b.clamp(0.0, 1.0) } else { 1.0 };
+            [l * x.w, t * x.h, r * x.w, b * x.h]
+        })
+        .filter(|[l, t, r, b]| r > l && b > t);
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
@@ -734,7 +776,7 @@ fn cameo_mesh(
             }
             for [a, b, c] in triangulate_polygon(points) {
                 let corner = |idx: u32| Corner { screen: points[idx as usize], local: contour[idx as usize] };
-                let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, &uv_at);
+                let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, &uv_at, clip);
                 emit([corner(a), corner(b), corner(c)]);
             }
         }
@@ -750,6 +792,67 @@ struct Corner {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn push_filled(mesh: &mut Mesh, tri: [Corner; 3], clip: Option<[f64; 4]>, tint: Color32, uv_at: &dyn Fn(Point) -> Pos2) {
+    let corners = match clip {
+        Some([l, t, r, b]) => clip_triangle(tri, [l, t, r, b]),
+        None => tri.to_vec(),
+    };
+    if corners.len() < 3 {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    for corner in &corners {
+        mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
+    }
+    for i in 1..corners.len() as u32 - 1 {
+        mesh.add_triangle(base, base + i, base + i + 1);
+    }
+}
+
+/// Sutherland-Hodgman clip of a triangle against a shape-local rectangle.
+fn clip_triangle(tri: [Corner; 3], [l, t, r, b]: [f64; 4]) -> Vec<Corner> {
+    let mut poly = tri.to_vec();
+    for edge in 0..4 {
+        let inside = |p: &Corner| match edge {
+            0 => p.local.x >= l,
+            1 => p.local.x <= r,
+            2 => p.local.y >= t,
+            _ => p.local.y <= b,
+        };
+        let intersect = |a: Corner, b: Corner| {
+            let (den, bound, coord) = if edge < 2 {
+                (b.local.x - a.local.x, if edge == 0 { l } else { r }, a.local.x)
+            } else {
+                (b.local.y - a.local.y, if edge == 2 { t } else { b }, a.local.y)
+            };
+            let k = if den.abs() < 1e-12 { 0.0 } else { ((bound - coord) / den).clamp(0.0, 1.0) };
+            Corner {
+                screen: pos2(a.screen.x + (b.screen.x - a.screen.x) * k as f32, a.screen.y + (b.screen.y - a.screen.y) * k as f32),
+                local: Point::new(a.local.x + (b.local.x - a.local.x) * k, a.local.y + (b.local.y - a.local.y) * k),
+            }
+        };
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for i in 0..poly.len() {
+            let cur = poly[i];
+            let prev = poly[(i + poly.len() - 1) % poly.len()];
+            match (inside(&prev), inside(&cur)) {
+                (true, true) => out.push(cur),
+                (true, false) => out.push(intersect(prev, cur)),
+                (false, true) => {
+                    out.push(intersect(prev, cur));
+                    out.push(cur);
+                }
+                (false, false) => {}
+            }
+        }
+        poly = out;
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
 fn emit_filled(
     mesh: &mut Mesh,
     [a, b, c]: [Corner; 3],
@@ -759,6 +862,7 @@ fn emit_filled(
     depth: u8,
     tint: Color32,
     uv_at: &dyn Fn(Point) -> Pos2,
+    clip: Option<[f64; 4]>,
 ) {
     let centre = Corner {
         screen: pos2((a.screen.x + b.screen.x + c.screen.x) / 3.0, (a.screen.y + b.screen.y + c.screen.y) / 3.0),
@@ -777,11 +881,7 @@ fn emit_filled(
     if interferes {
         // fall through to the split below
     } else if inside.iter().all(|v| *v) {
-        let base = mesh.vertices.len() as u32;
-        for corner in [a, b, c] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
-        }
-        mesh.add_triangle(base, base + 1, base + 2);
+        push_filled(mesh, [a, b, c], clip, tint, uv_at);
         return;
     } else if !inside.iter().any(|v| *v) {
         return;
@@ -798,7 +898,7 @@ fn emit_filled(
         let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
         let next = depth - 1;
         for tri in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            emit_filled(mesh, tri, screen, source, even_odd, next, tint, uv_at);
+            emit_filled(mesh, tri, screen, source, even_odd, next, tint, uv_at, clip);
         }
     }
 }
@@ -1476,6 +1576,39 @@ mod tests {
         shape.geom = deckcraft_model::Geom::preset(geom);
         let x = shape.xfrm.expect("the Cameo has a box");
         (shape, x)
+    }
+
+    /// A Wipe/Split reveal clip keeps the live image and backing inside the shape-local clip
+    /// rectangle, so a partial Cameo entrance does not paint the whole frame.
+    #[test]
+    fn a_live_cameo_reveal_clip_masks_both_meshes() {
+        let (shape, x) = cameo("rect");
+        let clip = [0.25, 0.0, 0.5, 1.0];
+        let mesh = cameo_mesh_clipped(
+            &cameo_fills(&shape, x.w, x.h),
+            x,
+            [0.0; 4],
+            egui::TextureId::User(1),
+            [640, 480],
+            Color32::WHITE,
+            &placed(x),
+            Some(clip),
+        );
+        assert!(!mesh.is_empty(), "the revealed strip is painted");
+        let inv = x.affine().inverse();
+        for v in &mesh.vertices {
+            let p = inv * Point::new(v.pos.x as f64, v.pos.y as f64);
+            assert!(p.x >= x.w * clip[0] - 0.01 && p.x <= x.w * clip[2] + 0.01, "vertex x={} leaves the reveal clip", p.x);
+            assert!(p.y >= x.h * clip[1] - 0.01 && p.y <= x.h * clip[3] + 0.01, "vertex y={} leaves the reveal clip", p.y);
+        }
+        let plain = cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        assert!(
+            plain.vertices.iter().any(|v| {
+                let p = inv * Point::new(v.pos.x as f64, v.pos.y as f64);
+                p.x < x.w * clip[0] - 0.01 || p.x > x.w * clip[2] + 0.01
+            }),
+            "the unclipped mesh covers the rest of the Cameo"
+        );
     }
 
     /// Shape-local points transformed by the Cameo's own box, as paint call sites do: with the

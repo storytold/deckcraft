@@ -232,6 +232,11 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        // A staged take is part of the document's unsaved state: commit it before the close
+        // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+            return embed::CloseDecision::Hold;
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
@@ -242,6 +247,32 @@ impl SlideApp {
         } else {
             embed::CloseDecision::Close
         }
+    }
+
+    /// Saves a staged take into its own document before a close request. A failed save keeps the
+    /// show and take open (and the microphone stopped) instead of dropping the capture.
+    fn commit_open_take(&mut self) -> bool {
+        let Some(show) = self.show.as_mut() else { return true };
+        if show.take_save_failed() {
+            return false;
+        }
+        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else {
+            if show.mic_tried {
+                self.stop_mic();
+            }
+            return false;
+        };
+        let mut show = self.show.take().expect("checked above");
+        let now = show.take_close_time();
+        let saved = crate::show::save_take(self, &mut show, &doc, now);
+        if saved {
+            show.record_view.finish_capture();
+            self.show = None;
+        } else {
+            show.record_view.captured = true;
+            self.show = Some(show);
+        }
+        saved
     }
 
     /// Completes the platform exit record, settings, update and preview cleanup once.
