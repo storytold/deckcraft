@@ -2149,6 +2149,8 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
         "edit.batch",
         json!({"commands": [{"id": "edit.batch", "params": {"commands": [{"id": "edit.cut", "params": {"scope": "slides"}}]}}]}),
     );
+    // A child that changes the selection first resolves the next child against that selection.
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.selectAll", "params": {"scope": "slides"}}, {"id": "edit.delete"}]}));
     assert_eq!(slides(&app), before, "no slide was deleted");
 
     // A slide clipboard paste would insert slides into the take.
@@ -2175,4 +2177,54 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
     let doc = app.session.active().unwrap().doc.clone();
     assert!(doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32), "the shapes were removed");
     assert!(app.run("edit.undo", json!({})).is_ok(), "Undo stays allowed during an unsaved take");
+}
+
+/// A take starts with a fresh slide-id map: a reorder done while the Record view was idle must not
+/// make the slide now at index 0 inherit the earlier slide's identity.
+#[test]
+fn a_new_take_seeds_slide_identity_from_the_slide_it_starts_on() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.remember_slide(&doc, 0);
+    let first = doc.slides[0].id;
+    assert_eq!(show.take_slide_ids.get(&0), Some(&first));
+    // Move the original slide after the other one while the Record view is idle.
+    let mut moved = (*doc).clone();
+    moved.slides.swap(0, 1);
+    show.begin_recording(0.0);
+    assert!(show.take_slide_ids.is_empty(), "the old take's identities are gone");
+    show.remember_slide(&moved, 0);
+    assert_eq!(show.take_slide_ids.get(&0), Some(&moved.slides[0].id), "the take seeds the slide it starts on");
+    assert_eq!(super::resolve_take_slide(&moved, &show, 0), Ok(0));
+}
+
+/// A revisit's ink and laser timestamps continue the slide's combined timeline instead of
+/// restarting at the second visit's clock.
+#[test]
+fn a_revisited_slide_offsets_its_ink_and_laser_clock() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 1, false, false);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.timings.push((0, 5.0));
+    show.apply_with_source(ShowAction::Slide(0), &doc, 6.0, Some(1));
+    assert_eq!(show.visit_offset_ms, 5_000, "the second visit starts after the first one's five seconds");
+    let at_ms = ((7.0 - show.slide_start).max(0.0) * 1000.0) as u32 + show.visit_offset_ms;
+    assert_eq!(at_ms, 6_000, "a second into the revisit is six seconds into the slide's timeline");
+}
+
+/// Inserted mute padding in front of a late narration segment is not captured audio; it must not
+/// push a real segment below the silence threshold.
+#[test]
+fn narration_silence_check_ignores_inserted_mute_padding() {
+    let mut samples = vec![0.0f32; 8_000 * 60];
+    samples.extend(std::iter::repeat_n(0.05f32, 8_000));
+    let wav = super::narration_wav(8_000, &samples).expect("one second of speech survives 60 s of padding");
+    assert!(wav.wav.len() > samples.len() / 2);
+    assert!(super::narration_wav(8_000, &vec![0.0f32; 16_000]).is_none(), "all-zero audio is still silent");
 }

@@ -145,7 +145,7 @@ impl CanvasTool for ShowTool<'_> {
         // The laser is a live pointer, not a shape: sample it while the take records, and record
         // when the dot disappears (laser off or pointer away) so a Preview replay hides it then.
         if self.show.keeps_recording() && !self.show.ended {
-            let t_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+            let t_ms = (((now - self.show.slide_start).max(0.0) * 1000.0) as u32).saturating_add(self.show.visit_offset_ms);
             if self.show.laser
                 && let Some(pointer) = cx.pointer
             {
@@ -197,7 +197,7 @@ impl CanvasTool for ShowTool<'_> {
                     mode,
                     color,
                     width,
-                    at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                    at_ms: Some((((now - self.show.slide_start).max(0.0) * 1000.0) as u32).saturating_add(self.show.visit_offset_ms)),
                     in_take,
                 });
                 self.show.ink_active = Some(self.show.ink_strokes.len() - 1);

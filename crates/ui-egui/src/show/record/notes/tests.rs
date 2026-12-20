@@ -272,7 +272,7 @@ fn a_deleted_slides_draft_reports_the_error_and_can_be_discarded() {
     h.run_steps(3);
     let error = view(&h).notes_edit.error.clone().expect("the failed save is reported");
     assert!(error.contains("no longer in the presentation"), "{error}");
-    assert!(h.query_by_label_contains("no longer in the presentation").is_some(), "the error is visible in the Record view");
+    assert!(h.query_all_by_label_contains("no longer in the presentation").next().is_some(), "the error is visible in the Record view");
     assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 1, "the deletion is not undone");
     assert_eq!(notes_editor(&h).value().as_deref(), Some("First edit"), "the draft is kept for recovery");
     h.get_by_label("Discard draft").click();

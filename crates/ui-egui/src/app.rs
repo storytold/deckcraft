@@ -234,6 +234,22 @@ impl SlideApp {
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         crate::panels::flush_alt_text(self);
+        // A focused Record script is in-memory unsaved work: write the owning draft before the
+        // dirty check so the Quit question covers it. A failed write keeps the window open and is
+        // answered by the owner's prompt rather than dropped.
+        let active = self.session.active().map(|doc| doc.uid);
+        let notes_uid = self
+            .show
+            .as_ref()
+            .and_then(|show| show.doc_uid.or(active))
+            .filter(|uid| crate::show::has_unsaved_notes(self.show.as_ref(), active, *uid));
+        let mut notes_failed = false;
+        if let Some(uid) = notes_uid
+            && let Err(reason) = crate::show::flush_record_notes(self, Some(uid))
+        {
+            self.set_status(reason);
+            notes_failed = true;
+        }
         // A recorded take belongs to the presentation the show was opened over. Other clean
         // presentations need no question just because that one has unsaved recording work.
         let take_uid = self
@@ -254,7 +270,9 @@ impl SlideApp {
             self.session
                 .documents()
                 .iter()
-                .filter(|doc| doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid))
+                .filter(|doc| {
+                    doc.is_dirty() || take_uid == Some(doc.uid) || audio_uid == Some(doc.uid) || (notes_failed && notes_uid == Some(doc.uid))
+                })
                 .map(|doc| doc.uid),
         );
         if (!dirty.is_empty() || self.audio_recording()) && !self.quit_allowed() {

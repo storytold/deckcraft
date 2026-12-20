@@ -342,12 +342,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     devices::connect(&mut rec, &app.services);
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
+    let was_idle = rec.status == RecordStatus::Idle;
     let mut keep = true;
     // The slide is drawn by the show before this call; the shell background was painted under it.
     notes::ui(app, ui, show, &mut rec, doc, doc_uid, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;
+    if was_idle && rec.status == RecordStatus::Recording {
+        // A new take owns slide ids from now on: seed the slide it starts on.
+        show.remember_slide(doc, show.state.slide);
+    }
     // A live take owns the microphone. The host's services only say a device exists; the stream
     // itself starts here, once the Record button has started capture, and follows the toggle.
     if rec.status == RecordStatus::Recording && !rec.devices.mic.is_on() && show.mic_tried {

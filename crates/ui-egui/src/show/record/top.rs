@@ -185,14 +185,22 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let notes_error = super::notes::error(rec).map(str::to_string);
     if let Some(e) = &show.mic_error {
         painter.text(
-            egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0),
+            egui::pos2(row2.min.x + 2.0, row2.min.y + 1.0),
             egui::Align2::LEFT_TOP,
             format!("{}: {e}", tl!("Microphone")),
             theme::font(10.0),
             FG,
         );
-    } else if let Some(e) = &notes_error {
-        painter.text(egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0), egui::Align2::LEFT_TOP, format!("{}: {e}", tl!("Notes")), theme::font(10.0), FG);
+    }
+    if let Some(e) = &notes_error {
+        // A second line: both failures can be present, and neither may hide behind the other.
+        painter.text(
+            egui::pos2(row2.min.x + 2.0, row2.min.y + 13.0),
+            egui::Align2::LEFT_TOP,
+            format!("{}: {e}", tl!("Notes")),
+            theme::font(10.0),
+            FG,
+        );
     }
     let status_rect = Rect::from_min_size(row2.min, vec2(120.0, row_h));
     let status_resp = ui.interact(status_rect, ui.scope_id().with("record_capture_status"), egui::Sense::hover());

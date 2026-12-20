@@ -180,8 +180,12 @@ pub struct Show {
     laser_live_cut: bool,
     /// Slides whose laser trace lost samples to a cap.
     laser_cut_slides: std::collections::BTreeSet<usize>,
-    /// Slide ids captured for take data, so a slide-order change cannot retarget a take.
+    /// Slide ids captured for take data, so a slide-order change cannot retarget a take. Scoped to
+    /// the running take: cleared when capture starts.
     take_slide_ids: std::collections::HashMap<usize, deckcraft_model::SlideId>,
+    /// Time already recorded for this slide on earlier visits, added to revisit ink and laser
+    /// timestamps so Preview replays them on the combined timeline.
+    visit_offset_ms: u32,
     /// Raw narration samples by slide, encoded once when the take is saved.
     narration: Vec<(usize, u32, Vec<f32>)>,
     narration_cut: bool,
@@ -469,6 +473,7 @@ impl Show {
             laser_live_cut: false,
             laser_cut_slides: Default::default(),
             take_slide_ids: Default::default(),
+            visit_offset_ms: 0,
             narration: vec![],
             narration_cut: false,
             mic_tried: false,
@@ -797,6 +802,8 @@ impl Show {
         self.committed_at = None;
         self.timings.clear();
         self.timing_entry = None;
+        self.take_slide_ids.clear();
+        self.visit_offset_ms = 0;
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
@@ -932,7 +939,7 @@ impl Show {
 
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
     fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
-        let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32 + self.visit_offset_ms;
         let strokes = std::mem::take(&mut self.ink_strokes);
         self.ink_active = None;
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
@@ -969,7 +976,7 @@ impl Show {
             // paused, so a Preview replay must not leave the last dot standing.
             if !pts.is_empty() && !pts.last().is_some_and(|p| p.3) {
                 if pts.len() < 4096 {
-                    let end_ms = ((now - self.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32;
+                    let end_ms = (((now - self.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32).saturating_add(self.visit_offset_ms);
                     let t = pts.last().map(|p| p.2).unwrap_or(0).max(end_ms);
                     pts.push((0.0, 0.0, t, true));
                 } else {
@@ -1106,11 +1113,15 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
+                let outgoing = source.or_else(|| self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0))).unwrap_or(self.state.slide);
                 if self.rehearse || (self.record && self.capturing && !self.recording_preview) {
-                    let outgoing =
-                        source.or_else(|| self.state.departed().or_else(|| self.timeline.as_ref().map(|t| t.0))).unwrap_or(self.state.slide);
                     let secs = now - self.slide_start;
                     self.record_timing(outgoing, secs);
+                }
+                // Revisited ink and laser keep their time on the combined slide timeline.
+                if i != outgoing {
+                    let prior: f64 = self.timings.iter().filter(|(slide, _)| *slide == i).map(|(_, secs)| *secs).sum();
+                    self.visit_offset_ms = (prior.max(0.0) * 1000.0).round().min(f64::from(u32::MAX)) as u32;
                 }
                 self.timing_entry = None;
                 let from = self.frames.shown_slide();
@@ -1443,6 +1454,10 @@ fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     if !(8_000..=192_000).contains(&rate) {
         return None;
     }
+    // Synchronization padding is inserted silence before a late segment; it is not captured
+    // audio and must not dilute the RMS that decides whether the microphone heard anything.
+    let first = samples.iter().position(|s| s.is_finite() && *s != 0.0)?;
+    let samples = &samples[first..];
     let min_n = (rate as u64).saturating_mul(200) / 1000 + (rate as u64) / 100;
     let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
     let cut = samples.len() > max;
@@ -1873,6 +1888,14 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
 /// not have yet: closing `uid` would lose it unless the user saves or explicitly discards it.
 pub(crate) fn has_unsaved_notes(show: Option<&Show>, active: Option<u64>, uid: u64) -> bool {
     show.is_some_and(|show| record::notes::has_unsaved_for(&show.record_view, uid, active.or(show.doc_uid)))
+}
+
+/// Drop `uid`'s pending Record notes draft, keeping the document and its other state.
+pub(crate) fn discard_notes_for(app: &mut SlideApp, uid: u64) {
+    let owned = app.show.as_ref().is_some_and(|show| record::notes::owner(app, &show.record_view) == Some(uid));
+    if owned && let Some(show) = app.show.as_mut() {
+        show.record_view.notes_edit.reset_in(uid, None);
+    }
 }
 
 /// Write the Record view's pending notes draft into its document, so a save that follows reads the

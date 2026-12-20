@@ -96,6 +96,13 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     step = closing.guard.retry_after_failure();
                     continue;
                 }
+                // The notes draft is part of the document the save serializes: flush it before the
+                // guard records the snapshot, or the write and the acknowledgment name different Arcs.
+                if let Err(reason) = crate::show::flush_record_notes(app, Some(uid)) {
+                    closing.reason = Some(reason);
+                    step = closing.guard.retry_after_failure();
+                    continue;
+                }
                 closing.pending_uid = Some(uid);
                 closing.pending_snapshot = live_snapshot(app, uid);
                 app.dialogs.closing = Some(closing);
@@ -118,7 +125,10 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     if let Some(doc) = live_snapshot(app, uid) {
                         let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
                         let audio = app.audio_unsaved_version_for(uid);
-                        closing.answered.push(Answered { uid, doc, discard: true, take, audio });
+                        let notes = crate::show::has_unsaved_notes(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
+                        // Don't Save must drop the pending script too, or quit_allowed keeps refusing.
+                        crate::show::discard_notes_for(app, uid);
+                        closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
                     }
                     closing.guard.discarded()
                 } else if let Err(reason) = close_document(app, uid) {
@@ -177,11 +187,17 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 if app.audio_orphaned() {
                     unanswered.push(ORPHAN_AUDIO_UID);
                 }
+                let active = app.session.active().map(|doc| doc.uid);
                 unanswered.extend(
                     app.session
                         .documents()
                         .iter()
-                        .filter(|doc| doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc)))
+                        .filter(|doc| {
+                            let changed = doc.is_dirty() && !closing.answered.iter().any(|a| a.uid == doc.uid && Arc::ptr_eq(&a.doc, &doc.doc));
+                            let notes = crate::show::has_unsaved_notes(app.show.as_ref(), active, doc.uid)
+                                && !closing.answered.iter().any(|a| a.uid == doc.uid && a.notes);
+                            changed || notes
+                        })
                         .map(|doc| doc.uid),
                 );
                 if let Some((uid, version)) = app.show.as_ref().and_then(Show::unsaved_take_identity)
@@ -248,6 +264,8 @@ struct Answered {
     take: Option<u64>,
     /// The standalone audio generation answered for this document, if any.
     audio: Option<u64>,
+    /// A pending Record notes draft was answered for this document.
+    notes: bool,
 }
 
 impl SlideApp {
@@ -275,10 +293,12 @@ impl SlideApp {
     pub(crate) fn quit_allowed(&self) -> bool {
         let active = self.session.active().map(|d| d.uid);
         let notes_pending = self.session.documents().iter().any(|doc| crate::show::has_unsaved_notes(self.show.as_ref(), active, doc.uid));
+        if notes_pending {
+            return false;
+        }
         let clean = !self.session.documents().iter().any(|doc| doc.is_dirty())
             && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
-            && !self.audio_recording()
-            && !notes_pending;
+            && !self.audio_recording();
         clean
             || self
                 .dialogs
@@ -354,7 +374,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 }
             } else {
                 if let Some(doc) = live {
-                    closing.answered.push(Answered { uid, doc, discard: false, take: None, audio: None });
+                    closing.answered.push(Answered { uid, doc, discard: false, take: None, audio: None, notes: false });
                 }
                 closing.guard.saved()
             }
@@ -584,6 +604,54 @@ mod tests {
         answer(&h, Some(CloseAnswer::DontSave));
         h.run_steps(6);
         assert!(h.state().session.documents().iter().all(|d| d.uid != uid), "Discard closes the document");
+    }
+
+    /// Closing the window flushes a pending Record script before the dirty check, so the Quit
+    /// question covers it instead of the draft being dropped at exit.
+    #[test]
+    fn the_close_decision_holds_for_a_pending_record_script() {
+        let session = Session::with_new();
+        let uid = session.active().unwrap().uid;
+        let slide = session.active().unwrap().doc.slides[0].id;
+        let mut h = harness(session, Services::default());
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), uid, slide, "Typed script");
+        let decision = h.state_mut().close_decision();
+        assert_eq!(decision, CloseDecision::Hold, "the unflushed script keeps the window open");
+        assert_eq!(h.state().session.active().unwrap().doc.slides[0].notes_text(), "Typed script", "the draft is in the document for the question");
+        assert!(!h.state().quit_allowed());
+    }
+
+    /// A notes draft flushed by the close Save makes the guard and the save name the same
+    /// snapshot: one save completes the step instead of asking again.
+    #[test]
+    fn a_save_flushed_record_script_is_acknowledged_once() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-notes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Script.pptx");
+        let files = Arc::new(ScriptedFiles::held());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed)
+        });
+        h.run_steps(2);
+        let uid = h.state().session.active().unwrap().uid;
+        let slide = h.state().session.active().unwrap().doc.slides[0].id;
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), uid, slide, "Typed script");
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(4);
+        let ticket = h.state().pending_files.last().expect("the save waits").ticket;
+        files.answer_to(ticket, Picked::Saved { path: path.clone(), file_type: None });
+        h.run_steps(8);
+        assert!(h.state().session.documents().iter().all(|d| d.uid != uid), "one save closes the document");
+        assert!(h.state().pending_files.is_empty(), "the flushed snapshot needs no second save");
+        let bytes = files.file(&path).expect("the save wrote the script");
+        let back = deckcraft_engine::cmd::file::loaded_file("Script.pptx", &bytes).expect("reopens");
+        assert_eq!(back.doc.slides[0].notes_text(), "Typed script");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An earlier, already-pending save must not acknowledge a recording finalized after it: the

@@ -43,17 +43,22 @@ fn changes_deck_order(id: &str) -> bool {
     )
 }
 
+/// Whether `edit.copy`/`edit.cut`/`edit.delete` with `params` is aimed at the slide list rather
+/// than shapes or text. Mirrors `slides_scope` in the engine.
+fn slides_scope(session: &deckcraft_engine::Session, params: &Value) -> bool {
+    params.get("scope").and_then(Value::as_str) == Some("slides")
+        || session.active().is_some_and(|d| d.selection.shapes.is_empty() && d.selection.text.is_none() && !d.selection.slides.is_empty())
+}
+
 /// Whether `edit.delete`/`edit.cut` with `params` takes the engine's slide-deletion branch rather
-/// than editing shapes or text. Mirrors `slides_scope`/`delete` in the engine.
+/// than editing shapes or text.
 fn deletes_slides(session: &deckcraft_engine::Session, params: &Value) -> bool {
-    let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides")
-        || session.active().is_some_and(|d| d.selection.shapes.is_empty() && d.selection.text.is_none() && !d.selection.slides.is_empty());
-    slide_scope && params.get("ids").and_then(Value::as_array).is_none()
+    slides_scope(session, params) && params.get("ids").and_then(Value::as_array).is_none()
 }
 
 /// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard.
-fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value) -> bool {
-    if session.clipboard.slides.is_empty() {
+fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, slideless: bool) -> bool {
+    if slideless {
         return false;
     }
     match id {
@@ -75,14 +80,28 @@ fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value) 
     }
 }
 
+/// Whether an earlier batch child can change the selection the engine resolves a later,
+/// selector-less Delete/Cut against.
+fn changes_selection(id: &str) -> bool {
+    matches!(id, "edit.selectAll" | "edit.select" | "edit.deselect" | "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last")
+}
+
+/// Batch state that later children resolve against instead of the selection/clipboard at preflight.
+#[derive(Default)]
+struct BatchResolution {
+    selection_changed: bool,
+    clipboard_slides: bool,
+    comparing: bool,
+}
+
 /// Whether running `id` with `params` can change the deck's slides: an order change, slide
 /// deletion through `edit.delete`/`edit.cut`, structural review acceptance, or a slide-clipboard
-/// paste. A batch is inspected by its resolved children (nested batches included).
+/// paste.
 fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool {
     changes_deck_order(id)
         || match id {
             "edit.delete" | "edit.cut" => deletes_slides(&app.session, params),
-            "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params),
+            "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, app.session.clipboard.slides.is_empty()),
             "review.accept" => app.session.active().is_some_and(|d| d.compare.is_some()),
             "edit.batch" => batch_changes_deck_order(app, params),
             _ => false,
@@ -90,16 +109,48 @@ fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool 
 }
 
 /// A batch can carry slide-order changes as children; those run in the engine and would otherwise
-/// bypass the app's direct-command check. Nested batches are inspected too.
+/// bypass the app's direct-command check. Each child is checked against the state earlier children
+/// leave behind (selection, clipboard, comparison), and nested batches are inspected too.
 fn batch_changes_deck_order(app: &SlideApp, p: &Value) -> bool {
+    let mut state = BatchResolution {
+        clipboard_slides: !app.session.clipboard.slides.is_empty(),
+        comparing: app.session.active().is_some_and(|d| d.compare.is_some()),
+        ..Default::default()
+    };
+    batch_changes_deck_order_in(app, p, &mut state)
+}
+
+fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResolution) -> bool {
     let empty = Value::Null;
-    p.get("commands").and_then(Value::as_array).is_some_and(|commands| {
-        commands.iter().any(|c| {
-            let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
-            let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
-            command_changes_deck_order(app, id, params)
-        })
-    })
+    let Some(commands) = p.get("commands").and_then(Value::as_array) else { return false };
+    for c in commands {
+        let Some(id) = c.get("id").and_then(Value::as_str) else { continue };
+        let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
+        let structural = changes_deck_order(id)
+            || match id {
+                "edit.delete" | "edit.cut" => {
+                    deletes_slides(&app.session, params)
+                        || (state.selection_changed && params.get("scope").is_none() && params.get("ids").and_then(Value::as_array).is_none())
+                }
+                "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, !state.clipboard_slides),
+                "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
+                "edit.batch" => batch_changes_deck_order_in(app, params, state),
+                _ => false,
+            };
+        if structural {
+            return true;
+        }
+        if changes_selection(id) {
+            state.selection_changed = true;
+        }
+        if matches!(id, "edit.copy" | "edit.cut") {
+            state.clipboard_slides = slides_scope(&app.session, params);
+        }
+        if id == "review.compare" {
+            state.comparing = true;
+        }
+    }
+    false
 }
 
 impl SlideApp {
