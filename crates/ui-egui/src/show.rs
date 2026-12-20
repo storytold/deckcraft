@@ -601,6 +601,33 @@ impl Show {
         self.take_save_failed = false;
     }
 
+    /// Open the microphone for a take. A failed start is remembered for the status line and
+    /// does not retry every frame until the user asks for it again.
+    pub(crate) fn open_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+        if self.mic_tried {
+            return;
+        }
+        self.mic_tried = true;
+        self.mic_ok = false;
+        let Some(mic) = mic else { return };
+        mic.stop();
+        match mic.start() {
+            Ok(()) => {
+                self.mic_ok = true;
+                self.mic_error = None;
+            }
+            Err(e) => self.mic_error = Some(e),
+        }
+    }
+
+    /// Stop the microphone and mark the take's narration capture closed.
+    pub(crate) fn close_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+        if let Some(mic) = mic {
+            mic.stop();
+        }
+        self.mic_ok = false;
+    }
+
     /// Whether the Record view's chrome is on screen: its clicks are not clicks on the slide.
     #[allow(dead_code)]
     fn record_chrome(&self) -> bool {

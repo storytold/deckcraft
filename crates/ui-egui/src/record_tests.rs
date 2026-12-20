@@ -214,7 +214,7 @@ fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
 }
 
 /// The take outlives the slide it started on: closing that presentation while recording stops the
-/// microphone and inserts the audio on the slide in view instead of losing it.
+/// microphone and preserves the audio, but an explicit destination is required before insertion.
 #[test]
 fn a_take_survives_the_presentation_it_started_in_closing() {
     let mut s = Session::with_new();
@@ -225,10 +225,17 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.session.execute("file.close", &json!({})).expect("close the presentation the take was made for");
-    app.stop_audio_recording().expect("the take is kept");
+    assert!(app.stop_audio_recording().is_err(), "the recording is not inserted into an unchosen slide");
+    assert!(app.record.has_pending(), "the audio is preserved for an explicit destination");
+    let d = app.session.active().expect("doc");
+    assert!(
+        !d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
+        "nothing was inserted before the user chose a destination"
+    );
+    app.insert_pending_audio_here().expect("explicit destination");
     let d = app.session.active().expect("doc");
     assert!(
         d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
-        "the audio lands on the slide in view"
+        "the audio lands on the explicitly chosen slide"
     );
 }

@@ -328,9 +328,17 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) {
                 // Save-and-quit commits a staged take into its deck before the document snapshots
-                // are written; a failed save keeps the show open and reports the error.
-                if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !app.commit_open_take() {
-                    return err("the recording could not be saved; the take is still open");
+                // are written; a discarded or failed take stops the quit and reports the reason.
+                if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+                    match app.commit_open_take() {
+                        crate::show::TakeSave::Saved => {}
+                        crate::show::TakeSave::Discarded => {
+                            return err("the recording was discarded: the slides changed during the take");
+                        }
+                        crate::show::TakeSave::Failed => {
+                            return err("the recording could not be saved; the take is still open");
+                        }
+                    }
                 }
                 if !app.save_all() {
                     return err("not every presentation could be saved");

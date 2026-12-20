@@ -538,6 +538,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
+        if show.mic_tried {
+            app.stop_mic();
+        }
         app.media.stop_owned(crate::media::Owner::Show);
         // One close boundary for takes started from the Record view, from control, or from a
         // rehearsal. A control `show.end` already saved and cleared `captured`, so this cannot

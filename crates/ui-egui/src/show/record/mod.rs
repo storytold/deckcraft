@@ -190,11 +190,12 @@ impl RecordView {
 
     /// Continue a paused capture from `now`. The microphone starts a fresh buffer, so nothing
     /// spoken while the take was held reaches this slide's narration.
-    pub(super) fn resume(&mut self, show: &mut Show, now: f64) {
+    pub(crate) fn resume(&mut self, show: &mut Show, now: f64) {
         if self.status == RecordStatus::Paused {
             self.timer.toggle(now);
             self.status = RecordStatus::Recording;
             show.mic_tried = false;
+            show.mic_ok = false;
             show.resume_recording(now);
         }
     }
@@ -365,9 +366,33 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         app.stop_mic();
+        show.mic_ok = false;
         show.stash_ink(doc, show.state.slide, true, now);
         show.stash_laser(show.state.slide, true);
         show.end_take_timing(now);
+    }
+    // The microphone follows the take's lifecycle: open it for a new recording, report a
+    // device that failed or filled while capturing, and close it when capture pauses or stops.
+    if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
+        if !show.mic_tried {
+            show.open_mic(app.services.mic.as_deref_mut());
+            if !show.mic_ok {
+                rec.devices.mic.status = devices::DeviceStatus::Unavailable;
+                rec.devices.mic.failed = true;
+            }
+        } else if show.mic_ok {
+            if let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure()) {
+                show.mic_error = Some(e);
+                show.mic_ok = false;
+                rec.devices.mic.status = devices::DeviceStatus::Unavailable;
+                rec.devices.mic.failed = true;
+            }
+            if app.services.mic.as_ref().is_some_and(|mic| mic.dropped()) {
+                show.narration_cut = true;
+            }
+        }
+    } else if show.mic_ok {
+        show.close_mic(app.services.mic.as_deref_mut());
     }
     if !keep {
         notes::flush(app, &mut rec, doc, show.state.slide);

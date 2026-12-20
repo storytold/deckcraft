@@ -160,7 +160,10 @@ fn open_capture_into(
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
     // stream errors must not fail the take that replaced it.
-    let is_current = move || live.load(Ordering::Relaxed) == generation;
+    let live_err = live.clone();
+    let is_current = move || live_err.load(Ordering::Relaxed) == generation;
+    let live_f32 = live.clone();
+    let live_i16 = live.clone();
     let err = move |e: cpal::StreamError| {
         if !is_current() {
             return;
@@ -176,6 +179,10 @@ fn open_capture_into(
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
+                    if live_f32.load(Ordering::Relaxed) != generation {
+                        spill.clear();
+                        return;
+                    }
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -194,6 +201,10 @@ fn open_capture_into(
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
+                    if live_i16.load(Ordering::Relaxed) != generation {
+                        spill.clear();
+                        return;
+                    }
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -212,8 +223,21 @@ fn open_capture_into(
     .map_err(|e| e.to_string())?;
     // The rate must be visible before callbacks can publish samples: a callback plus a UI
     // tick between `play()` and the assignment would hand `take()` samples with rate 0,
-    // which `Recorder::tick` discards and the take loses its beginning.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    // which `Recorder::tick` discards and the take loses its beginning. A superseded attempt
+    // must not publish its rate or start its stream at all.
+    if live.load(Ordering::Relaxed) != generation {
+        return Err("the microphone attempt was superseded".to_string());
+    }
+    {
+        let mut slot = rate_slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.load(Ordering::Relaxed) != generation {
+            return Err("the microphone attempt was superseded".to_string());
+        }
+        slot.rate = rate;
+    }
+    if live.load(Ordering::Relaxed) != generation {
+        return Err("the microphone attempt was superseded".to_string());
+    }
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }

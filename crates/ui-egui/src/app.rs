@@ -234,7 +234,7 @@ impl SlideApp {
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         // A staged take is part of the document's unsaved state: commit it before the close
         // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
             return embed::CloseDecision::Hold;
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
@@ -252,23 +252,22 @@ impl SlideApp {
 
     /// Saves a staged take into its own document before a close request. A failed save keeps the
     /// show and take open (and the microphone stopped) instead of dropping the capture.
-    pub(crate) fn commit_open_take(&mut self) -> bool {
+    pub(crate) fn commit_open_take(&mut self) -> crate::show::TakeSave {
         if self.show.as_ref().is_some_and(|show| show.take_save_failed()) {
-            return false;
+            return crate::show::TakeSave::Failed;
         }
-        let Some(mut show) = self.show.take() else { return true };
+        let Some(mut show) = self.show.take() else { return crate::show::TakeSave::Saved };
         let now = show.take_close_time();
         let outcome = crate::show::save_take(self, &mut show, now);
         if outcome == crate::show::TakeSave::Failed {
             show.record_view.captured = true;
             self.show = Some(show);
-            false
         } else {
             show.record_view.finish_capture();
             self.media.stop_owned(crate::media::Owner::Show);
             self.show = None;
-            true
         }
+        outcome
     }
 
     /// Completes the platform exit record, settings, update and preview cleanup once.

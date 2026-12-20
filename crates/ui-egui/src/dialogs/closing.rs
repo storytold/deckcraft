@@ -164,6 +164,9 @@ impl SlideApp {
         if self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
             return;
         }
+        if self.show.as_ref().is_some_and(|show| show.mic_tried) {
+            self.stop_mic();
+        }
         self.show = None;
         self.dialogs.closing = Some(Closing {
             guard: CloseGuard::new(scope, uids),

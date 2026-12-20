@@ -202,7 +202,7 @@ impl SlideApp {
         crate::panels::flush_alt_text(self);
         // A staged take makes its owning deck unsaved state before the close decides whether to
         // prompt and which document to hand the closing guard.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
             return;
         }
         match self.session.active() {

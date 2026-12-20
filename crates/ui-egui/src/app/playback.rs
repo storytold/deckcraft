@@ -204,6 +204,9 @@ impl crate::SlideApp {
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
+        if self.show.take().is_some_and(|old| old.mic_tried) {
+            self.stop_mic();
+        }
         if let Some(d) = self.session.active() {
             self.show_instance = self.show_instance.wrapping_add(1).max(1);
             let mut show = show::Show::new(&d.doc, from, reading, false);
