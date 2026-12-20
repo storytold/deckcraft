@@ -65,6 +65,20 @@ fn shapes_on_slide(session: &deckcraft_engine::Session, slide: usize) -> Vec<(Sh
     out
 }
 
+/// The batch's current edited text body, when it can be resolved.
+fn text_body_for_state<'a>(session: &'a deckcraft_engine::Session, state: &BatchResolution) -> Option<&'a deckcraft_model::text::TextBody> {
+    if !state.text_editing {
+        return None;
+    }
+    let d = session.active()?;
+    if state.text_notes {
+        return d.doc.slides.get(state.slide).map(|slide| &slide.notes);
+    }
+    let target =
+        deckcraft_engine::TextSel { shape: state.text_shape?, anchor: (0, 0), caret: (0, 0), cell: state.text_cell, notes: false, line_end: None };
+    deckcraft_engine::cmd::text::body_of(d, &target)
+}
+
 /// Character length of the batch's current edited text body, when it can be resolved.
 fn selected_text_len(session: &deckcraft_engine::Session, state: &BatchResolution) -> Option<usize> {
     if !state.text_editing {
@@ -293,8 +307,10 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 // An id that names no shape makes the child fail: leave the state as it was.
                 if state.text_editing {
                     state.text_len = selected_text_len(&app.session, state).unwrap_or(0);
-                    state.text_anchor = 0;
-                    state.text_caret = 0;
+                    // `text.edit` places the caret at the body end.
+                    state.text_anchor = state.text_len;
+                    state.text_caret = state.text_len;
+                    state.text_range = false;
                 }
             }
             "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last" => {
@@ -420,9 +436,12 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     && let Some(anchor) = pos(params.get("anchor"))
                 {
                     let caret = pos(params.get("caret")).unwrap_or(anchor);
-                    state.text_range = anchor != caret;
-                    state.text_anchor = 0;
-                    state.text_caret = usize::from(state.text_range);
+                    if let Some(body) = text_body_for_state(&app.session, state) {
+                        state.text_len = body.text().chars().count();
+                        state.text_anchor = flat_text_offset(body, anchor);
+                        state.text_caret = flat_text_offset(body, caret);
+                        state.text_range = state.text_anchor != state.text_caret;
+                    }
                 }
             }
             "text.selectAll" => {

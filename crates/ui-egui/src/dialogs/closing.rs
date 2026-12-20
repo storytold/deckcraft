@@ -116,7 +116,8 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 next
             }
             GuardStep::Discard(uid) if uid == ORPHAN_AUDIO_UID => {
-                app.cancel_audio_recording();
+                // Keep the recording until the Quit is confirmed: a later Cancel must not lose it.
+                closing.orphan_discarded = true;
                 step = closing.guard.discarded();
                 continue;
             }
@@ -185,7 +186,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 // question; one still in the state it was answered for is not asked again. A take or
                 // standalone audio that started after an answer is also unanswered.
                 let mut unanswered = Vec::new();
-                if app.audio_orphaned() {
+                if app.audio_orphaned() && !closing.orphan_discarded {
                     unanswered.push(ORPHAN_AUDIO_UID);
                 }
                 let active = app.session.active().map(|doc| doc.uid);
@@ -221,6 +222,9 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     step = closing.guard.current().copied().map_or(GuardStep::Finished, GuardStep::Ask);
                     continue;
                 }
+                if closing.orphan_discarded {
+                    app.cancel_audio_recording();
+                }
                 if app.session.recovery_dir.is_some() {
                     for uid in closing.answered.iter().filter(|a| a.discard).map(|a| a.uid) {
                         if let Err(error) = app.session.execute("file.recovery.discard", &json!({"uid": uid})) {
@@ -255,6 +259,8 @@ pub(crate) struct Closing {
     /// Save was requested while an older save was already pending: its completion cannot be
     /// accepted as the new snapshot's acknowledgment.
     stale_pending: bool,
+    /// The orphaned recording was answered Don't Save; it is cancelled when Quit is confirmed.
+    orphan_discarded: bool,
     /// A completed save: the document, the snapshot it actually wrote (when it serialized one), and
     /// the outcome. The saved snapshot decides whether the result covers what the guard asked for.
     completion: Option<(u64, Option<Arc<Presentation>>, SaveOutcome)>,
@@ -293,6 +299,7 @@ impl SlideApp {
             pending_uid: None,
             pending_snapshot: None,
             stale_pending: false,
+            orphan_discarded: false,
             completion: None,
             reason: None,
             answered: Vec::new(),
@@ -395,6 +402,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
             }
         }
         SaveOutcome::Failed(reason) => {
+            closing.stale_pending = false;
             closing.reason = Some(reason);
             closing.guard.retry_after_failure()
         }
