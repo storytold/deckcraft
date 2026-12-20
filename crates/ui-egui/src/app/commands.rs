@@ -210,30 +210,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
     for c in commands {
         let Some(id) = c.get("id").and_then(Value::as_str) else { continue };
         let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
-        let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
-        let unsettled_structural = state.unsettled && matches!(id, "edit.delete" | "edit.cut" | "edit.paste" | "edit.pasteSpecial" | "review.accept");
-        let structural = unsettled_structural
-            || changes_deck_order(id)
-            || match id {
-                "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
-                "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, state),
-                "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
-                "edit.batch" => {
-                    let nested = batch_changes_deck_order_in(app, params, state);
-                    if nested {
-                        true
-                    } else {
-                        // An atomic nested batch may roll its selection back on failure; later
-                        // selection-dependent commands cannot be classified from this state.
-                        if params.get("atomic").and_then(Value::as_bool) == Some(true) {
-                            state.unsettled = true;
-                        }
-                        false
-                    }
-                }
-                _ => false,
-            };
-        if structural {
+        if batch_child_changes_deck_order(app, id, params, state) {
             return true;
         }
         match id {
@@ -485,6 +462,34 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         }
     }
     false
+}
+
+/// Whether this batch child can change the deck's slides once earlier children have run.
+fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, state: &mut BatchResolution) -> bool {
+    let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
+    if state.unsettled && matches!(id, "edit.delete" | "edit.cut" | "edit.paste" | "edit.pasteSpecial" | "review.accept") {
+        return true;
+    }
+    if changes_deck_order(id) {
+        return true;
+    }
+    match id {
+        "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
+        "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, state),
+        "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
+        "edit.batch" => {
+            if batch_changes_deck_order_in(app, params, state) {
+                return true;
+            }
+            // An atomic nested batch may roll its selection back on failure; later
+            // selection-dependent commands cannot be classified from this state.
+            if params.get("atomic").and_then(Value::as_bool) == Some(true) {
+                state.unsettled = true;
+            }
+            false
+        }
+        _ => false,
+    }
 }
 
 impl SlideApp {

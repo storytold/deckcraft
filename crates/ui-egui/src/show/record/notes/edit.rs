@@ -92,10 +92,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     // document holds now. An edited draft is kept until it is saved.
     let stale = !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    if rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited {
-        rec.notes_edit.slide = slide_id;
-        rec.notes_edit.draft = Draft::new(&notes);
-    } else if stale {
+    if stale || (rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited) {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
     }
@@ -129,10 +126,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
         if clicked_outside {
             ui.ctx().memory_mut(|m| m.surrender_focus(editor_id()));
         }
-        if !has_focus(ui.ctx()) {
-            if let Err(e) = save(app, rec, slide) {
-                app.set_status(e.clone());
-            }
+        if !has_focus(ui.ctx())
+            && let Err(e) = save(app, rec, slide)
+        {
+            app.set_status(e.clone());
         }
     }
 }
