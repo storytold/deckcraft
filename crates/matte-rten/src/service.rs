@@ -26,6 +26,9 @@ pub struct Service {
     pinned_root: bool,
     state: ModelState,
     worker: Option<MatteWorker>,
+    /// The model path the current worker was created from: a refresh can then tell a load failure
+    /// for this path (keep it) from a stale worker whose path changed (drop it).
+    worker_path: Option<String>,
     /// The one file job at a time: a consented download or a picked-file import. Both write the
     /// same `model.onnx.part`, so they share this slot and cannot race each other.
     job: Option<std::thread::JoinHandle<()>>,
@@ -82,6 +85,7 @@ impl Service {
             pinned_root,
             state,
             worker: None,
+            worker_path: None,
             job: None,
             job_state: None,
             job_control: None,
@@ -120,7 +124,15 @@ impl Service {
                 // would alternate between Ready and Failed every probe interval.
                 return;
             }
+            // A worker that already failed to load this path is the current answer even before a
+            // frame consumes its error: remember the path and keep it. Only a worker created for
+            // another path is stale and may be dropped.
+            if self.worker_path.as_deref() == Some(path.as_str()) {
+                self.failed_load_path = Some(path.clone());
+                return;
+            }
             self.worker = None;
+            self.worker_path = None;
             self.failed_load_path = None;
         }
         // Only a file-job failure is sticky: the panel should keep showing why the job failed
@@ -144,6 +156,7 @@ impl Service {
             ModelState::Ready { path, .. } => path.clone(),
             other => return Err(MatteError::Unavailable(other.message())),
         };
+        let worker_path = path.clone();
         let target = PathBuf::from(path);
         let worker = MatteWorker::with_loader(
             Box::new(move || RtenSegmenter::load(&target).map(|s| Box::new(s) as Box<dyn Segmenter>).map_err(MatteError::Unavailable)),
@@ -153,6 +166,7 @@ impl Service {
             self.state = ModelState::Failed { detail: e.message() };
         })?;
         self.worker = Some(worker);
+        self.worker_path = Some(worker_path);
         Ok(())
     }
 
@@ -181,6 +195,7 @@ impl Service {
         // job left the file alone, so its worker failure stays for the panel and retry path.
         if failure.is_none() {
             self.worker = None;
+            self.worker_path = None;
             self.failed_load_path = None;
         }
         self.refresh();
@@ -497,6 +512,38 @@ mod tests {
         let error = s.job_error().expect("the failed import is reported");
         assert!(error.contains("bytes") || error.contains("model"), "{error}");
         assert_eq!(s.job_error().as_deref(), Some(error.as_str()), "the failure stays visible on later polls");
+    }
+
+    /// A worker that already failed to load the installed model keeps that failure across a
+    /// refresh even if no frame has consumed its error yet; a refresh must neither drop it (and
+    /// re-hash the file) nor report the model ready.
+    #[test]
+    fn a_worker_load_failure_survives_a_refresh_before_a_frame_consumes_it() {
+        let dir = crate::test_temp::TempDir::new("load-failure-refresh");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let mut s = Service::with_root(root, 0);
+        assert!(s.state().is_ready(), "the size-matching model is ready");
+        s.ensure_worker().expect("the worker starts");
+        for _ in 0..400 {
+            if s.worker.as_ref().is_some_and(|w| w.error().is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(s.worker.as_ref().is_some_and(|w| w.error().is_some()), "the worker's load failed");
+        assert!(s.failed_load_path.is_none(), "no frame has consumed the error yet");
+        s.refresh();
+        assert!(s.worker.is_some(), "the failed worker for this path is kept");
+        assert!(s.failed_load_path.is_some(), "the failed path is remembered");
+        let f = RgbaFrame::solid(8, 8, [1, 2, 3, 255]).expect("frame");
+        let opts = CompositeOptions::new(deckcraft_model::CameraBackgroundMode::Removed);
+        assert!(matches!(s.process(&f, &opts, None), Err(MatteError::Unavailable(_))), "the kept worker reports its failure");
+        assert!(!s.state.is_ready(), "the load failure is the model state now");
+        s.refresh();
+        assert!(!s.state.is_ready(), "a later refresh keeps the failure for the same path");
     }
 
     /// A finished job that replaced the model file drops the old worker even when it had not
