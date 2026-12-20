@@ -313,6 +313,9 @@ impl CameraHost {
 
     fn upload(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
         let Some(image) = color_image(frame) else { return };
+        // A 4K capture exceeds GL's 2048 texture side; shrink it for the preview like every other
+        // picture upload. The frame is fitted to the Cameo, so the layout is unchanged.
+        let image = crate::textures::shrink_to(image, crate::textures::max_side(ctx));
         self.texture = Some(match self.texture.take() {
             Some((_, mut texture)) => {
                 texture.set(image, TextureOptions::LINEAR);
@@ -1190,6 +1193,20 @@ mod tests {
         assert!(matches!(events[0], CameraEvent::Opened(_)));
         assert!(matches!(events[1], CameraEvent::Closed));
         assert_eq!(events.iter().filter(|e| matches!(e, CameraEvent::Frame(_))).count(), 3);
+    }
+
+    #[test]
+    fn a_frame_larger_than_the_texture_limit_is_shrunk_before_upload() {
+        let ctx = egui::Context::default();
+        let max = crate::textures::max_side(&ctx) as usize;
+        let width = (max * 2).max(4096);
+        let height = 8;
+        let rgba = Arc::from(vec![255u8; width * height * 4].into_boxed_slice());
+        let frame = CameraFrame { seq: 0, at: web_time::Instant::now(), source_t: None, width: width as u32, height: height as u32, rgba };
+        let mut host = CameraHost::default();
+        host.upload(&ctx, &frame);
+        let texture = host.texture().expect("a texture");
+        assert!(texture.size()[0] <= max && texture.size()[1] <= max, "texture {:?} exceeds {max}", texture.size());
     }
 
     #[test]
