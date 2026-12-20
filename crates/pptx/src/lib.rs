@@ -289,11 +289,12 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
             clip.play_across_slides = true;
         }
         if !deferred
-            && cm
-                .path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")])
-                .is_some_and(|c| c.attr_local("evt").is_none() && c.attr_local("delay").map(str::trim) == Some("0"))
+            && let Some(cond) = cm.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")])
+            && cond.attr_local("evt").is_none()
+            && cond.attr_local("delay").map(str::trim) != Some("indefinite")
         {
             clip.autoplay = true;
+            clip.start_delay_ms = Some(timing_ms(cond, "delay").unwrap_or(0));
         }
     }
     let root_deferred = timing
@@ -1171,7 +1172,8 @@ fn write_media_node(w: &mut craft_xml::Writer, id: &mut u32, spid: u32, clip: &d
     }
     ctn.open();
     w.open("p:stCondLst", &[]);
-    w.tag("p:cond").attr("delay", if clip.autoplay { "0" } else { "indefinite" }).empty();
+    let delay = if clip.autoplay { clip.start_delay_ms.unwrap_or(0).to_string() } else { "indefinite".to_string() };
+    w.tag("p:cond").attr("delay", delay).empty();
     w.close();
     w.close();
     w.open("p:tgtEl", &[]);
