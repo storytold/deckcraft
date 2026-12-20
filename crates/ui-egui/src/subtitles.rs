@@ -155,7 +155,9 @@ impl Subtitles {
     /// Look for the model once. Presence is cheap, but it is not proof: a present directory is
     /// hashed off the UI thread, and the state stays unverified until the result arrives.
     pub fn ensure_checked(&mut self) {
-        if self.checked {
+        // A restricted discovery may have missed a model this caller can now read. Re-discover
+        // that absence once the confined request has ended instead of caching it forever.
+        if self.checked && !(self.model.state == ModelState::Absent && file_access::current().is_none()) {
             return;
         }
         self.checked = true;
@@ -245,6 +247,10 @@ impl Subtitles {
     /// falling back to the searched roots.
     pub fn recheck(&mut self) {
         self.ensure_checked();
+        if self.model.state == ModelState::Absent {
+            // The cached absence may belong to an earlier, narrower grant: search the roots again.
+            self.locate();
+        }
         self.suppress_retry = false;
         let dir = if self.model_dir.as_os_str().is_empty() { self.install_dir.clone() } else { self.model_dir.clone() };
         self.verify_off_thread(dir);
