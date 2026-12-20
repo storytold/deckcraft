@@ -44,6 +44,17 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ShapeId(99_999)), None);
 }
 
+/// The Arrow tool clears the laser as well as the pen.
+#[test]
+fn arrow_turns_off_the_laser() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.set_laser(true);
+    show.arrow();
+    assert!(!show.laser && !show.pen, "Arrow leaves neither the laser nor the pen active");
+}
+
 /// Two overlapping live frames: the overlay for the top frame only carries the content above it,
 /// while the shape between the frames stays in the bottom frame's overlay and is not painted over
 /// the top frame.

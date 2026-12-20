@@ -749,6 +749,9 @@ fn cameo_mesh_clipped(
         // from no clip at all.
         [l * x.w, t * x.h, r * x.w, b * x.h]
     });
+    if clip.is_some_and(|[l, t, r, b]| r <= l || b <= t) {
+        return Mesh::default();
+    }
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
@@ -803,10 +806,13 @@ fn push_filled(mesh: &mut Mesh, tri: [Corner; 3], clip: Option<[f64; 4]>, tint: 
     }
     // An empty reveal (a zero-width or zero-height clip) leaves collinear corners after
     // clipping; emitting them would still paint a degenerate, invisible triangle set.
+    // Relative to the first corner: absolute screen-space products can cancel or lose precision
+    // at large canvas offsets even for a real triangle.
+    let origin = corners[0].screen;
     let area: f32 = (0..corners.len())
         .map(|i| {
-            let a = corners[i].screen;
-            let b = corners[(i + 1) % corners.len()].screen;
+            let a = corners[i].screen - origin;
+            let b = corners[(i + 1) % corners.len()].screen - origin;
             a.x * b.y - b.x * a.y
         })
         .sum();
@@ -1599,7 +1605,10 @@ mod tests {
     /// rectangle, so a partial Cameo entrance does not paint the whole frame.
     #[test]
     fn a_live_cameo_reveal_clip_masks_both_meshes() {
-        let (shape, x) = cameo("rect");
+        let (shape, mut x) = cameo("rect");
+        // Large canvas offsets exercise the translation-stable area test.
+        x.x = 600.0;
+        x.y = 400.0;
         let clip = [0.25, 0.0, 0.5, 1.0];
         let mesh = cameo_mesh_clipped(
             &cameo_fills(&shape, x.w, x.h),

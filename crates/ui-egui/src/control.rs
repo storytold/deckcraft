@@ -559,6 +559,9 @@ pub(crate) fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value
     if preview && (rehearse || presenter) {
         return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
     }
+    if app.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
+        return Err("finish or cancel the recorded take before starting another show".into());
+    }
     if (record || mic_preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }
@@ -589,7 +592,7 @@ pub(crate) fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;
         show.record = record && !preview;
-        show.recording_preview = preview;
+        show.recording_preview = mic_preview;
         if show.record {
             let enabled = show.record_view.mic_enabled();
             if let Some(document) = app.session.active() {
@@ -1377,6 +1380,21 @@ mod tests {
         let refused = start_show(&mut app, &ctx, &json!({"preview": true})).unwrap_err();
         assert!(refused.contains("microphone"), "{refused}");
         start_show(&mut app, &ctx, &json!({"transitionPreview": true})).expect("transition preview does not capture audio");
-        assert!(app.show.as_ref().expect("show").recording_preview);
+        assert!(!app.show.as_ref().expect("show").recording_preview, "only an explicit preview flag marks a recording preview");
+    }
+
+    #[test]
+    fn a_control_show_cannot_start_over_an_unsaved_take() {
+        let session = deckcraft_engine::Session::with_new();
+        let mut app = crate::test_harness::test_app(session, crate::Services::default());
+        let doc = app.session.active().unwrap().doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.record = true;
+        show.record_view.captured = true;
+        app.show = Some(show);
+        let ctx = egui::Context::default();
+        let refused = start_show(&mut app, &ctx, &json!({"preview": true})).unwrap_err();
+        assert!(refused.contains("recorded take"), "{refused}");
+        assert!(app.show.is_some(), "the staged take is still open");
     }
 }

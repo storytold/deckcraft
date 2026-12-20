@@ -548,6 +548,7 @@ impl Show {
     /// The arrow pointer: no ink and no laser dot.
     fn arrow(&mut self) {
         self.pen = false;
+        self.laser = false;
         self.ink_mode = InkMode::Arrow;
     }
 
