@@ -1283,6 +1283,26 @@ fn take_belongs_to_session(app: &SlideApp, show: &Show, doc: &Presentation) -> b
     }
 }
 
+/// One replacement laser command per slide, with Pause/Stop segments merged in time order.
+fn laser_commands(show: &Show, doc: &Presentation) -> Vec<serde_json::Value> {
+    let lc = doc.show.laser_color;
+    let mut by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
+    for (i, pts) in &show.laser_saved {
+        by_slide.entry(*i).or_default().extend_from_slice(pts);
+    }
+    let mut out = Vec::new();
+    for (i, mut pts) in by_slide {
+        pts.sort_by_key(|(_, _, t)| *t);
+        if pts.len() > 4096 {
+            let last = pts.len() - 1;
+            pts = (0..4096).map(|k| pts[k * last / 4095]).collect();
+        }
+        let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+        out.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
+    }
+    out
+}
+
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
     if !(show.rehearse || (show.record && show.record_view.captured)) {
@@ -1374,23 +1394,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
             }}));
         }
-        let lc = doc.show.laser_color;
-        // Pause/Stop can stash several segments for one slide; `show.laser` replaces the whole
-        // trace, so emit one merged replacement per slide instead of dropping earlier segments.
-        let mut laser_by_slide: std::collections::BTreeMap<usize, Vec<(f64, f64, u32)>> = std::collections::BTreeMap::new();
-        for (i, pts) in &show.laser_saved {
-            laser_by_slide.entry(*i).or_default().extend_from_slice(pts);
-        }
-        for (i, mut pts) in laser_by_slide {
-            pts.sort_by_key(|(_, _, t)| *t);
-            if pts.len() > 4096 {
-                // Keep the whole time span while bounding the replacement trace.
-                let last = pts.len() - 1;
-                pts = (0..4096).map(|k| pts[k * last / 4095]).collect();
-            }
-            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
-            commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
-        }
+        commands.extend(laser_commands(show, doc));
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
     let mut failed: Vec<String> = Vec::new();
