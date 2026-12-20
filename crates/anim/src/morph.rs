@@ -1,5 +1,6 @@
 //! Morph: matching shapes between two slides, interpolating their boxes and building the frames.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -28,8 +29,57 @@ fn crop_hash(s: &Shape) -> u64 {
 fn shape_hash(s: &Shape) -> u64 {
     let mut h = DefaultHasher::new();
     // `PartialEq` treats -0.0 and 0.0 as equal; Debug does not, so normalise it before hashing.
-    format!("{s:?}").replace("-0.0", "0.0").hash(&mut h);
+    canonical_signed_zero(&format!("{s:?}")).hash(&mut h);
     h.finish()
+}
+
+/// Canonicalize a standalone numeric -0.0 in derived Debug output. Quoted
+/// strings and chars may contain the same bytes, including after an escape.
+fn canonical_signed_zero(debug: &str) -> Cow<'_, str> {
+    if !debug.contains("-0.0") {
+        return Cow::Borrowed(debug);
+    }
+
+    let bytes = debug.as_bytes();
+    let continues_token = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.');
+    let mut quote = None;
+    let mut escaped = false;
+    let mut canonical = None;
+    let mut copied_through = 0;
+
+    for (index, &byte) in bytes.iter().enumerate() {
+        if let Some(delimiter) = quote {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == delimiter {
+                quote = None;
+            }
+            continue;
+        }
+        if matches!(byte, b'"' | b'\'') {
+            quote = Some(byte);
+            continue;
+        }
+        if byte == b'-'
+            && bytes[index..].starts_with(b"-0.0")
+            && !index.checked_sub(1).is_some_and(|previous| continues_token(bytes[previous]))
+            && !bytes.get(index + 4).copied().is_some_and(continues_token)
+        {
+            let canonical = canonical.get_or_insert_with(|| String::with_capacity(debug.len()));
+            canonical.push_str(&debug[copied_through..index]);
+            copied_through = index + 1;
+        }
+    }
+
+    match canonical {
+        Some(mut value) => {
+            value.push_str(&debug[copied_through..]);
+            Cow::Owned(value)
+        }
+        None => Cow::Borrowed(debug),
+    }
 }
 
 fn outlined(s: &Shape) -> bool {
@@ -831,4 +881,28 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
     f.text = text;
     f.paths = paths;
     f
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::{Geom, Shape, canonical_signed_zero, shape_hash};
+
+    #[test]
+    fn shape_hash_preserves_quoted_descriptions() {
+        let numeric = |adjustment| Shape { geom: Geom::Preset { name: "rect".into(), adj: vec![adjustment] }, ..Default::default() };
+        assert_eq!(shape_hash(&numeric(-0.0)), shape_hash(&numeric(0.0)));
+        assert_ne!(shape_hash(&numeric(-0.05)), shape_hash(&numeric(0.05)));
+        assert_ne!(shape_hash(&numeric(-0.001)), shape_hash(&numeric(0.001)));
+
+        let described = |descr: &str| Shape { descr: descr.into(), ..Default::default() };
+        assert_ne!(shape_hash(&described("-0.0")), shape_hash(&described("0.0")));
+        assert_ne!(shape_hash(&described(r#"quoted: "-0.0" after \"#)), shape_hash(&described(r#"quoted: "0.0" after \"#)));
+    }
+
+    #[test]
+    fn signed_zero_normalization_preserves_escaped_quotes_and_nonzero_tokens() {
+        let input = r#"[-0.0, -0.05, -0.0e2, "\"-0.0\"", '\\', '"', -0.0]"#;
+        let expected = r#"[0.0, -0.05, -0.0e2, "\"-0.0\"", '\\', '"', 0.0]"#;
+        assert_eq!(canonical_signed_zero(input), expected);
+    }
 }
