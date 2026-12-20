@@ -353,7 +353,12 @@ impl Timeline {
                         after: after.clone(),
                     });
                     if k == 0 && a.effect == KEYFRAMES_EFFECT {
-                        let at = KeyActionsAt { anim: ai, sequence: seq, step, start };
+                        // The effect just pushed: its repeats decide how often the keys are reached.
+                        let (iterations, reverse, until_click) = tl
+                            .effects
+                            .last()
+                            .map_or((1.0, false, false), |e| (e.timing.iterations, e.timing.auto_reverse, e.timing.until_next_click));
+                        let at = KeyActionsAt { anim: ai, sequence: seq, step, start, iterations, reverse, until_click };
                         push_key_actions(
                             &mut tl.effects,
                             steps.last_mut(),
@@ -654,6 +659,33 @@ struct KeyActionsAt {
     sequence: Sequence,
     step: usize,
     start: f64,
+    /// How many times the effect plays, whether each play runs back again, and whether it
+    /// repeats until the next click (then only its first pass is counted).
+    iterations: f64,
+    reverse: bool,
+    until_click: bool,
+}
+
+/// Most passes through its keys a repeating keyframes effect schedules actions for.
+const MAX_KEY_PASSES: usize = 1_000;
+
+/// When the motion reaches a key at `key` seconds, in seconds from the effect's start: once per
+/// play, and again on the way back when each play reverses, within the plays that exist.
+fn key_arrivals(key: f64, dur: f64, at: &KeyActionsAt) -> Vec<f64> {
+    let iterations = if at.until_click || !at.iterations.is_finite() { 1.0 } else { at.iterations.max(0.0) };
+    let period = if at.reverse { 2.0 * dur } else { dur };
+    let total = iterations * period;
+    let passes = (iterations.ceil() as usize).clamp(1, MAX_KEY_PASSES);
+    let mut out = Vec::new();
+    for i in 0..passes {
+        let base = i as f64 * period;
+        for t in [Some(base + key), at.reverse.then_some(base + dur + (dur - key))].into_iter().flatten() {
+            if t <= total + 1e-9 && !out.iter().any(|o: &f64| (o - t).abs() < 1e-9) {
+                out.push(t);
+            }
+        }
+    }
+    out
 }
 
 /// What a keyframes effect's keyframes do on arrival, as effects of their own timed from the
@@ -675,30 +707,35 @@ fn push_key_actions(
             let Some(ev) = key_action_animation(a, key, action) else { continue };
             let t = target_of(ev.shape);
             let spec = Arc::new(build_spec(&ev, t.xf, sw, sh, t.has_text, t.grays_own_fill, resolve));
-            let start = at.start + secs(key.at_ms);
             let duration = secs(ev.duration_ms);
-            if let Some(s) = step_info.as_deref_mut() {
-                s.duration = s.duration.max(start + duration);
+            for arrival in key_arrivals(secs(key.at_ms), secs(a.duration_ms), &at) {
+                if effects.len() >= MAX_EFFECTS {
+                    return;
+                }
+                let start = at.start + arrival;
+                if let Some(s) = step_info.as_deref_mut() {
+                    s.duration = s.duration.max(start + duration);
+                }
+                effects.push(Effect {
+                    timing: EffectTiming {
+                        anim: at.anim,
+                        shape: ev.shape,
+                        paragraph: None,
+                        sequence: at.sequence,
+                        step: at.step,
+                        start,
+                        duration,
+                        iterations: 1.0,
+                        until_next_click: false,
+                        auto_reverse: false,
+                        rewind: false,
+                        span: duration,
+                        class: ev.class,
+                    },
+                    spec: Arc::clone(&spec),
+                    after: After::None,
+                });
             }
-            effects.push(Effect {
-                timing: EffectTiming {
-                    anim: at.anim,
-                    shape: ev.shape,
-                    paragraph: None,
-                    sequence: at.sequence,
-                    step: at.step,
-                    start,
-                    duration,
-                    iterations: 1.0,
-                    until_next_click: false,
-                    auto_reverse: false,
-                    rewind: false,
-                    span: duration,
-                    class: ev.class,
-                },
-                spec,
-                after: After::None,
-            });
         }
     }
 }

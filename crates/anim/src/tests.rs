@@ -1725,3 +1725,33 @@ fn a_keyframe_action_brings_its_shape_in_when_the_motion_reaches_the_keyframe() 
     let bars: Vec<_> = tl.effects().into_iter().filter(|e| e.anim == 0).collect();
     assert!(bars.first().is_some_and(|e| e.shape == ShapeId(1)), "the keyframes effect keeps its place first");
 }
+
+#[test]
+fn a_repeating_keyframes_effect_plays_a_keys_action_on_every_arrival() {
+    use deckcraft_model::anim::{KEYFRAMES_EFFECT, KeyAction, KeyEase::Linear};
+    let mut a = anim(1, AnimClass::Path, KEYFRAMES_EFFECT, AnimStart::OnClick);
+    a.duration_ms = 2000;
+    a.repeat = 2;
+    let mut k = key(1000, 100.0, Linear);
+    k.actions = vec![KeyAction { shape: None, effect: "pulse".into(), duration_ms: Some(300) }];
+    a.keyframes = vec![key(0, 0.0, Linear), k, key(2000, 200.0, Linear)];
+    let tl = Timeline::new(&slide_with(vec![a.clone()]), W, H);
+    let pulses = |tl: &Timeline| tl.effects().into_iter().filter(|e| e.class == AnimClass::Emphasis).map(|e| e.start).collect::<Vec<_>>();
+    let once = pulses(&tl);
+    assert_eq!(once.len(), 2, "one pulse per play: {once:?}");
+    assert!(once.iter().any(|t| *t > 2.0), "the second play reaches the key again: {once:?}");
+    a.auto_reverse = true;
+    let back = pulses(&Timeline::new(&slide_with(vec![a]), W, H));
+    assert!(back.len() > once.len(), "a reversing play reaches the key on its way back too: {back:?}");
+}
+
+#[test]
+fn a_key_action_starts_at_its_key_even_after_a_long_delay() {
+    use deckcraft_model::anim::{KEYFRAMES_EFFECT, KeyAction, key_action_animation};
+    let mut a = anim(1, AnimClass::Path, KEYFRAMES_EFFECT, AnimStart::OnClick);
+    a.delay_ms = 600_000;
+    let k = key(1000, 0.0, deckcraft_model::anim::KeyEase::Linear);
+    let act = KeyAction { shape: None, effect: "pulse".into(), duration_ms: None };
+    let ev = key_action_animation(&a, &k, &act).expect("pulse is an effect");
+    assert!(ev.delay_ms > a.delay_ms, "the key's second is kept: {}", ev.delay_ms);
+}

@@ -59,7 +59,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Keyframe",
             ["Animation Pane"],
             None,
-            "{at: ms from the effect's start, x?, y? (offset in points from where the shape sits), scale?, scaleX?, scaleY?, rotate?: degrees, opacity?: 0..1, ease?: linear|easeIn|easeOut|easeInOut|hold, index? (else the selected shapes' keyframes effects)} — adds a keyframe at `at` (starting from the values the shape has there) or changes the one there → {changed, keyframes}",
+            "{at: ms from the effect's start, x?, y? (offset in points from where the shape sits), scale?, scaleX?, scaleY?, rotate?: degrees, opacity?: 0..1, ease?: linear|easeIn|easeOut|easeInOut|hold, index? (else the selected shapes' keyframes effects)} — adds a keyframe at `at` (starting from the values the shape has there) or changes the one there → {changed, effects: [{index, durationMs, keyframes}]}",
             has_slide,
             keyframe_set
         ),
@@ -86,7 +86,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Effect at Keyframe",
             ["Animation Pane"],
             None,
-            "{at: ms, effect: entrance|emphasis|exit|media effect id (animation.list), shape?: id (else the keyframed shape), duration?: ms, index?} — the effect plays when the keyframes effect reaches the keyframe at `at` (added there if missing)",
+            "{at: ms, effect: entrance|emphasis|exit effect id or play (animation.list), shape?: id (else the keyframed shape), duration?: ms, index?} — the effect plays when the keyframes effect reaches the keyframe at `at` (added there if missing)",
             has_slide,
             keyframe_action
         ),
@@ -478,6 +478,27 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
             a.start = x;
         }
         if let Some(x) = dur {
+            // A keyframes effect's keys stretch with it, so the motion still ends at its last key.
+            if a.effect == KEYFRAMES_EFFECT && a.duration_ms > 0 {
+                let k = f64::from(x) / f64::from(a.duration_ms);
+                for key in &mut a.keyframes {
+                    key.at_ms = (f64::from(key.at_ms) * k).round().min(f64::from(MAX_KEY_MS)) as u32;
+                }
+                // Keys squeezed onto one time keep the later one (its actions too, merged).
+                let mut merged: Vec<Keyframe> = Vec::with_capacity(a.keyframes.len());
+                for key in a.keyframes.drain(..) {
+                    match merged.last_mut() {
+                        Some(last) if last.at_ms == key.at_ms => {
+                            let mut actions = std::mem::take(&mut last.actions);
+                            actions.extend(key.actions.iter().cloned());
+                            actions.truncate(MAX_KEY_ACTIONS);
+                            *last = Keyframe { actions, ..key };
+                        }
+                        _ => merged.push(key),
+                    }
+                }
+                a.keyframes = merged;
+            }
             a.duration_ms = x;
         }
         if let Some(x) = delay {
@@ -648,8 +669,12 @@ fn key_at(keys: &mut Vec<Keyframe>, at: u32, cmd: &str) -> Result<usize> {
 /// The action `p` describes, checked against the gallery and the slide's shapes.
 fn action_param(s: &Session, p: &Value, cmd: &str) -> Result<KeyAction> {
     let effect = str_param(p, "effect").ok_or_else(|| bad(cmd, "missing `effect`"))?;
-    if !ANIMATIONS.iter().any(|a| a.0 == effect && !matches!(a.2, AnimClass::Path)) {
+    let Some(info) = ANIMATIONS.iter().find(|a| a.0 == effect && !matches!(a.2, AnimClass::Path)) else {
         return Err(bad(cmd, format!("`{effect}` is not an entrance, emphasis, exit or media effect (animation.list)")));
+    };
+    // A keyframe can start a sound or video; pausing or stopping one from a keyframe is not supported.
+    if info.2 == AnimClass::Media && effect != "play" {
+        return Err(bad(cmd, format!("a keyframe can play media but not `{effect}` it")));
     }
     let shape = id_param(p, "shape", cmd)?;
     if let Some(id) = shape
@@ -952,6 +977,41 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png);
         out.into_inner()
+    }
+
+    #[test]
+    fn retiming_a_keyframes_effect_stretches_its_keys() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.keyframe", &json!({"index": 0, "at": 2000, "x": 400}))?;
+        let end_before = deckcraft_anim::keyframe_state(&keys(&s), 2000.0).offset_x;
+        s.execute("animation.timing", &json!({"index": 0, "duration": 1000}))?;
+        let k = keys(&s);
+        let last = k.last().map(|k| k.at_ms).unwrap_or_default();
+        assert!(last <= 1000, "the last key moves inside the shorter effect: {last}");
+        assert_eq!(deckcraft_anim::keyframe_state(&k, f64::from(last)).offset_x, end_before, "the motion still ends where it did");
+        Ok(())
+    }
+
+    #[test]
+    fn a_keyframe_plays_media_but_does_not_pause_or_stop_it() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        assert!(s.execute("animation.keyframeAction", &json!({"index": 0, "at": 500, "effect": "pause"})).is_err());
+        assert!(s.execute("animation.keyframeAction", &json!({"index": 0, "at": 500, "effect": "stop"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_duplicated_slide_points_its_keyframe_actions_at_its_own_shapes() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        let other = s.execute("shape.insert", &json!({"preset": "ellipse"}))?["id"].as_u64().unwrap_or_default();
+        s.execute("animation.keyframeAction", &json!({"index": 0, "at": 700, "effect": "fade", "shape": other}))?;
+        s.execute("slide.duplicate", &json!({}))?;
+        let doc = s.doc()?;
+        let copy = doc.current_slide().ok_or_else(|| bad("test", "no slide"))?;
+        let target = copy.animations[0].keyframes.iter().flat_map(|k| &k.actions).find_map(|a| a.shape).expect("the copy keeps the action");
+        assert_ne!(u64::from(target.0), other, "the action follows the copied shape");
+        assert!(deckcraft_model::find_shape(&copy.shapes, target).is_some(), "and that shape is on the copied slide");
+        Ok(())
     }
 
     #[test]

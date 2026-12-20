@@ -398,7 +398,8 @@ pub fn key_action_animation(parent: &Animation, key: &Keyframe, action: &KeyActi
         option: info.5.first().map(|o| o.to_string()).unwrap_or_default(),
         start: AnimStart::WithPrevious,
         duration_ms: action.duration_ms.unwrap_or(info.4).min(600_000),
-        delay_ms: parent.delay_ms.saturating_add(key.at_ms).min(600_000),
+        // The parent's delay and the key's time each stay within a command's limit; their sum may not.
+        delay_ms: parent.delay_ms.saturating_add(key.at_ms),
         preset_id: Some(info.3),
         trigger: parent.trigger,
         amount: match info.0 {

@@ -271,6 +271,13 @@ pub(crate) fn remap_animations(anims: &mut Vec<deckcraft_model::Animation>, map:
         let Some(n) = map.get(&a.shape) else { return false };
         a.shape = *n;
         a.trigger = a.trigger.and_then(|t| map.get(&t).copied());
+        // Keyframe actions follow their shapes too; an action on a shape left behind goes.
+        for key in &mut a.keyframes {
+            key.actions.retain_mut(|act| match act.shape {
+                None => true,
+                Some(id) => map.get(&id).map(|n| act.shape = Some(*n)).is_some(),
+            });
+        }
         true
     });
 }

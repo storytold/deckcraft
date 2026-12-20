@@ -312,3 +312,19 @@ fn the_keyframe_menu_adds_an_effect_that_plays_at_the_keyframe() {
     let last = a.keyframes.last().unwrap();
     assert!(last.actions.iter().any(|x| x.effect == "pulse" && x.shape.is_none()), "{:?}", last.actions);
 }
+
+#[test]
+fn the_keyframe_menu_changes_only_the_effect_its_timeline_shows() {
+    let mut h = keyed_harness();
+    h.state_mut().run("animation.add", json!({"effect": "keyframes"})).unwrap();
+    h.run_steps(3);
+    let before = h.state().session.active().unwrap().current_slide().unwrap().animations[1].clone();
+    right_click_last_key(&mut h);
+    for row in ["To Next Keyframe", "Hold"] {
+        h.get_by_label(row).click();
+        h.run_steps(4);
+    }
+    let anims = h.state().session.active().unwrap().current_slide().unwrap().animations.clone();
+    assert!(anims[0].keyframes.iter().any(|k| k.ease == deckcraft_model::anim::KeyEase::Hold), "the shown effect changed");
+    assert_eq!(anims[1], before, "the other keyframes effect of the shape did not");
+}

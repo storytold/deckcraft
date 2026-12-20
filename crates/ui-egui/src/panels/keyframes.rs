@@ -147,6 +147,10 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
         None => "this shape".to_string(),
         Some(id) => others.iter().find(|o| o.0 == id).map_or_else(|| format!("Shape {id}"), |o| o.1.clone()),
     };
+    if app.anim_pane.keys.owner != Some(owner) {
+        // The preview held for the effect shown before belongs to that effect.
+        release(app);
+    }
     let state = &mut app.anim_pane.keys;
     if state.owner != Some(owner) {
         *state = KeyTimeline { owner: Some(owner), height: state.height, copied: state.copied.take(), ..Default::default() };
@@ -285,7 +289,13 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
             });
             for act in acts {
                 match act {
-                    Act::Run(id, params) => commands.push((id, params.clone())),
+                    Act::Run(id, mut params) => {
+                        // Only the effect this timeline shows, not every keyframes effect of the shape.
+                        if let Some(o) = params.as_object_mut() {
+                            o.insert("index".into(), json!(index));
+                        }
+                        commands.push((id, params));
+                    }
                     Act::Pick(kind, at) => {
                         app.pick_and_run(kind, "animation.keyframeMedia", json!({"index": index, "at": at, "kind": kind}));
                     }
@@ -313,11 +323,16 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
             }
             let moving: Vec<u32> = app.anim_pane.keys.selection.iter().filter_map(|id| u32::try_from(id.get()).ok()).collect();
             if let Some(EditEvent::Commit { after: delta, .. } | EditEvent::Set { after: delta, .. }) = &lane.delta {
-                let shift = |ms: u32| ms_of(tick_of(ms) + *delta);
+                // One shift for the whole group, bounded so no selected key leaves 0..=600 s.
+                let lo = moving.iter().min().copied().unwrap_or(0);
+                let hi = moving.iter().max().copied().unwrap_or(0);
+                let want = (delta.seconds() * 1000.0).round();
+                let by = want.clamp(-f64::from(lo), f64::from(600_000_u32.saturating_sub(hi))) as i64;
+                let shift = |ms: u32| u32::try_from(i64::from(ms) + by).unwrap_or(ms);
                 // Later keys first when moving right (earlier first when moving left), so no key lands on one still to move.
                 let mut order = moving.clone();
                 order.sort_unstable();
-                if delta.0 > 0 {
+                if by > 0 {
                     order.reverse();
                 }
                 for ms in order {
