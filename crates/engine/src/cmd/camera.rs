@@ -126,12 +126,12 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
 /// The camera style `sh` currently matches, or `none` when it has no frame or effects. `None` when
 /// a custom frame or effect was applied on top (Camera Border, Camera Effects).
 pub fn style_of(sh: &Shape) -> Option<&'static str> {
-    let preset = sh.geom.preset_name()?;
     let no_line = sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
     let no_effects = sh.effects.as_ref().is_none_or(|e| *e == Effects::default());
     if no_line && no_effects {
         return Some("none");
     }
+    let preset = sh.geom.preset_name()?;
     STYLES
         .iter()
         .find(|st| {

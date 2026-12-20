@@ -27,7 +27,7 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
     match id {
         "slide.new" | "slide.duplicate" | "slide.delete" | "slide.move" | "slide.fromOutline" | "slide.reuse" | "section.move" | "file.new"
-        | "file.open" | "app.open" | "edit.undo" | "edit.redo" => true,
+        | "file.open" | "file.revert" | "app.open" | "edit.undo" | "edit.redo" => true,
         "edit.delete" | "edit.cut" => {
             !params.get("ids").is_some_and(Value::is_array) && active.is_some_and(|d| d.selection.text.is_none()) && slides_scope(params, active)
         }

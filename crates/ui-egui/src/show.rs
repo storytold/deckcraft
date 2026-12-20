@@ -1403,6 +1403,8 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     } else {
         show.take_sealed = false;
         show.take_save_failed = false;
+        // A finished rehearsal must not be saved a second time by the Escape that closes the view.
+        show.rehearse = false;
     }
     if show.record {
         if !failed.is_empty() {
