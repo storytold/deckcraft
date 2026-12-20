@@ -183,16 +183,29 @@ impl Subtitles {
         // `ModelRoots`.
         let host_roots = model::default_roots();
         let mut roots = host_roots.clone();
+        let manifest = whisper_tiny();
         if file_access::current().is_some() {
-            let allowed = |root: Option<PathBuf>| root.filter(|path| file_access::check_read_path(path).is_ok());
+            // A grant may cover the model directory and its files but not the parent root: check
+            // each candidate directory itself before discarding it.
+            let authorized: Vec<PathBuf> = host_roots
+                .candidates()
+                .into_iter()
+                .filter(|candidate| {
+                    let dir = candidate.join(&manifest.id);
+                    file_access::check_read_path(&dir).is_ok()
+                        && manifest
+                            .files
+                            .iter()
+                            .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&dir.join(name)).is_ok()))
+                })
+                .collect();
             roots = model::ModelRoots {
-                env: allowed(roots.env.clone()),
-                config: allowed(roots.config.clone()),
-                exe: allowed(roots.exe.clone()),
-                source: allowed(roots.source.clone()),
+                env: authorized.first().cloned(),
+                config: authorized.get(1).cloned(),
+                exe: authorized.get(2).cloned(),
+                source: authorized.get(3).cloned(),
             };
         }
-        let manifest = whisper_tiny();
         let (status, discovered) = model::discover_files(&roots, &manifest);
         // The install destination is the host's canonical choice, not the caller's filtered view.
         self.install_dir = model::install_dir(&host_roots, &manifest);
@@ -454,8 +467,11 @@ impl Subtitles {
     /// seam), so the job stays in `download` until the worker exits and reports; the dialog shows
     /// it as cancelling and Download stays disabled until then.
     pub fn cancel_download(&mut self) {
-        if let Some(job) = &self.download {
+        if let Some(job) = &mut self.download {
             job.cancel.store(true, Ordering::Relaxed);
+            // The show that receives Cancel owns the suppression, even if the job started in
+            // an earlier show.
+            job.show_instance = self.show_instance;
         }
     }
 
