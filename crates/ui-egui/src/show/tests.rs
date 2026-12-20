@@ -44,6 +44,19 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ShapeId(99_999)), None);
 }
 
+/// A delayed automatic clip's deadline is a show wake: without it a static slide with no other
+/// clock work never runs the pending start.
+#[test]
+fn a_pending_media_deadline_is_a_show_wake() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.last_move = -100.0;
+    show.media_slide = Some(0);
+    show.pending_media.push((ShapeId(7), 12.0));
+    assert_eq!(show.next_wake(&doc, 10.0), Some(12.0));
+}
+
 /// The Arrow tool clears the laser as well as the pen.
 #[test]
 fn arrow_turns_off_the_laser() {

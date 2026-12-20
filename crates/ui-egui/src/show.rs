@@ -1033,6 +1033,11 @@ impl Show {
         if !self.goto.is_empty() {
             consider(self.goto_at + zoom::GOTO_HOLD);
         }
+        if self.media_slide == Some(self.state.slide) {
+            for (_, due) in &self.pending_media {
+                consider(*due);
+            }
+        }
         // The rehearsal readout counts in tenths of a second.
         if self.rehearse && !self.ended {
             consider(now + 0.1);
