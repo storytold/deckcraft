@@ -82,6 +82,29 @@ fn host_saves_go_back_to_the_opened_file() {
     assert_eq!(reopened.doc.slides.len(), 3);
 }
 
+/// Save As and an export serialize a typed Record script: the draft is written before the
+/// snapshot rather than exporting stale notes.
+#[test]
+fn save_as_and_export_flush_a_typed_record_script() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    let uid = app.session.active().unwrap().uid;
+    let slide = app.session.active().unwrap().doc.slides[0].id;
+    app.start_show(0, false);
+    crate::show::record::notes::set_draft_for_tests(app, uid, slide, "Typed script");
+    app.save_as_dialog("pptx");
+    let name = format!("{}.pptx", app.session.active().unwrap().title());
+    let bytes = got.file(Path::new(&name)).expect("Save As wrote the file");
+    let reopened = deckcraft_engine::cmd::file::loaded_file(&name, &bytes).expect("reopens");
+    assert_eq!(reopened.doc.slides[0].notes_text(), "Typed script", "Save As wrote the typed script");
+
+    crate::show::record::notes::set_draft_for_tests(app, uid, slide, "Exported script");
+    assert!(app.export_as("pptx", json!({})), "the export wrote a copy");
+    let bytes = got.file(Path::new(&name)).expect("the export wrote the file");
+    let reopened = deckcraft_engine::cmd::file::loaded_file(&name, &bytes).expect("reopens");
+    assert_eq!(reopened.doc.slides[0].notes_text(), "Exported script", "the export wrote the typed script");
+}
+
 /// A presentation the page never sent is a new file, as Save As: the page must not overwrite a
 /// file of the same name. The next Save goes back to it.
 #[test]

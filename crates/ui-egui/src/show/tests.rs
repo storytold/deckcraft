@@ -2065,3 +2065,114 @@ fn an_unsaved_take_refuses_slide_order_changes_inside_a_batch() {
     assert!(app.show.is_none(), "the take was saved and the show closed");
     assert_eq!(order(&app), before);
 }
+
+/// The take guard only covers the presentation that owns the take: another tab stays editable.
+#[test]
+fn an_unsaved_take_guard_does_not_block_another_document() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let owner = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    let other = session.active().unwrap().uid;
+    session.set_active(0);
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    app.session.set_active(1);
+    assert_eq!(app.session.active().unwrap().uid, other);
+    app.run("slide.new", json!({"layout": "blank"})).expect("the other tab stays editable");
+    app.session.set_active(0);
+    assert_eq!(app.session.active().unwrap().uid, owner);
+    let err = app.run("slide.new", json!({"layout": "blank"})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+}
+
+/// A Record preview replays the recorded After timing even when the deck turns Use Timings off;
+/// ordinary playback still honours the deck setting.
+#[test]
+fn record_preview_replays_recorded_timings_with_use_timings_off() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("transition.timing", &json!({"index": 0, "after": 1000})).unwrap();
+    session.execute("show.setup", &json!({"useTimings": false})).unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    show.last_move = -100.0;
+    assert_eq!(show.next_wake(&doc, 0.5), Some(1.0), "the preview wakes at the recorded timing");
+    let mut actions = Vec::new();
+    assert!(show.queue_clock_actions(&doc, 1.1, &mut actions));
+    assert!(!actions.is_empty(), "the preview advances at the recorded timing");
+
+    // Ordinary playback keeps the deck's Use Timings setting.
+    let mut ordinary = Show::new(&doc, 0, false, false);
+    ordinary.slide_start = 0.0;
+    ordinary.last_move = -100.0;
+    assert_eq!(ordinary.next_wake(&doc, 0.5), None, "Use Timings off keeps ordinary playback manual");
+}
+
+/// An unsaved take refuses slide deletion through resolved commands (`edit.delete`/`edit.cut`
+/// with slide scope, nested batches), structural review acceptance and slide-clipboard paste,
+/// while shape-only Cut/Delete and Undo stay allowed.
+#[test]
+fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_undo() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let shape1 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let shape2 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let slides = |app: &SlideApp| app.session.active().unwrap().doc.slides.len();
+    let before = slides(&app);
+    let refused = |app: &mut SlideApp, id: &str, params: serde_json::Value| {
+        let err = app.run(id, params).unwrap_err();
+        assert!(err.contains("changing the slide order"), "{id}: {err}");
+    };
+    refused(&mut app, "edit.delete", json!({"scope": "slides"}));
+    refused(&mut app, "edit.cut", json!({"scope": "slides"}));
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.delete", "params": {"scope": "slides"}}]}));
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "edit.batch", "params": {"commands": [{"id": "edit.cut", "params": {"scope": "slides"}}]}}]}),
+    );
+    assert_eq!(slides(&app), before, "no slide was deleted");
+
+    // A slide clipboard paste would insert slides into the take.
+    app.run("edit.copy", json!({"scope": "slides"})).expect("copy slides");
+    refused(&mut app, "edit.paste", json!({}));
+    refused(&mut app, "edit.pasteSpecial", json!({"as": "destinationTheme"}));
+
+    // A structural review acceptance can add or delete slides.
+    {
+        let revised = (*app.session.active().unwrap().doc).clone();
+        app.session.active_mut().unwrap().compare = Some(deckcraft_engine::compare::Compare {
+            name: "revised".into(),
+            revised: std::sync::Arc::new(revised),
+            by_position: true,
+            rejected: Default::default(),
+        });
+    }
+    refused(&mut app, "review.accept", json!({"all": true}));
+
+    // Shape-only Delete and Cut still work, and Undo is not refused by the guard.
+    app.run("edit.delete", json!({"ids": [shape1]})).expect("shape-only delete");
+    app.run("edit.select", json!({"ids": [shape2]})).expect("select shape");
+    app.run("edit.cut", json!({})).expect("shape-only cut");
+    let doc = app.session.active().unwrap().doc.clone();
+    assert!(doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32), "the shapes were removed");
+    assert!(app.run("edit.undo", json!({})).is_ok(), "Undo stays allowed during an unsaved take");
+}

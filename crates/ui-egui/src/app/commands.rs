@@ -24,7 +24,8 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 /// Commands that can insert, remove or reorder slides, or replace the whole deck. A recording take
 /// is keyed by slide position, so changing the deck order while it is unsaved would move captured
-/// material to another slide or make the take unfinalizable.
+/// material to another slide or make the take unfinalizable. Undo and Redo stay allowed: restoring
+/// a deleted slide is how a take that cannot finalize becomes saveable again.
 fn changes_deck_order(id: &str) -> bool {
     matches!(
         id,
@@ -38,19 +39,65 @@ fn changes_deck_order(id: &str) -> bool {
             | "section.remove"
             | "section.removeAll"
             | "section.move"
-            | "edit.undo"
-            | "edit.redo"
             | "file.revert"
     )
 }
 
+/// Whether `edit.delete`/`edit.cut` with `params` takes the engine's slide-deletion branch rather
+/// than editing shapes or text. Mirrors `slides_scope`/`delete` in the engine.
+fn deletes_slides(session: &deckcraft_engine::Session, params: &Value) -> bool {
+    let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides")
+        || session.active().is_some_and(|d| d.selection.shapes.is_empty() && d.selection.text.is_none() && !d.selection.slides.is_empty());
+    slide_scope && params.get("ids").and_then(Value::as_array).is_none()
+}
+
+/// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard.
+fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value) -> bool {
+    if session.clipboard.slides.is_empty() {
+        return false;
+    }
+    match id {
+        "edit.paste" => {
+            let external_text = params.get("text").and_then(Value::as_str).is_some_and(|t| t != session.clipboard.plain);
+            if external_text {
+                return false;
+            }
+            let pastes_text = session.active().is_some_and(|d| {
+                d.selection.text.as_ref().is_some_and(|t| t.notes || session.clipboard.text.is_some() || session.clipboard.shapes.is_empty())
+            });
+            !pastes_text
+        }
+        "edit.pasteSpecial" => matches!(
+            params.get("as").and_then(Value::as_str).unwrap_or("destinationTheme"),
+            "destinationTheme" | "useDestinationTheme" | "keepSource" | "keepSourceFormatting"
+        ),
+        _ => false,
+    }
+}
+
+/// Whether running `id` with `params` can change the deck's slides: an order change, slide
+/// deletion through `edit.delete`/`edit.cut`, structural review acceptance, or a slide-clipboard
+/// paste. A batch is inspected by its resolved children (nested batches included).
+fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool {
+    changes_deck_order(id)
+        || match id {
+            "edit.delete" | "edit.cut" => deletes_slides(&app.session, params),
+            "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params),
+            "review.accept" => app.session.active().is_some_and(|d| d.compare.is_some()),
+            "edit.batch" => batch_changes_deck_order(app, params),
+            _ => false,
+        }
+}
+
 /// A batch can carry slide-order changes as children; those run in the engine and would otherwise
 /// bypass the app's direct-command check. Nested batches are inspected too.
-fn batch_changes_deck_order(p: &Value) -> bool {
+fn batch_changes_deck_order(app: &SlideApp, p: &Value) -> bool {
+    let empty = Value::Null;
     p.get("commands").and_then(Value::as_array).is_some_and(|commands| {
         commands.iter().any(|c| {
             let Some(id) = c.get("id").and_then(Value::as_str) else { return false };
-            changes_deck_order(id) || (id == "edit.batch" && c.get("params").is_some_and(batch_changes_deck_order))
+            let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
+            command_changes_deck_order(app, id, params)
         })
     })
 }
@@ -101,8 +148,11 @@ impl SlideApp {
         // A take buffers ink, narration, laser and timings by slide index; deck-order changes
         // during a captured recording would move that data to another slide. Refuse structural
         // edits until the take is committed or discarded, including children of an engine batch.
-        let order_change = changes_deck_order(id) || (id == "edit.batch" && batch_changes_deck_order(&params));
-        if order_change && self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take()) {
+        let order_change = command_changes_deck_order(self, id, &params);
+        let active_uid = self.session.active().map(|d| d.uid);
+        if order_change
+            && active_uid.is_some_and(|uid| self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take_for(uid)))
+        {
             let message = "finish the recording before changing the slide order".to_string();
             self.set_status(message.clone());
             return Err(message);

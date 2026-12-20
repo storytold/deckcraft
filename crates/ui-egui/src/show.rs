@@ -612,7 +612,7 @@ impl Show {
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
-            if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
+            if !holding && (step_due || (!self.rehearse && self.auto_advance_due(doc, idle) && !self.ended)) {
                 let from = self.state.slide;
                 let action = self.state.next(doc);
                 actions.push(QueuedAction { action, from: Some(from) });
@@ -693,6 +693,21 @@ impl Show {
     fn without_narration(&self, doc: &Presentation) -> bool {
         doc.show.without_narration && !self.recording_preview
     }
+
+    /// Seconds until the slide's recorded After timing: a Record preview replays the recording
+    /// even when the deck's Use Timings setting is off. Ordinary playback keeps that setting.
+    fn preview_advance_after(&self, doc: &Presentation) -> Option<f64> {
+        if self.recording_preview && !self.ended {
+            doc.slides.get(self.state.slide).and_then(|s| s.transition.as_ref()).and_then(|t| t.advance_after_ms).map(|ms| ms as f64 / 1000.0)
+        } else {
+            self.state.advance_after(doc)
+        }
+    }
+
+    /// Whether this pass is due to advance, using the preview's timing lookup.
+    fn auto_advance_due(&self, doc: &Presentation, elapsed: f64) -> bool {
+        self.preview_advance_after(doc).is_some_and(|after| !self.state.playing && elapsed.is_finite() && elapsed >= after)
+    }
     /// Whether hidden logic still has time-driven work and should keep requesting wake-ups.
     #[allow(dead_code)]
     pub(crate) fn hidden_time_driven(&self, doc: &Presentation) -> bool {
@@ -701,7 +716,7 @@ impl Show {
             && (self.state.playing
                 || self.trans.is_some()
                 || self.autoplay
-                || self.state.advance_after(doc).is_some()
+                || self.preview_advance_after(doc).is_some()
                 || !self.pending_media.is_empty())
     }
     /// Whether this show keeps timings, narration, ink and laser: a rehearsal or a live take.
@@ -1307,7 +1322,7 @@ impl Show {
                 }
                 if !self.rehearse
                     && !self.ended
-                    && let Some(after) = self.state.advance_after(doc)
+                    && let Some(after) = self.preview_advance_after(doc)
                 {
                     consider(idle_from + after);
                 }
@@ -1854,12 +1869,21 @@ fn restore_active(app: &mut SlideApp, previous: Option<u64>) {
     }
 }
 
+/// Whether the open Record view holds a typed notes script owned by `uid` that its document does
+/// not have yet: closing `uid` would lose it unless the user saves or explicitly discards it.
+pub(crate) fn has_unsaved_notes(show: Option<&Show>, active: Option<u64>, uid: u64) -> bool {
+    show.is_some_and(|show| record::notes::has_unsaved_for(&show.record_view, uid, active.or(show.doc_uid)))
+}
+
 /// Write the Record view's pending notes draft into its document, so a save that follows reads the
-/// text the presenter typed. The draft is kept when the write fails.
-pub(crate) fn flush_record_notes(app: &mut SlideApp) -> Result<(), String> {
+/// text the presenter typed. The draft is kept when the write fails. With `uid`, only a draft
+/// owned by that presentation is flushed; another presentation's unwritable draft never blocks
+/// saving this one (`None` flushes the draft whichever document owns it, for Save All/Quit).
+pub(crate) fn flush_record_notes(app: &mut SlideApp, uid: Option<u64>) -> Result<(), String> {
     let Some(mut show) = app.show.take() else { return Ok(()) };
     let mut rec = std::mem::take(&mut show.record_view);
-    let result = record::notes::flush(app, &mut rec, show.state.slide);
+    let owned = uid.is_none_or(|uid| record::notes::owner(app, &rec) == Some(uid));
+    let result = if owned { record::notes::flush(app, &mut rec, show.state.slide) } else { Ok(()) };
     show.record_view = rec;
     app.show = Some(show);
     result

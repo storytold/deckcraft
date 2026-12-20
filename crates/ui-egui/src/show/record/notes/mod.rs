@@ -24,7 +24,7 @@ mod teleprompter;
 use std::sync::Arc;
 
 use deckcraft_model::Presentation;
-use egui::{Color32, CornerRadius, Stroke, Ui, UiBuilder, vec2};
+use egui::{Color32, CornerRadius, RichText, Stroke, Ui, UiBuilder, vec2};
 
 use super::views::ViewKind;
 use super::{Layout as RecordLayout, RecordView, Show};
@@ -131,9 +131,23 @@ pub(super) fn ui(
     painter.rect_stroke(rect, CornerRadius::same(8), Stroke::new(1.0, Color32::from_gray(58)), egui::StrokeKind::Inside);
 
     sizing::shortcuts(ui.ctx(), rec);
-    let body_rect = sizing::header(ui, rec, rect);
+    let mut body_rect = sizing::header(ui, rec, rect);
     if body_rect.height() < 1.0 {
         return;
+    }
+    if let Some(error) = rec.notes_edit.error.clone() {
+        let band_h = CONTROL.y.min(body_rect.height());
+        let band = egui::Rect::from_min_max(body_rect.min, egui::pos2(body_rect.max.x, body_rect.min.y + band_h));
+        let mut row = ui.new_child(UiBuilder::new().max_rect(band).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.visuals_mut().override_text_color = Some(Color32::from_rgb(240, 156, 120));
+        row.label(RichText::new(format!("{}: {error}", tl!("Notes"))).size(12.0));
+        if row.button("Discard draft").clicked() {
+            rec.notes_edit.reset_in(uid, slide_id);
+        }
+        body_rect.min.y += band_h + 2.0;
+        if body_rect.height() < 1.0 {
+            return;
+        }
     }
     let mut body = ui.new_child(UiBuilder::new().max_rect(body_rect));
     body.visuals_mut().override_text_color = Some(Color32::from_gray(224));
@@ -192,6 +206,30 @@ pub(super) fn owns_escape(ctx: &egui::Context) -> bool {
 /// error is returned when the write fails, so a caller that must not save can refuse to go on.
 pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
     edit::flush(app, rec, slide)
+}
+
+/// The presentation that owns `rec`'s notes draft.
+pub(crate) fn owner(app: &SlideApp, rec: &RecordView) -> Option<u64> {
+    edit::owner(app, rec)
+}
+
+/// The notes-save failure currently shown in the Record view.
+pub(super) fn error(rec: &RecordView) -> Option<&str> {
+    edit::save_error(rec)
+}
+
+/// Whether `rec` holds a typed script owned by `uid` that the document does not have yet.
+pub(crate) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -> bool {
+    edit::has_unsaved_for(rec, uid, active)
+}
+
+/// Put a typed, unsaved draft on the open Record view for a test.
+#[cfg(test)]
+pub(crate) fn set_draft_for_tests(app: &mut SlideApp, doc: u64, slide: deckcraft_model::SlideId, text: &str) {
+    let Some(show) = app.show.as_mut() else { return };
+    show.record_view.notes_edit.reset_in(doc, Some(slide));
+    show.record_view.notes_edit.draft = Draft::new(&deckcraft_model::text::TextBody::from_text(text));
+    show.record_view.notes_edit.draft.edited = true;
 }
 
 /// The notes pane's inner margin, shared by the header and the body.

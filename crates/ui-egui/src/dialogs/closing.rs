@@ -19,7 +19,8 @@ use crate::show::Show;
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
     let audio_uid = if app.audio_recording() { app.audio_owner_uid() } else { None };
     let unsaved = |app: &SlideApp, doc: &deckcraft_engine::DocState| {
-        doc.is_dirty() || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid)) || audio_uid == Some(doc.uid)
+        let notes = crate::show::has_unsaved_notes(app.show.as_ref(), app.session.active().map(|d| d.uid), doc.uid);
+        doc.is_dirty() || app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(doc.uid)) || audio_uid == Some(doc.uid) || notes
     };
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| unsaved(app, doc)).map(|doc| doc.uid).into_iter().collect(),
@@ -99,7 +100,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 closing.pending_snapshot = live_snapshot(app, uid);
                 app.dialogs.closing = Some(closing);
                 let outcome = app.save_document(uid);
-                app.save_settled(uid, outcome);
+                app.save_settled(uid, None, outcome);
                 let Some(mut waiting) = app.dialogs.closing.take() else { return };
                 let next = completion_step(app, &mut waiting);
                 closing = waiting;
@@ -229,7 +230,9 @@ pub(crate) struct Closing {
     pending_uid: Option<u64>,
     /// The document state the pending save serialized: its outcome covers that state, not a later edit.
     pending_snapshot: Option<Arc<Presentation>>,
-    completion: Option<(u64, SaveOutcome)>,
+    /// A completed save: the document, the snapshot it actually wrote (when it serialized one), and
+    /// the outcome. The saved snapshot decides whether the result covers what the guard asked for.
+    completion: Option<(u64, Option<Arc<Presentation>>, SaveOutcome)>,
     reason: Option<String>,
     /// Quit's settled answers, each for the document state it was given for.
     answered: Vec<Answered>,
@@ -270,9 +273,12 @@ impl SlideApp {
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
+        let active = self.session.active().map(|d| d.uid);
+        let notes_pending = self.session.documents().iter().any(|doc| crate::show::has_unsaved_notes(self.show.as_ref(), active, doc.uid));
         let clean = !self.session.documents().iter().any(|doc| doc.is_dirty())
             && !self.show.as_ref().is_some_and(Show::has_unsaved_take)
-            && !self.audio_recording();
+            && !self.audio_recording()
+            && !notes_pending;
         clean
             || self
                 .dialogs
@@ -284,9 +290,9 @@ impl SlideApp {
 
 impl Closing {
     /// Records the matching save's terminal outcome once for the closing pump.
-    pub(crate) fn settle(&mut self, uid: u64, outcome: SaveOutcome) {
+    pub(crate) fn settle(&mut self, uid: u64, snapshot: Option<Arc<Presentation>>, outcome: SaveOutcome) {
         if self.pending_uid == Some(uid) && self.completion.is_none() && !matches!(outcome, SaveOutcome::Pending) {
-            self.completion = Some((uid, outcome));
+            self.completion = Some((uid, snapshot, outcome));
         }
     }
 }
@@ -315,12 +321,22 @@ fn finalize_take(app: &mut SlideApp, uid: u64, now: f64) -> Result<(), String> {
 }
 
 fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardStep<u64>> {
-    let (uid, outcome) = closing.completion.take()?;
+    let (uid, written, outcome) = closing.completion.take()?;
     closing.pending_uid = None;
     let snapshot = closing.pending_snapshot.take();
     Some(match outcome {
         SaveOutcome::Saved | SaveOutcome::Downloaded => {
             let live = live_snapshot(app, uid);
+            // A success only covers the state the guard asked to save: an earlier save that was
+            // already pending when Save was chosen reports its older snapshot here. Saving again
+            // is the only way to make the finalized take/audio durable.
+            let wrote_requested = match (&snapshot, &written) {
+                (Some(requested), Some(saved)) => Arc::ptr_eq(requested, saved),
+                _ => false,
+            };
+            if !wrote_requested {
+                return Some(if written.is_some() && live.is_some() { GuardStep::Save(uid) } else { closing.guard.retry_after_failure() });
+            }
             if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
                 // The file or download holds the serialized snapshot; a later edit still needs an answer.
                 closing.guard.retry_after_failure()
@@ -356,7 +372,8 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
 fn has_unsaved_capture(app: &SlideApp, uid: u64) -> bool {
     let take = app.show.as_ref().is_some_and(|show| show.doc_uid == Some(uid) && show.has_unsaved_take());
     let audio = app.audio_recording() && app.audio_owner_uid() == Some(uid);
-    take || audio
+    let notes = crate::show::has_unsaved_notes(app.show.as_ref(), app.session.active().map(|d| d.uid), uid);
+    take || audio || notes
 }
 
 /// The document's current state, absent once it is closed.
@@ -398,7 +415,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use craft::host::ScriptedFiles;
+    use craft::host::{Picked, ScriptedFiles};
     use craft::ui::shell::embed::CloseDecision;
     use deckcraft_engine::Session;
     use egui_kittest::kittest::Queryable;
@@ -547,6 +564,76 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the later edit keeps the presentation open");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the later edit is asked about");
+    }
+
+    /// A typed Record script is unsaved work even when the deck has no other change: Close must ask
+    /// instead of dropping it, and Discard may then close the document.
+    #[test]
+    fn a_pending_record_script_is_asked_about_before_close() {
+        let session = Session::with_new();
+        let uid = session.active().unwrap().uid;
+        let slide = session.active().unwrap().doc.slides[0].id;
+        let mut h = harness(session, Services::default());
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), uid, slide, "Typed script");
+        h.run_steps(2);
+        h.state_mut().close_presentation();
+        h.run_steps(4);
+        assert!(h.state().dialogs.closing.is_some(), "the pending script triggers the close question");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the prompt is open");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(6);
+        assert!(h.state().session.documents().iter().all(|d| d.uid != uid), "Discard closes the document");
+    }
+
+    /// An earlier, already-pending save must not acknowledge a recording finalized after it: the
+    /// guard saves the newer snapshot before closing.
+    #[test]
+    fn an_older_pending_save_does_not_close_a_newly_finalized_take() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-ack-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Acked.pptx");
+        let files = Arc::new(ScriptedFiles::held());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed)
+        });
+        h.run_steps(2);
+        let uid = h.state().session.active().unwrap().uid;
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+            show.begin_recording(10.0);
+            show.end_take_timing(11.0);
+            show.end_recording();
+        }
+        // An older save is waiting before the take is finalized into the document.
+        assert!(matches!(h.state_mut().save_document(uid), SaveOutcome::Pending));
+        let old = h.state().pending_files.last().expect("the earlier save waits").ticket;
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(4);
+        assert_eq!(h.state().pending_files.len(), 1, "the close reuses the outstanding save");
+        files.answer_to(old, Picked::Saved { path: path.clone(), file_type: None });
+        h.run_steps(6);
+        assert!(h.state().session.documents().iter().any(|d| d.uid == uid), "the older save does not close the document");
+        let newer = h
+            .state()
+            .pending_files
+            .last()
+            .map(|pending| pending.ticket)
+            .filter(|ticket| *ticket != old)
+            .expect("the finalized snapshot is saved again");
+        files.answer_to(newer, Picked::Saved { path: path.clone(), file_type: None });
+        h.run_steps(8);
+        assert!(h.state().session.documents().iter().all(|d| d.uid != uid), "the newer save closes the document");
+        let bytes = files.file(&path).expect("the newer save wrote the file");
+        let back = deckcraft_engine::cmd::file::loaded_file("Acked.pptx", &bytes).expect("reopens");
+        assert_eq!(back.doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(1000), "the file holds the take");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

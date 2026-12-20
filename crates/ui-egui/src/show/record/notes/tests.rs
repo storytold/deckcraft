@@ -258,6 +258,55 @@ fn a_script_edit_saves_to_the_documents_owner_after_a_tab_switch() {
     assert!(h.state().show.is_some(), "the Record view stays open");
 }
 
+/// A draft whose slide was deleted keeps the text, reports why in the Record view and offers an
+/// explicit discard that resolves the stale draft without undoing the deletion.
+#[test]
+fn a_deleted_slides_draft_reports_the_error_and_can_be_discarded() {
+    let mut h = harness(session_with(&["First", "Second"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" edit");
+    h.run_steps(2);
+    h.state_mut().run("slide.delete", json!({"index": 0})).expect("delete slide");
+    h.run_steps(3);
+    let error = view(&h).notes_edit.error.clone().expect("the failed save is reported");
+    assert!(error.contains("no longer in the presentation"), "{error}");
+    assert!(h.query_by_label_contains("no longer in the presentation").is_some(), "the error is visible in the Record view");
+    assert_eq!(h.state().session.active().unwrap().doc.slides.len(), 1, "the deletion is not undone");
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("First edit"), "the draft is kept for recovery");
+    h.get_by_label("Discard draft").click();
+    h.run_steps(3);
+    assert!(view(&h).notes_edit.error.is_none(), "discarding clears the error");
+    assert_eq!(notes_editor(&h).value().as_deref(), Some("Second"), "the editor shows the current slide's notes");
+    assert!(h.state_mut().run("show.end", json!({})).is_ok(), "Record can be left after discarding the stale draft");
+    assert!(h.state().show.is_none());
+}
+
+/// Saving one presentation does not flush a retained unwritable draft owned by another one.
+#[test]
+fn saving_another_presentation_skips_an_unwritable_draft_from_this_one() {
+    let mut session = deckcraft_engine::Session::new();
+    session.execute("file.new", &json!({})).unwrap();
+    session.execute("slide.notes", &json!({"index": 0, "text": "Owner script"})).unwrap();
+    let owner_uid = session.active().unwrap().uid;
+    session.execute("file.new", &json!({})).unwrap();
+    let other_uid = session.active().unwrap().uid;
+    let mut h = harness(session);
+    open_record(&mut h, 0);
+    {
+        let rec = &mut h.state_mut().show.as_mut().unwrap().record_view;
+        rec.notes_edit.reset_in(owner_uid, Some(deckcraft_model::SlideId(424_242)));
+        rec.notes_edit.draft = super::Draft::new(&deckcraft_model::text::TextBody::from_text("owner edit"));
+        rec.notes_edit.draft.edited = true;
+    }
+    assert!(crate::show::flush_record_notes(h.state_mut(), Some(other_uid)).is_ok(), "saving B skips A's draft");
+    assert!(h.state().show.as_ref().unwrap().record_view.notes_edit.draft.edited, "A's draft is kept");
+    let err = crate::show::flush_record_notes(h.state_mut(), Some(owner_uid)).unwrap_err();
+    assert!(err.contains("no longer in the presentation"), "{err}");
+    assert!(h.state().show.as_ref().unwrap().record_view.notes_edit.draft.edited, "A's draft stays for recovery");
+}
+
 #[test]
 fn leaving_the_pane_saves_an_edit() {
     let mut h = harness(session_with(&["Keep this"]));

@@ -27,9 +27,12 @@ pub(crate) struct State {
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
+    /// The last save failure, shown in the Record view until a save succeeds or the draft is
+    /// discarded.
+    pub(super) error: Option<String>,
     /// The slide the egui editor state (and its undo history) was last cleared for.
     undo_for: Option<(Option<u64>, Option<deckcraft_model::SlideId>)>,
-    draft: Draft,
+    pub(super) draft: Draft,
 }
 
 impl State {
@@ -37,6 +40,7 @@ impl State {
     pub(super) fn reset(&mut self, slide: Option<deckcraft_model::SlideId>) {
         self.slide = slide;
         self.draft = Draft::default();
+        self.error = None;
     }
 
     /// The draft for `slide` in `doc`; a different document starts a fresh one.
@@ -44,6 +48,22 @@ impl State {
         self.doc = Some(doc);
         self.reset(slide);
     }
+}
+
+/// The presentation that owns `rec`'s draft: the one it was written in, or the active tab when the
+/// draft has not been bound to a document yet.
+pub(super) fn owner(app: &SlideApp, rec: &RecordView) -> Option<u64> {
+    rec.notes_edit.doc.or_else(|| app.session.active().map(|d| d.uid))
+}
+
+/// The notes-save failure currently shown in the Record view, if any.
+pub(super) fn save_error(rec: &RecordView) -> Option<&str> {
+    rec.notes_edit.error.as_deref()
+}
+
+/// Whether `rec` holds a typed script that belongs to `uid` and is not in its document yet.
+pub(super) fn has_unsaved_for(rec: &RecordView, uid: u64, active: Option<u64>) -> bool {
+    rec.notes_edit.draft.edited && rec.notes_edit.doc.or(active) == Some(uid)
 }
 
 /// The editor's fixed id, shared by every slide so focus survives a slide change cleanly.
@@ -111,7 +131,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
         }
         if !has_focus(ui.ctx()) {
             if let Err(e) = save(app, rec, slide) {
-                app.set_status(e);
+                app.set_status(e.clone());
             }
         }
     }
@@ -120,12 +140,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 /// Write the draft back to its slide if it has an unsaved edit, then clear the flag. The draft is
 /// kept and the error returned when the write fails.
 pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
+    let result = save_inner(app, rec, slide);
+    rec.notes_edit.error = result.as_ref().err().cloned();
+    result
+}
+
+fn save_inner(app: &mut SlideApp, rec: &mut RecordView, slide: usize) -> Result<(), String> {
     if !rec.notes_edit.draft.edited {
         return Ok(());
     }
     // The Record view can keep showing its owning presentation while another tab is active: the
     // document the draft was written in, not the active tab, decides where the script is saved.
-    let uid = rec.notes_edit.doc.or_else(|| app.session.active().map(|d| d.uid));
+    let uid = owner(app, rec);
     let Some(target_idx) = uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) else {
         let reason = "the presentation this note belongs to is not open".to_string();
         log::warn!("record notes: {reason}");
@@ -284,7 +310,7 @@ mod tests {
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, undo_for: None, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State { slide: Some(first), doc: None, error: None, undo_for: None, draft: Draft::new(&TextBody::from_text("first")) },
             ..Default::default()
         };
 

@@ -11,7 +11,7 @@ use super::{
     CommandSpec, NO_ID_SPACE, bad, base64_encode, bool_or, can_redo, can_undo, cmd, has_doc, has_selection, has_slide, id_param, ids_param, ok,
     richclip, str_param, targets, xfrm_of,
 };
-use crate::{HistoryEntry, Result, Session};
+use crate::{Composition, HistoryEntry, Interaction, Presentation, Result, Selection, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -859,7 +859,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("edit.batch", "each command needs an `id`"));
     }
     let atomic = p.get("atomic").and_then(Value::as_bool).unwrap_or(false);
-    let original = if atomic { s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone())) } else { None };
+    let original = if atomic { batch_snapshot(s) } else { None };
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for c in commands {
@@ -885,7 +885,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // so a half-applied command never joins the batch's single undo step. Commands such as
         // `text.deleteSurrounding` that manage their own history entry must not add a child step
         // inside a batch; the outer batch pushes the one undo step.
-        let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let before = batch_snapshot(s);
         let undo_len = s.active().map_or(0, |d| d.history.undo.len());
         let redo_before = s.active().map(|d| d.history.redo.clone()).unwrap_or_default();
         let limits = s.active().map(|d| (d.history.limit, d.history.byte_limit));
@@ -924,34 +924,62 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // One bad clip must not discard the rest of the take: report it and carry on.
             Err(e) => {
-                if let (Some((uid, doc, sel)), Some(st)) = (before, s.active_mut())
-                    && st.uid == uid
-                {
-                    st.doc = doc;
-                    st.selection = sel;
-                    st.revision += 1;
+                if let Some(before) = before.as_ref() {
+                    batch_restore(s, before);
                 }
                 failed.push(format!("{id}: {e}"));
             }
         }
     }
-    // An atomic batch is all-or-nothing: any failed entry restores the presentation and selection
-    // the batch started from, so a caller replacing a recording cannot leave half of it written.
+    // An atomic batch is all-or-nothing: any failed entry restores the presentation, selection and
+    // in-progress text/pointer state the batch started from, so a caller replacing a recording
+    // cannot leave half of it written or a child's composition/interaction behind.
     if atomic && !failed.is_empty() {
-        if let (Some((uid, doc, sel)), Some(st)) = (original, s.active_mut())
-            && st.uid == uid
-        {
-            let doc_changed = !Arc::ptr_eq(&st.doc, &doc);
-            let selection_changed = st.selection != sel;
-            if doc_changed || selection_changed {
-                st.doc = doc;
-                st.selection = sel;
-                st.revision += 1;
-            }
+        if let Some(original) = original.as_ref() {
+            batch_restore(s, original);
         }
         ran = 0;
     }
     Ok(json!({"ran": ran, "failed": failed}))
+}
+
+#[derive(Clone)]
+struct BatchSnapshot {
+    uid: u64,
+    doc: Arc<Presentation>,
+    selection: Selection,
+    composition: Option<Composition>,
+    interaction: Option<Interaction>,
+}
+
+fn batch_snapshot(s: &Session) -> Option<BatchSnapshot> {
+    s.active().map(|d| BatchSnapshot {
+        uid: d.uid,
+        doc: d.doc.clone(),
+        selection: d.selection.clone(),
+        composition: d.composition.clone(),
+        interaction: d.interaction.clone(),
+    })
+}
+
+/// Put the active document back to `snap`; returns whether anything visible changed.
+fn batch_restore(s: &mut Session, snap: &BatchSnapshot) -> bool {
+    let Some(st) = s.active_mut() else { return false };
+    if st.uid != snap.uid {
+        return false;
+    }
+    let changed = !Arc::ptr_eq(&st.doc, &snap.doc)
+        || st.selection != snap.selection
+        || st.composition.is_some() != snap.composition.is_some()
+        || st.interaction.is_some() != snap.interaction.is_some();
+    st.doc = snap.doc.clone();
+    st.selection = snap.selection.clone();
+    st.composition = snap.composition.clone();
+    st.interaction = snap.interaction.clone();
+    if changed {
+        st.revision += 1;
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -1115,6 +1143,83 @@ mod batch_tests {
             .unwrap();
         assert_eq!(v["ran"], 0);
         assert_eq!(s.active().unwrap().selection.shapes, vec![deckcraft_model::ShapeId(shape as u32)], "edit.deselect is rolled back");
+    }
+
+    /// A failed atomic batch restores the composition state the batch started from: a child's
+    /// pending preedit must not survive and swallow the next character typed.
+    #[test]
+    fn a_failed_atomic_batch_restores_composition_state() {
+        let mut s = Session::with_new();
+        let id = s.execute("insert.textBox", &json!({"rect": [100, 50, 400, 40]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 0]})).unwrap();
+        s.execute("text.insert", &json!({"text": "abc"})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 0], "caret": [0, 0]})).unwrap();
+        let text = |s: &Session| {
+            s.doc()
+                .unwrap()
+                .current_slide()
+                .unwrap()
+                .shapes
+                .iter()
+                .find(|sh| sh.id.0 == id as u32)
+                .and_then(|sh| sh.text.as_ref())
+                .map(|t| t.text())
+                .unwrap_or_default()
+        };
+
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "text.compose", "params": {"text": "X"}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert!(s.doc().unwrap().composition.is_none(), "the failed batch leaves no stale composition");
+        assert_eq!(text(&s), "abc");
+        s.execute("text.compose", &json!({"text": "Y"})).unwrap();
+        assert_eq!(text(&s), "Yabc", "the next composition replaces the caret, not a rolled-back range");
+    }
+
+    /// A failed atomic batch restores the pointer interaction it replaced, and does not clear a
+    /// valid interaction that existed before the batch.
+    #[test]
+    fn a_failed_atomic_batch_restores_interaction_state() {
+        let mut s = Session::with_new();
+        let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 80.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        let undo_len = s.active().unwrap().history.undo.len();
+
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "shape.rotate", "params": {"by": 10.0, "gesture": "move", "ids": [id]}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert!(s.active().unwrap().interaction.is_none(), "a child gesture is rolled back with the batch");
+        s.execute("shape.move", &json!({"dx": 10.0, "dy": 0.0})).unwrap();
+        assert_eq!(s.active().unwrap().history.undo.len(), undo_len + 1, "an ordinary edit records its undo step");
+
+        // A valid interaction from before the batch is preserved by the rollback.
+        s.execute("shape.rotate", &json!({"by": 5.0, "gesture": "move", "ids": [id]})).unwrap();
+        let v = s
+            .execute(
+                "edit.batch",
+                &json!({"atomic": true, "commands": [
+                    {"id": "shape.move", "params": {"dx": 5.0, "dy": 0.0, "ids": [id]}},
+                    {"id": "no.such.command"}
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(v["ran"], 0);
+        assert_eq!(s.active().unwrap().interaction.as_ref().map(|i| i.label.as_str()), Some("Rotation"), "the existing interaction survives");
     }
 
     /// Document-changing entries cannot run inside a batch: they are reported and the later

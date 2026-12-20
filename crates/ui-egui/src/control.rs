@@ -304,7 +304,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if save {
                 // A script typed into the Record view's notes field is not in the document yet:
                 // write it before the take is finalized and the snapshot is saved.
-                if let Err(error) = crate::show::flush_record_notes(app) {
+                if let Err(error) = crate::show::flush_record_notes(app, None) {
                     return err(error);
                 }
                 if app.audio_recording()

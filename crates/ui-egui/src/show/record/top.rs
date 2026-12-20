@@ -178,9 +178,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     });
     let status_text = status_label(rec.status);
     painter.text(egui::pos2(row2.min.x + 2.0, row2.max.y - 4.0), egui::Align2::LEFT_BOTTOM, status_text, theme::font(10.0), FG);
-    // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
-    // here: the switch alone only reads unavailable. Keep the visible and accessible error text
-    // high contrast and announce each new failure once.
+    // The show never draws the editor's status bar, so a microphone that stopped mid-take and a
+    // notes script that could not be saved say why here: the switch alone only reads unavailable
+    // and the Record toolbar otherwise shows only microphone errors. Keep the visible and
+    // accessible error text high contrast and announce each new failure once.
+    let notes_error = super::notes::error(rec).map(str::to_string);
     if let Some(e) = &show.mic_error {
         painter.text(
             egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0),
@@ -189,18 +191,29 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             theme::font(10.0),
             FG,
         );
+    } else if let Some(e) = &notes_error {
+        painter.text(egui::pos2(row2.min.x + 2.0, row2.min.y + 2.0), egui::Align2::LEFT_TOP, format!("{}: {e}", tl!("Notes")), theme::font(10.0), FG);
     }
     let status_rect = Rect::from_min_size(row2.min, vec2(120.0, row_h));
     let status_resp = ui.interact(status_rect, ui.scope_id().with("record_capture_status"), egui::Sense::hover());
-    let status_accessible = match &show.mic_error {
-        Some(error) => format!("{}: {status_text}. {}: {error}", tl!("Recording status"), tl!("Microphone")),
-        None => format!("{}: {status_text}", tl!("Recording status")),
-    };
+    let mut status_accessible = format!("{}: {status_text}", tl!("Recording status"));
+    if let Some(error) = &show.mic_error {
+        status_accessible.push_str(&format!(". {}: {error}", tl!("Microphone")));
+    }
+    if let Some(error) = &notes_error {
+        status_accessible.push_str(&format!(". {}: {error}", tl!("Notes")));
+    }
     status_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status_accessible.clone()));
     if let Some(error) = &show.mic_error {
         let error_accessible = format!("{}: {error}", tl!("Microphone"));
         let error_rect = Rect::from_min_size(row2.min, vec2(320.0, row_h * 0.5));
         let error_resp = ui.interact(error_rect, ui.scope_id().with("record_mic_error"), egui::Sense::hover());
+        error_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, error_accessible.clone()));
+    }
+    if let Some(error) = &notes_error {
+        let error_accessible = format!("{}: {error}", tl!("Notes"));
+        let error_rect = Rect::from_min_size(row2.min, vec2(320.0, row_h * 0.5));
+        let error_resp = ui.interact(error_rect, ui.scope_id().with("record_notes_error"), egui::Sense::hover());
         error_resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Alert, true, error_accessible.clone()));
     }
     if rec.announced_status != Some(rec.status) {
@@ -225,6 +238,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
     } else {
         rec.announced_mic_error = None;
+    }
+    if let Some(error) = &notes_error {
+        if rec.announced_notes_error.as_deref() != Some(error.as_str()) {
+            craft::ui::runtime::access::announce(ui.ctx(), format!("{}: {error}", tl!("Notes")), craft::ui::contract::Politeness::Polite);
+            rec.announced_notes_error = Some(error.clone());
+        }
+    } else {
+        rec.announced_notes_error = None;
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

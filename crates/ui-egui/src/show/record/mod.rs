@@ -108,6 +108,8 @@ pub(crate) struct RecordView {
     pub(super) announced_status: Option<RecordStatus>,
     /// The last microphone failure announced to assistive tools.
     pub(super) announced_mic_error: Option<String>,
+    /// The last notes-save failure announced to assistive tools.
+    pub(super) announced_notes_error: Option<String>,
     /// The clock value replaced by the last Reset, so Undo can put it back.
     /// The elapsed value a Reset replaced, and when it was taken: Undo adds the time since.
     undo_elapsed: Option<(f64, f64)>,
@@ -137,6 +139,7 @@ impl Default for RecordView {
             close_confirm: false,
             announced_status: None,
             announced_mic_error: None,
+            announced_notes_error: None,
             undo_elapsed: None,
         }
     }

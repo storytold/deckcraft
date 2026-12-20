@@ -203,7 +203,8 @@ impl SlideApp {
             Some(d) => {
                 let uid = d.uid;
                 let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
-                if d.is_dirty() || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) || audio {
+                let notes = crate::show::has_unsaved_notes(self.show.as_ref(), self.session.active().map(|d| d.uid), uid);
+                if d.is_dirty() || self.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid)) || audio || notes {
                     self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
                 } else {
                     let _ = self.run("file.close", json!({}));
@@ -227,9 +228,16 @@ impl SlideApp {
 
     pub(crate) fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
-        // written before the export snapshots the document.
+        // written before the export snapshots the document. A Record notes script is held the
+        // same way, and a failed write must block the export rather than snapshot stale notes.
         crate::panels::flush_alt_text(self);
-        let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
+        let Some((doc, slide, title)) = self.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         let (ext, format, all) = match fmt {
@@ -459,14 +467,21 @@ impl SlideApp {
 
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
-        // written before the save snapshots the document.
+        // written before the save snapshots the document. A Record notes script is held the same
+        // way, and a failed write must block the save rather than snapshot stale notes.
         crate::panels::flush_alt_text(self);
-        let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         if self.document_save_pending(uid) {
             return self.file_failure("A save of this presentation is still waiting".into());
         }
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
+            return self.file_failure(reason);
+        }
+        let Some(snapshot) = self.session.active().map(|d| d.doc.clone()) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
         let name = self.suggested_name(ext);
         let bytes = match save_bytes(&snapshot, ext) {
@@ -871,14 +886,14 @@ impl SlideApp {
         crate::panels::flush_alt_text(self);
         // A script typed into the Record view is held in its draft until saved: write it before
         // the snapshot, and report a failed write instead of dropping the text.
-        if let Err(reason) = crate::show::flush_record_notes(self) {
+        if let Err(reason) = crate::show::flush_record_notes(self, Some(uid)) {
             let outcome = SaveOutcome::Failed(reason);
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, None, outcome.clone());
             return outcome;
         }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, None, outcome.clone());
             return outcome;
         };
         let snapshot = d.doc.clone();
@@ -896,7 +911,7 @@ impl SlideApp {
             Ok(bytes) => bytes,
             Err(e) => {
                 let outcome = self.file_failure(e.to_string());
-                self.save_settled(uid, outcome.clone());
+                self.save_settled(uid, None, outcome.clone());
                 return outcome;
             }
         };
@@ -913,11 +928,11 @@ impl SlideApp {
     }
 
     /// Delivers terminal outcomes to the closing pump, which owns all guard transitions.
-    pub(crate) fn save_settled(&mut self, uid: u64, outcome: SaveOutcome) {
+    pub(crate) fn save_settled(&mut self, uid: u64, snapshot: Option<Arc<Presentation>>, outcome: SaveOutcome) {
         if !matches!(outcome, SaveOutcome::Pending)
             && let Some(closing) = self.dialogs.closing.as_mut()
         {
-            closing.settle(uid, outcome);
+            closing.settle(uid, snapshot, outcome);
         }
     }
 
@@ -1038,7 +1053,7 @@ impl SlideApp {
             _ => self.file_failure(format!("Couldn't save {name}: the picker did not return a save result")),
         };
         if transfer.snapshot.is_some() {
-            self.save_settled(uid, outcome.clone());
+            self.save_settled(uid, transfer.snapshot.clone(), outcome.clone());
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
