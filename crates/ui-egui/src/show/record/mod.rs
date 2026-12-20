@@ -257,7 +257,7 @@ impl RecordView {
             RecordStatus::Paused => self.status = RecordStatus::Idle,
             RecordStatus::Idle => {}
         }
-        show.end_recording();
+        show.stop_recording_at(now);
         self.ink.active = false;
     }
 
@@ -401,9 +401,19 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     if !show.record || show.recording_preview {
         return Err("the Record view is not open".into());
     }
-    // A non-rendering control start has not run the Record shell's device pass yet: establish the
-    // device availability now (preserving an existing selection or failure).
-    devices::connect(&mut show.record_view, &app.services, app.session.screen.host_installed());
+    // A non-rendering window start has not run the Record shell's device pass yet: establish the
+    // device availability now (preserving an existing selection or failure). An automation start
+    // has playback authority only: it leaves an installed microphone Off (the user can turn it on).
+    if app.session.ui_caller() {
+        devices::connect(&mut show.record_view, &app.services, app.session.screen.host_installed());
+    } else {
+        let mic = &mut show.record_view.devices.mic;
+        if app.services.mic.is_none() {
+            mic.status = devices::DeviceStatus::Unavailable;
+        } else if mic.status == devices::DeviceStatus::Unavailable && !mic.failed {
+            mic.status = devices::DeviceStatus::Off;
+        }
+    }
     let doc = show
         .doc_uid
         .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))

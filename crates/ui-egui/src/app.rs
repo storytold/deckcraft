@@ -492,6 +492,15 @@ impl SlideApp {
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
         self.tick_media_clock(ctx);
+        // A new close request is a fresh attempt: clear stale screen-take failures BEFORE this
+        // pass's tick can produce a new failure that the close handler must still consume, and
+        // retry a retained take that a previous close refused.
+        let closing = ctx.input(|i| i.viewport().close_requested());
+        if closing {
+            self.close_take_refused = false;
+            self.session.screen_insert_failed = false;
+            self.session.screen_finish_failed = false;
+        }
         // A take keeps the encoder busy until its file is written: tick it while it records or
         // finishes, so a stopped take is collected and inserted instead of being left behind in
         // the worker. The repaint keeps the UI live while the worker writes the file.
@@ -507,14 +516,8 @@ impl SlideApp {
         // stop it here, so closing the window keeps the take and the insert makes the deck dirty
         // (which then asks the user), instead of dropping the worker with an unfinished MP4 in the
         // temp folder. An ordinary take keeps recording: nothing here stops it without a close.
-        let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
             self.set_pending_close(ctx, true);
-            // A new close request is a fresh attempt: retry a retained take and do not let a
-            // screen-take failure from an earlier, unrelated action cancel this close.
-            self.close_take_refused = false;
-            self.session.screen_insert_failed = false;
-            self.session.screen_finish_failed = false;
         }
         let pending = self.pending_close(ctx);
         let continued = pending && !closing;

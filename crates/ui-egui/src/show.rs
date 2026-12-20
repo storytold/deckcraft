@@ -801,6 +801,15 @@ impl Show {
         self.state.reset_trigger_clock(now);
     }
 
+    /// Stop after a paused take: rebase the trigger clock so the held pause is not added to a
+    /// running triggered animation on the next tick, preserving its elapsed time.
+    pub(crate) fn stop_recording_at(&mut self, now: f64) {
+        if self.record_paused_at.is_some() {
+            self.state.reset_trigger_clock(now);
+        }
+        self.end_recording();
+    }
+
     pub(crate) fn end_recording(&mut self) {
         self.capturing = false;
         self.record_paused_at = None;

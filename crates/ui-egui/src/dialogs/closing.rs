@@ -172,7 +172,14 @@ impl SlideApp {
         if self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
             return;
         }
-        self.show = None;
+        // A Close of one deck must leave a Show owned by another presentation running; Quit or
+        // an owning Close tears the show down.
+        let active_uid = self.session.active().map(|d| d.uid);
+        let clear_show =
+            !matches!(scope, CloseScope::Close) || self.show.as_ref().is_some_and(|show| show.doc_uid.is_none_or(|uid| Some(uid) == active_uid));
+        if clear_show {
+            self.show = None;
+        }
         self.dialogs.closing = Some(Closing {
             guard: CloseGuard::new(scope, uids),
             scope,

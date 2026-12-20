@@ -92,6 +92,7 @@ fn record_start_initializes_microphone_and_show_clock() {
         started: false,
     };
     let mut app = crate::test_harness::test_app(session, crate::Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     let v = app.run("record.start", json!({})).unwrap();
     assert_eq!(v["status"], "recording", "{v}");
     let show = app.show.as_ref().expect("the show is open");

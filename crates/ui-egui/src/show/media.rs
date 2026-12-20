@@ -305,6 +305,9 @@ impl Show {
     /// A click on the slide: the shape under the pointer acts, or the background advances.
     pub(super) fn click_slide(&mut self, doc: &Presentation, under: &Under, now: f64) -> Click {
         self.timeline(doc);
+        // A paused take holds the slide clock: the click's trigger tick must not advance over the
+        // pause (and resume resets the trigger clock to the resumed time).
+        let now = self.playback_time(now);
         let last = self.last_viewed;
         match &self.timeline {
             Some((_, tl)) => self.state.click(doc, tl, &under.shapes, &|id| under.visible(id), now, last),

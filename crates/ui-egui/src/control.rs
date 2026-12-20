@@ -1144,6 +1144,38 @@ mod tests {
         Ok(())
     }
 
+    /// Automation can start a recording show's playback but does not gain microphone capture
+    /// authority: the shared device setup leaves an installed microphone Off and unopened.
+    #[test]
+    fn a_control_record_start_does_not_open_the_microphone() -> Result<(), Box<dyn Error>> {
+        struct CalmMic;
+        impl deckcraft_media::MicIn for CalmMic {
+            fn start(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn take(&mut self) -> (u32, Vec<f32>) {
+                (8_000, Vec::new())
+            }
+            fn stop(&mut self) {}
+        }
+        let session = deckcraft_engine::Session::with_new();
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services { mic: Some(Box::new(CalmMic)), ..Default::default() },
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        let reply = call(&mut harness, &sender, "show.start", json!({"record": true}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let show = harness.state().show.as_ref().expect("the show runs");
+        assert!(show.record, "the recording show started");
+        assert!(!show.mic_ok, "automation did not open the microphone");
+        Ok(())
+    }
+
     #[test]
     fn control_methods_reach_their_app_calls() -> Result<(), Box<dyn Error>> {
         let mut session = deckcraft_engine::Session::with_new();
