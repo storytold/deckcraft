@@ -379,7 +379,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     let view = *view;
     // An opaque camera frame needs no black backing: painting both would compose two
     // half-opacities when the Cameo fades, giving 0.75 coverage instead of 0.5.
-    let opaque = app.camera.frame().is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    let opaque = app.camera.frame().is_none_or(|f| f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     // The animation preview can hide, move, scale or fade a Cameo: the live frame follows the
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
@@ -626,6 +626,7 @@ pub(crate) fn cameo_ancestors(shapes: &[deckcraft_model::Shape], id: deckcraft_m
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
+#[allow(clippy::too_many_arguments)]
 fn paint_cameo(
     painter: &egui::Painter,
     texture: &TextureHandle,
@@ -679,6 +680,7 @@ fn cameo_shapes(
 
 /// [`paint_cameo`], but the caller clips the painter: the caller owns clipping because a Cameo
 /// may hang over the slide's edge or out of the zoom window.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn paint_cameo_clipped(
     painter: &egui::Painter,
     texture: &TextureHandle,

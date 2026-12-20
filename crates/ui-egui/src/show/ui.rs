@@ -462,6 +462,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presen
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,

@@ -1264,6 +1264,15 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
+/// Whether the staged take still belongs to the active session (or, for a test-built show,
+/// to the very presentation allocation).
+fn take_belongs_to_session(app: &SlideApp, show: &Show, doc: &Presentation) -> bool {
+    match show.take_uid {
+        Some(uid) => app.session.active().is_some_and(|d| d.uid == uid),
+        None => show.take_doc == doc as *const Presentation as usize,
+    }
+}
+
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
     if !(show.rehearse || (show.record && show.record_view.captured)) {
@@ -1271,11 +1280,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     }
     // The take belongs to the presentation it was captured in, not merely to a slide-id sequence:
     // an authorized client can open another deck with the same ids while the show stays up.
-    let owner_ok = match show.take_uid {
-        Some(uid) => app.session.active().is_some_and(|d| d.uid == uid),
-        None => show.take_doc == doc as *const Presentation as usize,
-    };
-    if !owner_ok {
+    if !take_belongs_to_session(app, show, doc) {
         if show.mic_tried {
             app.stop_mic();
         }

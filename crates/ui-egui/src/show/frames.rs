@@ -465,7 +465,7 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
-    let camera_opaque = camera.frame().is_none_or(|f| f.rgba.chunks_exact(4).all(|p| p[3] == 255));
+    let camera_opaque = camera.frame().is_none_or(|f| f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
     let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
