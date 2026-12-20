@@ -79,8 +79,9 @@ struct Take {
 #[derive(Default)]
 pub(crate) struct Recorder {
     take: Option<Take>,
-    /// A validated WAV whose insertion failed: kept so Stop can retry or Cancel discard it.
-    pending: Option<(Vec<u8>, crate::FileTarget)>,
+    /// A validated WAV whose insertion failed: kept so Stop can retry or Cancel discard it,
+    /// with the captured duration so the bar still shows the take's length.
+    pending: Option<(Vec<u8>, crate::FileTarget, f64)>,
 }
 
 impl Recorder {
@@ -94,8 +95,9 @@ impl Recorder {
 
     /// Seconds captured so far.
     pub(crate) fn elapsed(&self) -> f64 {
-        match &self.take {
-            Some(t) if t.rate > 0 => t.samples.len() as f64 / t.rate as f64,
+        match (&self.take, &self.pending) {
+            (Some(t), _) if t.rate > 0 => t.samples.len() as f64 / t.rate as f64,
+            (None, Some((_, _, secs))) => *secs,
             _ => 0.0,
         }
     }
@@ -107,7 +109,11 @@ impl Recorder {
 
     /// Wall-clock time since Start, so the bar moves even while the first buffer is pending.
     pub(crate) fn started_ago(&self, now: f64) -> f64 {
-        self.take.as_ref().map(|t| (now - t.started).max(0.0)).unwrap_or(0.0)
+        match (&self.take, &self.pending) {
+            (Some(t), _) => (now - t.started).max(0.0),
+            (None, Some((_, _, secs))) => *secs,
+            _ => 0.0,
+        }
     }
 
     /// Open the microphone and begin a take. A failed start leaves the recorder idle.
@@ -147,7 +153,7 @@ impl Recorder {
     /// the caller can retry or discard it, and a rejected take keeps the microphone running: no
     /// error path here ends the recording state without the caller choosing it.
     pub(crate) fn finish(&mut self, mut mic: Option<&mut (dyn MicIn + '_)>) -> Result<(Vec<u8>, crate::FileTarget), String> {
-        if let Some((wav, target)) = &self.pending {
+        if let Some((wav, target, _)) = &self.pending {
             return Ok((wav.clone(), *target));
         }
         if let Some(mic) = mic.as_mut() {
@@ -174,7 +180,8 @@ impl Recorder {
         }
         match encode(take.rate, &take.samples) {
             Ok(wav) => {
-                self.pending = Some((wav.clone(), take.target));
+                let secs = if take.rate > 0 { take.samples.len() as f64 / take.rate as f64 } else { 0.0 };
+                self.pending = Some((wav.clone(), take.target, secs));
                 Ok((wav, take.target))
             }
             Err(e) => {

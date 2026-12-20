@@ -145,6 +145,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // (also after a lost stream), turning it off stops capture until the next take or toggle.
     if devices::mic_button(&mut right_ui, rec, now, app.session.ui_caller()) {
         if rec.devices.mic.status == devices::DeviceStatus::On {
+            // An explicit window Microphone-on action authorizes capture for this take too.
+            rec.mic_authorized = true;
             show.mic_tried = false;
             show.mic_ok = false;
             show.mic_error = None;

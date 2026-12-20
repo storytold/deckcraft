@@ -443,7 +443,9 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
         }
     }
     let ui_caller = app.session.ui_caller();
-    if rec.status == RecordStatus::Recording && (!was_recording || matches!(cmd, RecordControl::Resume)) {
+    // Only a transition into Recording changes the microphone authorization; a no-op Resume on
+    // an already Recording user take must not revoke it.
+    if rec.status == RecordStatus::Recording && !was_recording {
         rec.mic_authorized = ui_caller;
     }
     show.record_view = rec;
