@@ -176,12 +176,11 @@ impl Subtitles {
                 return;
             }
             // A verdict obtained under another grant is not evidence for this caller: drop the
-            // cached diagnosis and folder before discovering again under the current grant.
+            // cached diagnosis, but keep the operator's selected folder. Display and startup
+            // mask that folder behind the caller's read grant instead.
             self.explicit_check = false;
             self.checked = false;
             self.model = ModelStatus::default();
-            self.model_dir = PathBuf::new();
-            self.adopted = None;
         }
         let same_scope = self.checked
             && self.discovery_confined == current.is_some()

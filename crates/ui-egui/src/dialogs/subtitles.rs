@@ -7,6 +7,7 @@ use craft::host::{PickRequest, Picked};
 use deckcraft_asr::caption::{MAX_FONT_PT, MAX_LINES_CAP, MIN_FONT_PT};
 use deckcraft_asr::settings::{AUTO_LANGUAGE, SPOKEN_LANGUAGES, SUBTITLE_LANGUAGES};
 use deckcraft_asr::{Accelerator, ModelState, Position, SubtitleSettings};
+use deckcraft_engine::file_access;
 use serde_json::json;
 
 /// The languages menu label for a tag; an unknown tag shows as itself.
@@ -282,10 +283,16 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let can_download = app.services.download_model.is_some();
     let can_pick = app.host.files().can_pick();
     let folder = !app.subtitles.model_dir.as_os_str().is_empty();
-    if let Some(adopted) = app.subtitles.adopted_dir() {
-        ui.label(format!("Chosen folder (this session only): {}", adopted.display()));
-    } else if folder {
-        ui.label(format!("Folder: {}", app.subtitles.model_dir.display()));
+    // A confined caller must not read the operator's selected folder from the dialog.
+    let reveal = !folder || file_access::check_read_path(&app.subtitles.model_dir).is_ok();
+    if reveal {
+        if let Some(adopted) = app.subtitles.adopted_dir() {
+            ui.label(format!("Chosen folder (this session only): {}", adopted.display()));
+        } else if folder {
+            ui.label(format!("Folder: {}", app.subtitles.model_dir.display()));
+        }
+    } else {
+        ui.label("The model folder is not available to this caller.");
     }
     if let Some(job) = &app.subtitles.download {
         let fraction = if job.total == 0 { 0.0 } else { job.done as f32 / job.total as f32 };
