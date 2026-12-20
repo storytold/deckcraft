@@ -6,6 +6,7 @@ use super::{SlideApp, Value, ViewMode, backstage, doc_window, json, qat};
 use crate::i18n;
 use craft::ui::patterns::panels::CommandPalette;
 use craft::ui::runtime::commands::{FirePhase, FireSource, Fired};
+use deckcraft_model::{ShapeId, SlideId};
 
 /// Grid spacing in points accepted by the command and its form.
 pub(crate) const GRID_SPACING_RANGE: std::ops::RangeInclusive<f64> = 1.0..=288.0;
@@ -56,43 +57,41 @@ fn deletes_slides(session: &deckcraft_engine::Session, params: &Value) -> bool {
     slides_scope(session, params) && params.get("ids").and_then(Value::as_array).is_none()
 }
 
-/// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard.
-fn pastes_slides(
-    session: &deckcraft_engine::Session,
-    id: &str,
-    params: &Value,
-    clipboard_slides: bool,
-    text_editing: bool,
-    text_notes: bool,
-) -> bool {
-    if !clipboard_slides {
-        return false;
-    }
-    match id {
-        "edit.paste" => {
-            let external_text = params.get("text").and_then(Value::as_str).is_some_and(|t| t != session.clipboard.plain);
-            if external_text {
-                return false;
-            }
-            let pastes_text = text_editing && (text_notes || session.clipboard.text.is_some() || session.clipboard.shapes.is_empty());
-            !pastes_text
-        }
-        "edit.pasteSpecial" => matches!(
-            params.get("as").and_then(Value::as_str).unwrap_or("destinationTheme"),
-            "destinationTheme" | "useDestinationTheme" | "keepSource" | "keepSourceFormatting"
-        ),
-        _ => false,
-    }
+/// Shapes on `slide`, with the hidden/locked flags `edit.selectAll` filters on.
+fn shapes_on_slide(session: &deckcraft_engine::Session, slide: usize) -> Vec<(ShapeId, bool, bool)> {
+    let Some(d) = session.active().and_then(|d| d.doc.slides.get(slide)) else { return Vec::new() };
+    let mut out = Vec::new();
+    deckcraft_model::walk(&d.shapes, &mut |shape, _| out.push((shape.id, shape.hidden, shape.locked)));
+    out
+}
+
+/// Whether `id` names a shape on `slide`.
+fn shape_on_slide(session: &deckcraft_engine::Session, slide: usize, id: ShapeId) -> bool {
+    shapes_on_slide(session, slide).iter().any(|(shape, _, _)| *shape == id)
+}
+
+/// The plain text a slide copy leaves on the clipboard: the selected slides' titles, or the
+/// current slide's when the slide selection is empty.
+fn slide_titles(session: &deckcraft_engine::Session, state: &BatchResolution) -> String {
+    let Some(d) = session.active() else { return String::new() };
+    let ids =
+        if state.slides.is_empty() { d.doc.slides.get(state.slide).map(|slide| vec![slide.id]).unwrap_or_default() } else { state.slides.clone() };
+    d.doc.slides.iter().filter(|slide| ids.contains(&slide.id)).map(|slide| slide.title()).collect::<Vec<_>>().join("\n")
 }
 
 /// Batch state that later children resolve against instead of the selection/clipboard at preflight.
 #[derive(Default)]
 struct BatchResolution {
-    shape_selected: bool,
+    slide: usize,
+    shapes: Vec<ShapeId>,
     text_editing: bool,
     text_notes: bool,
-    slides_selected: bool,
+    text_shape: Option<ShapeId>,
+    slides: Vec<SlideId>,
     clipboard_slides: bool,
+    clipboard_text: bool,
+    clipboard_shapes: bool,
+    clipboard_plain: String,
     comparing: bool,
 }
 
@@ -100,17 +99,46 @@ impl BatchResolution {
     fn from_session(session: &deckcraft_engine::Session) -> Self {
         let Some(d) = session.active() else { return BatchResolution::default() };
         BatchResolution {
-            shape_selected: !d.selection.shapes.is_empty(),
+            slide: d.selection.slide,
+            shapes: d.selection.shapes.clone(),
             text_editing: d.selection.text.is_some(),
             text_notes: d.selection.text.as_ref().is_some_and(|t| t.notes),
-            slides_selected: !d.selection.slides.is_empty(),
+            text_shape: d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape),
+            slides: d.selection.slides.clone(),
             clipboard_slides: !session.clipboard.slides.is_empty(),
+            clipboard_text: session.clipboard.text.is_some(),
+            clipboard_shapes: !session.clipboard.shapes.is_empty(),
+            clipboard_plain: session.clipboard.plain.clone(),
             comparing: d.compare.is_some(),
         }
     }
 
     fn slide_scope(&self) -> bool {
-        !self.shape_selected && !self.text_editing && self.slides_selected
+        self.shapes.is_empty() && !self.text_editing && !self.slides.is_empty()
+    }
+}
+
+/// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard as
+/// the batch's state resolves it.
+fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, state: &BatchResolution) -> bool {
+    if !state.clipboard_slides {
+        return false;
+    }
+    match id {
+        "edit.paste" => {
+            let external_text = params.get("text").and_then(Value::as_str).is_some_and(|t| t != state.clipboard_plain);
+            if external_text {
+                return false;
+            }
+            let pastes_text = state.text_editing && (state.text_notes || state.clipboard_text || !state.clipboard_shapes);
+            let _ = session;
+            !pastes_text
+        }
+        "edit.pasteSpecial" => matches!(
+            params.get("as").and_then(Value::as_str).unwrap_or("destinationTheme"),
+            "destinationTheme" | "useDestinationTheme" | "keepSource" | "keepSourceFormatting"
+        ),
+        _ => false,
     }
 }
 
@@ -123,7 +151,7 @@ fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool 
             "edit.delete" | "edit.cut" => deletes_slides(&app.session, params),
             "edit.paste" | "edit.pasteSpecial" => {
                 let state = BatchResolution::from_session(&app.session);
-                pastes_slides(&app.session, id, params, state.clipboard_slides, state.text_editing, state.text_notes)
+                pastes_slides(&app.session, id, params, &state)
             }
             "review.accept" => app.session.active().is_some_and(|d| d.compare.is_some()),
             "edit.batch" => batch_changes_deck_order(app, params),
@@ -149,9 +177,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         let structural = changes_deck_order(id)
             || match id {
                 "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
-                "edit.paste" | "edit.pasteSpecial" => {
-                    pastes_slides(&app.session, id, params, state.clipboard_slides, state.text_editing, state.text_notes)
-                }
+                "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, state),
                 "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
                 "edit.batch" => batch_changes_deck_order_in(app, params, state),
                 _ => false,
@@ -162,37 +188,119 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         match id {
             "edit.selectAll" => {
                 if params.get("scope").and_then(Value::as_str) == Some("slides") {
-                    state.shape_selected = false;
+                    state.shapes.clear();
                     state.text_editing = false;
                     state.text_notes = false;
-                    state.slides_selected = true;
+                    state.text_shape = None;
+                    state.slides = app.session.active().map(|d| d.doc.slides.iter().map(|slide| slide.id).collect()).unwrap_or_default();
                 } else if !state.text_editing {
-                    state.shape_selected = true;
+                    state.shapes = shapes_on_slide(&app.session, state.slide)
+                        .into_iter()
+                        .filter_map(|(id, hidden, locked)| (!hidden && !locked).then_some(id))
+                        .collect();
                     state.text_editing = false;
                     state.text_notes = false;
+                    state.text_shape = None;
                 }
             }
             "edit.select" => {
-                state.shape_selected = params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty()) || params.get("id").is_some();
+                let ids = params.get("ids").and_then(Value::as_array);
+                let mut valid: Vec<ShapeId> = ids
+                    .map(|ids| ids.iter().filter_map(Value::as_u64).filter_map(|id| u32::try_from(id).ok()).map(ShapeId).collect())
+                    .unwrap_or_else(|| {
+                        params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId).into_iter().collect()
+                    });
+                valid.retain(|id| shape_on_slide(&app.session, state.slide, *id));
+                let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
+                let toggle = params.get("toggle").and_then(Value::as_bool).unwrap_or(false);
+                if toggle {
+                    for id in valid {
+                        if let Some(at) = state.shapes.iter().position(|shape| *shape == id) {
+                            state.shapes.remove(at);
+                        } else {
+                            state.shapes.push(id);
+                        }
+                    }
+                } else if add {
+                    for id in valid {
+                        if !state.shapes.contains(&id) {
+                            state.shapes.push(id);
+                        }
+                    }
+                } else {
+                    state.shapes = valid;
+                }
                 state.text_editing = false;
                 state.text_notes = false;
+                state.text_shape = None;
             }
             "edit.deselect" => {
-                state.shape_selected = state.text_editing;
+                if state.text_editing {
+                    if !state.text_notes {
+                        state.shapes = state.text_shape.into_iter().collect();
+                    }
+                } else {
+                    state.shapes.clear();
+                }
                 state.text_editing = false;
                 state.text_notes = false;
+                state.text_shape = None;
             }
             "text.exit" => {
                 state.text_editing = false;
                 state.text_notes = false;
+                state.text_shape = None;
             }
             "text.edit" => {
-                state.shape_selected = false;
+                let notes = params.get("notes").and_then(Value::as_bool) == Some(true);
+                let id = params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId);
                 state.text_editing = true;
-                state.text_notes = params.get("notes").and_then(Value::as_bool) == Some(true);
+                state.text_notes = notes;
+                state.text_shape = if notes { None } else { id };
+                if !notes && let Some(id) = id {
+                    state.shapes = vec![id];
+                }
+            }
+            "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last" => {
+                let Some(d) = app.session.active() else { return false };
+                let next = match id {
+                    "slide.go" => params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).or_else(|| {
+                        params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| d.doc.slide_index(SlideId(id)))
+                    }),
+                    "slide.next" => Some(state.slide.saturating_add(1)),
+                    "slide.prev" => Some(state.slide.saturating_sub(1)),
+                    "slide.first" => Some(0),
+                    "slide.last" => Some(d.doc.slides.len().saturating_sub(1)),
+                    _ => None,
+                };
+                if let Some(next) = next
+                    && let Some(slide) = d.doc.slides.get(next)
+                {
+                    state.slide = next;
+                    state.slides = vec![slide.id];
+                    state.shapes.clear();
+                    state.text_editing = false;
+                    state.text_notes = false;
+                    state.text_shape = None;
+                }
             }
             "edit.copy" | "edit.cut" => {
-                state.clipboard_slides = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
+                if state.text_editing {
+                    state.clipboard_slides = false;
+                    state.clipboard_text = true;
+                    state.clipboard_shapes = false;
+                    state.clipboard_plain = String::new();
+                } else if params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope() {
+                    state.clipboard_slides = true;
+                    state.clipboard_text = false;
+                    state.clipboard_shapes = false;
+                    state.clipboard_plain = slide_titles(&app.session, state);
+                } else {
+                    state.clipboard_slides = false;
+                    state.clipboard_text = false;
+                    state.clipboard_shapes = !state.shapes.is_empty();
+                    state.clipboard_plain = String::new();
+                }
             }
             "review.compare" => state.comparing = true,
             _ => {}

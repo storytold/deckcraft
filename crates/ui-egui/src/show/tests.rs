@@ -2127,6 +2127,7 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     let shape1 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
     let shape2 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    let shape3 = session.execute("shape.insert", &json!({"preset": "rect", "rect": [150.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
     let mut app = crate::test_harness::test_app(session, crate::Services::default());
     app.start_show(0, false);
     {
@@ -2174,6 +2175,18 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
         "edit.batch",
         json!({"commands": [{"id": "edit.selectAll", "params": {"scope": "slides"}}, {"id": "edit.copy"}, {"id": "edit.paste"}]}),
     );
+    // A toggle that leaves the slide selected, and notes deselection, still resolve to slides.
+    app.run("edit.select", json!({"ids": [shape3]})).expect("select shape");
+    refused(&mut app, "edit.batch", json!({"commands": [{"id": "edit.select", "params": {"id": shape3, "toggle": true}}, {"id": "edit.delete"}]}));
+    app.run("edit.selectAll", json!({"scope": "slides"})).expect("select slides");
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "text.edit", "params": {"notes": true}}, {"id": "edit.deselect"}, {"id": "edit.delete"}]}),
+    );
+    // Shape text editing keeps the shape selected, so deleting it is not a slide change.
+    app.run("edit.batch", json!({"commands": [{"id": "text.edit", "params": {"id": shape3}}, {"id": "text.exit"}, {"id": "edit.delete"}]}))
+        .expect("shape-only text batch");
 
     // Shape-only Delete and Cut still work, and Undo is not refused by the guard.
     app.run("edit.batch", json!({"commands": [{"id": "edit.select", "params": {"ids": [shape1]}}, {"id": "edit.delete"}]}))
@@ -2181,8 +2194,55 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
     app.run("edit.select", json!({"ids": [shape2]})).expect("select shape");
     app.run("edit.cut", json!({})).expect("shape-only cut");
     let doc = app.session.active().unwrap().doc.clone();
-    assert!(doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32), "the shapes were removed");
+    assert!(
+        doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32 && s.id.0 != shape3 as u32),
+        "the shapes were removed"
+    );
     assert!(app.run("edit.undo", json!({})).is_ok(), "Undo stays allowed during an unsaved take");
+}
+
+/// Batch resolution follows the selection and clipboard the engine will see, not only the state at
+/// preflight: navigation, blank-slide select-all, and copied slide titles are resolved in order.
+#[test]
+fn batch_resolution_tracks_navigation_and_copied_slide_text() {
+    let mut session = deckcraft_engine::Session::with_new();
+    let shape = session.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 50.0, 50.0]})).unwrap()["id"].as_u64().unwrap();
+    session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let titles: Vec<String> = session.active().unwrap().doc.slides.iter().map(|slide| slide.title()).collect();
+    session.clipboard.plain = "a previous clipboard".into();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    // Navigation clears the shape selection and selects the target slide.
+    app.session.active_mut().unwrap().selection.slide = 1;
+    app.session.active_mut().unwrap().selection.shapes.clear();
+    let err = app.run("edit.batch", json!({"commands": [{"id": "slide.go", "params": {"index": 0}}, {"id": "edit.delete"}]})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    // A blank slide's select-all leaves no shape selected, so Delete is a slide deletion.
+    let blank = app.session.active().unwrap().doc.slides[1].id;
+    let err = app
+        .run("edit.batch", json!({"commands": [{"id": "slide.go", "params": {"id": blank}}, {"id": "edit.selectAll"}, {"id": "edit.delete"}]}))
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    // Copying slides inside the batch changes the clipboard plain text Paste compares against.
+    app.run("edit.selectAll", json!({"scope": "slides"})).expect("select every slide");
+    let copied = titles.join("\n");
+    let err = app
+        .run(
+            "edit.batch",
+            json!({"commands": [
+                {"id": "edit.copy", "params": {"scope": "slides"}},
+                {"id": "edit.paste", "params": {"text": copied}}
+            ]}),
+        )
+        .unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
 }
 
 /// A take starts with a fresh slide-id map: a reorder done while the Record view was idle must not
