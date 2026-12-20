@@ -7,7 +7,7 @@ use std::io::{Cursor, Read, Write};
 
 use deckcraft_geom::Xfrm;
 use deckcraft_model::style::PictureFill;
-use deckcraft_model::{Cameo, Geom, Presentation, Shape, ShapeId, ShapeKind, defaults};
+use deckcraft_model::{Cameo, CameraBackground, CameraBackgroundMode, Geom, Presentation, Shape, ShapeId, ShapeKind, defaults};
 
 fn svg() -> Vec<u8> {
     br##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><rect width="32" height="32" rx="8" fill="#33404f"/><circle cx="16" cy="16" r="7" fill="#8fd3ff"/></svg>"##.to_vec()
@@ -184,6 +184,57 @@ fn a_camera_background_survives_a_round_trip() {
     assert!(part(&bytes, "ppt/slides/slide1.xml").contains("backgroundProps"));
 }
 
+/// A mode chosen in the app (`Cameo.background`, no raw feed yet) is written as
+/// `alf:backgroundProps` and read back as the structured mode.
+#[test]
+fn a_structured_background_mode_round_trips_without_a_raw_feed() {
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = None;
+                c.background = Some(CameraBackground::new(CameraBackgroundMode::Blur));
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:backgroundProps><alf:Blur/></alf:backgroundProps>"), "{xml}");
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let mut found = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if sh.name == "Camera 1" {
+            found = Some(sh.clone());
+        }
+    });
+    let cameo = found.expect("cameo").cameo.expect("marker");
+    assert_eq!(cameo.background.map(|b| b.mode), Some(CameraBackgroundMode::Blur), "{cameo:?}");
+}
+
+/// Changing the mode after importing a feed rewrites the mode element and keeps unknown children.
+#[test]
+fn changing_the_mode_rewrites_a_kept_feed_and_keeps_unknown_children() {
+    let raw = concat!(
+        "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\">",
+        "<alf:backgroundProps><alf:Blur/><x:keep xmlns:x=\"urn:unknown\"/></alf:backgroundProps>",
+        "</alf:liveFeedProps>"
+    );
+    let mut p = deck("cameo-placeholder.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            if let Some(c) = &mut sh.cameo {
+                c.raw = Some(raw.to_string());
+                c.background = Some(CameraBackground::new(CameraBackgroundMode::Removed));
+            }
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let xml = part(&bytes, "ppt/slides/slide1.xml");
+    assert!(xml.contains("<alf:Removed/>"), "{xml}");
+    assert!(!xml.contains("<alf:Blur/>"), "the old mode is replaced: {xml}");
+    assert!(xml.contains("<x:keep xmlns:x=\"urn:unknown\"/>"), "unknown children survive: {xml}");
+}
+
 #[test]
 fn an_ordinary_svg_picture_is_not_a_cameo() {
     let mut p = deck("plain.svg", svg());
@@ -197,6 +248,45 @@ fn an_ordinary_svg_picture_is_not_a_cameo() {
     let xml = part(&bytes, "ppt/slides/slide1.xml");
     assert!(!xml.contains("liveFeedProps"), "{xml}");
     assert!(xml.contains("<a:blip r:embed=\"rId"), "{xml}");
+}
+
+/// An unrelated extension whose child is merely *named* `liveFeedProps` must not turn an ordinary
+/// picture into a Cameo: the marker is the livefeed URI under `p:cNvPicPr/a:extLst`.
+#[test]
+fn an_unrelated_extension_named_live_feed_props_is_not_a_cameo() {
+    let mut p = deck("plain.svg", svg());
+    if let Some(s) = p.slides.first_mut() {
+        for sh in &mut std::sync::Arc::make_mut(s).shapes {
+            sh.cameo = None;
+        }
+    }
+    let bytes = deckcraft_pptx::export(&p).expect("export");
+    let mut src = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).expect("read");
+        if name == "ppt/slides/slide1.xml" {
+            let xml = String::from_utf8(data).expect("utf8");
+            let close = xml.find("</p:cNvPicPr>").expect("picture properties");
+            let unrelated =
+                "<a:extLst><a:ext uri=\"{00000000-0000-0000-0000-000000000000}\"><x:liveFeedProps xmlns:x=\"urn:vendor\"/></a:ext></a:extLst>";
+            data = format!("{}{}{}", &xml[..close], unrelated, &xml[close..]).into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default()).expect("start");
+        out.write_all(&data).expect("write");
+    }
+    let doctored = out.finish().expect("finish").into_inner();
+    let q = deckcraft_pptx::import(&doctored).expect("import");
+    let mut found = None;
+    deckcraft_model::walk(&q.slides[0].shapes, &mut |sh, _| {
+        if sh.name == "Camera 1" {
+            found = Some(sh.clone());
+        }
+    });
+    assert!(found.expect("picture").cameo.is_none(), "an unrelated extension is not the Cameo marker");
 }
 
 /// Some generators declare the feed's `alf` prefix on the enclosing `a:ext` instead of the feed
