@@ -335,7 +335,7 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
         if ct != "image/svg+xml" && deckcraft_render::decode_image(&bytes).is_none() {
             return Err(bad("insert.photoAlbum", format!("{name}: the picture can't be read")));
         }
-        let (px_w, px_h) = image_px(&bytes);
+        let (px_w, px_h) = image_px(&bytes, ct == "image/svg+xml");
         items.push(AlbumItem::Picture(AlbumPic {
             name,
             type_name,
@@ -350,7 +350,10 @@ fn album_items(p: &Value) -> Result<Vec<AlbumItem>> {
     Ok(items)
 }
 
-fn image_px(bytes: &[u8]) -> (f64, f64) {
+fn image_px(bytes: &[u8], svg: bool) -> (f64, f64) {
+    if svg && let Some(dims) = svg_px(bytes) {
+        return dims;
+    }
     // A metafile's frame gives its aspect; the raster reader can't size it.
     if craft_metafile::is_metafile(bytes)
         && let Ok(pic) = craft_metafile::parse(bytes)
@@ -365,6 +368,47 @@ fn image_px(bytes: &[u8]) -> (f64, f64) {
         .map(|(w, h)| (w as f64, h as f64))
         .filter(|(w, h)| *w > 0.0 && *h > 0.0)
         .unwrap_or((4.0, 3.0))
+}
+
+/// The root `<svg>` dimensions in pixels, from `width`/`height` or the `viewBox`. The sniffer
+/// only reads the first bytes, so scan the whole file for the tag (comments can be long).
+fn svg_px(bytes: &[u8]) -> Option<(f64, f64)> {
+    let at = bytes.windows(4).position(|w| w.eq_ignore_ascii_case(b"<svg"))?;
+    let end = bytes[at..].iter().position(|&b| b == b'>')? + at;
+    let tag = std::str::from_utf8(&bytes[at..=end]).ok()?;
+    let attr = |name: &str| -> Option<&str> {
+        let mut rest = tag;
+        while let Some(idx) = rest.find(name) {
+            let before = rest[..idx].chars().next_back();
+            let after = rest[idx + name.len()..].chars().next();
+            if (before.is_some_and(char::is_whitespace) || before == Some('<')) && after == Some('=') {
+                let value = rest[idx + name.len() + 1..].trim_start();
+                let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+                let value = &value[1..];
+                return value.find(quote).map(|end| &value[..end]);
+            }
+            rest = &rest[idx + name.len()..];
+        }
+        None
+    };
+    let len = |s: &str| -> Option<f64> {
+        let s = s.trim();
+        if s.ends_with('%') {
+            return None;
+        }
+        let end = s.chars().position(|c| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+').unwrap_or(s.len());
+        let v: f64 = s[..end].parse().ok()?;
+        (v.is_finite() && v > 0.0).then_some(v)
+    };
+    if let (Some(w), Some(h)) = (attr("width").and_then(len), attr("height").and_then(len)) {
+        return Some((w, h));
+    }
+    let view = attr("viewBox")?;
+    let nums: Vec<f64> = view.split([' ', '\t', '\n', '\r', ',']).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+    if nums.len() == 4 && nums[2].is_finite() && nums[3].is_finite() && nums[2] > 0.0 && nums[3] > 0.0 {
+        return Some((nums[2], nums[3]));
+    }
+    None
 }
 
 fn file_stem(name: &str) -> String {
@@ -864,6 +908,25 @@ mod tests {
         assert!(first.get("typeName").and_then(Value::as_str).is_some_and(|t| t.ends_with(".svg")), "the seed says what the bytes are: {params}");
         let edited = s.execute("insert.photoAlbumEdit", &json!({"pictures": items, "layout": "1"})).expect("the reopened album re-inserts its svg");
         assert_eq!(edited["slides"], 1, "{edited}");
+        let picture = s
+            .doc()
+            .unwrap()
+            .doc
+            .slides
+            .iter()
+            .flat_map(|sl| sl.shapes.iter())
+            .find(|sh| matches!(sh.kind, ShapeKind::Picture { .. }))
+            .and_then(|sh| sh.xfrm)
+            .expect("the album picture's box");
+        assert!((picture.w - picture.h).abs() < 1e-6, "a square SVG gets a square box, got {}x{}", picture.w, picture.h);
+    }
+
+    #[test]
+    fn an_svg_uses_its_width_or_viewbox_beyond_the_sniff_window() {
+        let long = format!("<!--{}--><svg viewBox=\"0 0 200 100\"></svg>", "x".repeat(600));
+        assert_eq!(image_px(long.as_bytes(), true), (200.0, 100.0));
+        assert_eq!(image_px(b"<svg width=\"72px\" height=\"36px\"></svg>", true), (72.0, 36.0));
+        assert_eq!(image_px(b"<svg width=\"50%\" height=\"50%\" viewBox=\"0 0 40 30\"></svg>", true), (40.0, 30.0));
     }
 }
 

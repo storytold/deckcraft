@@ -32,6 +32,9 @@ struct Active {
     path: PathBuf,
     fps: u32,
     paused: bool,
+    /// The resumed take still has to see a post-resume capture before its schedule resumes; a
+    /// tick with no new picture waits instead of repeating the pre-pause frame.
+    awaiting_resume: bool,
     /// A frame is wanted now (the start, or the frame after a resume).
     due: bool,
     /// Earliest time (seconds, UI clock) for the next frame.
@@ -612,6 +615,7 @@ impl ScreenState {
             path,
             fps: options.fps,
             paused: false,
+            awaiting_resume: false,
             due: true,
             next_at: 0.0,
             frames: 0,
@@ -633,6 +637,7 @@ impl ScreenState {
     pub fn resume(&mut self) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
         active.paused = false;
+        active.awaiting_resume = true;
         active.due = true;
         Ok(())
     }
@@ -791,8 +796,17 @@ impl ScreenState {
         }
         let interval = 1.0 / f64::from(active.fps.max(1));
         match self.host.as_mut().map(|h| h.frame()) {
-            Some(Ok(Some(frame))) => active.pending = Some(frame),
-            Some(Ok(None)) => {}
+            Some(Ok(Some(frame))) => {
+                active.pending = Some(frame);
+                active.awaiting_resume = false;
+            }
+            Some(Ok(None)) => {
+                if active.awaiting_resume {
+                    // The resumed segment opens on a fresh picture: without one the schedule
+                    // waits instead of repeating the frame from before the pause.
+                    return None;
+                }
+            }
             Some(Err(e)) => {
                 let why = e.to_string();
                 return if active.frames > 0 {
@@ -948,23 +962,25 @@ fn schedule_pictures(active: &mut Active, pictures: u32) -> (u32, Option<String>
     // How many of the owed pictures the queue took: the caller only advances the schedule for
     // those, so a busy encoder catches up instead of shortening the take.
     let mut scheduled = 0;
-    match active.pending.take() {
-        Some(frame) => {
-            // A refused picture goes back to the front of the queue and is retried next interval.
-            if !active.encoder.encode(frame) {
-                active.pending = active.encoder.take_kept();
-                return (0, active.encoder.failure().map(str::to_string));
-            }
-            scheduled = 1;
-            if pictures > 1 && active.encoder.repeat(pictures - 1) {
-                scheduled += pictures - 1;
-            }
+    if let Some(frame) = active.pending.take() {
+        // A delayed tick owes repeats of the picture already on screen before the newest capture
+        // takes its slot: queue them first, then encode this capture as the newest sample.
+        let repeats = pictures.saturating_sub(1);
+        if repeats > 0 && !active.encoder.repeat(repeats) {
+            // The queue had no room for the earlier intervals: keep the capture pending and
+            // queue nothing ahead of the repeats, so it is not encoded too early.
+            active.pending = Some(frame);
+            return (0, active.encoder.failure().map(str::to_string));
         }
-        None => {
-            if active.encoder.repeat(pictures) {
-                scheduled = pictures;
-            }
+        scheduled = repeats;
+        // A refused picture goes back to the pending slot and is retried next interval.
+        if !active.encoder.encode(frame) {
+            active.pending = active.encoder.take_kept();
+            return (scheduled, active.encoder.failure().map(str::to_string));
         }
+        scheduled += 1;
+    } else if active.encoder.repeat(pictures) {
+        scheduled = pictures;
     }
     (scheduled, active.encoder.failure().map(str::to_string))
 }
@@ -1123,6 +1139,34 @@ mod tests {
         let stopped = pump(&mut s);
         assert_eq!(stopped.frames, 1, "the picture exposed only while paused is not encoded: {stopped:?}");
         assert!(stopped.duration_ms < 200, "the ten paused seconds are not recorded: {} ms", stopped.duration_ms);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// Resuming waits for a fresh post-resume picture instead of repeating the pre-pause frame
+    /// when the host delivers none yet.
+    #[test]
+    fn a_resume_without_a_fresh_picture_does_not_repeat_the_held_one() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        assert_eq!(s.frames(), 1);
+        s.pause().expect("pause");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        assert_eq!(s.tick(10.0), None);
+        s.resume().expect("resume");
+        assert_eq!(s.tick(10.0), None);
+        assert_eq!(s.tick(10.5), None);
+        assert_eq!(s.frames(), 1, "the pre-pause picture is not repeated before a fresh capture");
+        assert!(s.is_recording(), "the take stays active while waiting");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [255, 0, 0, 255]));
+        assert_eq!(s.tick(10.5), None);
+        assert_eq!(s.frames(), 2, "the fresh picture opens the resumed segment");
+        s.stop().expect("stop");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 2);
+        assert!(stopped.duration_ms < 300, "paused time and the hold are not recorded: {}", stopped.duration_ms);
         let _ = std::fs::remove_file(&stopped.path);
     }
 
@@ -1411,10 +1455,10 @@ mod tests {
         assert!(!path.exists(), "the unfinished file is removed");
     }
 
-    /// A drain whose queue accepts the pending picture but refuses the repeats keeps the refused
-    /// intervals owed for the next drain tick instead of dropping them with the schedule reset.
+    /// A drain whose queue accepts the repeats but refuses the pending picture keeps that newest
+    /// picture owed for the next drain tick instead of dropping it.
     #[test]
-    fn a_partial_drain_keeps_the_refused_intervals_owed() {
+    fn a_partial_drain_keeps_the_pending_capture_owed() {
         use std::sync::mpsc::{channel, sync_channel};
         let (job_tx, job_rx) = sync_channel::<Job>(JOB_QUEUE);
         let (_event_tx, event_rx) = channel::<Event>();
@@ -1437,6 +1481,7 @@ mod tests {
             path: std::path::PathBuf::from("unused.mp4"),
             fps: 30,
             paused: false,
+            awaiting_resume: false,
             due: false,
             next_at: 0.0,
             frames: 1,
@@ -1448,11 +1493,59 @@ mod tests {
         };
         assert_eq!(owed_pictures(&active, 1.0), 31);
         assert!(drain_retained(&mut active, 1.0).is_none());
+        assert!(active.pending.is_some(), "the refused newest picture stays pending");
         assert_eq!(
             owed_pictures(&active, 1.0),
-            30,
-            "the one accepted picture advances the schedule by one interval; the 30 refused repeats stay owed"
+            1,
+            "the 30 accepted repeats advance the schedule by 30 intervals; only the pending newest picture stays owed"
         );
+        drop(job_rx);
+    }
+
+    /// A delayed capture queues the missed intervals as repeats of the previous picture before
+    /// the new picture is encoded for the newest slot; accepted-job accounting covers both jobs.
+    #[test]
+    fn a_delayed_capture_repeats_the_previous_picture_before_the_new_one() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(JOB_QUEUE);
+        let (_event_tx, event_rx) = channel::<Event>();
+        let now = 1.0;
+        let mut active = Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 0,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            awaiting_resume: false,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: Some(ScreenFrame::solid(160, 120, [255, 0, 0, 255])),
+            draining: true,
+            drain_from: Some(now),
+            stopping: false,
+            reason: String::new(),
+        };
+        assert_eq!(owed_pictures(&active, now), 31);
+        assert!(drain_retained(&mut active, now).is_none());
+        assert!(active.pending.is_none(), "the newest capture took the last slot");
+        assert!(matches!(job_rx.try_recv(), Ok(Job::Repeat(30))), "the missed intervals repeat the previous picture first");
+        assert!(matches!(job_rx.try_recv(), Ok(Job::Encode(_))), "the new capture is encoded for the newest slot");
+        match &active.encoder {
+            Encoder::Worker(w) => assert_eq!(w.frames, 31, "all 30 repeats and the capture count as accepted jobs"),
+            Encoder::Inline(_) => panic!("the test runs with an encoder thread"),
+        }
+        assert_eq!(owed_pictures(&active, now), 0);
         drop(job_rx);
     }
 
@@ -1484,6 +1577,7 @@ mod tests {
             path: std::path::PathBuf::from("unused.mp4"),
             fps: 30,
             paused: false,
+            awaiting_resume: false,
             due: false,
             next_at: 0.0,
             frames: 1,
@@ -1526,6 +1620,7 @@ mod tests {
             path: std::path::PathBuf::from("unused.mp4"),
             fps: 30,
             paused: false,
+            awaiting_resume: false,
             due: false,
             next_at: 0.0,
             frames: 1,
@@ -1538,7 +1633,8 @@ mod tests {
         let now = f64::from(MAX_CATCH_UP) * interval;
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
         assert!(drain_retained(&mut active, now).is_none());
-        assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP - 1, "one excess interval dropped and one accepted leaves 239 owed");
+        assert!(active.pending.is_some(), "the refused newest capture stays pending");
+        assert_eq!(owed_pictures(&active, now), 1, "one excess interval dropped and 239 accepted repeats leave only the pending newest picture owed");
         drop(job_rx);
     }
 
@@ -1565,6 +1661,7 @@ mod tests {
             path: std::path::PathBuf::from("unused.mp4"),
             fps: 30,
             paused: false,
+            awaiting_resume: false,
             due: false,
             next_at: 0.0,
             frames: 5,
