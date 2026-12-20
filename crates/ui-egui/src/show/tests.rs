@@ -8,15 +8,17 @@ use super::render::{below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
+use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
 use crate::test_harness::{harness, harness_with};
 use crate::{Services, SlideApp};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
-use deckcraft_anim::{ShowAction, ShowState};
+use craft::web_host::link::{LinkError, LinkState, WindowLink};
+use deckcraft_anim::{ShowAction, ShowState, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::{Presentation, ShapeId};
 use egui::{Pos2, Rect, pos2, vec2};
 use serde_json::json;
-use std::sync::Arc;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 /// #1005: shapes stacked above a playing video must be drawn over its frame; the video, what
 /// is below it and other videos stay out of that overlay.
@@ -40,6 +42,56 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     assert!(below_playing_video(&doc, 0, &[ids[1]]).is_empty());
     // No video playing.
     assert!(below_playing_video(&doc, 0, &[]).is_empty());
+}
+
+/// #1668: live video inside nested groups must not cover its later siblings or a caption above
+/// the group. The overlay must keep group transforms and inherited fills, but not redraw lower siblings.
+#[test]
+fn grouped_video_preserves_caption_and_sibling_pixels() {
+    use deckcraft_color::Rgba;
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::style::{ColorRef, Fill};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let rect = |id, x, y, w, h, fill| Shape { id: ShapeId(id), xfrm: Some(Xfrm::new(x, y, w, h)), fill: Some(fill), ..Default::default() };
+    let solid = |r, g, b| Fill::solid(ColorRef::rgb(Rgba::rgb(r, g, b)));
+    let below = rect(7000, 0.0, 0.0, 80.0, 40.0, solid(220, 0, 0));
+    let video = Shape {
+        id: ShapeId(7001),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() }),
+        ..Default::default()
+    };
+    let sibling = rect(7002, 10.0, 10.0, 10.0, 10.0, Fill::Group);
+    let inner = Shape {
+        id: ShapeId(7003),
+        xfrm: Some(Xfrm::new(0.0, 0.0, 80.0, 40.0)),
+        kind: ShapeKind::Group { children: vec![below, video, sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let outer_sibling = rect(7004, 30.0, 10.0, 10.0, 10.0, solid(0, 0, 220));
+    let outer = Shape {
+        id: ShapeId(7005),
+        xfrm: Some(Xfrm::new(20.0, 20.0, 160.0, 80.0)),
+        fill: Some(solid(0, 180, 0)),
+        kind: ShapeKind::Group { children: vec![inner, outer_sibling], child: Xfrm::new(0.0, 0.0, 80.0, 40.0) },
+        ..Default::default()
+    };
+    let caption = rect(7006, 120.0, 40.0, 20.0, 20.0, solid(220, 180, 0));
+    let mut doc = Presentation { slide_size: deckcraft_geom::Size::new(200.0, 120.0), ..Default::default() };
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![outer, caption];
+    let skip = below_playing_video(&doc, 0, &[ShapeId(7001)]);
+    assert!(skip.contains(&ShapeId(7000)) && skip.contains(&ShapeId(7001)), "lower sibling and video stay below the overlay");
+    assert!(!skip.contains(&ShapeId(7003)) && !skip.contains(&ShapeId(7005)), "ancestors must retain their later descendants");
+    let overlay = super::render::render_overlay(&doc, 0, Timeline::default(), 0, 0.0, (200, 120), vec![], &skip, &[], 0, &[], &[]);
+    let pixel = |x, y| overlay.pixels[y * overlay.size[0] + x];
+    assert_eq!(pixel(30, 30).a(), 0, "the lower sibling must not be redrawn over the video");
+    let green = pixel(50, 50);
+    assert!(green.g() > green.r() && green.g() > green.b() && green.a() > 0, "inner sibling retains the group's fill and scale: {green:?}");
+    let blue = pixel(90, 50);
+    assert!(blue.b() > blue.r() && blue.b() > blue.g() && blue.a() > 0, "outer sibling stays above the video: {blue:?}");
+    let caption = pixel(130, 50);
+    assert!(caption.r() > caption.b() && caption.g() > caption.b() && caption.a() > 0, "caption above the group stays visible: {caption:?}");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
@@ -242,6 +294,131 @@ fn silent_wav(secs: u32) -> Vec<u8> {
     b
 }
 
+/// Generate and import the three-slide timing control with original, synthesized silence.
+fn show_with_imported_audio_timing(with_stop: bool) -> (egui_kittest::Harness<'static, SlideApp>, ShapeId) {
+    let mut session = deckcraft_engine::Session::with_new();
+    let audio = deckcraft_engine::cmd::base64_encode(&silent_wav(3));
+    let inserted = session.execute("insert.audio", &json!({"name": "silence.wav", "data": audio})).unwrap();
+    session
+        .execute("animation.add", &json!({"effect": "play", "class": "media", "ids": [inserted["id"]], "start": "withPrevious", "duration": 3000}))
+        .unwrap();
+    for index in 0..2 {
+        session.execute("transition.timing", &json!({"index": index, "after": 1000, "onClick": false})).unwrap();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    }
+    let saved = session.execute("file.saveBytes", &json!({"format": "pptx"})).unwrap();
+    session.execute("file.openBytes", &json!({"name": "audio-timing.pptx", "data": saved["data"]})).unwrap();
+    let doc = &session.active().unwrap().doc;
+    let clips = crate::media::slide_media(doc, 0);
+    let [(id, _, clip)] = clips.as_slice() else { panic!("expected one imported audio clip") };
+    let id = *id;
+    assert!(!clip.video);
+    assert!(doc.slides[0].animations.iter().any(|anim| anim.shape == id && anim.effect == "play"));
+    assert_eq!(ShowState::start_at(doc, 0).advance_after(doc), Some(1.0));
+    assert!(crate::media::slide_media(doc, 1).is_empty());
+    if with_stop {
+        session.execute("animation.add", &json!({"effect": "stop", "class": "media", "ids": [id.0], "start": "onClick", "delay": 500})).unwrap();
+    }
+
+    let mut harness =
+        harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)).with_step_dt(0.25), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, true);
+    harness.run_steps(2);
+    assert!(harness.state().media.wait_for_audio(id), "the embedded PCM decodes");
+    assert_eq!(harness.state().media.status(id).unwrap().state, deckcraft_media::PlayState::Playing);
+    (harness, id)
+}
+
+#[test]
+fn imported_audio_timing_waits_until_playback_ends() {
+    use deckcraft_media::PlayState;
+
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    assert!(!show.state.playing, "the media cue has completed its animation step");
+    let idle_start = show.step_end.max(show.slide_start);
+    let media_start = app.clock.now();
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 0.5), Some(idle_start + 1.0), "the future After wake stays scheduled");
+
+    // Advance the real, device-free player in the same intervals as the show clock.
+    for step in 1..=5 {
+        app.media.tick_clock(media_start + f64::from(step) * 0.25);
+    }
+    assert_eq!(app.media.status(id).unwrap().state, PlayState::Playing);
+    let held_at = idle_start + 1.25;
+    assert!(show.advance_hidden(&doc, &app.media, held_at));
+    assert_eq!(show.state.slide, 0, "the After timing elapsed while the audio was still playing");
+    assert!(show.next_wake(&doc, &app.media, held_at).is_none_or(|deadline| deadline > held_at), "the expired After wake does not spin");
+    assert!(app.media.publish_status(&mut app.session), "the media clock still schedules its wake");
+
+    for step in 6..=13 {
+        let elapsed = f64::from(step) * 0.25;
+        app.media.tick_clock(media_start + elapsed);
+        let ended = app.media.status(id).is_none_or(|status| status.state == PlayState::Ended);
+        if ended {
+            assert_eq!(show.next_wake(&doc, &app.media, idle_start + elapsed), Some(idle_start + elapsed));
+        }
+        assert!(show.advance_hidden(&doc, &app.media, idle_start + elapsed));
+        assert_eq!(show.state.slide, if ended { 1 } else { 0 }, "the elapsed timing advances on the first tick at playback end");
+        if ended {
+            break;
+        }
+    }
+    assert_eq!(show.state.slide, 1);
+    let no_media_start = show.slide_start;
+    assert!(show.advance_hidden(&doc, &app.media, no_media_start + 0.75));
+    assert_eq!(show.state.slide, 1, "the no-media slide still gets its own full delay");
+    assert!(show.advance_hidden(&doc, &app.media, no_media_start + 1.0));
+    assert_eq!(show.state.slide, 2, "the no-media slide advances at its authored time");
+}
+
+#[test]
+fn imported_audio_timing_keeps_manual_next_available() {
+    let (mut harness, id) = show_with_imported_audio_timing(false);
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(1);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+    assert!(harness.state().media.status(id).is_none(), "manual departure still stops the slide's audio");
+}
+
+#[test]
+fn hidden_show_applies_authored_stop_before_timed_departure() {
+    let (mut harness, id) = show_with_imported_audio_timing(true);
+    let ctx = harness.ctx.clone();
+    let app = harness.state_mut();
+    let doc = app.session.active().unwrap().doc.clone();
+    let show = app.show.as_mut().unwrap();
+    let idle_start = show.step_end.max(show.slide_start);
+    let anchor = web_time::Instant::now();
+    show.observe_visible_frame(idle_start, anchor);
+    assert_eq!(show.next_wake(&doc, &app.media, idle_start + 1.0), Some(idle_start + 1.0), "the pending authored step still wakes immediately");
+
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(true), occluded: Some(false), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let tick = |app: &mut SlideApp, ms| {
+        let _ = ctx.run_logic(&raw, |ctx| app.tick_hidden_show(ctx, anchor + std::time::Duration::from_millis(ms)));
+    };
+    tick(app, 1000);
+    assert!(app.show.as_ref().unwrap().state.playing, "After starts the next authored step");
+    tick(app, 1250);
+    assert!(app.media.is_playing(id), "the delayed Stop is not applied early");
+    tick(app, 1500);
+    assert!(app.media.status(id).is_none(), "the hidden step applies the authored Stop");
+    assert!(app.show.as_ref().unwrap().media_cues.is_empty(), "the cue was consumed in the hidden pass");
+    assert!(!app.media.publish_status(&mut app.session), "stopped audio no longer needs a wake");
+    tick(app, 2250);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 0, "After still gives the completed step its normal delay");
+    tick(app, 2500);
+    assert_eq!(app.show.as_ref().unwrap().state.slide, 1, "the elapsed timer advances before natural audio completion");
+}
+
 /// A running show with a seekable clip and a point on its seek track.
 fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2) {
     let size = vec2(1000.0, 700.0);
@@ -267,7 +444,7 @@ fn show_with_clip() -> (egui_kittest::Harness<'static, SlideApp>, ShapeId, Pos2)
     let doc = harness.state().session.active().unwrap().doc.clone();
     let view = harness.state().show.as_ref().unwrap().view;
     let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
-    let bar = slide_media_bars(view, &doc, 0, height)[0].3;
+    let bar = slide_media_bars(view, &doc, 0, height, &[])[0].3;
     let track = pos2(bar.min.x + bar.width() * 0.8, bar.center().y);
     (harness, id, track)
 }
@@ -613,7 +790,7 @@ fn animations_start_after_the_slides_transition() {
     assert!(at(10.6).visible && at(10.6).opacity < 1.0, "fading in after it");
     // The step is not cut short by the time the transition took.
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, 10.8, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &crate::media::MediaHost::new(None), 10.8, &mut actions));
     assert!(actions.is_empty(), "0.4 s into a 0.5 s step: still playing");
 
     // Without a transition the step starts at once, as before.
@@ -626,26 +803,252 @@ fn animations_start_after_the_slides_transition() {
 }
 
 #[test]
+fn paragraph_animations_follow_the_order_their_triggers_were_clicked() {
+    use deckcraft_model::{AnimClass, Animation, Shape, Slide, TextBody};
+
+    let text = ShapeId(1);
+    let reveal = ShapeId(2);
+    let hide = ShapeId(3);
+    let effect = |class, trigger| Animation { shape: text, paragraph: Some(0), class, trigger: Some(trigger), ..Default::default() };
+    let slide = Slide {
+        shapes: vec![
+            Shape { id: text, text: Some(TextBody::from_text("A paragraph")), ..Default::default() },
+            Shape { id: reveal, ..Default::default() },
+            Shape { id: hide, ..Default::default() },
+        ],
+        animations: vec![effect(AnimClass::Entrance, reveal), effect(AnimClass::Exit, hide)],
+        ..Default::default()
+    };
+    let tl = Timeline::new(&slide, 960.0, 540.0);
+    let visible = |plays: &[TriggerPlay], stamps: &[StepStamp]| {
+        state_for(&tl, text, 0, 0.0, plays, stamps).paras.iter().find(|(paragraph, _)| *paragraph == 0).unwrap().1.visible
+    };
+    let plays = [reveal, hide].map(|trigger| TriggerPlay { trigger, step: 1, t: 0.0 });
+    let clicked = |first, second| [StepStamp { trigger: first, step: 0, at: 1 }, StepStamp { trigger: second, step: 0, at: 2 }];
+
+    assert!(!visible(&[], &[]), "the paragraph waits for its entrance trigger");
+    assert!(visible(&plays[..1], &[]), "the entrance trigger reveals the paragraph");
+    assert!(!visible(&plays, &clicked(reveal, hide)), "the later exit hides the paragraph");
+    assert!(visible(&plays, &clicked(hide, reveal)), "the later entrance reveals the paragraph again");
+}
+
+#[test]
 fn a_slow_first_frame_does_not_use_up_the_transition() {
     // #1385: the clock started at the key press, so rendering the new slide for longer than the
     // transition's duration showed the next slide with no transition at all.
     let mut s = deckcraft_engine::Session::with_new();
     s.execute("slide.new", &json!({})).unwrap();
-    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 500})).unwrap();
+    let duration_ms = 500;
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": duration_ms})).unwrap();
     let doc = s.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
-    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let keypress = 10.0;
+    let duration = f64::from(duration_ms) / 1000.0;
+    assert!(show.apply(ShowAction::Slide(1), &doc, keypress));
     let tr = show.trans.as_mut().expect("the fade plays");
-    assert!((tr.dur - 0.5).abs() < 1e-9);
-    // The first frame renders for two seconds; it still shows the start of the transition.
-    assert_eq!(tr.progress(10.0), 0.0);
-    // The frame after it starts the clock.
-    assert_eq!(tr.progress(12.0), 0.0);
-    assert!((tr.progress(12.25) - 0.5).abs() < 1e-9);
-    assert_eq!(tr.progress(12.5), 1.0);
-    assert_eq!(tr.progress(20.0), 1.0);
+    assert!((tr.dur - duration).abs() < 1e-9);
+    // Rendering the first frame takes longer than the entire fade.
+    let next_frame = keypress + duration * 4.0;
+    assert_eq!(tr.progress(keypress), 0.0);
+    assert_eq!(tr.progress(next_frame), 0.0);
+    let early = tr.progress(next_frame + duration * 0.25);
+    let late = tr.progress(next_frame + duration * 0.75);
+    assert!(0.0 < early && early < late && late < 1.0);
+    assert_eq!(tr.progress(next_frame + duration), 1.0);
+    assert_eq!(tr.progress(next_frame + duration * 2.0), 1.0);
     // A hidden show still expires it from the key press.
     assert_eq!(tr.start, 10.0);
+}
+
+#[test]
+fn the_timed_fade_frame_defers_entrance_and_media_until_natural_completion() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let mut doc = deck_with_first_animation(AnimStart::AfterPrevious);
+    let sound = ShapeId(doc.alloc_id().unwrap());
+    let slide = Arc::make_mut(&mut doc.slides[1]);
+    let id = slide.animations[0].shape;
+    slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    slide.animations[0] = Animation {
+        shape: id,
+        class: AnimClass::Entrance,
+        effect: "fade".into(),
+        start: AnimStart::AfterPrevious,
+        duration_ms: 500,
+        delay_ms: 250,
+        ..Default::default()
+    };
+    slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+    slide.animations.push(Animation {
+        shape: sound,
+        class: AnimClass::Media,
+        effect: "play".into(),
+        start: AnimStart::WithPrevious,
+        duration_ms: 5000,
+        ..Default::default()
+    });
+
+    let doc = Arc::new(doc);
+    let h = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let ctx = &h.ctx;
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let wall = web_time::Instant::now();
+    let frame = |show: &mut Show, now: f64| {
+        show.observe_visible_frame(now, wall);
+        let mut actions = Vec::new();
+        assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
+        assert!(actions.is_empty(), "the first entrance must still be playing at {now}, queued {actions:?}");
+        let elapsed = now - show.step_start;
+        show.cue_media(&doc, show.state.step, elapsed);
+        let _ = prepare(show, &doc, &media, ctx, now, &[], room);
+        elapsed
+    };
+    let timeline = ShowState::timeline(&doc, 1);
+    let at = |elapsed| state_for(&timeline, id, 0, elapsed, &[], &[]);
+
+    for (first_draw, first_timed) in [(0.0, 0.0), (0.195, 0.2), (1.95, 2.0)] {
+        let mut show = Show::new(&doc, 0, false, false);
+        initialize_inline_frames(&mut show, ctx, &h.state().host);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, 0.0));
+
+        assert!(!at(frame(&mut show, first_draw)).visible);
+        let trans = show.trans.as_ref().unwrap();
+        assert!(trans.primed && trans.clock.is_none(), "the first draw does not start the Fade clock");
+        assert!(!at(frame(&mut show, first_timed)).visible);
+        assert_eq!(show.trans.as_ref().unwrap().clock, Some(first_timed));
+
+        let fade_end = first_timed + 0.5;
+        assert!(!at(frame(&mut show, fade_end - 0.2)).visible, "the entrance stays hidden at 60% Fade");
+        assert!(show.media_cues.is_empty(), "no cue runs under the Fade");
+        assert_eq!(show.slide_start, 0.0);
+        assert_eq!(frame(&mut show, fade_end), 0.0);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the Play cue runs once at Fade completion");
+        assert!(!at(frame(&mut show, fade_end + 0.125)).visible, "the authored entrance delay still applies");
+        let partial = at(frame(&mut show, fade_end + 0.375));
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is now fading in");
+        assert!(show.media_cues.is_empty(), "later frames do not replay the cue");
+    }
+}
+
+#[test]
+fn a_hidden_show_keeps_the_press_deadline_before_the_first_timed_frame() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 10.0));
+    show.observe_visible_frame(11.95, web_time::Instant::now());
+    show.trans.as_mut().unwrap().progress(11.95);
+    assert!(show.step_start > 12.0, "the untimed visible draw still holds the entrance");
+
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 12.0));
+    assert!(show.trans.is_none());
+    assert_eq!(show.step_start, 10.5, "without a timed draw, hidden playback uses the press deadline");
+    assert!(show.state.playing);
+}
+
+#[test]
+fn a_bound_fade_keeps_its_deadline_when_the_show_is_hidden() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+
+    let wall = web_time::Instant::now();
+    show.observe_visible_frame(1.95, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(1.95), 0.0);
+    show.observe_visible_frame(2.0, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.0), 0.0);
+
+    let deadline = show.step_start;
+    assert_eq!(deadline, 2.5);
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 2.1));
+    assert_eq!(show.trans.as_ref().expect("hidden tick keeps the bound Fade").clock, Some(2.0));
+    assert_eq!(show.step_start, deadline);
+
+    show.observe_visible_frame(2.25, wall);
+    assert_eq!(show.trans.as_mut().unwrap().progress(2.25), 0.5, "the visible Fade resumes from its bound clock");
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), deadline - 0.01));
+    assert!(show.trans.is_some());
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), deadline));
+    assert!(show.trans.is_none(), "the hidden tick settles the Fade at the bound deadline");
+    assert_eq!(show.step_start, deadline);
+}
+
+#[test]
+fn a_late_drawn_fade_can_still_be_finished() {
+    use deckcraft_model::anim::{AnimStart, Transition};
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    Arc::make_mut(&mut doc.slides[1]).transition = Some(Transition { kind: "fade".into(), duration_ms: 500, ..Default::default() });
+    // The input comes long after the press, before and after the Fade's clock is bound.
+    for first_timed in [None, Some(2.0)] {
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert!(show.apply(enter, &doc, 0.0));
+        show.trans.as_mut().unwrap().progress(1.95);
+        if let Some(now) = first_timed {
+            show.observe_visible_frame(now, web_time::Instant::now());
+        }
+        assert!(show.finish_transition(2.1), "the Fade is still on screen with its clock at {first_timed:?}");
+        assert!(show.trans.is_none());
+    }
+}
+
+#[test]
+fn a_subminimum_fade_queues_pause_once_when_the_show_becomes_visible() {
+    use deckcraft_model::{
+        AnimClass, Animation, MediaClip, Shape, ShapeKind,
+        anim::{AnimStart, Transition},
+    };
+
+    let mut doc = deck_with_first_animation(AnimStart::WithPrevious);
+    let sound = ShapeId(doc.alloc_id().unwrap());
+    let slide = Arc::make_mut(&mut doc.slides[1]);
+    slide.transition = Some(Transition { kind: "fade".into(), duration_ms: 5, ..Default::default() });
+    slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+    slide.animations.push(Animation {
+        shape: sound,
+        class: AnimClass::Media,
+        effect: "pause".into(),
+        start: AnimStart::WithPrevious,
+        ..Default::default()
+    });
+
+    let mut show = Show::new(&doc, 0, false, false);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 0.0));
+    let initial_deadline = show.step_start;
+    assert!(show.advance_hidden(&doc, &crate::media::MediaHost::default(), 0.006));
+    assert!(show.trans.is_some());
+    assert!(show.media_cues.is_empty(), "a hidden tick past the authored duration is still under the Fade");
+    assert_eq!(initial_deadline, 0.01);
+    assert_eq!(show.step_start, initial_deadline);
+
+    let wall = web_time::Instant::now();
+    let first_timed = 0.008;
+    for now in [0.007, first_timed] {
+        show.observe_visible_frame(now, wall);
+        show.cue_media(&doc, show.state.step, now - show.step_start);
+        assert_eq!(show.trans.as_mut().unwrap().progress(now), 0.0);
+        assert!(show.media_cues.is_empty());
+    }
+    assert_eq!(show.trans.as_ref().unwrap().clock, Some(first_timed));
+
+    let fade_end = first_timed + 0.01;
+    show.observe_visible_frame(fade_end, wall);
+    show.cue_media(&doc, show.state.step, fade_end - show.step_start);
+    assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "pause".to_string())]);
+    show.cue_media(&doc, show.state.step, fade_end + 0.001 - show.step_start);
+    assert!(show.media_cues.is_empty(), "later frames must not toggle Pause again");
 }
 
 #[test]
@@ -771,6 +1174,59 @@ fn a_first_animation_after_or_with_previous_plays_when_the_slide_appears() {
     show.after_enter(&doc, 5.0);
     assert_eq!((show.state.step, show.state.playing), (0, false));
     assert!(matches!(show.state.next(&doc), ShowAction::PlayStep(0)));
+}
+
+#[test]
+fn cutting_a_transition_starts_the_deferred_entrance_and_media_clock() {
+    use deckcraft_model::{AnimClass, Animation, MediaClip, Shape, ShapeKind, anim::AnimStart};
+
+    let entered = 10.0;
+    let cut = 10.5;
+    for (start, delay_ms) in [(AnimStart::WithPrevious, 0), (AnimStart::AfterPrevious, 250)] {
+        let mut doc = deck_with_first_animation(start);
+        let sound = ShapeId(doc.alloc_id().unwrap());
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[1]);
+        slide.transition = Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 3000, ..Default::default() });
+        let id = slide.animations[0].shape;
+        slide.animations[0] =
+            Animation { shape: id, class: AnimClass::Entrance, effect: "fade".into(), start, duration_ms: 500, delay_ms, ..Default::default() };
+        slide.shapes.push(Shape { id: sound, kind: ShapeKind::Media(MediaClip::default()), ..Default::default() });
+        slide.animations.push(Animation {
+            shape: sound,
+            class: AnimClass::Media,
+            effect: "play".into(),
+            start: AnimStart::WithPrevious,
+            duration_ms: 5000,
+            ..Default::default()
+        });
+
+        let mut show = Show::new(&doc, 0, false, false);
+        let enter = show.state.next(&doc);
+        assert_eq!(enter, ShowAction::Slide(1));
+        assert!(show.apply(enter, &doc, entered));
+        assert_eq!(show.step_start, 13.0);
+        show.cue_media(&doc, 0, 10.25 - show.step_start);
+        assert!(show.media_cues.is_empty(), "the cue waits while the transition plays");
+
+        assert!(show.finish_transition(cut));
+        assert!(show.trans.is_none(), "the slide is revealed in the cut pass");
+        assert_eq!((show.state.slide, show.state.step, show.state.playing), (1, 0, true));
+        assert_eq!(show.step_start, cut);
+        assert_eq!(show.slide_start, entered);
+        show.cue_media(&doc, 0, cut - show.step_start);
+        assert_eq!(std::mem::take(&mut show.media_cues), [(sound, "play".to_string())], "the due cue fires in the cut pass");
+
+        let tl = ShowState::timeline(&doc, 1);
+        let at = |now: f64| state_for(&tl, id, show.state.step, now - show.step_start, &[], &[]);
+        let starts_at = cut + f64::from(delay_ms) / 1000.0;
+        assert!(!at(starts_at - 0.125).visible, "the authored delay still belongs to this step");
+        let partial = at(starts_at + 0.125);
+        assert!(partial.visible && (0.0..1.0).contains(&partial.opacity), "the entrance is in progress before the original deadline");
+        let done = show.state.step_done(&doc);
+        assert!(show.apply(done, &doc, starts_at + 0.5));
+        assert!(show.media_cues.is_empty(), "reaching the end of the step does not replay the cue");
+        assert!(!show.state.playing);
+    }
 }
 
 /// A running show on the first of three slides, with presenter view off.
@@ -1379,64 +1835,97 @@ fn step_until(h: &mut egui_kittest::Harness<'static, SlideApp>, done: impl Fn() 
     }
 }
 
+#[derive(Default)]
+struct PresenterBridge {
+    opens: usize,
+    closes: usize,
+    commands: Vec<Command>,
+    last: Option<Snapshot>,
+    posts: Vec<(bool, bool, bool, bool, bool)>,
+    gone: bool,
+    ready: bool,
+}
+struct MockPresenterWindow(Rc<RefCell<PresenterBridge>>);
+impl WindowLink for MockPresenterWindow {
+    fn open(&mut self) -> Result<(), LinkError> {
+        let mut bridge = self.0.borrow_mut();
+        bridge.opens += 1;
+        bridge.gone = false;
+        bridge.ready = true;
+        Ok(())
+    }
+    fn state(&self) -> LinkState {
+        if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
+    }
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
+    }
+    fn take_ready(&mut self) -> bool {
+        std::mem::take(&mut self.0.borrow_mut().ready)
+    }
+    fn post(&mut self, payload: &str) -> Result<(), LinkError> {
+        let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
+        let mut bridge = self.0.borrow_mut();
+        bridge.posts.push((
+            delta.snapshot.grid,
+            delta.current_changed,
+            delta.next_changed,
+            delta.snapshot.current.is_some(),
+            delta.snapshot.next.is_some(),
+        ));
+        bridge.last = Some(merge(bridge.last.take(), delta));
+        Ok(())
+    }
+    fn close(&mut self) {
+        let mut bridge = self.0.borrow_mut();
+        bridge.closes += 1;
+        bridge.gone = true;
+    }
+}
+
+#[test]
+fn disabling_presenter_view_keeps_the_audience_show_available() {
+    use egui_kittest::kittest::Queryable as _;
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    let mut embedded = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    embedded.state_mut().services.presenter = Some(Box::new(MockPresenterWindow(bridge.clone())));
+    embedded.state_mut().ui.presenter_view = true;
+    embedded.state_mut().disable_presenter_view();
+    embedded.state_mut().ui.tab = "Slide Show".into();
+    embedded.run_steps(3);
+    assert!(embedded.query_by_label("Play from Start").is_some());
+    assert!(embedded.query_by_label("Presenter View").is_none());
+    let result = embedded.state_mut().run("show.presenter", json!({"on": true})).unwrap();
+    assert_eq!(result, json!({"on": false, "window": false}));
+
+    for forced in [false, true] {
+        if forced {
+            embedded.state_mut().start_show_with(0, false, super::PresenterStart::Forced);
+        } else {
+            embedded.state_mut().start_show(0, false);
+        }
+        embedded.run_steps(2);
+        let show = embedded.state().show.as_ref().unwrap();
+        assert!(!show.presenter && show.presenter_viewport.is_none());
+        assert_eq!(bridge.borrow().opens, 0);
+        assert!(embedded.query_by_label("Open presenter window").is_none());
+        embedded.key_press(egui::Key::ArrowRight);
+        embedded.run_steps(2);
+        assert_eq!(embedded.state().show.as_ref().unwrap().state.slide, 1);
+    }
+}
+
 #[test]
 fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
-    use crate::presenter::{Command, Snapshot, SnapshotDelta, merge};
     use craft::ui::runtime::commands::CommandSet;
-    use craft::web_host::link::{LinkError, LinkState, WindowLink};
-    use std::{cell::RefCell, rc::Rc};
-    #[derive(Default)]
-    struct Bridge {
-        opens: usize,
-        closes: usize,
-        commands: Vec<Command>,
-        last: Option<Snapshot>,
-        posts: Vec<(bool, bool, bool, bool, bool)>,
-        gone: bool,
-        ready: bool,
-    }
-    struct Mock(Rc<RefCell<Bridge>>);
-    impl WindowLink for Mock {
-        fn open(&mut self) -> Result<(), LinkError> {
-            let mut bridge = self.0.borrow_mut();
-            bridge.opens += 1;
-            bridge.gone = false;
-            bridge.ready = true;
-            Ok(())
-        }
-        fn state(&self) -> LinkState {
-            if self.0.borrow().gone { LinkState::Closed } else { LinkState::Open }
-        }
-        fn take(&mut self) -> Vec<String> {
-            std::mem::take(&mut self.0.borrow_mut().commands).into_iter().map(|command| command.to_payload()).collect()
-        }
-        fn take_ready(&mut self) -> bool {
-            std::mem::take(&mut self.0.borrow_mut().ready)
-        }
-        fn post(&mut self, payload: &str) -> Result<(), LinkError> {
-            let delta = SnapshotDelta::from_payload(payload).expect("the audience posts a bounded presenter delta");
-            let mut bridge = self.0.borrow_mut();
-            bridge.posts.push((
-                delta.snapshot.grid,
-                delta.current_changed,
-                delta.next_changed,
-                delta.snapshot.current.is_some(),
-                delta.snapshot.next.is_some(),
-            ));
-            bridge.last = Some(merge(bridge.last.as_ref(), delta));
-            Ok(())
-        }
-        fn close(&mut self) {
-            let mut bridge = self.0.borrow_mut();
-            bridge.closes += 1;
-            bridge.gone = true;
-        }
-    }
-    let bridge = Rc::new(RefCell::new(Bridge::default()));
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
-    let services = Services { presenter: Some(Box::new(Mock(bridge.clone()))), show_fonts: None };
+    let services = Services { presenter: Some(Box::new(MockPresenterWindow(bridge.clone()))), show_fonts: None };
     let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     h.state_mut().ui.presenter_view = true;
     h.run_steps(3);
@@ -1621,6 +2110,165 @@ fn transition_preview_for_first_slide_transitions_from_black() {
     assert_eq!(tr.dur, 0.5);
 }
 
+/// #1659: an audio clip with "Hide during show" is hidden during the presentation,
+/// does not show a playback bar on hover, and stays hidden in presenter view previews.
+#[test]
+fn audio_with_hide_during_show_stays_hidden_in_presentation_mode() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(5000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("audio.wav", "audio/wav", silent_wav(5)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: false,
+                hide_while_not_playing: true,
+                autoplay: true,
+                loop_play: true,
+                volume: 1.0,
+                duration_ms: 5000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.4, h * 0.4, 48.0, 48.0);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            slide.shapes.push(deckcraft_model::Shape { id, xfrm: Some(xfrm), kind: deckcraft_model::ShapeKind::Media(clip), ..Default::default() });
+            let grouped = deckcraft_model::Shape {
+                id: ShapeId(5001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0)),
+                kind: slide.shapes.last().unwrap().kind.clone(),
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(5002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![grouped], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 24.0, 24.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let doc = session.active().unwrap().doc.clone();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).expect("frame rendered");
+    assert!(hidden.contains(&id), "audio clip must be hidden in the frame key");
+    assert!(hidden.contains(&ShapeId(5001)), "grouped audio must be hidden too");
+    assert!(harness.state().media.is_playing(id), "autoplay audio is playing while hidden");
+    assert!(harness.state().media.is_playing(ShapeId(5001)), "grouped autoplay audio is playing while hidden");
+
+    let shape_pos = pos2(size.x * 0.4 + 24.0, size.y * 0.4 + 24.0);
+    harness.hover_at(shape_pos);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    let at = show.view.to_doc(shape_pos);
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    assert!(super::media::media_bar_target(&doc, show, show.view, at, height).is_none(), "hidden audio has no active media bar under the cursor");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "hidden audio cannot intercept media clicks");
+    let now = harness.ctx.input(|input| input.time);
+    let show = harness.state_mut().show.as_mut().unwrap();
+    let under = super::media::shapes_under_pointer(show, &doc, at, now).unwrap();
+    assert!(!under.visible(id) && !under.visible(ShapeId(5001)), "hidden audio must not be visible in ordinary shape hit-testing");
+    let preview = super::render::preview_job(doc.clone(), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.size, [480, 270]);
+    let mut without_audio = (*doc).clone();
+    std::sync::Arc::make_mut(&mut without_audio.slides[0]).shapes.retain(|shape| shape.id != id && shape.id != ShapeId(5002));
+    let no_audio_preview = super::render::preview_job(Arc::new(without_audio), 0, (480, 270))(&craft::host::queue::Cancel::default());
+    assert_eq!(preview.pixels, no_audio_preview.pixels, "hidden audio must not paint the presenter preview");
+}
+
+/// Paused video with "hide while not playing" stays visible and targetable so it can be resumed.
+#[test]
+fn paused_video_with_hide_stays_targetable() {
+    let size = vec2(1000.0, 700.0);
+    let mut session = deckcraft_engine::Session::with_new();
+    let id = ShapeId(6000);
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("clip.wav", "audio/wav", silent_wav(10)).unwrap();
+            let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+            let clip = deckcraft_model::MediaClip {
+                media,
+                video: true,
+                hide_while_not_playing: true,
+                volume: 1.0,
+                duration_ms: 10_000,
+                ..Default::default()
+            };
+            let xfrm = deckcraft_geom::Xfrm::new(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+            let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+            let video = deckcraft_model::Shape {
+                id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 30.0, 30.0)),
+                kind: deckcraft_model::ShapeKind::Media(clip),
+                ..Default::default()
+            };
+            let inner = deckcraft_model::Shape {
+                id: ShapeId(6001),
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0)),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![video], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            };
+            slide.shapes.push(deckcraft_model::Shape {
+                id: ShapeId(6002),
+                xfrm: Some(xfrm),
+                kind: deckcraft_model::ShapeKind::Group { children: vec![inner], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0) },
+                ..Default::default()
+            });
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(size), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(2);
+
+    // Unstarted: video is hidden.
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id));
+
+    // Simulate paused state (mid-playback).
+    let doc_uid = harness.state().session.active().unwrap().uid;
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let clip = crate::media::find_clip(&doc, id, Some(0)).unwrap();
+    harness.state_mut().media.play(doc_uid, &doc, id, &clip, Some(2.0), crate::media::Owner::Show);
+    harness.state_mut().media.pause(id);
+    harness.hover_at(pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+
+    // Paused: video is not hidden, can be targeted and resumed.
+    let show = harness.state().show.as_ref().unwrap();
+    let hidden = show.frames.hidden(0).unwrap();
+    assert!(!hidden.contains(&id));
+    let at = show.view.to_doc(pos2(size.x * 0.5, size.y * 0.5));
+    assert!(
+        super::media::media_hit(&doc, show, at).is_some_and(|(hit_id, _)| hit_id == id),
+        "paused video must remain targetable to resume playback"
+    );
+    let height = media_bar_height(&harness.ctx, &craft::ui::runtime::env::Env::of_root(&harness.ctx));
+    let bars = slide_media_bars(show.view, &doc, 0, height, hidden);
+    assert!(
+        bars.iter().any(|(bar_id, _, shape, _)| *bar_id == id && shape.contains(pos2(size.x * 0.5, size.y * 0.5))),
+        "paused grouped video keeps its playback bar in slide coordinates"
+    );
+    click_at(&mut harness, pos2(size.x * 0.5, size.y * 0.5));
+    harness.run_steps(2);
+    assert!(harness.state().media.is_playing(id), "clicking the paused grouped video resumes playback");
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "resume must not advance the slide");
+    harness.state_mut().media.stop(id);
+    harness.run_steps(2);
+    let show = harness.state().show.as_ref().unwrap();
+    assert!(show.frames.hidden(0).unwrap().contains(&id), "stopped grouped video is hidden again");
+    assert!(super::media::media_hit(&doc, show, at).is_none(), "stopped video is no longer targetable");
+}
+
 /// A two-slide show whose second slide comes in with a 3 s fade, played at 0.25 s a frame.
 fn show_with_slow_fade(after_ms: Option<u32>) -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
@@ -1700,9 +2348,10 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     let show = harness.state_mut().show.as_mut().unwrap();
     let now = show.trans.as_ref().unwrap().start + 1.0;
     assert!(show.finish_transition(now));
+    let media = crate::media::MediaHost::new(None);
     let mut actions = Vec::new();
-    assert!(show.queue_clock_actions(&doc, now, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now, &mut actions));
     assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
-    assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
+    assert!(show.queue_clock_actions(&doc, &media, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }

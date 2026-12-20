@@ -136,6 +136,9 @@ struct InputTarget {
     ribbon_scroll: u64,
     show: Option<show::ShowInputState>,
     opening: Option<u64>,
+    /// The interface language the window is drawn in: translated labels have other widths, so
+    /// the ribbon's buttons move under a click when it changes.
+    language: &'static str,
 }
 
 /// Presentation sessions and the transient state of their window.
@@ -208,6 +211,8 @@ pub struct SlideApp {
     pub last_fill: Value,
     /// Shape Outline's last command colour, initially Text 1.
     pub last_outline: Value,
+    /// The last colour picked from Font Color's menu, which its button applies again; `None` until one is picked.
+    pub last_font_color: Option<deckcraft_model::ColorRef>,
     /// Table border pen parameters for `table.borders`.
     pub table_pen: Value,
     /// The open presentations and their engine state.
@@ -220,6 +225,10 @@ pub struct SlideApp {
     pub squiggles: squiggles::Squiggles,
     /// The word looked up in the Thesaurus pane.
     pub thesaurus_query: String,
+    /// Whether the embedding host has disabled Presenter View for this app instance.
+    pub(crate) presenter_disabled: bool,
+    /// Hide only the community link in the About dialog and File page for embedded Web startup.
+    pub(crate) hide_about_community_link: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
     anim_preview: Option<AnimPreview>,
@@ -228,6 +237,9 @@ pub struct SlideApp {
     pub media: media::MediaHost,
     /// A transient status message and its monotonic timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// A notice that stays while nothing fresher is in `status` (opening a file clears `status`,
+    /// not this): the app runs where Finder can't make it the default app (#1305).
+    standing_status: Option<String>,
     /// A presentation being read in the background.
     pub opening: Option<opening::Opening>,
     fonts_noted: std::collections::HashSet<u64>,
@@ -238,9 +250,15 @@ pub struct SlideApp {
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.
     pub integrated_titlebar: bool,
+    /// Whether the window has the macOS inset frame, where the status bar also moves the window.
+    pub inset_titlebar: bool,
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
+    /// For each clip playing in the editor: the play that started it, the editor's slide when it
+    /// started, and its selected shapes (those it started with, then advanced each tick it plays
+    /// on). Leaving that slide, or a selection change that leaves the clip out, stops it.
+    media_seen: HashMap<deckcraft_model::ShapeId, (u64, Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>)>,
     #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]

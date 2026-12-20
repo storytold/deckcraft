@@ -202,11 +202,12 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         if group_depth(&members) + 1 > MAX_GROUP_DEPTH {
             return Err(bad("arrange.group", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));
         }
+        // Keep the look slide placeholders inherit before grouping breaks their layout links.
+        super::edit::detach_on_slide(doc, sel, &mut members);
         for m in &mut members {
             if m.xfrm.is_none() {
                 m.xfrm = Some(xfrm_of(doc, sel, m));
             }
-            // Placeholders lose their link when grouped (PowerPoint keeps them out of groups).
             m.ph = None;
         }
         let xs: Vec<Xfrm> = members.iter().filter_map(|m| m.xfrm).collect();

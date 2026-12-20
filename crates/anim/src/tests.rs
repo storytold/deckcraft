@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, TRANSITIONS, TextBuild};
 use deckcraft_model::{
-    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody, Transition, Xfrm,
+    AnimClass, AnimStart, Animation, ColorRef, CustomShow, Fill, PhType, Placeholder, Presentation, Rgba, Shape, ShapeId, Slide, SlideId, TextBody,
+    Transition, Xfrm,
 };
 
 use crate::{
@@ -169,6 +170,45 @@ fn color_emphasis_tints() {
     a.color = Some(ColorRef::rgb(Rgba::rgb(255, 0, 0)));
     let tl = Timeline::new(&slide_with(vec![a]), W, H);
     assert_eq!(tl.state(ShapeId(1), None, 1, 0.0).tint, Some(Rgba::rgb(255, 0, 0)));
+}
+
+#[test]
+fn desaturate_grays_the_text_of_a_placeholder_or_a_shape_with_text() {
+    // #2740: text outside a `txBox` (a title placeholder, an autoshape with text) desaturates that
+    // text; the fill branch used to tint it instead, painting a gray box behind a placeholder that
+    // has no fill.
+    let title = Shape {
+        ph: Some(Placeholder { kind: PhType::Title, ..Default::default() }),
+        text: Some(TextBody::from_text("Title")),
+        ..shape(1, "Title 1")
+    };
+    let labelled = Shape { text: Some(TextBody::from_text("Hi")), ..shape(2, "Box") };
+    let plain = shape(3, "Plain");
+    // Placeholders with nothing to gray: a picture placeholder with no body at all and a body
+    // placeholder holding an empty body.
+    let picture = Shape { ph: Some(Placeholder { kind: PhType::Picture, ..Default::default() }), ..shape(4, "Picture") };
+    let empty = Shape { ph: Some(Placeholder { kind: PhType::Body, ..Default::default() }), text: Some(TextBody::from_text("")), ..shape(5, "Body") };
+    let red = Rgba::rgb(255, 0, 0);
+    let filled = Shape { fill: Some(Fill::solid(ColorRef::rgb(red))), text: Some(TextBody::from_text("Hi")), ..shape(6, "Red box") };
+    let animations = [1, 2, 3, 4, 5, 6].map(|id| anim(id, AnimClass::Emphasis, "desaturate", AnimStart::OnClick)).to_vec();
+    let slide = Slide { shapes: vec![title, labelled, plain, picture, empty, filled], animations, ..Default::default() };
+    let tl = Timeline::new(&slide, W, H);
+    let done = |id| tl.state(ShapeId(id), None, 6, 0.0);
+    for id in [1, 2] {
+        let s = done(id);
+        assert!((s.text_desaturation - 1.0).abs() < 1e-9, "shape {id} grays its text: {s:?}");
+        assert!(s.tint.is_none(), "shape {id} keeps its fill: {s:?}");
+    }
+    // A shape with text and a solid fill of its own grays both.
+    let s = done(6);
+    assert!((s.text_desaturation - 1.0).abs() < 1e-9, "the filled shape grays its text: {s:?}");
+    assert!(s.tint.is_some_and(|c| c != red && c.r == c.g && c.g == c.b), "the filled shape grays its fill: {s:?}");
+    // A shape or placeholder with no text still desaturates its fill.
+    for id in [3, 4, 5] {
+        let s = done(id);
+        assert_eq!(s.text_desaturation, 0.0, "shape {id} has no text to gray: {s:?}");
+        assert!(s.tint.is_some(), "shape {id} with no text desaturates its fill: {s:?}");
+    }
 }
 
 #[test]
@@ -684,6 +724,144 @@ fn a_moved_group_on_a_duplicated_slide_still_pairs() {
     let f = morph_frame(&p, &a, &b, 0.5, &|_| false);
     assert_eq!(f.shapes.len(), 1, "the duplicated group morphs as one unit");
     assert_eq!(morph_pairs(&a, &b), [(ShapeId(1), ShapeId(10))]);
+}
+
+#[test]
+fn morph_uses_paired_shapes_for_connector_endpoints() {
+    use deckcraft_model::ShapeKind;
+
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let a = Slide {
+        shapes: vec![
+            shape(1, "A upper"),
+            shape(2, "A lower"),
+            shape(3, "B upper"),
+            shape(4, "B lower"),
+            morph_connector(5, 40.0, Some((1, 2)), Some((2, 0))),
+        ],
+        ..Default::default()
+    };
+    let mut b = Slide {
+        shapes: vec![
+            shape(13, "B upper"),
+            shape(14, "B lower"),
+            shape(11, "A upper"),
+            shape(12, "A lower"),
+            morph_connector(15, 360.0, Some((11, 2)), Some((12, 0))),
+        ],
+        ..Default::default()
+    };
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(5), ShapeId(15))), "duplicated endpoint ids still refer to corresponding shapes");
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(200.0, 1.0)]);
+
+    b.shapes[4].kind = ShapeKind::Connector { start: Some((ShapeId(13), 2)), end: Some((ShapeId(14), 0)) };
+    let pairs = morph_pairs(&a, &b);
+    assert_eq!(pairs.len(), 4, "changing the glue leaves only the four ordinary shape pairs");
+    assert!(pairs.contains(&(ShapeId(1), ShapeId(11))));
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(40.0, 0.5), (360.0, 0.5)], "both ends stay put and the midpoint has no traveling line");
+
+    // A same-named candidate on the wrong endpoint pair cannot hide a later compatible one.
+    b.shapes.push(morph_connector(16, 360.0, Some((11, 2)), Some((12, 0))));
+    assert!(morph_pairs(&a, &b).contains(&(ShapeId(5), ShapeId(16))));
+}
+
+#[test]
+fn morph_connector_follows_an_attached_shape_whose_text_changed() {
+    let pres = deckcraft_model::defaults::new_presentation(None);
+    let labelled = |id, name: &str, text: &str| Shape { text: Some(TextBody::from_text(text)), ..shape(id, name) };
+    let a = Slide {
+        shapes: vec![labelled(1, "First", "Draft"), labelled(2, "Second", "Draft"), morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))],
+        ..Default::default()
+    };
+    let mut b = Slide {
+        shapes: vec![labelled(11, "First", "Draft"), labelled(12, "Second", "Final"), morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)))],
+        ..Default::default()
+    };
+    let pairs = morph_pairs(&a, &b);
+    assert!(!pairs.contains(&(ShapeId(2), ShapeId(12))), "the edited box has no partner");
+    assert!(pairs.contains(&(ShapeId(3), ShapeId(13))), "the connector is still attached to the same boxes");
+    let mid = morph_frame(&pres, &a, &b, 0.5, &|_| false);
+    assert_eq!(morph_connector_frames(&mid), [(200.0, 1.0)]);
+
+    // A different glue site, or a box that is a different object, still separates them.
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 2)), Some((12, 1)));
+    assert!(!morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(13))));
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)));
+    b.shapes[1].name = "Other".into();
+    assert!(!morph_pairs(&a, &b).contains(&(ShapeId(3), ShapeId(13))));
+}
+
+#[test]
+fn morph_connector_with_matching_ends_wins_over_an_unresolved_one() {
+    let boxes = |base: u32| vec![shape(base + 1, "X"), shape(base + 2, "Y")];
+    let with = |base: u32, connectors: Vec<Shape>| Slide { shapes: boxes(base).into_iter().chain(connectors).collect(), ..Default::default() };
+
+    // An earlier candidate glued to a missing shape cannot take the one glued to the same boxes.
+    let a = with(0, vec![morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))]);
+    let b = with(10, vec![morph_connector(13, 100.0, Some((11, 2)), Some((101, 0))), morph_connector(14, 360.0, Some((11, 2)), Some((12, 0)))]);
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(3), ShapeId(14))), "{pairs:?}");
+
+    // An earlier connector with an unresolved end cannot take the one a later connector matches exactly.
+    let a = with(0, vec![morph_connector(3, 40.0, Some((1, 2)), Some((102, 0))), morph_connector(4, 40.0, Some((1, 2)), Some((2, 0)))]);
+    let b = with(10, vec![morph_connector(13, 360.0, Some((11, 2)), Some((12, 0)))]);
+    let pairs = morph_pairs(&a, &b);
+    assert!(pairs.contains(&(ShapeId(4), ShapeId(13))), "{pairs:?}");
+    assert!(!pairs.iter().any(|&(from, _)| from == ShapeId(3)), "{pairs:?}");
+}
+
+fn morph_connector(id: u32, x: f64, start: Option<(u32, u32)>, end: Option<(u32, u32)>) -> Shape {
+    Shape {
+        kind: deckcraft_model::ShapeKind::Connector {
+            start: start.map(|(id, site)| (ShapeId(id), site)),
+            end: end.map(|(id, site)| (ShapeId(id), site)),
+        },
+        xfrm: Some(Xfrm::new(x, 100.0, 1.0, 200.0)),
+        geom: deckcraft_model::Geom::Preset { name: "line".into(), adj: Default::default() },
+        ..shape(id, "Connector")
+    }
+}
+
+fn morph_connector_frames(frame: &crate::MorphFrame) -> Vec<(f64, f64)> {
+    frame
+        .shapes
+        .iter()
+        .filter(|(s, _)| matches!(s.kind, deckcraft_model::ShapeKind::Connector { .. }))
+        .map(|(s, _)| (s.xfrm.unwrap().x, frame.opacity_of(s.id)))
+        .collect()
+}
+
+#[test]
+fn morph_connector_glue_preserves_order_and_matching_overrides() {
+    let mut a =
+        Slide { shapes: vec![shape(1, "Upper"), shape(2, "Lower"), morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)))], ..Default::default() };
+    let mut b = Slide {
+        shapes: vec![shape(11, "Upper"), shape(12, "Lower"), morph_connector(13, 360.0, Some((12, 2)), Some((11, 0)))],
+        ..Default::default()
+    };
+    let connector_pair = (ShapeId(3), ShapeId(13));
+    assert!(!morph_pairs(&a, &b).contains(&connector_pair), "swapped ordered targets cannot morph as one");
+
+    b.shapes[2] = morph_connector(13, 360.0, Some((11, 1)), Some((12, 0)));
+    for slide in [&mut a, &mut b] {
+        slide.shapes[2].text = Some(TextBody::from_text("same connector text"));
+    }
+    assert!(!morph_pairs(&a, &b).contains(&connector_pair), "shared text cannot override a changed glue site");
+
+    a.shapes[2].name = "!!Connector".into();
+    b.shapes[2].name = "!!Connector".into();
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "explicit names still override glue");
+
+    a.shapes[2] = morph_connector(3, 40.0, None, None);
+    b.shapes[2] = morph_connector(13, 360.0, None, None);
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "free-standing connectors still pair by their content");
+
+    a.shapes[2] = morph_connector(3, 40.0, Some((1, 2)), Some((2, 0)));
+    b.shapes[2] = morph_connector(13, 360.0, Some((101, 2)), Some((102, 0)));
+    assert!(morph_pairs(&a, &b).contains(&connector_pair), "unresolvable targets retain the previous behavior");
 }
 
 #[test]
