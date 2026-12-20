@@ -232,6 +232,11 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        // A standalone Audio take lives outside the document until Stop inserts it.
+        if self.audio_recording() && self.stop_audio_recording().is_err() {
+            self.set_status("The audio recording is still being saved; stop it before quitting");
+            return embed::CloseDecision::Hold;
+        }
         // A staged take is part of the document's unsaved state: commit it before the close
         // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {

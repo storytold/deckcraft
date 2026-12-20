@@ -85,7 +85,7 @@ pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &L
             if run.props.underline.as_deref().is_some_and(|u| u != "none") {
                 run_format.underline = egui::Stroke::new(1.0, run_format.color);
             }
-            if run.props.strike.is_some() {
+            if matches!(run.props.strike, Some(deckcraft_model::text::Strike::Single | deckcraft_model::text::Strike::Double)) {
                 run_format.strikethrough = egui::Stroke::new(1.0, run_format.color);
             }
             job.append(run.content(), 0.0, run_format);

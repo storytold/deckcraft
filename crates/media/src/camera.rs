@@ -296,7 +296,7 @@ fn unsupported_receiver<T: Send + 'static>() -> Receiver<Result<T, CameraError>>
 }
 
 /// A scripted camera for tests and headless builds: no device, no OS calls.
-#[cfg(feature = "test-util")]
+#[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use std::sync::mpsc::{self, SyncSender};
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -552,9 +552,9 @@ mod tests {
         let mut fake = FakeCamera::default().frames_on_start(1);
         let mut session = fake.start(&CameraRequest::default()).expect("start");
         // Opened and the initial frame fill the two-slot channel.
+        fake.fail(CameraError::InUse);
         assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Opened(_))));
         assert!(matches!(session.events.try_recv(), Ok(CameraEvent::Frame(_))));
-        fake.fail(CameraError::InUse);
         assert!(matches!(session.events.recv_timeout(std::time::Duration::from_secs(2)), Ok(CameraEvent::Failed(CameraError::InUse))));
     }
 

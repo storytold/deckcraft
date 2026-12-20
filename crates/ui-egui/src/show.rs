@@ -105,6 +105,8 @@ pub struct Show {
     pause_clock: Option<f64>,
     /// The slide a command-driven navigation left, for the narration drain that follows it.
     narration_source: Option<usize>,
+    /// The logical slide the view is on; unlike `frames.shown_slide`, hidden passes advance it.
+    logical_slide: usize,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take.
@@ -320,6 +322,7 @@ impl Show {
             pause_slide: None,
             pause_clock: None,
             narration_source: None,
+            logical_slide: from,
             last_now: 0.0,
             mic_error: None,
             timeline: None,
@@ -695,6 +698,7 @@ impl Show {
     pub(crate) fn resume_recording(&mut self, now: f64) {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
+        self.pause_clock = None;
         let dt = (now - at).max(0.0);
         let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
         if moved {
@@ -851,11 +855,12 @@ impl Show {
                 let from = self.frames.shown_slide();
                 // A continuous take records the outing slide's duration too, not only the last
                 // slide's; `save_take` adds the final one. Rehearsal timings keep one entry.
-                let source = from.or(self.last_viewed).unwrap_or(i);
+                let source = self.logical_slide;
                 if self.rehearse || (self.record && self.capturing) {
                     self.timings.push((source, now - self.slide_start));
                 }
                 self.narration_source = Some(source);
+                self.logical_slide = i;
                 if from != Some(i) {
                     self.last_viewed = from;
                 }

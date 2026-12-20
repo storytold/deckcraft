@@ -218,7 +218,7 @@ pub(super) fn ui(
     // One source of truth for the canvas and the recording. A toolbar click wins for this
     // pass; otherwise a show command (Pen/Eraser) is copied into the toolbar instead of being
     // overwritten by the stale toolbar mode on every frame.
-    let tool_clicked = tools.iter().any(|(_, resp)| resp.clicked());
+    let tool_clicked = tools.iter().any(|(_, resp)| resp.clicked()) || swatches.iter().any(|resp| resp.clicked());
     if tool_clicked {
         let mode = ink_mode(rec.ink.tool);
         if show.ink_mode() != mode {

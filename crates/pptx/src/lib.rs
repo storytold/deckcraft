@@ -701,16 +701,13 @@ fn collect_ink_times(shapes: &[deckcraft_model::Shape], out: &mut Vec<Option<u32
 }
 
 fn collect_narration_ids(shapes: &[deckcraft_model::Shape], out: &mut Vec<u32>) {
-    for shape in shapes {
-        if let deckcraft_model::ShapeKind::Media(clip) = &shape.kind
+    assign_spids(shapes, |spid, shape| {
+        if let ShapeKind::Media(clip) = &shape.kind
             && clip.narration
         {
-            out.push(shape.id.0);
+            out.push(spid);
         }
-        if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
-            collect_narration_ids(children, out);
-        }
-    }
+    });
 }
 
 fn patch_slide_narration(bytes: &[u8], ids: &[u32]) -> Vec<u8> {
@@ -728,20 +725,24 @@ fn patch_slide_narration(bytes: &[u8], ids: &[u32]) -> Vec<u8> {
     xml.into_bytes()
 }
 
+fn attr_local<'a>(attrs: &'a [(String, String)], local: &str) -> Option<&'a str> {
+    attrs.iter().find(|(name, _)| name.rsplit(':').next() == Some(local)).map(|(_, value)| value.as_str())
+}
+
 fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
-    let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:narration")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let inner_end = xml[tag_end..].find("</dc:narration>")? + tag_end;
-    let mut rest = &xml[tag_end..inner_end];
+    let el = craft_drawingml::xmlx::parse(bytes).ok()?;
     let mut ids = Vec::new();
-    while let Some(i) = rest.find("<dc:n") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let tag = &rest[i..i + end];
-        if let Some(id) = tag.rsplit("id=\"").next().and_then(|v| v.split('"').next()).and_then(|v| v.parse::<u32>().ok()) {
-            ids.push(id);
+    for node in el.descendants() {
+        if node.local() != "ext" || attr_local(&node.attrs, "uri") != Some(NARRATION_EXT_URI) {
+            continue;
         }
-        rest = &rest[i + end + 2..];
+        for child in node.descendants() {
+            if child.local() == "n"
+                && let Some(id) = attr_local(&child.attrs, "id").and_then(|v| v.parse::<u32>().ok())
+            {
+                ids.push(id);
+            }
+        }
     }
     Some(ids)
 }
@@ -1394,6 +1395,7 @@ fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, Pp
         && slide_adjs.iter().all(Vec::is_empty)
         && slide_cameos.iter().all(Vec::is_empty)
         && slide_inks.iter().all(Vec::is_empty)
+        && slide_narrations.iter().all(Vec::is_empty)
         && p.slides.iter().all(|s| s.laser.is_none())
     {
         return Ok(bytes);

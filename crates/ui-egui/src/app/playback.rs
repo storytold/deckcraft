@@ -175,6 +175,7 @@ impl SlideApp {
         }
         // A hidden pass has no media paint of its own: dispatch the pending starts here too, or
         // a clip due while hidden stays silent until the window is visible again.
+        crate::show::media::show_media(self, &mut show, doc_uid, &doc, show_time);
         crate::show::media::run_pending_media(self, &mut show, doc_uid, &doc, show_time);
         if let Some(deadline) = show.next_wake(&doc, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending

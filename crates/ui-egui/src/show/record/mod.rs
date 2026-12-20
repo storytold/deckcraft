@@ -370,14 +370,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc, app.session.active().map_or(0, |d| d.uid));
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
+        rec.devices.mic = show.record_view.devices.mic.clone();
     } else if was_status == RecordStatus::Paused && rec.status == RecordStatus::Recording {
         // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
+        rec.devices.mic = show.record_view.devices.mic.clone();
     }
     // A device toggle is independent of the take clock: drain and stop on Off, restart on On.
     if was_status == RecordStatus::Recording && rec.status == RecordStatus::Recording && was_mic_on != rec.mic_enabled() {
         if rec.mic_enabled() {
             show.start_mic(&mut app.services.mic, true);
+            rec.devices.mic = show.record_view.devices.mic.clone();
         } else {
             if show.mic_tried
                 && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
