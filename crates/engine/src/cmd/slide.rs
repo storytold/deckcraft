@@ -518,6 +518,16 @@ fn hide(s: &mut Session, p: &Value) -> Result<Value> {
 pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> Result<()> {
     let lay_shapes: Vec<deckcraft_model::Shape> =
         doc.layout(layout).map(|(_, l)| l.shapes.clone()).ok_or_else(|| bad("slide.layout", "no such layout"))?;
+    // Where the slide's placeholders without a position of their own are drawn on the old layout,
+    // for a leftover that keeps its content.
+    let old_pos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm)> = doc
+        .slides
+        .get(index)
+        .and_then(|sl| {
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl)?;
+            Some(sl.shapes.iter().filter(|o| o.ph.is_some() && o.xfrm.is_none()).map(|o| (o.id, deckcraft_model::resolve::xfrm(&ctx, o))).collect())
+        })
+        .unwrap_or_default();
     let mut fresh = vec![];
     for ls in lay_shapes.iter().filter(|x| x.ph.as_ref().is_some_and(|p| !p.kind.is_footer_kind())) {
         let id = deckcraft_model::ShapeId(doc.alloc_id().ok_or_else(|| bad("slide.layout", NO_ID_SPACE))?);
@@ -553,9 +563,13 @@ pub fn apply_layout(doc: &mut Presentation, index: usize, layout: LayoutId) -> R
         }
     }
     // Leftover placeholders with content stay as they were (positioned); empty ones go.
-    for o in old {
+    for mut o in old {
         let empty_ph = o.ph.is_some() && o.text.as_ref().is_none_or(|t| t.is_empty()) && matches!(o.kind, deckcraft_model::ShapeKind::Shape);
         if !empty_ph {
+            // Keep it where it was drawn, not where the new layout's placeholder with its idx is.
+            if o.ph.is_some() && o.xfrm.is_none() {
+                o.xfrm = old_pos.iter().find(|(id, _)| *id == o.id).map(|(_, x)| *x);
+            }
             out.push(o);
         }
     }
@@ -1174,6 +1188,32 @@ mod tests {
         let texts = texts_by_kind(&s);
         assert!(texts.contains(&(deckcraft_model::PhType::Body, "One\nTwo".into())), "{texts:?}");
         assert!(texts.iter().all(|(k, _)| *k != deckcraft_model::PhType::Picture), "{texts:?}");
+    }
+
+    #[test]
+    fn leftover_text_keeps_its_position_when_the_new_layout_has_only_a_picture() {
+        // A layout with a picture placeholder at idx 1 and no text placeholder after it.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "titleAndContent", "title": "T", "body": "One\nTwo"})).expect("new slide");
+        let st = s.doc_mut().expect("doc");
+        let slide_index = st.selection.slide;
+        let master = super::current_master(&st.doc, &st.selection);
+        let target = super::find_layout(&st.doc, &json!("pictureWithCaption"), master).expect("layout");
+        let doc = std::sync::Arc::make_mut(&mut st.doc);
+        for m in &mut doc.masters {
+            if let Some(l) = std::sync::Arc::make_mut(m).layouts.iter_mut().find(|l| l.id == target) {
+                l.shapes.retain(|x| x.ph.as_ref().is_none_or(|p| p.kind != deckcraft_model::PhType::Body));
+            }
+        }
+        let before = {
+            let sl = &doc.slides[slide_index];
+            let ctx = deckcraft_model::resolve::Ctx::for_slide(doc, sl).expect("ctx");
+            let body = sl.shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "One\nTwo")).expect("body");
+            deckcraft_model::resolve::xfrm(&ctx, body)
+        };
+        super::apply_layout(doc, slide_index, target).expect("apply");
+        let body = doc.slides[slide_index].shapes.iter().find(|x| x.text.as_ref().is_some_and(|t| t.text() == "One\nTwo")).expect("body kept");
+        assert_eq!(body.xfrm, Some(before));
     }
 
     fn deck_of(n: usize) -> Session {
