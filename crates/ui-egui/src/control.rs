@@ -244,6 +244,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
+            // Ending playback through automation has no authority to commit a user's pending take
+            // (microphone narration, timings, ink, laser): the window's Show End does that.
+            if let Some(problem) = open_take_refusal(app) {
+                return err(problem);
+            }
             if let Some(mut show) = app.show.take() {
                 let now = show.end_time();
                 match crate::show::save_take(app, &mut show, now) {
@@ -481,6 +486,14 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(wrap(result));
     }
     None
+}
+
+/// The refusal an automation close must report while a user take is pending.
+fn open_take_refusal(app: &SlideApp) -> Option<&'static str> {
+    app.show
+        .as_ref()
+        .is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry)
+        .then_some("End the show from the DeckCraft window to save its recording")
 }
 
 fn mods_from(p: &Value) -> Mods {

@@ -129,7 +129,10 @@ impl SlideApp {
             "view.outline" => self.ui.view = ViewMode::Outline,
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
-            "view.reading" => self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true),
+            "view.reading" => {
+                self.refuse_open_take()?;
+                self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
+            }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),
             "view.gridlines" => self.ui.gridlines = self.flag(p, self.ui.gridlines),

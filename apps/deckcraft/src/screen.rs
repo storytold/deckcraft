@@ -270,7 +270,7 @@ impl ScreenIn for PlatformScreen {
         if let Ok(mut state) = self.shared.lock() {
             state.running = false;
             state.generation = state.generation.wrapping_add(1);
-            state.frame = None;
+            // Already-published frames stay readable after stop (ScreenIn::stop contract).
         }
     }
 }

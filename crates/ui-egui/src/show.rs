@@ -462,7 +462,13 @@ impl Show {
     /// The time a take ends at: the last drawn frame while the show is visible, or the advanced
     /// hidden clock when hidden logic has been driving it. Both `show.end` paths share this rule.
     pub(crate) fn end_time_at(&self, now: web_time::Instant) -> f64 {
-        if self.hidden { self.hidden_logic_time(self.last_now, now) } else { self.last_now }
+        if self.hold.is_some() {
+            self.clock(self.last_now)
+        } else if self.hidden {
+            self.hidden_logic_time(self.last_now, now)
+        } else {
+            self.last_now
+        }
     }
 
     pub(crate) fn end_time(&self) -> f64 {
@@ -804,8 +810,22 @@ impl Show {
     /// Stop after a paused take: rebase the trigger clock so the held pause is not added to a
     /// running triggered animation on the next tick, preserving its elapsed time.
     pub(crate) fn stop_recording_at(&mut self, now: f64) {
-        if self.record_paused_at.is_some() {
+        if let Some(at) = self.record_paused_at.take() {
+            let dt = (now - at).max(0.0);
+            if dt.is_finite() {
+                // Stop leaves the release holding the held clock: shift playback origins past the
+                // pause so the next tick does not complete running animations or overdue media.
+                self.step_start += dt;
+                self.slide_start += dt;
+                self.step_end += dt;
+                self.show_start += dt;
+                self.last_move += dt;
+                for (_, due) in &mut self.pending_media {
+                    *due += dt;
+                }
+            }
             self.state.reset_trigger_clock(now);
+            self.record_paused_at = None;
         }
         self.end_recording();
     }
@@ -1011,8 +1031,22 @@ impl Show {
     }
 
     fn note_laser(&mut self, x: f64, y: f64, t_ms: u32) {
-        if !x.is_finite() || !y.is_finite() || self.laser_live.len() >= 4096 {
+        if !x.is_finite() || !y.is_finite() {
             return;
+        }
+        if self.laser_live.len() >= 4096 {
+            // Compact the live buffer (keeping the latest sample) so later movement is still
+            // recorded instead of silently dropping the rest of the visit's trace.
+            let mut out = Vec::with_capacity(2050);
+            for i in (0..self.laser_live.len()).step_by(2) {
+                out.push(self.laser_live[i]);
+            }
+            if let Some(last) = self.laser_live.last()
+                && out.last() != Some(last)
+            {
+                out.push(*last);
+            }
+            self.laser_live = out;
         }
         if let Some((px, py, pt)) = self.laser_live.last() {
             let moved = (x - px).hypot(y - py) >= 1.5;

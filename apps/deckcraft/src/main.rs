@@ -89,7 +89,8 @@ impl eframe::App for App {
 }
 
 fn desktop_platform(install: InstallSpec, settings: Location, wake: Wake, at_exit: Option<Box<dyn FnOnce()>>) -> (Platform, FilePanels) {
-    let screen_in = screen::host(wake.clone());
+    // The documented opt-out keeps the platform capture host uninstalled.
+    let screen_in = if std::env::var_os("DECKCRAFT_NO_SCREEN").is_some() { None } else { screen::host(wake.clone()) };
     let (service, panels) = FileService::new(wake);
     let host = Host::builder(AppInfo {
         id: "deckcraft",
