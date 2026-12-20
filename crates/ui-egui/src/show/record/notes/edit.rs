@@ -144,17 +144,12 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
     rec.notes_edit.draft.edited = false;
-    let previous = app.session.active_index();
-    let switched = owner_idx.is_some_and(|i| previous != Some(i));
-    if let Some(i) = owner_idx
-        && switched
-    {
-        app.session.set_active(i);
-    }
-    let result = app.run("slide.notes", json!({"body": rec.notes_edit.draft.body.clone(), "index": index}));
-    if switched && let Some(prev) = previous.filter(|p| *p != owner_idx.unwrap_or(usize::MAX) && *p < app.session.documents().len()) {
-        app.session.set_active(prev);
-    }
+    let params = json!({"body": rec.notes_edit.draft.body.clone(), "index": index});
+    // Run in the draft's owning document without disturbing the active tab's text-edit boundary.
+    let result = match owner_idx {
+        Some(i) => app.session.with_active(i, |session| session.execute("slide.notes", &params)).map_err(|e| e.to_string()),
+        None => app.session.execute("slide.notes", &params).map_err(|e| e.to_string()),
+    };
     if let Err(e) = result {
         log::warn!("record notes: edit to slide {index} not saved: {e}");
     }

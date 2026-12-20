@@ -166,6 +166,30 @@ mod tests {
         assert!(job.sections.iter().all(|s| s.format.color == SCRIPT), "the chosen script colour is applied");
     }
 
+    /// List numbering counts list items, not all paragraphs: an unnumbered introduction does not
+    /// push the first numbered item to 2, and a nested list keeps its own counter.
+    #[test]
+    fn numbered_lists_count_items_per_level() {
+        let auto = |start_at| ParaProps { bullet: Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at }), ..Default::default() };
+        let body = TextBody {
+            paragraphs: vec![
+                Paragraph::new("Introduction"),
+                Paragraph { props: auto(1), runs: vec![Run::new("First")], ..Default::default() },
+                Paragraph { props: auto(1), runs: vec![Run::new("Second")], ..Default::default() },
+                Paragraph { level: 1, props: auto(1), runs: vec![Run::new("Nested one")], ..Default::default() },
+                Paragraph { level: 1, props: auto(1), runs: vec![Run::new("Nested two")], ..Default::default() },
+                Paragraph { props: auto(1), runs: vec![Run::new("Third")], ..Default::default() },
+                Paragraph::new("End"),
+                Paragraph { props: auto(1), runs: vec![Run::new("Restarted")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
+        for expected in ["Introduction", "1. First", "2. Second", "1. Nested one", "2. Nested two", "3. Third", "End", "1. Restarted"] {
+            assert!(job.text.contains(expected), "missing {expected:?} in {:?}", job.text);
+        }
+    }
+
     #[test]
     fn script_lays_out_long_formatted_notes_and_empty_state_labels() {
         let ctx = Context::default();

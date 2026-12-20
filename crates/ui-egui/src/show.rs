@@ -752,7 +752,10 @@ impl Show {
         if moved {
             self.step_start = now;
             self.slide_start = now;
-            self.pending_media.clear();
+            // The slide entered while paused starts its entry media and delayed starts fresh on
+            // resume: clearing `media_slide` makes the next dispatch re-run `show_media` against
+            // the resumed clock instead of deleting the new slide's pending starts.
+            self.media_slide = None;
             // Moving while paused entered a fresh visit; its capture resumes now, so any earlier
             // visit's pending narration must not be saved under this visit's timing.
             if self.record
@@ -1372,28 +1375,30 @@ fn narration_wav(entry: &NarrationTake) -> Option<NarrationWav> {
         let end = start.saturating_add(count).min(len);
         let range = &entry.samples[start..end];
         n = n.saturating_add(range.iter().filter(|s| s.is_finite()).count() as u64);
-        let mut at = 0;
-        while at < range.len() && !audible {
-            let stop = (at + window).min(range.len());
-            let mut sum = 0.0f64;
-            let mut wn = 0u64;
-            for s in &range[at..stop] {
-                if s.is_finite() {
-                    let v = *s as f64;
-                    sum += v * v;
-                    wn += 1;
+        // Keep counting every captured sample even after a window proves audibility: the minimum
+        // duration check needs the whole captured length, not the prefix up to the first window.
+        if !audible {
+            let mut at = 0;
+            while at < range.len() {
+                let stop = (at + window).min(range.len());
+                let mut sum = 0.0f64;
+                let mut wn = 0u64;
+                for s in &range[at..stop] {
+                    if s.is_finite() {
+                        let v = *s as f64;
+                        sum += v * v;
+                        wn += 1;
+                    }
                 }
-            }
-            if wn > 0 {
-                let rms = (sum / wn as f64).sqrt();
-                if rms.is_finite() && rms >= AUDIBLE_RMS {
-                    audible = true;
+                if wn > 0 {
+                    let rms = (sum / wn as f64).sqrt();
+                    if rms.is_finite() && rms >= AUDIBLE_RMS {
+                        audible = true;
+                        break;
+                    }
                 }
+                at = stop;
             }
-            at = stop;
-        }
-        if audible {
-            break;
         }
     }
     if n < min_n.max(1) || !audible {
@@ -1659,14 +1664,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             }
         }
     }
-    if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
-        app.session.set_active(prev);
-    }
-    let record = show.record;
     if !failed.is_empty() {
-        // Roll back the parts the document accepted: keeping some edits in the deck while the take
-        // stays retained would leave Discard unable to revert them and a later save/export seeing
-        // material the user abandoned. The whole take is replayed on retry.
+        // Roll back the parts the document accepted while the owning document is still active:
+        // keeping some edits in the deck while the take stays retained would leave Discard unable
+        // to revert them and a later save/export seeing material the user abandoned. The whole
+        // take is replayed on retry.
         if let Some(state) = app.session.active_mut()
             && state.uid == owner_uid
         {
@@ -1675,6 +1677,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             state.history = before_history;
             state.revision = before_revision.saturating_add(1);
         }
+    }
+    if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
+        app.session.set_active(prev);
+    }
+    let record = show.record;
+    if !failed.is_empty() {
         // Nothing the document rejected is dropped: every take command replaces its part of
         // the slide, so ending the show again replays the whole take safely after the cause is
         // corrected. Keep the take marked captured so that retry has something to save.

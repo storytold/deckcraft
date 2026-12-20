@@ -251,7 +251,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 
 | Date | Change | Summary |
 |---|---|---|
-| 2026-11-04 | minor | Screen recording moves M → D (display, window or region into an H.264/MP4 video clip with the pointer; no system audio, and a standalone audio recording is still open) and Record slide show M → P (timings, narration, pen ink and a laser trace keep; camera capture while recording stays open), which move Media 67% → 75% and Slide show 68% → 71% |
+| 2026-11-04 | minor | Screen recording moves M → P (desktop display or region capture into an H.264/MP4 clip; no individual-window or pointer capture and no microphone or system audio; Record ▸ Audio records a default-microphone take as audio) and Record slide show M → P (timings, narration, pen ink and a laser trace keep; camera capture while recording stays open), which move Media 67% → 71% and Slide show 68% → 71% |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |
 | 2026-11-03 | trivial | Reuse Slides transfers referenced custom table styles; row remains P because other reuse behavior is still partial, summary scores unchanged |
 | 2026-11-02 | trivial | Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P and summary scores are unchanged |

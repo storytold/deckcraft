@@ -361,6 +361,29 @@ mod tests {
     use crate::SlideApp;
 
     /// A blank deck whose first slide holds one automatic audio clip starting `delay_ms` late.
+    fn app_with_delayed_clip_on_second_slide(delay_ms: Option<u32>) -> SlideApp {
+        let mut s = deckcraft_engine::Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.edit(|doc, _| {
+            let media = doc
+                .add_media("tone.wav", "audio/wav", vec![0u8; 64])
+                .ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no media".into() })?;
+            let id = deckcraft_model::ShapeId(
+                doc.alloc_id().ok_or_else(|| deckcraft_engine::EngineError::BadParams { cmd: "test".into(), msg: "no id".into() })?,
+            );
+            let shape = deckcraft_model::Shape {
+                id,
+                xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 40.0, 40.0)),
+                kind: ShapeKind::Media(MediaClip { media, autoplay: true, duration_ms: 500, start_delay_ms: delay_ms, ..Default::default() }),
+                ..Default::default()
+            };
+            std::sync::Arc::make_mut(&mut doc.slides[1]).shapes.push(shape);
+            Ok(())
+        })
+        .unwrap();
+        crate::test_harness::test_app(s, crate::Services::default())
+    }
+
     fn app_with_delayed_clip(delay_ms: Option<u32>) -> SlideApp {
         let mut s = deckcraft_engine::Session::with_new();
         s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
@@ -486,6 +509,27 @@ mod tests {
         run_pending_media(&mut app, &mut show, uid, &doc, 21.5);
         assert!(app.media.is_playing(id), "the clip starts when its remaining delay ends");
         assert!(show.pending_media.is_empty());
+    }
+
+    /// A slide entered while the recording is paused has its delayed automatic starts rebuilt
+    /// against the resumed clock, not deleted on Resume (thread `show.rs:755`).
+    #[test]
+    fn a_slide_entered_while_paused_reschedules_its_delayed_start_on_resume() {
+        let mut app = app_with_delayed_clip_on_second_slide(Some(2_000));
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        show.pause_recording(10.5);
+        show.state.slide = 1;
+        show.state.step = 0;
+        show_media(&mut app, &mut show, uid, &doc, 12.0);
+        assert_eq!(show.pending_media.len(), 1, "the slide entered while paused schedules its delayed clip");
+        show.resume_recording(20.0);
+        assert_eq!(show.media_slide, None, "resume asks the next dispatch to rebuild the entered slide");
+        super::super::dispatch_media(&mut app, &mut show, uid, &doc, 20.0);
+        assert_eq!(show.pending_media.len(), 1, "the delayed clip is rescheduled instead of lost");
+        assert!((show.pending_media[0].1 - 22.0).abs() < 1e-9, "the delay runs from the resumed clock: {:?}", show.pending_media);
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

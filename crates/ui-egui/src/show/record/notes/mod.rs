@@ -63,27 +63,47 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
     let color = look.color.unwrap_or(egui::Color32::from_gray(224));
     let size = look.size;
     let mut job = egui::text::LayoutJob::default();
+    // Next auto-number per outline level: (scheme, startAt, last number). A non-numbered
+    // paragraph, a changed startAt or a new item at a higher level resets the counters.
+    let mut auto: Vec<Option<(String, u32, u32)>> = vec![None; 9];
     for (i, para) in body.paragraphs.iter().enumerate() {
         if i > 0 {
             job.append("\n", 0.0, egui::TextFormat { font_id: crate::theme::font(size), color, ..Default::default() });
         }
         let indent = para.props.margin_left.unwrap_or(0.0) as f32 + f32::from(para.level) * 18.0 + para.props.indent.unwrap_or(0.0) as f32;
+        let level = (para.level as usize).min(8);
         let mut prefix = String::new();
         match &para.props.bullet {
-            Some(Bullet::Char { char }) => prefix.push_str(char),
             Some(Bullet::AutoNum { scheme, start_at }) => {
-                let n = start_at.saturating_add(i as u32);
+                let n = match &auto[level] {
+                    Some((s, start, last)) if s == scheme && *start == *start_at => last.saturating_add(1),
+                    _ => *start_at,
+                };
+                auto[level] = Some((scheme.clone(), *start_at, n));
+                for slot in &mut auto[level + 1..] {
+                    *slot = None;
+                }
                 let marker = if scheme.contains("roman") {
                     format!("{}.", roman(n))
                 } else if scheme.contains("alpha") {
                     let c = char::from(b'a' + ((n.saturating_sub(1)) % 26) as u8);
                     format!("{c}.")
                 } else {
-                    format!("{start_at}.").replace(&start_at.to_string(), &n.to_string())
+                    format!("{n}.")
                 };
                 prefix.push_str(&marker);
             }
-            _ => {}
+            Some(Bullet::Char { char }) => {
+                for slot in &mut auto[level..] {
+                    *slot = None;
+                }
+                prefix.push_str(char);
+            }
+            _ => {
+                for slot in &mut auto[level..] {
+                    *slot = None;
+                }
+            }
         }
         if !prefix.is_empty() {
             prefix.push(' ');

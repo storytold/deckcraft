@@ -767,7 +767,7 @@ impl Session {
     }
     /// Run `f` with document `idx` active, then put the previous document and its open text edit
     /// session back. Background work on another document must not drop the user's Cancel baseline.
-    pub(crate) fn with_active<R>(&mut self, idx: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+    pub fn with_active<R>(&mut self, idx: usize, f: impl FnOnce(&mut Self) -> R) -> R {
         let previous = self.active_index();
         if previous == Some(idx) || idx >= self.docs.len() {
             return f(self);

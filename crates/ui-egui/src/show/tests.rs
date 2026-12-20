@@ -1924,6 +1924,21 @@ fn a_preview_reveal_cutoff_tracks_recorded_stroke_times() {
     assert_eq!(super::frames::ink_reveal(&plain_doc.slides[0], 1000), (None, None), "untimed ink is never filtered");
 }
 
+/// An audible short segment followed by a longer captured segment counts every captured sample
+/// toward the minimum duration before the narration is accepted.
+#[test]
+fn an_audible_short_segment_keeps_the_whole_captured_duration_checked() {
+    let session = deckcraft_engine::Session::with_new();
+    let slide = session.active().unwrap().doc.slides[0].id;
+    let rate = 8_000u32;
+    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let mut cut = false;
+    super::push_narration(&mut entry, 0, vec![0.05f32; rate as usize / 10], &mut cut);
+    let paused_at = entry.samples.len();
+    super::push_narration(&mut entry, paused_at, vec![0.0f32; rate as usize], &mut cut);
+    assert!(super::narration_wav(&entry).is_some(), "the total captured duration passes the minimum even after an audible first window");
+}
+
 /// Captured microphone silence after audible speech must not dilute the RMS below the threshold.
 #[test]
 fn captured_silence_after_speech_does_not_discard_the_narration() {
