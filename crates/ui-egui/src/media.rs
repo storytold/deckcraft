@@ -599,17 +599,31 @@ pub fn paint_clip(
     let region = tex.uv();
     let crop = crop_uv(clip.crop);
     let uv = Rect::from_min_max(region.min + crop.min.to_vec2() * region.size(), region.min + crop.max.to_vec2() * region.size());
+    let (turned, points) = recorded_clip_geometry(shape, rect);
+    paint_clipped(shapes, tex.id, rect, uv, &turned, &points);
+    true
+}
+
+/// A round Camera Shape clips the frame; a rectangular one is its own four corners. Either way
+/// the picture's turn and flips apply to the video, so playback matches the poster: turned points
+/// for the painted frame, its own points for the texture mapping.
+fn recorded_clip_geometry(shape: &Shape, rect: Rect) -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
     let xfrm = shape.xfrm.unwrap_or_default();
-    // A round Camera Shape clips the frame; a rectangular one is its own four corners. Either way
-    // the picture's turn and flips apply to the video, so playback matches the poster.
     let outline = cameo_outline(shape, xfrm.w.max(1.0), xfrm.h.max(1.0));
     let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
     let points = outline.unwrap_or_else(|| corners.to_vec());
-    // Positions take the picture's turn; the texture stays mapped from the outline's own points,
-    // so the content turns with the shape instead of the UVs turning under it.
     let turned: Vec<(f32, f32)> = points.iter().map(|p| turn(*p, rect, xfrm.rot, xfrm.flip_h, xfrm.flip_v)).collect();
-    paint_clipped(shapes, tex.id, rect, uv, &turned, &points);
-    true
+    (turned, points)
+}
+
+/// The screen-space mesh of a recorded Cameo's playing frame, for masking an overlay to the frame
+/// it actually painted: a round Camera Shape leaves the box corners untouched and a turned frame
+/// extends past its unrotated box.
+pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, rect: Rect) -> Option<egui::Mesh> {
+    let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some())?;
+    let (outline, points) = recorded_clip_geometry(shape, rect);
+    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    Some(clip_mesh(egui::TextureId::Managed(0), rect, full, &outline, &points))
 }
 
 /// A point in 0–1 of a picture's box after the picture's own turn: mirror the flips, then rotate
@@ -633,7 +647,7 @@ fn turn(p: (f32, f32), rect: Rect, rot: f64, flip_h: bool, flip_v: bool) -> (f32
 
 /// Paint `tex` over `rect` showing `uv`, clipped to `outline` (points in 0–1 of `rect`): a triangle
 /// fan from the outline's centroid, so a convex Camera Shape is covered exactly.
-fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) {
+fn clip_mesh(tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) -> egui::Mesh {
     let pos = |p: (f32, f32)| rect.min + vec2(p.0 * rect.width(), p.1 * rect.height());
     let texel = |p: (f32, f32)| pos2(uv.min.x + p.0 * uv.width(), uv.min.y + p.1 * uv.height());
     let at = |p: (f32, f32), t: (f32, f32)| egui::epaint::Vertex { pos: pos(p), uv: texel(t), color: Color32::WHITE };
@@ -648,7 +662,11 @@ fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: egui::TextureId, rect: Rect
     for i in 0..n {
         mesh.indices.extend([0, 1 + i, 1 + (i + 1) % n]);
     }
-    shapes.push(egui::Shape::mesh(mesh));
+    mesh
+}
+
+fn paint_clipped(shapes: &mut Vec<egui::Shape>, tex: egui::TextureId, rect: Rect, uv: Rect, outline: &[(f32, f32)], texels: &[(f32, f32)]) {
+    shapes.push(egui::Shape::mesh(clip_mesh(tex, rect, uv, outline, texels)));
 }
 
 /// Changes whenever a GIF shows another frame (part of the slide texture's cache key).
@@ -710,6 +728,27 @@ mod tests {
         let slide = Arc::make_mut(&mut doc.slides[0]);
         slide.shapes.push(Shape { id, xfrm: Some(Xfrm::new(0.0, 0.0, 120.0, 40.0)), kind: ShapeKind::Media(clip.clone()), ..Default::default() });
         (doc, id, clip)
+    }
+
+    /// A recorded Cameo's overlay mask follows its Camera Shape instead of its rectangular box.
+    #[test]
+    fn a_recorded_cameos_overlay_mask_follows_its_cameo_outline() {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("cameo.mp4", "video/mp4", vec![0u8; 16]).expect("clip");
+        let id = ShapeId(42);
+        let shape = Shape {
+            id,
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Picture { fill: PictureFill::default() },
+            geom: deckcraft_model::Geom::preset("ellipse"),
+            cameo: Some(deckcraft_model::Cameo::recorded(media)),
+            ..Default::default()
+        };
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(shape);
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0));
+        let mask = cameo_clip_mask(&doc, 0, id, rect).expect("a recorded Cameo has a mask");
+        let centre = rect.center();
+        assert!(mask.vertices.iter().all(|v| v.pos.distance(centre) <= 50.5), "the mask stays inside the round Camera Shape, not its box corners");
     }
 
     /// First mixed sample of shape `id`, after its audio has decoded.

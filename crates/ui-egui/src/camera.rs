@@ -364,7 +364,6 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
     if !app.camera.preview_on() {
-        app.camera.over.clear();
         return vec![];
     }
     let Some(texture) = app.camera.texture().cloned() else { return vec![] };
@@ -419,9 +418,12 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     layers
 }
 
-/// The overlay texture for the shapes stacked above `live` (a prefix of the slide's live layers,
-/// in paint order), rendered once per skip list and cached. `None` when nothing is above them.
-pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context, live: &[ShapeId]) -> Option<TextureHandle> {
+/// The overlay texture of the shapes not in `skip` (those stacked strictly above one live layer),
+/// rendered once per skip list and cached. `None` when `skip` is empty or the slide is not active.
+pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context, skip: &[ShapeId]) -> Option<TextureHandle> {
+    if skip.is_empty() {
+        return None;
+    }
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
@@ -431,12 +433,12 @@ pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView
         _ => return None,
     };
     let ptr = ptr?;
-    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, live)
+    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, skip)
 }
 
-/// The editor overlay of the shapes stacked above `live`, at the slide texture's pixel size so it
-/// lands texel-aligned, cached on the slide identity, size and skip list (re-rendered while the
-/// animation preview moves shapes).
+/// The editor overlay for `skip`, at the slide texture's pixel size so it lands texel-aligned,
+/// cached on the slide identity, size and skip list (re-rendered while the animation preview
+/// moves shapes).
 #[allow(clippy::too_many_arguments)] // the slice needs the doc/slide identity, cache key and source context
 fn overlay_texture(
     app: &mut SlideApp,
@@ -446,12 +448,8 @@ fn overlay_texture(
     ptr: usize,
     editing: Option<ShapeId>,
     ctx: &egui::Context,
-    live: &[ShapeId],
+    skip: &[ShapeId],
 ) -> Option<TextureHandle> {
-    let skip = crate::show::render::below_live(doc, idx, live);
-    if skip.is_empty() {
-        return None;
-    }
     let animated = app.anim_preview_draw().is_some();
     let corner = |x: f64, y: f64| view.to_screen(kurbo::Point::new(x, y));
     let rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
@@ -468,7 +466,7 @@ fn overlay_texture(
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
     let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)| {
-        o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing
+        o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing
     };
     let pos = app.camera.over.iter().position(slot);
     let fresh = pos.is_some_and(|p| app.camera.over[p].7 == animated);
@@ -481,7 +479,7 @@ fn overlay_texture(
             edit: true,
             size: Some(size),
             state,
-            skip: &skip,
+            skip,
             editing_text: editing,
             gif_times: &times,
             threads: crate::show::render::render_threads(),
@@ -496,15 +494,16 @@ fn overlay_texture(
                 *moving = animated;
             }
             None => {
-                // A long edit would accrue one full-slide texture per live prefix; keep the
-                // slices of this slide and size only.
-                app.camera.over.retain(|o| o.0 == ptr && o.1 == size);
+                // Keep only this slide, size and GIF frame: another GIF frame's slices are
+                // obsolete and would otherwise retain one full-slide texture each.
+                app.camera.over.retain(|o| o.0 == ptr && o.1 == size && o.4 == gkey);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
-                app.camera.over.push((ptr, size, skip.clone(), gray, gkey, editing, tex, animated));
+                app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated));
             }
         }
     }
-    let pos = app.camera.over.iter().position(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing)?;
+    let pos =
+        app.camera.over.iter().position(|o| o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing)?;
     Some(app.camera.over[pos].6.clone())
 }
 
@@ -583,13 +582,14 @@ pub(crate) fn animated(p: Point, centre: Point, st: &ShapeState) -> Point {
     Point::new(centre.x + x * cos - y * sin, centre.y + x * sin + y * cos)
 }
 
-/// Cameos on a slide with their slide-space boxes, including cameos inside groups. Hidden Cameos
-/// and Cameos inside a hidden group are skipped, matching the renderer: a hidden Cameo must not
-/// paint its live frame in the editor or the show (see `placed::place`).
+/// Cameos on a slide with their slide-space boxes, including cameos inside groups. Hidden Cameos,
+/// Cameos inside a hidden group, and recorded Cameos are skipped: the renderer draws hidden
+/// frames, and a recorded Cameo plays its recording instead of showing a live camera frame (see
+/// `placed::place`).
 pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
     let mut pictures = vec![];
     crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
-    pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
+    pictures.into_iter().filter(|(shape, _)| shape.is_cameo() && crate::media::cameo_clip(shape).is_none()).collect()
 }
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
@@ -1406,9 +1406,38 @@ mod tests {
         assert!(!h.state().camera.over.is_empty(), "shapes above the grouped Cameo get an overlay");
         let doc = h.state().session.active().unwrap().doc.clone();
         let cameo = cameo_ids(&doc, 0);
-        let skip = crate::show::render::below_live(&doc, 0, &cameo);
+        let skip = crate::show::render::overlay_skip(&doc, 0, &cameo, cameo[0]).expect("the sibling above needs an overlay");
         assert!(skip.contains(&cameo[0]), "the live child is left to the camera layer");
         assert!(!skip.contains(&buddy), "the overlapping sibling inside the group paints over the frame");
+    }
+
+    /// A recorded Cameo plays its clip in the picture frame; it is not a live camera layer, so
+    /// the camera preview never paints over the recording.
+    #[test]
+    fn a_recorded_cameo_is_not_a_live_camera_layer() {
+        let (mut shape, _) = cameo("ellipse");
+        assert_eq!(cameo_boxes(std::slice::from_ref(&shape)).len(), 1, "a live Cameo is a camera layer");
+        shape.cameo.as_mut().expect("cameo").recorded = Some(deckcraft_model::MediaId(1));
+        assert!(cameo_boxes(std::slice::from_ref(&shape)).is_empty(), "a recorded Cameo is not a live camera layer");
+    }
+
+    /// Turning the preview off keeps the cached overlays so a playing video above a static shape
+    /// does not re-render and re-upload its overlay on every pass.
+    #[test]
+    fn turning_the_preview_off_keeps_cached_overlays() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        session.execute("shape.insert", &serde_json::json!({"preset": "rect", "rect": [0.0, 0.0, 200.0, 200.0]})).expect("a shape above the Cameo");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        let cached: Vec<egui::TextureId> = h.state().camera.over.iter().map(|o| o.6.id()).collect();
+        assert!(!cached.is_empty(), "a shape above the Cameo gets an overlay");
+        h.state_mut().camera.set_preview(false);
+        h.run_steps(5);
+        let kept: Vec<egui::TextureId> = h.state().camera.over.iter().map(|o| o.6.id()).collect();
+        assert_eq!(kept, cached, "the cached overlays stay when the preview is off");
     }
 
     /// Starting (or ending) a text edit above a Cameo refreshes the camera overlay in the same

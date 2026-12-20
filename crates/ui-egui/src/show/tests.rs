@@ -4,7 +4,7 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{below_playing_video, render_frame};
+use super::render::{overlay_skip, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -34,12 +34,36 @@ fn shapes_above_a_playing_video_are_the_overlay() {
     let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
     slide.shapes[1].kind = deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
     // Video in the middle: the shape above it is drawn over it.
-    assert_eq!(below_playing_video(&doc, 0, &[ids[1]]), vec![ids[0], ids[1]]);
+    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ids[1]), Some(vec![ids[0], ids[1]]));
     // Video on top: nothing above it, the frame is painted last as before.
     std::sync::Arc::make_mut(&mut doc.slides[0]).shapes.swap(1, 2);
-    assert!(below_playing_video(&doc, 0, &[ids[1]]).is_empty());
-    // No video playing.
-    assert!(below_playing_video(&doc, 0, &[]).is_empty());
+    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ids[1]), None);
+    // A target that is not on the slide has no overlay either.
+    assert_eq!(overlay_skip(&doc, 0, &[ids[1]], ShapeId(99_999)), None);
+}
+
+/// Two overlapping live frames: the overlay for the top frame only carries the content above it,
+/// while the shape between the frames stays in the bottom frame's overlay and is not painted over
+/// the top frame.
+#[test]
+fn a_shape_between_two_live_frames_belongs_only_to_the_lower_overlay() {
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..5 {
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+    }
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 5;
+    slide.shapes.drain(..keep);
+    let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
+    let live = [ids[1], ids[3]];
+    let lower = overlay_skip(&doc, 0, &live, ids[1]).expect("content above the lower frame");
+    assert!(lower.contains(&ids[0]) && lower.contains(&ids[1]) && lower.contains(&ids[3]), "{lower:?}");
+    assert!(!lower.contains(&ids[2]), "the shape between the frames is in the lower overlay: {lower:?}");
+    assert!(!lower.contains(&ids[4]), "the shape above both frames is in the lower overlay: {lower:?}");
+    let upper = overlay_skip(&doc, 0, &live, ids[3]).expect("content above the upper frame");
+    assert!(upper.contains(&ids[0]) && upper.contains(&ids[1]) && upper.contains(&ids[2]) && upper.contains(&ids[3]), "{upper:?}");
+    assert!(!upper.contains(&ids[4]), "the shape above the top frame stays in its overlay: {upper:?}");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
