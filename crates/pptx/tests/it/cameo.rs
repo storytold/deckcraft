@@ -28,6 +28,66 @@ fn part(bytes: &[u8], name: &str) -> String {
     s
 }
 
+fn entries(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).expect("zip");
+    (0..z.len())
+        .map(|i| {
+            let mut f = z.by_index(i).expect("entry");
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).expect("read");
+            (f.name().to_string(), data)
+        })
+        .collect()
+}
+
+fn rezip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, data) in entries {
+        out.start_file(name.as_str(), zip::write::SimpleFileOptions::default()).expect("start");
+        out.write_all(data).expect("write");
+    }
+    out.finish().expect("finish").into_inner()
+}
+
+fn rewrite_part(bytes: &[u8], part_name: &str, edit: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let mut es = entries(bytes);
+    let (_, data) = es.iter_mut().find(|(name, _)| name == part_name).expect("part");
+    let xml = String::from_utf8(std::mem::take(data)).expect("utf8");
+    let edited = edit(&xml);
+    assert_ne!(edited, xml, "the edit changed {part_name}");
+    *data = edited.into_bytes();
+    rezip(&es)
+}
+
+fn picture(media: deckcraft_model::MediaId, id: ShapeId, cameo: bool) -> Shape {
+    Shape {
+        id,
+        name: if cameo { "Camera 1" } else { "Picture 1" }.into(),
+        xfrm: Some(Xfrm::new(300.0, 200.0, 162.0, 162.0)),
+        kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
+        geom: Geom::preset("rect"),
+        cameo: cameo.then(Cameo::live),
+        ..Default::default()
+    }
+}
+
+/// A deck whose slides hold one picture each with the same shape id; `cameos[i]` marks slide i's
+/// picture as a Cameo.
+fn picture_deck(cameos: &[bool]) -> Presentation {
+    let mut p = defaults::new_presentation(None);
+    let layout = p.slides[0].layout;
+    let media = p.add_media("cameo-placeholder.svg", "image/svg+xml", svg()).expect("media");
+    let id = ShapeId(p.alloc_id().expect("id"));
+    p.slides.clear();
+    for &is_cameo in cameos {
+        let mut slide = defaults::new_slide(&mut p, layout).expect("slide");
+        slide.shapes.clear();
+        slide.shapes.push(picture(media, id, is_cameo));
+        p.slides.push(std::sync::Arc::new(slide));
+    }
+    p
+}
+
 fn deck(media: &str, bytes: Vec<u8>) -> Presentation {
     let mut p = defaults::new_presentation(None);
     let m = p.add_media(media, if media.ends_with(".svg") { "image/svg+xml" } else { "image/png" }, bytes).expect("media");
@@ -247,4 +307,90 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
         "{xml}"
     );
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");
+}
+
+/// A feed inheriting `alf` and another prefix from the slide root: both travel with the kept feed,
+/// so a feed child using the second prefix is not left unbound on export.
+#[test]
+fn a_feed_using_namespaces_bound_on_the_slide_root_keeps_both_bindings() {
+    const FEED: &str = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>";
+    let bytes = rewrite_part(&deckcraft_pptx::export(&deck("cameo-placeholder.svg", svg())).expect("export"), "ppt/slides/slide1.xml", |xml| {
+        let xml =
+            xml.replacen("<p:sld ", "<p:sld xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:x=\"urn:test:bg\" ", 1);
+        let child = "<alf:liveFeedProps><alf:backgroundProps x:flag=\"1\"><x:bg/></alf:backgroundProps></alf:liveFeedProps>";
+        xml.replacen(FEED, child, 1)
+    });
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let kept = q.slides[0].shapes.iter().find(|s| s.is_cameo()).and_then(|s| s.cameo.as_ref()).and_then(|c| c.raw.clone()).expect("kept feed");
+    assert!(kept.contains("xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\""), "{kept}");
+    assert!(kept.contains("xmlns:x=\"urn:test:bg\""), "{kept}");
+    let xml = part(&deckcraft_pptx::export(&q).expect("export"), "ppt/slides/slide1.xml");
+    assert!(xml.contains("xmlns:x=\"urn:test:bg\""), "the child prefix is bound on export: {xml}");
+    assert!(xml.contains("<x:bg/>") && xml.contains("x:flag=\"1\""), "{xml}");
+}
+
+/// A descendant declaration of `alf` must not stop the root from getting the ancestor binding it
+/// uses: the feed root still exports with `xmlns:alf` declared.
+#[test]
+fn a_descendant_alf_declaration_does_not_hide_the_root_binding() {
+    const FEED: &str = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>";
+    let bytes = rewrite_part(&deckcraft_pptx::export(&deck("cameo-placeholder.svg", svg())).expect("export"), "ppt/slides/slide1.xml", |xml| {
+        let xml = xml.replacen("<p:sld ", "<p:sld xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" ", 1);
+        let child = "<alf:liveFeedProps><alf:backgroundProps><alf:Blur xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/></alf:backgroundProps></alf:liveFeedProps>";
+        xml.replacen(FEED, child, 1)
+    });
+    let q = deckcraft_pptx::import(&bytes).expect("import");
+    let kept = q.slides[0].shapes.iter().find(|s| s.is_cameo()).and_then(|s| s.cameo.as_ref()).and_then(|c| c.raw.clone()).expect("kept feed");
+    assert!(
+        kept.starts_with("<alf:liveFeedProps") && kept.contains("xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\""),
+        "{kept}"
+    );
+    let xml = part(&deckcraft_pptx::export(&q).expect("export"), "ppt/slides/slide1.xml");
+    assert!(
+        xml.contains("><alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\">"),
+        "the exported feed root binds alf: {xml}"
+    );
+}
+
+/// A listed slide that cannot be read is skipped by the importer; the Cameo marker on the next
+/// slide must stay on that slide instead of drifting onto the slide after it.
+#[test]
+fn a_cameo_after_an_unreadable_slide_stays_on_its_own_slide() {
+    let p = picture_deck(&[false, true, false]);
+    let mut es = entries(&deckcraft_pptx::export(&p).expect("export"));
+    es.iter_mut().find(|(n, _)| n == "ppt/slides/slide1.xml").expect("slide1").1 = b"<p:sld".to_vec();
+    let bytes = rezip(&es);
+    for q in [
+        deckcraft_pptx::import(&bytes).expect("import"),
+        deckcraft_pptx::import_report(&bytes).expect("import report").0,
+        deckcraft_pptx::import_with_chart_budget(&bytes, usize::MAX).expect("import with chart budget"),
+    ] {
+        assert_eq!(q.slides.len(), 2, "the unreadable slide is left out");
+        let flags: Vec<bool> = q.slides.iter().map(|s| s.shapes.iter().any(|sh| sh.is_cameo())).collect();
+        assert_eq!(flags, vec![true, false], "the Cameo stays on the retained second slide");
+    }
+}
+
+/// A repeated `sldId` naming the same part is deduplicated by the importer; the second listed
+/// slide must not inherit the first slide's Cameo marker.
+#[test]
+fn a_repeated_slide_entry_does_not_shift_a_cameo_onto_the_next_slide() {
+    let p = picture_deck(&[true, false]);
+    let bytes = rewrite_part(&deckcraft_pptx::export(&p).expect("export"), "ppt/presentation.xml", |xml| {
+        let start = xml.find("<p:sldIdLst>").expect("slide list") + "<p:sldIdLst>".len();
+        let end = xml.find("</p:sldIdLst>").expect("slide list end");
+        let inner = &xml[start..end];
+        let first_end = inner.find("/>").expect("first sldId") + 2;
+        let repeated = format!("{}{inner}", &inner[..first_end]);
+        format!("{}{}{}", &xml[..start], repeated, &xml[end..])
+    });
+    for q in [
+        deckcraft_pptx::import(&bytes).expect("import"),
+        deckcraft_pptx::import_report(&bytes).expect("import report").0,
+        deckcraft_pptx::import_with_chart_budget(&bytes, usize::MAX).expect("import with chart budget"),
+    ] {
+        assert_eq!(q.slides.len(), 2, "the repeated part is one slide");
+        let flags: Vec<bool> = q.slides.iter().map(|s| s.shapes.iter().any(|sh| sh.is_cameo())).collect();
+        assert_eq!(flags, vec![true, false], "the second slide's picture is not a Cameo");
+    }
 }

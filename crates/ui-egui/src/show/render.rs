@@ -112,96 +112,79 @@ pub(crate) fn render_overlay(
     crate::textures::to_color_image(&img, false)
 }
 
-/// The shapes of slide `idx` to leave out when drawing what is stacked above the lowest of the
-/// playing `videos` (that video, everything below it and the other videos). Empty when nothing
-/// is above a video: the video frame is then painted last.
-pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[ShapeId]) -> Vec<ShapeId> {
-    below_live(doc, idx, videos)
+fn has_shape(shapes: &[deckcraft_model::Shape], target: ShapeId) -> bool {
+    shapes.iter().any(|s| {
+        let mut found = false;
+        deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= sh.id == target);
+        found
+    })
 }
 
-/// The shapes of slide `idx` to leave out when drawing what is stacked above the lowest of the
-/// `live` shapes — those the UI paints itself (a playing video's frame, a Cameo's camera): the
-/// shape itself, everything below it and the other live shapes. Empty when nothing is above a
-/// live shape: its frame is then painted last.
-///
-/// A group that holds a live shape is split at the live child: its children at and below that
-/// child are left to the live layer, while children above it stay out of the skip list and are
-/// drawn over the frame. (The group's own fill, when it has one, still rides in the overlay; a
-/// live child's frame is normally the only content above it.)
-pub(crate) fn below_live(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec<ShapeId> {
-    let Some(slide) = doc.slides.get(idx) else { return vec![] };
-    if live.is_empty() {
-        return vec![];
-    }
-    // Nothing is stacked above the lowest live frame: the frames paint last and no overlay is
-    // needed.
-    if !live_above(&slide.shapes, live) {
-        return vec![];
-    }
-    let mut skip = Vec::new();
-    marked_below(&slide.shapes, live, &mut skip);
-    skip
-}
-
-/// Adds `shapes`' content at and below the lowest live shape to `out`. Returns whether `shapes`
-/// holds a live shape (or one of its descendants). A live-bearing group is split at its live
-/// child: the children at and below it are left to the live layer, while children above it stay
-/// out of the skip list and so paint over the frame.
-fn marked_below(shapes: &[deckcraft_model::Shape], live: &[ShapeId], out: &mut Vec<ShapeId>) -> bool {
-    let Some(first_live) = shapes.iter().position(|s| subtree_live(s, live)) else { return false };
-    for (i, s) in shapes.iter().enumerate() {
-        if live.contains(&s.id) {
-            // Every live frame comes from the UI layer.
-            out.push(s.id);
-        } else if subtree_live(s, live) {
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-                marked_below(children, live, out);
-            } else {
-                out.push(s.id);
-            }
-        } else if i < first_live {
-            // Below the lowest live shape: the live frame covers it when painted.
-            out.push(s.id);
+/// IDs of the shapes stacked strictly above `target`, including siblings after a live-bearing
+/// group's live child and every shape after the containing path at each ancestor level.
+fn collect_above(shapes: &[deckcraft_model::Shape], target: ShapeId, above: &mut std::collections::HashSet<ShapeId>) -> bool {
+    let mut found = false;
+    for s in shapes {
+        if found {
+            deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| {
+                above.insert(sh.id);
+            });
+            continue;
         }
-        // A non-live shape between live frames is overlay content: the single overlay paints it
-        // over the frames, as the renderer cannot interleave one layer per frame.
-    }
-    true
-}
-
-fn subtree_live(s: &deckcraft_model::Shape, live: &[ShapeId]) -> bool {
-    let mut found = live.contains(&s.id);
-    if !found {
-        deckcraft_model::walk(std::slice::from_ref(s), &mut |sh, _| found |= live.contains(&sh.id));
+        if s.id == target {
+            found = true;
+            continue;
+        }
+        if has_shape(std::slice::from_ref(s), target) {
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+                collect_above(children, target, above);
+            }
+            found = true;
+        }
     }
     found
 }
 
-/// Whether `shapes` holds content stacked above the lowest live shape, counting only content not
-/// part of `live` itself (so a second live frame above the first is not overlay content). Within a
-/// live-bearing group, a sibling above the live child counts.
-fn live_above(shapes: &[deckcraft_model::Shape], live: &[ShapeId]) -> bool {
-    let Some(first) = shapes.iter().position(|s| subtree_live(s, live)) else { return false };
-    if let deckcraft_model::ShapeKind::Group { children, .. } = &shapes[first].kind
-        && live_above(children, live)
-    {
-        return true;
-    }
-    for s in &shapes[first + 1..] {
-        if live.contains(&s.id) {
-            continue;
+fn collect_ancestors(shapes: &[deckcraft_model::Shape], target: ShapeId, out: &mut std::collections::HashSet<ShapeId>) -> bool {
+    for s in shapes {
+        if s.id == target {
+            return true;
         }
-        if subtree_live(s, live) {
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
-                && live_above(children, live)
-            {
-                return true;
-            }
-            continue;
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
+            && has_shape(children, target)
+            && collect_ancestors(children, target, out)
+        {
+            out.insert(s.id);
+            return true;
         }
-        return true;
     }
     false
+}
+
+/// The shapes of slide `idx` to leave out of the overlay drawn over the live shape `target`
+/// (one of `live`, the UI-painted frames on this slide) — everything at or below `target` plus
+/// every other live shape, so only the static content stacked strictly above `target` remains.
+/// `None` when nothing static is above `target`: no overlay is then needed. A group holding a
+/// live shape is split at the live child, so its later children stay in the overlay.
+pub(crate) fn overlay_skip(doc: &Presentation, idx: usize, live: &[ShapeId], target: ShapeId) -> Option<Vec<ShapeId>> {
+    let slide = doc.slides.get(idx)?;
+    if !has_shape(&slide.shapes, target) {
+        return None;
+    }
+    let mut above = std::collections::HashSet::new();
+    collect_above(&slide.shapes, target, &mut above);
+    if !above.iter().any(|id| !live.contains(id)) {
+        return None;
+    }
+    let mut ancestors = std::collections::HashSet::new();
+    collect_ancestors(&slide.shapes, target, &mut ancestors);
+    let mut skip = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+        if live.contains(&sh.id) || (!above.contains(&sh.id) && !ancestors.contains(&sh.id)) {
+            skip.push(sh.id);
+        }
+    });
+    Some(skip)
 }
 
 /// Media on slide `idx` hidden until it plays, as it is when the slide is entered.

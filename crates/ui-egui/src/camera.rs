@@ -368,15 +368,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         return vec![];
     }
     let Some(texture) = app.camera.texture().cloned() else { return vec![] };
-    let (doc, idx, ptr, editing) = match app.session.active() {
-        Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
-            let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
-            let editing = d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape);
-            (d.doc.clone(), d.selection.slide, ptr, editing)
-        }
+    let (doc, idx) = match app.session.active() {
+        Some(d) if d.selection.target == deckcraft_engine::Target::Slides => (d.doc.clone(), d.selection.slide),
         _ => return vec![],
     };
-    let Some(ptr) = ptr else { return vec![] };
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
     let view = *view;
     // The animation preview can hide, move, scale or fade a Cameo: the live frame follows the
@@ -415,13 +410,15 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         };
         layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, &to_screen)));
     }
-    let _ = (ptr, editing);
     layers
 }
 
-/// The overlay texture for the shapes stacked above `live` (a prefix of the slide's live layers,
-/// in paint order), rendered once per skip list and cached. `None` when nothing is above them.
-pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context, live: &[ShapeId]) -> Option<TextureHandle> {
+/// The overlay texture of the shapes not in `skip` (those stacked strictly above one live layer),
+/// rendered once per skip list and cached. `None` when `skip` is empty or the slide is not active.
+pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context, skip: &[ShapeId]) -> Option<TextureHandle> {
+    if skip.is_empty() {
+        return None;
+    }
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
@@ -431,12 +428,12 @@ pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView
         _ => return None,
     };
     let ptr = ptr?;
-    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, live)
+    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, skip)
 }
 
-/// The editor overlay of the shapes stacked above `live`, at the slide texture's pixel size so it
-/// lands texel-aligned, cached on the slide identity, size and skip list (re-rendered while the
-/// animation preview moves shapes).
+/// The editor overlay for `skip`, at the slide texture's pixel size so it lands texel-aligned,
+/// cached on the slide identity, size and skip list (re-rendered while the animation preview
+/// moves shapes).
 #[allow(clippy::too_many_arguments)] // the slice needs the doc/slide identity, cache key and source context
 fn overlay_texture(
     app: &mut SlideApp,
@@ -446,12 +443,8 @@ fn overlay_texture(
     ptr: usize,
     editing: Option<ShapeId>,
     ctx: &egui::Context,
-    live: &[ShapeId],
+    skip: &[ShapeId],
 ) -> Option<TextureHandle> {
-    let skip = crate::show::render::below_live(doc, idx, live);
-    if skip.is_empty() {
-        return None;
-    }
     let animated = app.anim_preview_draw().is_some();
     let corner = |x: f64, y: f64| view.to_screen(kurbo::Point::new(x, y));
     let rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
@@ -468,7 +461,7 @@ fn overlay_texture(
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
     let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)| {
-        o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing
+        o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing
     };
     let pos = app.camera.over.iter().position(slot);
     let fresh = pos.is_some_and(|p| app.camera.over[p].7 == animated);
@@ -481,7 +474,7 @@ fn overlay_texture(
             edit: true,
             size: Some(size),
             state,
-            skip: &skip,
+            skip,
             editing_text: editing,
             gif_times: &times,
             threads: crate::show::render::render_threads(),
@@ -500,11 +493,12 @@ fn overlay_texture(
                 // slices of this slide and size only.
                 app.camera.over.retain(|o| o.0 == ptr && o.1 == size);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
-                app.camera.over.push((ptr, size, skip.clone(), gray, gkey, editing, tex, animated));
+                app.camera.over.push((ptr, size, skip.to_vec(), gray, gkey, editing, tex, animated));
             }
         }
     }
-    let pos = app.camera.over.iter().position(|o| o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing)?;
+    let pos =
+        app.camera.over.iter().position(|o| o.0 == ptr && o.1 == size && o.2.as_slice() == skip && o.3 == gray && o.4 == gkey && o.5 == editing)?;
     Some(app.camera.over[pos].6.clone())
 }
 
@@ -793,15 +787,9 @@ fn emit_filled(
         return;
     }
     if depth == 0 {
-        // Past the limit: keep only what the centre itself says, so a boundary sliver never
-        // paints a hole's interior.
-        if fill_contains(screen, centre.screen, even_odd) {
-            let base = mesh.vertices.len() as u32;
-            for corner in [a, b, c] {
-                mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-        }
+        // Past the limit, still crossing a boundary: drop the sliver rather than approximate it
+        // by its centroid. Keeping it would paint inside a hole whose boundary cuts a corner off
+        // the triangle even when the centre itself is outside the hole.
     } else {
         let mid = |p: Corner, q: Corner| Corner {
             screen: pos2((p.screen.x + q.screen.x) / 2.0, (p.screen.y + q.screen.y) / 2.0),
@@ -1357,6 +1345,43 @@ mod tests {
         assert!(cameo_boxes(std::slice::from_ref(&group)).is_empty(), "a Cameo in a hidden group paints no frame");
     }
 
+    /// With animation preview off, a translated Cameo's editor preview layer is placed over its
+    /// box through `preview_layers` itself (not a test-supplied placement callback).
+    #[test]
+    fn a_static_cameo_preview_layer_lands_on_its_translated_box() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({"rect": [100.0, 50.0, 200.0, 100.0]})).expect("cameo");
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut h = crate::test_harness::harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        h.state_mut().camera.set_preview(true);
+        h.run_steps(5);
+        assert!(h.state().anim_preview_draw().is_none(), "animation preview is off");
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let (_, x) = cameo_boxes(&doc.slides[0].shapes).first().copied().expect("the Cameo");
+        let size = doc.slide_size;
+        let view = craft::behavior::CanvasView::new(
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0)),
+            Point::new(size.width / 2.0, size.height / 2.0),
+            1.0,
+        );
+        let expected = [
+            view.to_screen(Point::new(x.x, x.y)),
+            view.to_screen(Point::new(x.x + x.w, x.y)),
+            view.to_screen(Point::new(x.x, x.y + x.h)),
+            view.to_screen(Point::new(x.x + x.w, x.y + x.h)),
+        ];
+        let (want_min, want_max) = expected.iter().fold((expected[0], expected[0]), |(mn, mx), p| (mn.min(*p), mx.max(*p)));
+        let layers = preview_layers(h.state_mut(), &view);
+        assert_eq!(layers.len(), 1, "one live layer for the Cameo");
+        let mesh = mask_of(&layers[0].1).expect("the preview layer has a mask mesh");
+        let (got_min, got_max) =
+            mesh.vertices.iter().map(|v| v.pos).fold((pos2(f32::MAX, f32::MAX), pos2(f32::MIN, f32::MIN)), |(mn, mx), p| (mn.min(p), mx.max(p)));
+        assert!(
+            (got_min - want_min).length() < 0.5 && (got_max - want_max).length() < 0.5,
+            "box {got_min:?}-{got_max:?} vs {want_min:?}-{want_max:?}"
+        );
+    }
+
     /// A shape stacked above a Cameo stays visible while the editor preview is on: the canvas
     /// repaints everything above the live frame into the camera overlay (`over`). With nothing
     /// above the Cameo no overlay is needed.
@@ -1406,7 +1431,7 @@ mod tests {
         assert!(!h.state().camera.over.is_empty(), "shapes above the grouped Cameo get an overlay");
         let doc = h.state().session.active().unwrap().doc.clone();
         let cameo = cameo_ids(&doc, 0);
-        let skip = crate::show::render::below_live(&doc, 0, &cameo);
+        let skip = crate::show::render::overlay_skip(&doc, 0, &cameo, cameo[0]).expect("the sibling above needs an overlay");
         assert!(skip.contains(&cameo[0]), "the live child is left to the camera layer");
         assert!(!skip.contains(&buddy), "the overlapping sibling inside the group paints over the frame");
     }
@@ -1430,10 +1455,12 @@ mod tests {
         h.run_steps(5);
         assert!(!h.state().camera.over.is_empty(), "a shape above the Cameo gets an overlay");
         assert!(h.state().camera.over.iter().all(|o| o.5.is_none()), "no edit in the cache key yet");
+        let plain: Vec<egui::TextureId> = h.state().camera.over.iter().map(|o| o.6.id()).collect();
         // Start editing the shape above the Cameo: the overlay must refresh for the edit.
         h.state_mut().session.active_mut().expect("document").selection.text = Some(TextSel { shape: above, ..Default::default() });
         h.run_steps(5);
-        assert!(h.state().camera.over.iter().any(|o| o.5.is_some()), "editing above the Cameo gets its own overlay");
+        let editing = h.state().camera.over.iter().find(|o| o.5.is_some()).map(|o| o.6.id());
+        assert!(editing.is_some_and(|id| !plain.contains(&id)), "editing above the Cameo uploads a refreshed overlay texture");
         // End the edit again: the unedited slice is used again.
         h.state_mut().session.active_mut().expect("document").selection.text = None;
         h.run_steps(5);
@@ -1553,13 +1580,22 @@ mod tests {
         let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
         assert!(!mesh.is_empty(), "the ring is painted");
         let centre = placed(x)(Point::new(6.0, 6.0));
-        let covers = |tri: [u32; 3]| {
+        // Near the opening boundary: the reviewer's check at (6.98, 6.02) lies inside the hole
+        // but close enough that a triangle clipped only by its centroid could cover it.
+        let near_edge = placed(x)(Point::new(6.98, 6.02));
+        let ring = placed(x)(Point::new(4.0, 6.0));
+        let covers = |p: Pos2, tri: [u32; 3]| {
             let [a, b, c] = tri.map(|i| mesh.vertices[i as usize].pos);
-            point_in_triangle(centre, a, b, c)
+            point_in_triangle(p, a, b, c)
         };
+        let mut ring_painted = false;
         for tri in mesh.indices.as_chunks::<3>().0 {
-            assert!(!covers([tri[0], tri[1], tri[2]]), "a triangle at {tri:?} fills the opening");
+            let t = [tri[0], tri[1], tri[2]];
+            assert!(!covers(centre, t), "a triangle at {t:?} fills the opening");
+            assert!(!covers(near_edge, t), "a triangle at {t:?} crosses the opening boundary");
+            ring_painted |= covers(ring, t);
         }
+        assert!(ring_painted, "the filled ring around the opening is painted");
     }
 
     fn point_in_triangle(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {

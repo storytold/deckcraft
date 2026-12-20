@@ -563,18 +563,68 @@ fn feed_has_rel_refs(el: &craft_xml::El) -> bool {
     el.elements().any(feed_has_rel_refs)
 }
 
+/// Collects the first `liveFeedProps` under each picture, serialized with every namespace
+/// declaration its prefixes need from the ancestors of the feed element: the kept fragment is
+/// written back into a different `a:ext` on export, so a declaration on the slide root, wrapper
+/// or `p:cNvPicPr` must travel with it or the output uses an unbound prefix.
+fn scan_cameo_feeds(
+    el: &craft_xml::El,
+    scope: &mut Vec<Vec<(String, String)>>,
+    pic: Option<u32>,
+    captured: &mut bool,
+    out: &mut Vec<(u32, String)>,
+    depth: usize,
+) {
+    if depth > 256 {
+        return;
+    }
+    let decls: Vec<(String, String)> = craft_drawingml::xmlx::ns_decls(el);
+    let pushed = !decls.is_empty();
+    if pushed {
+        scope.push(decls);
+    }
+    let mut local = false;
+    let (pic, captured) = if el.is(craft_xml::Local("pic")) {
+        let id = el.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
+        (id, &mut local)
+    } else {
+        (pic, captured)
+    };
+    if let Some(id) = pic {
+        if el.is(craft_xml::Local("liveFeedProps")) {
+            if !*captured {
+                // Nearest binding first, so an inner declaration shadows an outer one of the same
+                // prefix; `keep_with` skips keys already present on the feed element itself.
+                let flat: Vec<(String, String)> = scope.iter().rev().flat_map(|d| d.iter().cloned()).collect();
+                let raw = craft_drawingml::xmlx::keep_with(el, &[flat.as_slice()], None);
+                if !raw.is_empty() {
+                    out.push((id, raw));
+                    *captured = true;
+                }
+            }
+        } else {
+            for c in el.elements() {
+                scan_cameo_feeds(c, scope, Some(id), captured, out, depth + 1);
+            }
+        }
+    } else if !el.is(craft_xml::Local("liveFeedProps")) {
+        for c in el.elements() {
+            scan_cameo_feeds(c, scope, None, captured, out, depth + 1);
+        }
+    }
+    if pushed {
+        scope.pop();
+    }
+}
+
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
-    for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
-        let id = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
-        let Some(id) = id else { continue };
-        let feed_el = pic.find_all(craft_xml::Local("liveFeedProps")).next();
-        let Some(feed_el) = feed_el else { continue };
-        let raw = feed_el.to_xml();
-        if raw.is_empty() {
-            continue;
-        }
+    let mut feeds = Vec::new();
+    let mut scope = Vec::new();
+    let mut captured = false;
+    scan_cameo_feeds(&el, &mut scope, None, &mut captured, &mut feeds, 0);
+    for (id, raw) in feeds.into_iter().take(10_000) {
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
         set_cameo_by_id(shapes, id, cameo);
     }
@@ -769,10 +819,22 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return;
     };
-    for (i, s) in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES).enumerate() {
+    // Mirror the shared importer's retained slide list: it drops unreadable parts and repeated
+    // normalized paths, so the raw `sldIdLst` position is not the imported slide index.
+    let mut seen = std::collections::HashSet::new();
+    let mut kept = 0usize;
+    for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
+        if !seen.insert(craft_opc::normalize(&target)) {
+            continue;
+        }
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };
+        let i = kept;
+        if i >= pres.slides.len() {
+            break;
+        }
+        kept += 1;
         if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }

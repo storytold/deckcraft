@@ -1,6 +1,5 @@
 use super::render::{
-    below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
-    render_threads,
+    hidden_on_entry, overlay_skip, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay, render_threads,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -112,8 +111,8 @@ struct PaintFrame {
     key: Key,
     hidden: Vec<ShapeId>,
     live: Option<CameraLayer>,
-    /// One overlay per prefix of the live layers (`overlays[k]` covers the first `k` layers), so
-    /// content between two live frames paints at its stack position.
+    /// One overlay per live layer (`overlays[k]` covers the static shapes stacked strictly above
+    /// layer `k`), so content between two live frames paints at its stack position.
     overlays: Vec<Option<FrameKey>>,
     morph: Option<FrameKey>,
     old: Option<FrameKey>,
@@ -490,13 +489,13 @@ pub(crate) fn prepare(
             .unwrap_or(usize::MAX)
     };
     live_order.sort_by_key(|id| top_order(*id));
-    let mut overlays = Vec::with_capacity(live_order.len() + 1);
-    for k in 0..=live_order.len() {
-        let skip = if full_screen || k == 0 { vec![] } else { below_playing_video(doc, slide, &live_order[..k]) };
-        if skip.is_empty() {
+    let mut overlays = Vec::with_capacity(live_order.len());
+    for &target in &live_order {
+        let skip = if full_screen { None } else { overlay_skip(doc, slide, &live_order, target) };
+        let Some(skip) = skip else {
             overlays.push(None);
             continue;
-        }
+        };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
             let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
@@ -662,10 +661,9 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         .collect();
     layers.sort();
     let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
-    let mut meshes: Vec<egui::Mesh> = Vec::new();
-    let mut rects: Vec<Rect> = Vec::new();
-    // The overlay for the frames painted so far, masked to them: outside their area the base
-    // slide already draws the same shapes, and a second translucent pass would darken it.
+    // The overlay for each live layer is masked to that layer only: outside the live frames the
+    // base slide already draws the same shapes, and a later frame covers earlier ones before its
+    // own overlay paints once over its region.
     let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
@@ -674,7 +672,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         }
     };
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        over(k, &cx.painter, &meshes, &rects);
+        let mut meshes: Vec<egui::Mesh> = Vec::new();
+        let mut rects: Vec<Rect> = Vec::new();
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, st) = &live.cameos[*i];
@@ -699,8 +698,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 cx.painter.extend(video_shapes);
             }
         }
+        over(k, &cx.painter, &meshes, &rects);
     }
-    over(layers.len(), &cx.painter, &meshes, &rects);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {
