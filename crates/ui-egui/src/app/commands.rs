@@ -70,13 +70,22 @@ fn shape_on_slide(session: &deckcraft_engine::Session, slide: usize, id: ShapeId
     shapes_on_slide(session, slide).iter().any(|(shape, _, _)| *shape == id)
 }
 
+/// Top-level selectable shapes, as `edit.selectAll` sees them (groups are selected as one shape).
+fn selectable_on_slide(session: &deckcraft_engine::Session, slide: usize) -> Vec<ShapeId> {
+    session
+        .active()
+        .and_then(|d| d.doc.slides.get(slide))
+        .map(|slide| slide.shapes.iter().filter(|shape| !shape.hidden && !shape.locked).map(|shape| shape.id).collect())
+        .unwrap_or_default()
+}
+
 /// The plain text a slide copy leaves on the clipboard: the selected slides' titles, or the
 /// current slide's when the slide selection is empty.
 fn slide_titles(session: &deckcraft_engine::Session, state: &BatchResolution) -> String {
     let Some(d) = session.active() else { return String::new() };
     let ids =
         if state.slides.is_empty() { d.doc.slides.get(state.slide).map(|slide| vec![slide.id]).unwrap_or_default() } else { state.slides.clone() };
-    d.doc.slides.iter().filter(|slide| ids.contains(&slide.id)).map(|slide| slide.title()).collect::<Vec<_>>().join("\n")
+    ids.iter().filter_map(|id| d.doc.slides.iter().find(|slide| slide.id == *id)).map(|slide| slide.title()).collect::<Vec<_>>().join("\n")
 }
 
 /// Batch state that later children resolve against instead of the selection/clipboard at preflight.
@@ -86,6 +95,7 @@ struct BatchResolution {
     shapes: Vec<ShapeId>,
     text_editing: bool,
     text_notes: bool,
+    text_range: bool,
     text_shape: Option<ShapeId>,
     slides: Vec<SlideId>,
     clipboard_slides: bool,
@@ -103,6 +113,7 @@ impl BatchResolution {
             shapes: d.selection.shapes.clone(),
             text_editing: d.selection.text.is_some(),
             text_notes: d.selection.text.as_ref().is_some_and(|t| t.notes),
+            text_range: d.selection.text.as_ref().is_some_and(|t| t.is_range()),
             text_shape: d.selection.text.as_ref().filter(|t| !t.notes).map(|t| t.shape),
             slides: d.selection.slides.clone(),
             clipboard_slides: !session.clipboard.slides.is_empty(),
@@ -194,10 +205,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_shape = None;
                     state.slides = app.session.active().map(|d| d.doc.slides.iter().map(|slide| slide.id).collect()).unwrap_or_default();
                 } else if !state.text_editing {
-                    state.shapes = shapes_on_slide(&app.session, state.slide)
-                        .into_iter()
-                        .filter_map(|(id, hidden, locked)| (!hidden && !locked).then_some(id))
-                        .collect();
+                    state.shapes = selectable_on_slide(&app.session, state.slide);
                     state.text_editing = false;
                     state.text_notes = false;
                     state.text_shape = None;
@@ -254,12 +262,20 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "text.edit" => {
                 let notes = params.get("notes").and_then(Value::as_bool) == Some(true);
                 let id = params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId);
-                state.text_editing = true;
-                state.text_notes = notes;
-                state.text_shape = if notes { None } else { id };
-                if !notes && let Some(id) = id {
+                if notes {
+                    state.text_editing = true;
+                    state.text_notes = true;
+                    state.text_range = false;
+                    state.text_shape = None;
+                    state.shapes.clear();
+                } else if let Some(id) = id.filter(|id| shape_on_slide(&app.session, state.slide, *id)) {
+                    state.text_editing = true;
+                    state.text_notes = false;
+                    state.text_range = false;
+                    state.text_shape = Some(id);
                     state.shapes = vec![id];
                 }
+                // An id that names no shape makes the child fail: leave the state as it was.
             }
             "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last" => {
                 let Some(d) = app.session.active() else { return false };
@@ -273,6 +289,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     "slide.last" => Some(d.doc.slides.len().saturating_sub(1)),
                     _ => None,
                 };
+                let next = next.map(|next| next.min(d.doc.slides.len().saturating_sub(1)));
                 if let Some(next) = next
                     && let Some(slide) = d.doc.slides.get(next)
                 {
@@ -284,8 +301,66 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_shape = None;
                 }
             }
+            "slide.selectSlides" | "slide.selectRange" => {
+                let Some(d) = app.session.active() else { return false };
+                let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
+                let mut selected: Vec<SlideId> = if add { state.slides.clone() } else { Vec::new() };
+                let mut last = None;
+                if id == "slide.selectSlides" {
+                    selected.extend(
+                        params
+                            .get("ids")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .filter_map(|id| u32::try_from(id).ok())
+                            .map(SlideId),
+                    );
+                    selected.extend(
+                        params
+                            .get("indices")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .filter_map(|index| usize::try_from(index).ok())
+                            .filter_map(|index| d.doc.slides.get(index))
+                            .map(|slide| slide.id),
+                    );
+                    last = selected.last().and_then(|id| d.doc.slide_index(*id));
+                } else if let Some(to) = params.get("to").and_then(Value::as_u64).and_then(|to| usize::try_from(to).ok()) {
+                    let from = params.get("from").and_then(Value::as_u64).and_then(|from| usize::try_from(from).ok()).unwrap_or(state.slide);
+                    if to < d.doc.slides.len() && from < d.doc.slides.len() {
+                        let (a, b) = (from.min(to), from.max(to));
+                        let range: Vec<SlideId> = d.doc.slides.iter().skip(a).take(b - a + 1).map(|slide| slide.id).collect();
+                        if add {
+                            for id in range {
+                                if !selected.contains(&id) {
+                                    selected.push(id);
+                                }
+                            }
+                        } else {
+                            selected = range;
+                        }
+                        last = Some(to);
+                    }
+                }
+                if !selected.is_empty() || id == "slide.selectSlides" {
+                    state.slides = selected;
+                    if let Some(last) = last {
+                        state.slide = last;
+                    }
+                    state.shapes.clear();
+                    state.text_editing = false;
+                    state.text_notes = false;
+                    state.text_shape = None;
+                }
+            }
             "edit.copy" | "edit.cut" => {
-                if state.text_editing {
+                if state.text_editing && !state.text_range {
+                    // A caret copy is a no-op: the previous clipboard stays.
+                } else if state.text_editing {
                     state.clipboard_slides = false;
                     state.clipboard_text = true;
                     state.clipboard_shapes = false;
