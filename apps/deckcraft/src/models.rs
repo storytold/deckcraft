@@ -10,6 +10,7 @@ use std::io::{Read, Write};
 use std::path::Path;
 
 use deckcraft_asr::model::{self, ModelFile, ModelManifest};
+use deckcraft_engine::file_access;
 
 /// Download every missing file of `manifest` into `dir`, reporting `(done, total)` bytes as it
 /// goes, and write the provenance sidecar.
@@ -24,6 +25,9 @@ where
     F: Fn(&ModelFile, &Path, u64, &mut u64, &mut dyn FnMut(u64, u64)) -> Result<(), String>,
 {
     manifest.validate()?;
+    // An agent can press the same Download button as a person; the worker must stay inside the
+    // folder grant that was in force when it was started.
+    file_access::check_write_path(dir)?;
     if std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(format!("{} is a symlink; refusing to install a model through it", dir.display()));
     }

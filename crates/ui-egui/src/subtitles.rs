@@ -19,6 +19,7 @@ use deckcraft_asr::caption::{self, LayoutInput};
 use deckcraft_asr::{
     Accelerator, Event, ModelManifest, ModelState, ModelStatus, ProviderState, ProviderStatus, SubtitleSettings, Transcriber, model, whisper_tiny,
 };
+use deckcraft_engine::file_access;
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, pos2};
 
 use crate::SlideApp;
@@ -91,6 +92,8 @@ pub struct Subtitles {
     pub dialog_baseline: Option<String>,
     /// An explicit Check Again must show its own hash result, not the provider's earlier one.
     explicit_check: bool,
+    /// A cancelled install may be verified for the dialog, but must not retry the current show.
+    suppress_retry: bool,
     /// The show instance this stream belongs to; a restarted show must not inherit its caption.
     pub(crate) show_instance: Option<u64>,
 }
@@ -116,6 +119,7 @@ impl Default for Subtitles {
             dialog_open: false,
             dialog_baseline: None,
             explicit_check: false,
+            suppress_retry: false,
             show_instance: None,
         }
     }
@@ -285,7 +289,7 @@ impl Subtitles {
                 // A start that failed for a missing or damaged model is retried once the check
                 // says the model is now usable. A healthy running stream is not restarted: the
                 // check finishing must not drop the audio and reload the model mid-show.
-                if self.provider.is_none() && usable {
+                if self.provider.is_none() && usable && !self.suppress_retry {
                     self.applied = None;
                 }
                 if let Some(handle) = job.handle.take() {
@@ -372,6 +376,9 @@ impl Subtitles {
             return;
         }
         let dir = self.install_dir.clone();
+        // An agent's click runs inside its folder grant. The download worker must keep that
+        // grant: otherwise it could write the model outside the folder the person allowed.
+        let roots = file_access::current();
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -382,7 +389,7 @@ impl Subtitles {
             }
         };
         let spawned = std::thread::Builder::new().name("deckcraft-model-download".into()).spawn(move || {
-            let result = hook(&manifest, &dir, &mut report);
+            let result = file_access::confine(roots.as_ref(), || hook(&manifest, &dir, &mut report));
             // The completion signal is sent even after a cancel: the job stays busy until this
             // worker has exited, so a retry cannot share the same `.part` path with it.
             let _ = tx.send(DownloadEvent::Done(result));
@@ -488,8 +495,12 @@ impl Subtitles {
             // its `.part` path with it.
             self.download = None;
             if cancelled {
-                // A cancelled install must not activate its result: the worker may have finished
-                // the transfer, but the user withdrew it, so the current show keeps its state.
+                // The transfer may have finished, so the installed state is worth showing, but a
+                // cancelled install must not retry or activate the current show.
+                self.suppress_retry = true;
+                self.adopted = None;
+                let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
+                self.verify_off_thread(dir);
                 return;
             }
             match result {
@@ -536,6 +547,7 @@ impl Subtitles {
             // starts from the settings then in force, and a failed start is retried there
             // rather than every frame of this one.
             self.applied = None;
+            self.suppress_retry = false;
             if !settings.on {
                 if self.status.state != ProviderState::Idle {
                     self.status = ProviderStatus::idle();
@@ -652,7 +664,9 @@ impl Subtitles {
         let found = model::check_dir_files(&self.model_dir, &manifest);
         if found.state != ModelState::Ready {
             // The files can disappear between shows. Store the fresh non-Ready diagnosis so
-            // `available()` and the dialog stop reporting the cached Ready state.
+            // `available()` and the dialog stop reporting the cached Ready state, and drop any
+            // in-flight check for the folder it superseded.
+            self.cancel_verification();
             self.model = found.clone();
             self.checked = true;
             self.verify_error = None;
@@ -664,6 +678,7 @@ impl Subtitles {
             // `start` repeats the presence check; if that is what failed, keep its diagnosis.
             let found = model::check_dir_files(&self.model_dir, &manifest);
             if found.state != ModelState::Ready {
+                self.cancel_verification();
                 self.model = found;
                 self.checked = true;
                 self.verify_error = None;

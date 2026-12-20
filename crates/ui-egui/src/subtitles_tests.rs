@@ -482,13 +482,41 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
         subs.begin_download(hook);
         subs.cancel_download();
         let mut reported = None;
-        for _ in 0..200 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while subs.download.is_some() && std::time::Instant::now() < deadline {
             reported = subs.sync(&settings, true);
-            if reported.is_some() || subs.download.is_none() {
+            if reported.is_some() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        assert!(subs.download.is_none(), "the cancelled worker finishes");
         assert_eq!(reported, None, "a cancelled download must not activate its result or retry the start");
     }
+}
+
+/// An agent clicking Download is held to the folder grant in force when the job started: the
+/// worker cannot write the model under the host's root when that root is outside the grant.
+#[test]
+fn an_agent_folder_grant_confines_the_model_download() {
+    use deckcraft_engine::file_access::{self, AutomationRoots};
+    use std::sync::Arc;
+    let allowed = temp_dir("agent-root");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let roots = AutomationRoots::new(&[], &[allowed.clone()]).expect("roots").expect("some");
+    let hook: crate::services::ModelDownloadFn = Arc::new(|_, dir, _| file_access::check_write_path(dir).map_err(|e| e));
+    let mut subs = Subtitles::default();
+    file_access::confine(Some(&roots), || subs.begin_download(hook));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while subs.download.is_some() && std::time::Instant::now() < deadline {
+        subs.sync(&on(SubtitleSettings::default()), false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(subs.download.is_none(), "the download worker finishes");
+    assert!(
+        subs.download_error.as_deref().is_some_and(|e| e.contains("automation path rejected")),
+        "the install root outside the grant is refused: {:?}",
+        subs.download_error
+    );
 }
