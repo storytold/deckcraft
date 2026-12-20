@@ -15,9 +15,14 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
-    // An open take is saved before the guard clears the show; a retryable refusal keeps it and
-    // reports the error instead of losing the buffers.
-    app.finish_take_for_close()?;
+    // Quit saves any open take before the guard clears the show; Close only finalizes a take
+    // owned by the active deck, so an unrelated presentation's recording is neither committed nor
+    // able to block this close. A retryable refusal keeps the take and reports the error.
+    let active_uid = app.session.active().map(|d| d.uid);
+    let owns_show = app.show.as_ref().is_some_and(|show| show.doc_uid.is_none_or(|uid| Some(uid) == active_uid));
+    if matches!(scope, CloseScope::Quit) || owns_show {
+        app.finish_take_for_close()?;
+    }
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).into_iter().collect(),
         _ => app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect(),

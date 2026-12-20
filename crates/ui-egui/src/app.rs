@@ -510,6 +510,11 @@ impl SlideApp {
         let closing = ctx.input(|i| i.viewport().close_requested());
         if closing {
             self.set_pending_close(ctx, true);
+            // A new close request is a fresh attempt: retry a retained take and do not let a
+            // screen-take failure from an earlier, unrelated action cancel this close.
+            self.close_take_refused = false;
+            self.session.screen_insert_failed = false;
+            self.session.screen_finish_failed = false;
         }
         let pending = self.pending_close(ctx);
         let continued = pending && !closing;

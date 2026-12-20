@@ -2375,6 +2375,18 @@ fn a_rejected_close_save_keeps_the_show_for_a_retry() {
     assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold));
     let show = app.show.as_ref().expect("the refused take's show stays");
     assert!(show.record_view.awaiting_retry, "the take stays retained for retry");
+    // The user restores the bad stroke and requests close again: the fresh request retries.
+    {
+        let show = app.show.as_mut().unwrap();
+        show.recorded[0].1 = vec![(1.0, 1.0), (2.0, 2.0)];
+        app.close_take_refused = false;
+    }
+    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the saved deck holds for the quit dialog");
+    assert!(app.show.is_none(), "the retried close saved and dropped the show");
+    assert!(
+        app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink),
+        "the retried save committed the take"
+    );
 }
 
 /// Even a rejected take is never replaced or re-saved by a playback start: the open show and its

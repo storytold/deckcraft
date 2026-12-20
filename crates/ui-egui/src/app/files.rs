@@ -197,7 +197,11 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
-        if let Err(problem) = self.finish_take_for_close() {
+        // Only the active deck's close finalizes its own Show take; a take owned by another open
+        // presentation must not be committed or block this close.
+        let active_uid = self.session.active().map(|d| d.uid);
+        let owns_show = self.show.as_ref().is_some_and(|show| show.doc_uid.is_none_or(|uid| Some(uid) == active_uid));
+        if owns_show && let Err(problem) = self.finish_take_for_close() {
             self.set_status(problem);
             return;
         }
