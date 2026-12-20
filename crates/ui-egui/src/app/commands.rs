@@ -79,6 +79,17 @@ impl SlideApp {
             self.set_status(error.clone());
             return Err(error);
         }
+        let pastes_slides = id == "edit.paste"
+            || (id == "edit.batch"
+                && params
+                    .get("commands")
+                    .and_then(Value::as_array)
+                    .is_some_and(|commands| commands.iter().any(|c| c.get("id").and_then(Value::as_str) == Some("edit.paste"))));
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && pastes_slides && !self.session.clipboard.slides.is_empty() {
+            let error = "finish or cancel the recorded take before pasting slides".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
         let r = if is_ui_command(id) {
