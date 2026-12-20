@@ -532,12 +532,17 @@ where
     Option::<String>::deserialize(deserializer).map(|lang| lang.map(|value| value.chars().take(256).collect()))
 }
 
+macro_rules! inherit_missing {
+    ($run:ident, $parent:ident, $($field:ident),+) => {
+        $(if $run.$field.is_none() { $run.$field.clone_from(&$parent.$field); })+
+    };
+}
+
 impl RunProps {
     pub fn inherit(&mut self, p: &RunProps) {
-        macro_rules! take {
-            ($($f:ident),*) => { $( if self.$f.is_none() { self.$f.clone_from(&p.$f); } )* };
-        }
-        take!(
+        inherit_missing!(
+            self,
+            p,
             font,
             font_ea,
             font_cs,
@@ -562,12 +567,17 @@ impl RunProps {
             no_proof,
             normalize_height
         );
-        if self.own_effects != Some(true) {
-            take!(shadow, inner_shadow, glow, reflection, soft_edge);
-            // An explicit list at the nearest style stops inheritance from more distant ones.
-            if self.own_effects.is_none() || p.own_effects == Some(true) {
-                self.own_effects = p.own_effects;
-            }
+        self.inherit_effects(p);
+    }
+
+    fn inherit_effects(&mut self, p: &RunProps) {
+        if self.own_effects == Some(true) {
+            return;
+        }
+        inherit_missing!(self, p, shadow, inner_shadow, glow, reflection, soft_edge);
+        // An explicit list at the nearest style stops inheritance from more distant ones.
+        if self.own_effects.is_none() || p.own_effects == Some(true) {
+            self.own_effects = p.own_effects;
         }
     }
 }
