@@ -19,11 +19,52 @@ use craft::ui::runtime::access::PopupKind;
 use craft::ui::runtime::commands::{CommandRef, resolve};
 use craft::ui::style::{DataColor, TypeRole};
 use craft::ui::tile_grid::{CaptionPlace, ColumnRule, Tile, TileGrid};
+use deckcraft_model::{Fill, Shape, ShapeKind};
 use egui::{Color32, CornerRadius, Rect, Ui, pos2, vec2};
 use serde_json::{Value, json};
 
-/// Opens the picture adjustment, style, border, crop and size groups.
+// shape.fill edits the entire selection, including solid fills and group members.
+pub(super) fn picture_fill_selection(shapes: &[&Shape]) -> bool {
+    !shapes.is_empty() && shapes.iter().all(|s| matches!(s.kind, ShapeKind::Shape) && matches!(s.fill, Some(Fill::Picture(_))))
+}
+
+fn transparency_menu(ui: &mut Ui, command: &'static str) {
+    let opener = Button::new(tl!("Transparency"))
+        .icon(Icon::Transparency.id())
+        .arrangement(Arrangement::Stacked)
+        .trailing_icon(DisclosureGlyph::menu_button())
+        .popup(PopupKind::Menu)
+        .show(ui);
+    Menu::new(tl!("Transparency")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+        for transparency in [0.0, 0.15, 0.3, 0.5, 0.65, 0.8, 0.95] {
+            if MenuItem::command(CommandRef::with_params(command, json!({"transparency": transparency})))
+                .label(format!("{}%", (transparency * 100.0) as i32))
+                .show(ui)
+                .ran
+            {
+                cx.request_close();
+            }
+        }
+    });
+}
+
+/// Picture-filled shapes use fill commands. The picture commands target standalone pictures.
 pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    if app.session.active().is_some_and(|st| picture_fill_selection(&st.selected_shapes())) {
+        row.group(RibbonGroup::new("picture.fill", tl!("Picture Fill"), Icon::ShapeFill.id().into()), |ui| {
+            transparency_menu(ui, "shape.fill");
+            Stack::new().show(ui, |ui, _| {
+                for (label, tile) in [("Tile Picture", true), ("Stretch Picture", false)] {
+                    Button::command(CommandRef::with_params("shape.fill", json!({"pictureProps": {"tile": tile}}))).label(tl!(label)).show(ui);
+                }
+                Button::command(CommandRef::with_params("view.pane", json!({"pane": "format", "tab": "fill"})))
+                    .icon(Icon::FormatBackground.id())
+                    .label(tl!("Picture Fill Options"))
+                    .show(ui);
+            });
+        });
+        return;
+    }
     row.group(RibbonGroup::new("picture.adjust", tl!("Adjust"), Icon::Corrections.id().into()), |ui| {
         let opener = Button::new(tl!("Remove\nBackground"))
             .enabled(resolve(ui.ctx(), "picture.removeBackground").enabled)
@@ -120,23 +161,7 @@ pub(crate) fn picture_format(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
         });
-        let opener = Button::new(tl!("Transparency"))
-            .icon(Icon::Transparency.id())
-            .arrangement(Arrangement::Stacked)
-            .trailing_icon(DisclosureGlyph::menu_button())
-            .popup(PopupKind::Menu)
-            .show(ui);
-        Menu::new(tl!("Transparency")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            for transparency in [0.0, 0.15, 0.3, 0.5, 0.65, 0.8, 0.95] {
-                if MenuItem::command(CommandRef::with_params("picture.adjust", json!({"transparency": transparency})))
-                    .label(format!("{}%", (transparency * 100.0) as i32))
-                    .show(ui)
-                    .ran
-                {
-                    cx.request_close();
-                }
-            }
-        });
+        transparency_menu(ui, "picture.adjust");
         Stack::new().show(ui, |ui, _| {
             Button::command("app.changePictureDialog").icon(Icon::ChangePicture.id()).label(tl!("Change Picture")).show(ui);
             Button::command("picture.reset").icon(Icon::ResetPicture.id()).label(tl!("Reset Picture")).show(ui);
