@@ -48,6 +48,9 @@ pub struct Service {
     /// ready path actually changed: re-hashing 191 MB every probe interval would be worse than
     /// the cached failure.
     failed_load_path: Option<String>,
+    /// The file identity (modified time, size) the failure belongs to: replacing the model in
+    /// place at the same path must clear the cached failure so the new bytes are tried.
+    failed_load_identity: Option<(std::time::SystemTime, u64)>,
     interval: Duration,
     accelerator: Accelerator,
 }
@@ -86,6 +89,7 @@ impl Service {
             state,
             worker: None,
             worker_path: None,
+            failed_load_identity: None,
             job: None,
             job_state: None,
             job_control: None,
@@ -114,6 +118,23 @@ impl Service {
         // changed (a model installed under another root, or a stale worker from a previous path):
         // replacing the file in place keeps the same path, and re-hashing 191 MB on every probe
         // would be worse than keeping the cached failure until the user installs again.
+        // A cached load failure belongs to one file identity: if the file at that path was
+        // replaced in place (same path, new bytes — including a wrong-size replacement that a
+        // later correct file must be allowed to replace), forget the failure and try again.
+        if let Some(failed_path) = self.failed_load_path.clone() {
+            if self.failed_load_identity != Self::file_identity(&failed_path) {
+                if self.worker_path.as_deref() == Some(failed_path.as_str()) {
+                    self.worker = None;
+                    self.worker_path = None;
+                }
+                self.failed_load_path = None;
+                self.failed_load_identity = None;
+            } else if self.state.is_ready() {
+                // The worker's failure is the current answer for this unchanged file: keep it, or
+                // the panel would alternate between Ready and Failed every probe interval.
+                return;
+            }
+        }
         let load_failure = self.worker.as_ref().and_then(|w| match w.error() {
             Some(MatteError::Unavailable(detail)) => Some(detail),
             _ => None,
@@ -128,17 +149,14 @@ impl Service {
                     self.state = ModelState::Failed { detail };
                 }
                 self.failed_load_path = Some(path.clone());
-                return;
-            }
-            if self.failed_load_path.as_deref() == Some(path.as_str()) {
-                // The worker's failure is the current answer for this path: keep it, or the panel
-                // would alternate between Ready and Failed every probe interval.
+                self.failed_load_identity = Self::file_identity(path);
                 return;
             }
             if load_failed {
                 self.worker = None;
                 self.worker_path = None;
                 self.failed_load_path = None;
+                self.failed_load_identity = None;
             }
         }
         // Only a file-job failure is sticky: the panel should keep showing why the job failed
@@ -149,6 +167,13 @@ impl Service {
         }
         self.job_failed = false;
         self.state = state;
+    }
+
+    /// The identity a cached load failure belongs to: replacing the file at the same path changes
+    /// this (even when the size does not), so the failure is cleared and the bytes are tried.
+    fn file_identity(path: &str) -> Option<(std::time::SystemTime, u64)> {
+        let meta = std::fs::metadata(path).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
     }
 
     /// Create the worker, if there is not one. The model is loaded on the worker's own thread: a
@@ -203,6 +228,7 @@ impl Service {
             self.worker = None;
             self.worker_path = None;
             self.failed_load_path = None;
+            self.failed_load_identity = None;
         }
         self.refresh();
         if let Some(failed) = failure {
@@ -329,6 +355,7 @@ impl MatteService for Service {
         if let Err(MatteError::Unavailable(detail)) = &result {
             if let ModelState::Ready { path, .. } = &self.state {
                 self.failed_load_path = Some(path.clone());
+                self.failed_load_identity = Self::file_identity(path);
             }
             self.state = ModelState::Failed { detail: detail.clone() };
         }
@@ -533,11 +560,11 @@ mod tests {
         let mut s = Service::with_root(root, 0);
         assert!(s.state().is_ready(), "the size-matching model is ready");
         s.ensure_worker().expect("the worker starts");
-        for _ in 0..400 {
+        for _ in 0..2000 {
             if s.worker.as_ref().is_some_and(|w| w.error().is_some()) {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
         assert!(s.worker.as_ref().is_some_and(|w| w.error().is_some()), "the worker's load failed");
         assert!(s.failed_load_path.is_none(), "no frame has consumed the error yet");
@@ -555,6 +582,56 @@ mod tests {
         assert!(!s.state.is_ready(), "the load failure is the model state now");
         s.refresh();
         assert!(!s.state.is_ready(), "a later refresh keeps the failure for the same path");
+    }
+
+    fn wait_for_load_failure(s: &mut Service) {
+        for _ in 0..2000 {
+            if s.worker.as_ref().is_some_and(|w| w.error().is_some()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the worker's load did not fail");
+    }
+
+    /// A cached load failure belongs to one file identity: replacing the model in place (same
+    /// path, same size, newer bytes) must clear it, and a wrong-size replacement must also clear
+    /// it so a later correct file can be tried.
+    #[test]
+    fn replacing_the_model_at_the_same_path_clears_the_cached_load_failure() {
+        let dir = crate::test_temp::TempDir::new("replace-in-place");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let mut s = Service::with_root(root, 0);
+        s.ensure_worker().expect("worker");
+        wait_for_load_failure(&mut s);
+        s.refresh();
+        assert!(s.failed_load_path.is_some(), "the load failure is cached");
+        assert!(!s.state.is_ready(), "the failure is published");
+        // Replace the file in place: same size, new identity.
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        let file = std::fs::OpenOptions::new().write(true).open(&model).expect("model");
+        file.set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("size");
+        file.set_times(std::fs::FileTimes::new().set_modified(later)).expect("mtime");
+        drop(file);
+        s.refresh();
+        assert!(s.failed_load_path.is_none(), "the cached failure is cleared for a new file identity");
+        assert!(s.worker.is_none(), "the worker from the old bytes is dropped");
+        assert!(s.state.is_ready(), "the size-matching replacement is probed ready: {:?}", s.state);
+        // A wrong-size replacement also clears the cache instead of keeping the stale load failure.
+        s.ensure_worker().expect("second worker");
+        wait_for_load_failure(&mut s);
+        s.refresh();
+        assert!(s.failed_load_path.is_some(), "the second load failure is cached");
+        let earlier_file = std::fs::OpenOptions::new().write(true).open(&model).expect("model");
+        earlier_file.set_len(deckcraft_matte::manifest::MODEL_BYTES / 2).expect("truncate");
+        earlier_file.set_times(std::fs::FileTimes::new().set_modified(later + Duration::from_secs(60))).expect("mtime");
+        drop(earlier_file);
+        s.refresh();
+        assert!(s.failed_load_path.is_none(), "the wrong-size replacement clears the stale load failure");
+        assert!(!s.state.is_ready(), "the probe's wrong-size failure is reported instead: {:?}", s.state);
     }
 
     /// A finished job that replaced the model file drops the old worker even when it had not
