@@ -62,6 +62,17 @@ fn handshake_and_tool_list() {
     assert!(s.handle_line("{}").is_some());
 }
 
+/// #2576: the listing names the open presentations.
+#[test]
+fn list_presentations_names_the_open_documents() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let r = tool(&mut s, "list_presentations", json!({}));
+    let docs = r["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1, "{r}");
+    assert_eq!(docs[0]["active"], true, "{r}");
+}
+
 /// #1151: `insert_chart` takes x, y, w and h like `insert_picture` and `insert_table`.
 #[test]
 fn insert_chart_takes_a_box() {
@@ -305,11 +316,12 @@ fn export_tool_lists_txt_and_writes_crlf() {
 fn export_rejects_unknown_format() {
     let mut s = Server::new(Box::new(Headless::new()));
     tool(&mut s, "new_presentation", json!({"theme": "Harbor"}));
-    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}.docx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let r = call(&mut s, 1, "tools/call", json!({"name": "export", "arguments": {"path": path.to_str().unwrap(), "format": "docx"}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
-    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("docx"), "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unknown format") && text.contains("docx"), "{text}");
     assert!(!path.exists(), "nothing may be written for an unknown format");
 }
 

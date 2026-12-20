@@ -126,12 +126,20 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "engine.key" => {
             let Some(key) = s("key") else { return err("missing `key`") };
-            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
-                app.stop_anim_preview();
-                return ok(json!({"preview": false}));
-            }
-            if app.show.as_ref().is_some_and(|show| !show.ended) {
-                let params = json!({"key": key});
+            // While a show runs or a modal dialog is open, a physical key reaches the show or the
+            // dialog, not the session behind it, so queue the key as window input there, as `ui.key`
+            // does (#2775). Sending it to the session instead would answer `handled` for acting on
+            // the document behind the dialog (Escape exits text editing) while the dialog stays open.
+            let showing = app.show.as_ref().is_some_and(|show| !show.ended);
+            let modal = !showing && crate::dialogs::modal_open(ctx);
+            if showing || modal {
+                let mut params = json!({"key": key});
+                if modal {
+                    let mods = mods_from(p);
+                    params["shift"] = json!(mods.shift);
+                    params["alt"] = json!(mods.alt);
+                    params["command"] = json!(mods.cmd);
+                }
                 if let Some(result) = craft::automation::synthetic::input_method("ui.key", &params, &host, egui::ViewportId::ROOT, &|_, _| None) {
                     return match result {
                         Ok(()) => {
@@ -141,6 +149,10 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         Err(error) => err(error),
                     };
                 }
+            }
+            if app.anim_preview_active() && app.show.is_none() && matches!(key.to_ascii_lowercase().as_str(), "escape" | "esc") {
+                app.stop_anim_preview();
+                return ok(json!({"preview": false}));
             }
             wrap(app.session.key(key, mods_from(p)).map_err(|e| e.to_string()))
         }
@@ -218,7 +230,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 p.get("edit").and_then(Value::as_bool).unwrap_or(false),
             );
             match s("path") {
-                Some(path) => match app.host.files().write(Path::new(path), &png, craft::host::WriteIntent::SaveAs) {
+                Some(path) => match write_capture(app, Path::new(path), &png) {
                     Ok(_) => ok(json!({"path": path, "width": w, "height": h})),
                     Err(e) => err(e),
                 },
@@ -473,11 +485,18 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
     app.session.active().map(|document| DocumentId::new(app.session.active_generation(), document.revision))
 }
 
+fn capture_intent(saves_to_page: bool) -> craft::host::WriteIntent {
+    // A page host treats SaveAs as adopting the presentation file. Captures are copies.
+    if saves_to_page { craft::host::WriteIntent::Save } else { craft::host::WriteIntent::SaveAs }
+}
+
+fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craft::host::FileError> {
+    app.host.files().write(path, bytes, capture_intent(app.host.files().saves_to_page()))
+}
+
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
-    channel.finish_captures(finished, &mut |path, bytes| {
-        app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
-    });
+    channel.finish_captures(finished, &mut |path, bytes| write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string()));
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {
@@ -536,6 +555,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     let (rehearse, preview, presenter) = (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?);
     if preview && (rehearse || presenter) {
         return Err("`transitionPreview` cannot be combined with `rehearse` or `presenter`".into());
+    }
+    if presenter && app.presenter_disabled {
+        return Err("presenter view is disabled by the host".into());
     }
     let reading = flag("reading")? || preview;
     let from = app.show_from(params)?;
@@ -1042,6 +1064,58 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn show_start_rejects_disabled_presenter_without_starting_a_show() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({}))?;
+        let (sender, receiver) = mpsc::channel();
+        let mut harness =
+            harness_with(session, crate::Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)), |platform| {
+                platform.control = Some(ControlChannel::new(receiver))
+            });
+        harness.state_mut().disable_presenter_view();
+
+        let reply = call(&mut harness, &sender, "show.start", json!({"presenter": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply["error"].as_str().is_some_and(|error| error.contains("presenter view is disabled")), "{reply}");
+        assert!(harness.state().show.is_none(), "a rejected presenter request does not start a show");
+
+        for params in [json!({}), json!({"presenter": false})] {
+            let reply = call(&mut harness, &sender, "show.start", params)?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            let show = harness.state().show.as_ref().expect("ordinary audience show started");
+            assert!(!show.presenter, "host-disabled playback remains an audience show");
+            harness.state_mut().show = None;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ui_set_keeps_the_presenter_preference_when_the_host_disables_presenter_view() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |platform| platform.control = Some(ControlChannel::new(receiver)),
+        );
+        harness.state_mut().ui.presenter_view = true;
+        harness.state_mut().disable_presenter_view();
+
+        for on in [false, true] {
+            let reply = call(&mut harness, &sender, "ui.set", json!({"presenterView": on}))?;
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["result"]["presenterView"], on);
+            assert_eq!(harness.state().ui.presenter_view, on);
+        }
+
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.presenter", "params": {"on": true}}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["result"], json!({"on": false, "window": false}));
+        assert!(harness.state().ui.presenter_view);
+        Ok(())
+    }
+
     /// A screenshot needs passes to settle before it is issued: an idle window keeps asking for them until it is.
     #[test]
     fn a_screenshot_keeps_an_idle_window_painting_until_it_is_issued() -> Result<(), Box<dyn Error>> {
@@ -1317,3 +1391,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod capture_tests;
