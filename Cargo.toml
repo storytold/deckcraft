@@ -148,7 +148,8 @@ egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev
 eframe = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe" }
 egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe" }
 egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "c81dc5608eb54a4c3ab3894ac1bc4401a1c1befe" }
-winit = { git = "https://github.com/storytold/winit.git", rev = "0dfcec0eb62fda5904137a63a6dd0c3d83295f45" }
+# Keep the egui and winit forks paired as specified by craft::egui_fork.
+winit = { git = "https://github.com/storytold/winit.git", rev = "229c560b19c161fbb3799fe77c727a6c658b94e2" }
 # END port-kit framework overrides
 
 [workspace.metadata.cl]
