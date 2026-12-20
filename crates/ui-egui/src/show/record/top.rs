@@ -145,10 +145,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         // video-export request, which belongs to the export section.
         app.set_status("Screen recording is not available yet.");
     }
-    // A refused microphone that the user asks for again gets a new start attempt. Read the
-    // failure first: the click clears it.
-    let mic_failed = rec.devices.mic.failed;
-    if devices::mic_button(&mut right_ui, rec, now) && mic_failed {
+    // An explicit Off → On (or retry after a refused device) gets a fresh start attempt; a
+    // failed start still suppresses automatic retries until the user asks again.
+    if devices::mic_button(&mut right_ui, rec, now) && rec.devices.mic.status == devices::DeviceStatus::On {
         show.mic_tried = false;
     }
     if devices::camera_button(&mut right_ui, rec, now) {

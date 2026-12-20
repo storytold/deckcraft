@@ -392,6 +392,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             }
         }
     } else if show.mic_ok {
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         show.close_mic(app.services.mic.as_deref_mut());
     }
     if !keep {

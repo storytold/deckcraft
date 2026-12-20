@@ -169,7 +169,13 @@ fn open_capture_into(
             return;
         }
         if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+            if !is_current() {
+                return;
+            }
             dead.store(true, Ordering::Relaxed);
+        }
+        if !is_current() {
+            return;
         }
         keep_stream_error(&slot, &e);
     };
@@ -185,6 +191,10 @@ fn open_capture_into(
                     }
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
+                        if live_f32.load(Ordering::Relaxed) != generation {
+                            spill.clear();
+                            return;
+                        }
                         let all = std::mem::take(&mut spill);
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
@@ -207,6 +217,10 @@ fn open_capture_into(
                     }
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
+                        if live_i16.load(Ordering::Relaxed) != generation {
+                            spill.clear();
+                            return;
+                        }
                         let all = std::mem::take(&mut spill);
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);

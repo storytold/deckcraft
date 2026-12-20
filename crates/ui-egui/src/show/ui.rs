@@ -53,6 +53,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         app.session.set_active(i);
     }
     let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
+        if app.show.as_ref().is_some_and(|show| show.mic_tried) {
+            app.stop_mic();
+        }
         app.show = None;
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
@@ -538,9 +541,6 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
-        if show.mic_tried {
-            app.stop_mic();
-        }
         app.media.stop_owned(crate::media::Owner::Show);
         // One close boundary for takes started from the Record view, from control, or from a
         // rehearsal. A control `show.end` already saved and cleared `captured`, so this cannot
@@ -552,6 +552,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             show.record_view.captured = true;
             app.show = Some(show);
             return;
+        }
+        if show.mic_tried {
+            app.stop_mic();
         }
         let last = show.state.slide;
         let _ = app.run("slide.go", json!({"index": last}));

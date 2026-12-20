@@ -434,7 +434,7 @@ impl Show {
     /// Advance the show's own clocks and automatic steps on a hidden logic pass. Drawing is a
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
-    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
+    pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mut mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
         let now = self.clock(now);
         self.last_now = self.last_now.max(now);
         self.tick_triggers(doc, now);
@@ -445,6 +445,11 @@ impl Show {
         let mut actions = Vec::new();
         let mut keep = self.queue_clock_actions(doc, now, &mut actions);
         for action in actions {
+            // The visible path hands off the departing slide's narration before navigating; a
+            // hidden auto-advance must do the same or its buffer lands on the next slide.
+            if self.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
+                take_narration(mic.as_deref_mut(), self, self.state.slide);
+            }
             if !self.apply(action, doc, now) {
                 keep = false;
             }
@@ -1295,6 +1300,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         show.record_view.captured = false;
         show.take_sealed = false;
         show.take_save_failed = false;
+        show.mic_ok = false;
         app.set_status("Recording discarded: the slides changed during the take.");
         return TakeSave::Discarded;
     }
@@ -1311,6 +1317,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         if show.mic_tried {
             app.stop_mic();
         }
+        show.mic_ok = false;
         show.stash_ink(&doc, show.state.slide, live, now);
         show.stash_laser(show.state.slide, live);
         if live {
@@ -1375,6 +1382,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
     if !failed.is_empty() {
         show.take_save_failed = true;
         show.take_sealed = false;
+        show.mic_ok = false;
     } else {
         show.take_sealed = false;
         show.take_save_failed = false;

@@ -166,8 +166,11 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
-        let keep = show.advance_hidden(&doc, show_time);
+        let keep = show.advance_hidden(&doc, show_time, self.services.mic.as_deref_mut());
         if !keep {
+            if show.mic_tried {
+                self.stop_mic();
+            }
             self.show = None;
             return;
         }
