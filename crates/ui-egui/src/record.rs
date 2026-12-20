@@ -252,7 +252,7 @@ impl SlideApp {
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
         if let Some((wav, target)) = self.record.take_pending() {
-            if let Err(e) = self.insert_audio(wav.clone(), target.clone()) {
+            if let Err(e) = self.insert_audio(wav.clone(), target) {
                 self.record.stash_pending(wav, target);
                 return Err(e);
             }
@@ -265,7 +265,7 @@ impl SlideApp {
                 return Err(e);
             }
         };
-        match self.insert_audio(wav.clone(), target.clone()) {
+        match self.insert_audio(wav.clone(), target) {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.record.stash_pending(wav, target);
