@@ -36,6 +36,9 @@ pub fn run(root: &Path) -> Result<(), String> {
             .current_dir(root)
             .args([
                 "tree",
+                // Keep the repeated-dependency marker plain even under CARGO_TERM_COLOR=always.
+                "--color",
+                "never",
                 "--locked",
                 "--target",
                 target,
