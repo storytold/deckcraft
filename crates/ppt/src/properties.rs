@@ -48,11 +48,17 @@ fn section<'a>(stream: &'a [u8], fmtid: &[u8; 16]) -> Option<&'a [u8]> {
         return None;
     }
     // A property set stream holds one or two sections ([MS-OLEPS] §2.21).
-    let count = u32_at(stream, 24)?.min(2) as usize;
+    let listed = u32_at(stream, 24)? as usize;
+    let count = listed.min(2);
     for i in 0..count {
         let at = 28 + i * 20;
         if stream.get(at..at + 16)? == fmtid.as_slice() {
             let off = u32_at(stream, at + 16)? as usize;
+            // A section follows the header and its whole section list, four-byte aligned, as a
+            // value follows its section's table and is aligned ([MS-OLEPS] A2.19, A2.21).
+            if off < 28 + listed * 20 || !off.is_multiple_of(4) {
+                return None;
+            }
             let size = u32_at(stream, off)? as usize;
             if size < 8 {
                 return None;
@@ -156,7 +162,7 @@ fn decode_lpstr(bytes: &[u8], code_page: u16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{VT_I2, VT_LPSTR, VT_LPWSTR, code_page, decode_lpstr, string};
+    use super::{VT_I2, VT_LPSTR, VT_LPWSTR, code_page, decode_lpstr, section, string};
 
     /// [MS-OLEPS] §2.5: 1200 makes an LPSTR UTF-16LE, 65001 is UTF-8, and a missing code page
     /// is Windows-1252.
@@ -173,6 +179,20 @@ mod tests {
     }
 
     /// [MS-OLEPS] §2.19: a value offset must follow the property table and be four-byte aligned.
+    /// [MS-OLEPS] A2.21: a section offset follows the header and its section list, aligned.
+    #[test]
+    fn a_section_offset_inside_the_header_is_rejected() {
+        let fmtid = [0x11u8; 16];
+        let mut stream = vec![0u8; 48];
+        stream[0..2].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        stream[24..28].copy_from_slice(&1u32.to_le_bytes());
+        stream[28..44].copy_from_slice(&fmtid);
+        for bad in [0u32, 28, 46] {
+            stream[44..48].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(section(&stream, &fmtid), None, "offset {bad} is inside the header, the list or unaligned");
+        }
+    }
+
     #[test]
     fn property_offsets_inside_the_table_are_rejected() {
         let mut section = vec![0u8; 31];

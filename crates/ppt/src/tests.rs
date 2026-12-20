@@ -1030,7 +1030,7 @@ fn property_set(sections: &[([u8; 16], Vec<u8>)]) -> Vec<u8> {
 }
 
 /// The base one-slide `.ppt` with both standard streams and the user-defined
-/// DocumentSummaryInformation section after the standard one.
+/// DocumentSummaryInformation section ahead of the standard one.
 fn file_with_legacy_properties() -> Vec<u8> {
     let (cu, doc, pics) = streams(0xE391_C05F);
     let summary = property_set(&[(
@@ -1045,8 +1045,8 @@ fn file_with_legacy_properties() -> Vec<u8> {
         ]),
     )]);
     let doc_summary = property_set(&[
-        (DOC_SUMMARY_FMTID, property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Category")), (15, vt_lpstr(b"Legacy Company"))])),
         (USER_FMTID, property_section(&[(2, vt_lpstr(b"Wrong Category")), (15, vt_lpstr(b"Wrong Company"))])),
+        (DOC_SUMMARY_FMTID, property_section(&[(1, vt_codepage(1252)), (2, vt_lpstr(b"Legacy Category")), (15, vt_lpstr(b"Legacy Company"))])),
     ]);
     crate::cfb::build(&[
         ("Current User", &cu),
