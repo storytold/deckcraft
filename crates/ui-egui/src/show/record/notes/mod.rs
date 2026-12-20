@@ -73,7 +73,7 @@ pub(super) fn editor(
     configure: impl for<'a> FnOnce(egui::TextEdit<'a>) -> egui::TextEdit<'a>,
 ) -> egui::text_edit::TextEditOutput {
     let before = draft.text.clone();
-    let mut edit = configure(egui::TextEdit::multiline(&mut draft.text));
+    let mut edit = configure(egui::TextEdit::multiline(&mut draft.text)).font(egui::FontId::proportional(look.size));
     if let Some(color) = look.color {
         edit = edit.text_color(color);
     }
