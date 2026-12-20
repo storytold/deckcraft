@@ -39,7 +39,7 @@ impl SlideApp {
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
     pub fn start_show(&mut self, from: usize, reading: bool) {
-        if let Err(problem) = self.finish_open_take() {
+        if let Err(problem) = self.refuse_open_take() {
             self.set_status(problem);
             return;
         }
@@ -50,7 +50,7 @@ impl SlideApp {
     pub fn start_custom_show(&mut self, name: &str, reading: bool) {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
         let Some(state) = state else { return };
-        if let Err(problem) = self.finish_open_take() {
+        if let Err(problem) = self.refuse_open_take() {
             self.set_status(problem);
             return;
         }
@@ -61,37 +61,14 @@ impl SlideApp {
         }
     }
 
-    /// Finalize a captured take before another show replaces it. A rejected take stays in the
-    /// show and the new start is refused; a closed destination's loss is reported and the show
-    /// closes.
-    pub(crate) fn finish_open_take(&mut self) -> Result<(), String> {
-        let Some(mut show) = self.show.take() else { return Ok(()) };
-        if !(show.rehearse || (show.record && show.record_view.captured)) {
-            self.show = Some(show);
-            return Ok(());
+    /// Refuse to replace a show whose take is still owned by the user. Starting playback or
+    /// another show has no authority to finalize or commit an open take; `show.end` is the
+    /// explicit finalizing path.
+    pub(crate) fn refuse_open_take(&mut self) -> Result<(), String> {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry) {
+            return Err("End the current show to save or discard its recording before starting another.".into());
         }
-        let now = show.end_time();
-        match show::save_take(self, &mut show, now) {
-            show::SaveOutcome::Saved => {
-                if let Some(host) = self.services.presenter.as_mut() {
-                    host.close();
-                }
-                Ok(())
-            }
-            show::SaveOutcome::Retry(problem) => {
-                self.show = Some(show);
-                Err(problem)
-            }
-            show::SaveOutcome::Failed(problem) => {
-                // The old show is discarded: close its presenter link and stop its media like a
-                // terminal show exit, unlike `Retry` which restores the show for another attempt.
-                if let Some(host) = self.services.presenter.as_mut() {
-                    host.close();
-                }
-                self.media.stop_owned(media::Owner::Show);
-                Err(problem)
-            }
-        }
+        Ok(())
     }
 
     /// The current slide's animations are playing on the editor canvas.

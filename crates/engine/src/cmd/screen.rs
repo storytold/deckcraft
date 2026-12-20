@@ -197,7 +197,8 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             ui_only(s, "can only be stopped")?;
             // The encoder writes the file on its thread; the take is inserted on the tick that
             // receives it, so Stop answers at once instead of freezing the UI on encoding.
-            s.screen.stop().map_err(err)?;
+            let now = p.get("now").and_then(Value::as_f64).filter(|t| t.is_finite());
+            s.screen.stop_at(now).map_err(err)?;
             Ok(json!({"action": "stop", "state": "stopping"}))
         }
         "targets" => {

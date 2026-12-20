@@ -60,6 +60,27 @@ fn control_stop_and_pause_finalize_without_a_visible_pass() {
     assert!(!show.record_view.pending_start, "Toggle consumes the queued start instead of leaving it to restart the take");
 }
 
+/// `record.start` starts a take synchronously and reports its state; a retained take that cannot
+/// be saved refuses the start instead of acknowledging a capture that never began.
+#[test]
+fn record_start_reports_the_started_take_and_refuses_a_retained_one() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let v = app.run("record.start", json!({})).unwrap();
+    assert_eq!(v["status"], "recording", "{v}");
+    assert!(app.show.as_ref().is_some_and(|s| s.record), "the Record view is open");
+    {
+        let show = app.show.as_mut().unwrap();
+        show.end_recording();
+        show.record_view.status = RecordStatus::Idle;
+        show.record_view.captured = true;
+        show.record_view.awaiting_retry = true;
+    }
+    let err = app.run("record.start", json!({})).unwrap_err();
+    assert!(err.contains("End the current show"), "the refusal is reported: {err}");
+    assert!(app.show.as_ref().is_some_and(|s| s.record_view.awaiting_retry), "the retained take stayed protected");
+}
+
 /// Record control times follow the show's clock policy (a held show clock), not the raw frame clock.
 #[test]
 fn control_times_follow_the_show_hold_clock() {
@@ -71,13 +92,14 @@ fn control_times_follow_the_show_hold_clock() {
     show.doc_uid = Some(uid);
     show.record = true;
     show.started = true;
-    show.show_start = 0.0;
-    show.set_hold(Some(0.5));
     show.slide_id = Some(doc.slides[0].id);
     show.record_view.devices.mic.status = devices::DeviceStatus::Off;
     let mut rec = std::mem::take(&mut show.record_view);
     rec.start(&mut show, 0.5);
     show.record_view = rec;
+    // begin_recording anchored show_start at 0.5 too; set the origin so show_start + hold = 0.5.
+    show.show_start = 0.0;
+    show.set_hold(Some(0.5));
     let raw = 100.0;
     let now = show.clock(raw);
     assert!((now - 0.5).abs() < 1e-9, "the held show clock reads 0.5 s for a raw 100 s");

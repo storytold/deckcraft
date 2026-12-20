@@ -405,7 +405,7 @@ impl SlideApp {
 
     /// A screen take is still on the encoder: recording, or having its file written after Stop.
     /// Either state needs [`Session::screen_tick`], since the finished take is only inserted there.
-    fn screen_take_busy(&self) -> bool {
+    pub(crate) fn screen_take_busy(&self) -> bool {
         self.session.screen.is_recording() || self.session.screen.is_finishing()
     }
 
@@ -426,7 +426,7 @@ impl SlideApp {
     }
 
     /// The UI clock in seconds, the take's own time base.
-    fn monotonic_secs() -> f64 {
+    pub(crate) fn monotonic_secs() -> f64 {
         craft::platform::clock::monotonic_ms() as f64 / 1000.0
     }
 

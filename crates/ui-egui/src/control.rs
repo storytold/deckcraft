@@ -339,6 +339,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.save" => wrap(app.run("file.save", p.clone())),
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
+            // A control-channel quit has no authority to stop or commit a screen take: direct
+            // Stop is window-only, so refuse while a take is recording or being written.
+            if app.screen_take_busy() {
+                return err("stop the screen recording from the window before quitting");
+            }
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
@@ -599,15 +604,14 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         if app.session.active().and_then(|document| deckcraft_anim::ShowState::play_custom(&document.doc, name)).is_none() {
             return Err(format!("custom show `{name}` has no playable slides"));
         }
-        // Only a request that can actually start may finalize the take that is open now: an
-        // invalid destination leaves the recording running.
-        app.finish_open_take()?;
+        // Starting a show never finalizes an open take; refuse while one is owned.
+        app.refuse_open_take()?;
         app.start_custom_show(name, reading);
     } else {
         let from = from
             .unwrap_or_else(|| if preview { app.session.active().map_or(0, |document| document.selection.slide) } else { app.show_start_index() });
         let presenter = if presenter { crate::show::PresenterStart::Forced } else { crate::show::PresenterStart::Setting };
-        app.finish_open_take()?;
+        app.refuse_open_take()?;
         app.start_show_with(from, reading, presenter);
     }
     if let Some(show) = app.show.as_mut() {
@@ -1058,6 +1062,31 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(reply.to_string().contains("DeckCraft window"), "{reply}");
         assert!(!harness.state().session.screen.is_recording(), "a control request does not record the screen");
+        Ok(())
+    }
+
+    /// A control-channel quit cannot stop or commit a user's screen take: direct screen Stop is
+    /// window-only, so quit is refused while the take records or is written.
+    #[test]
+    fn a_control_quit_cannot_stop_a_running_screen_take() -> Result<(), Box<dyn Error>> {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.set_screen_host(Some(Box::new(OneDisplay)));
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            session,
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.set_ui_caller(true);
+        harness.state_mut().session.execute("show.screenRecord", &json!({"action": "start"}))?;
+        assert!(harness.state().session.screen.is_recording(), "the take is running");
+        let reply = call(&mut harness, &sender, "app.quit", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(reply.to_string().contains("screen recording"), "{reply}");
+        assert!(harness.state().session.screen.is_recording(), "the control quit did not stop the take");
         Ok(())
     }
 

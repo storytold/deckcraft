@@ -203,7 +203,11 @@ fn start(app: &mut SlideApp) {
 }
 
 fn command(app: &mut SlideApp, action: &str) -> bool {
-    match app.run("show.screenRecord", serde_json::json!({"action": action})) {
+    let mut params = serde_json::json!({"action": action});
+    if action == "stop" {
+        params["now"] = serde_json::json!(SlideApp::monotonic_secs());
+    }
+    match app.run("show.screenRecord", params) {
         Ok(_) => {
             app.screen.error = None;
             true

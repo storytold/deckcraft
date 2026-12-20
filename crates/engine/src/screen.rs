@@ -652,6 +652,12 @@ impl ScreenState {
     /// writes the MP4 while the UI keeps running, and the finished take is handed over by
     /// [`take_ended`](Self::take_ended) on a later tick, so Stop never blocks on encoding.
     pub fn stop(&mut self) -> Result<(), ScreenError> {
+        self.stop_at(None)
+    }
+
+    /// Stop the take with the UI clock's stop instant: draining then sends only what was owed at
+    /// Stop, not the time until the first drain tick.
+    pub fn stop_at(&mut self, now: Option<f64>) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
         if active.stopping || active.draining {
             return Err(ScreenError::Busy);
@@ -667,7 +673,7 @@ impl ScreenState {
         // the file is asked for keeps the take's last frame and its length (see `tick`).
         if active.pending.is_some() || !active.due {
             active.draining = true;
-            active.drain_from = None;
+            active.drain_from = now.filter(|t| t.is_finite());
         } else {
             active.stopping = true;
             active.encoder.request_finish();
@@ -757,7 +763,7 @@ impl ScreenState {
         if let Some(f) = active.encoder.failure().map(str::to_string) {
             let why = format!("the screen recording stopped: {f}");
             return if active.frames > 0 {
-                Some(self.end_keeping(&why))
+                Some(self.end_keeping(&why, now))
             } else {
                 self.cancel();
                 Some(why)
@@ -774,7 +780,7 @@ impl ScreenState {
                 Some(Err(e)) => {
                     let why = e.to_string();
                     return if active.frames > 0 {
-                        Some(self.end_keeping(&why))
+                        Some(self.end_keeping(&why, now))
                     } else {
                         self.cancel();
                         Some(why)
@@ -783,7 +789,7 @@ impl ScreenState {
                 None => {
                     let why = ScreenError::Unavailable.to_string();
                     return if active.frames > 0 {
-                        Some(self.end_keeping(&why))
+                        Some(self.end_keeping(&why, now))
                     } else {
                         self.cancel();
                         Some(why)
@@ -799,7 +805,7 @@ impl ScreenState {
             Some(Err(e)) => {
                 let why = e.to_string();
                 return if active.frames > 0 {
-                    Some(self.end_keeping(&why))
+                    Some(self.end_keeping(&why, now))
                 } else {
                     self.cancel();
                     Some(why)
@@ -808,7 +814,7 @@ impl ScreenState {
             None => {
                 let why = ScreenError::Unavailable.to_string();
                 return if active.frames > 0 {
-                    Some(self.end_keeping(&why))
+                    Some(self.end_keeping(&why, now))
                 } else {
                     self.cancel();
                     Some(why)
@@ -825,7 +831,7 @@ impl ScreenState {
         active.frames = active.frames.max(active.encoder.frames());
         let recorded = active.frames > 0;
         match why {
-            Some(w) if recorded => Some(self.end_keeping(&w)),
+            Some(w) if recorded => Some(self.end_keeping(&w, now)),
             Some(w) => {
                 self.cancel();
                 Some(w)
@@ -843,7 +849,7 @@ impl ScreenState {
 
     /// End the take the way a source failure should: stop the host, write the MP4 and keep it.
     /// Nothing recorded means nothing to keep, so the file is removed.
-    fn end_keeping(&mut self, why: &str) -> String {
+    fn end_keeping(&mut self, why: &str, now: f64) -> String {
         let Some(active) = self.active.as_mut() else { return why.to_string() };
         if let Some(host) = self.host.as_mut() {
             host.stop();
@@ -855,7 +861,7 @@ impl ScreenState {
         active.paused_frame = None;
         if active.pending.is_some() || !active.due {
             active.draining = true;
-            active.drain_from = None;
+            active.drain_from = Some(now).filter(|t| t.is_finite());
         } else {
             active.stopping = true;
             active.encoder.request_finish();
@@ -1067,6 +1073,23 @@ mod tests {
         assert_eq!((stopped.width, stopped.height), (160, 120));
         assert!(stopped.path.is_file());
         let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    /// Stop captures the drain cutoff from the caller's clock, not from a later drain tick.
+    #[test]
+    fn a_stop_records_the_drain_cutoff() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [0, 0, 255, 255]));
+        assert_eq!(s.tick(0.0), None);
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [0, 255, 0, 255]));
+        assert_eq!(s.tick(0.0), None);
+        s.stop_at(Some(0.5)).expect("stop");
+        assert_eq!(s.active.as_ref().expect("active take").drain_from, Some(0.5), "the stop instant is the drain cutoff");
+        let path = s.active.as_ref().expect("active take").path.clone();
+        assert!(s.cancel(), "cleanup");
+        assert!(!path.exists());
     }
 
     /// A picture captured after its slot passed sits in `pending`; Stop must still write it (and

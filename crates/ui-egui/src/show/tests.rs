@@ -2218,54 +2218,11 @@ fn an_invalid_show_start_keeps_the_recording_take_running() {
     assert!(app.show.as_ref().is_some_and(|s| s.record && s.capturing && s.record_view.captured), "an invalid custom show leaves the take open");
 }
 
-/// A replacement start that cannot save the old take because its destination is closed discards
-/// the old show and closes its presenter link; a retryable refusal restores it and keeps the link.
+/// Starting playback never finalizes an open take: the new show is refused and the take's
+/// buffers and presenter link stay untouched.
 #[test]
-fn a_failed_replacement_save_closes_the_presenter_and_retry_keeps_it() {
-    struct CountCloses(std::rc::Rc<std::cell::Cell<usize>>);
-    impl craft::web_host::link::WindowLink for CountCloses {
-        fn open(&mut self) -> Result<(), craft::web_host::link::LinkError> {
-            Ok(())
-        }
-        fn state(&self) -> craft::web_host::link::LinkState {
-            craft::web_host::link::LinkState::Open
-        }
-        fn take(&mut self) -> Vec<String> {
-            Vec::new()
-        }
-        fn take_ready(&mut self) -> bool {
-            false
-        }
-        fn post(&mut self, _payload: &str) -> Result<(), craft::web_host::link::LinkError> {
-            Ok(())
-        }
-        fn close(&mut self) {
-            self.0.set(self.0.get() + 1);
-        }
-    }
-    let closes = std::rc::Rc::new(std::cell::Cell::new(0));
-    let services = Services { presenter: Some(Box::new(CountCloses(closes.clone()))), ..Default::default() };
-    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), services);
-    app.start_show(0, false);
-    let doc = app.session.active().unwrap().doc.clone();
-    let slide = doc.slides[0].id;
-    {
-        let show = app.show.as_mut().unwrap();
-        show.begin_recording(0.0);
-        show.record = true;
-        show.record_view.captured = true;
-        show.slide_id = Some(slide);
-        show.timings.push((slide, 1.0));
-        show.doc_uid = Some(u64::MAX);
-    }
-    app.start_show(0, false);
-    assert_eq!(closes.get(), 1, "the discarded show's presenter link is closed");
-    assert!(app.show.is_none(), "the old show is discarded after a failed save");
-    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("is closed")), "{:?}", app.status);
-
-    let closes = std::rc::Rc::new(std::cell::Cell::new(0));
-    let services = Services { presenter: Some(Box::new(CountCloses(closes.clone()))), ..Default::default() };
-    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), services);
+fn a_replacement_start_does_not_finalize_an_open_take() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
     app.start_show(0, false);
     let doc = app.session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;
@@ -2276,11 +2233,17 @@ fn a_failed_replacement_save_closes_the_presenter_and_retry_keeps_it() {
         show.record = true;
         show.record_view.captured = true;
         show.slide_id = Some(slide);
-        show.recorded.push((slide, vec![(f64::NAN, 1.0), (2.0, 3.0)], super::InkMode::Pen, deckcraft_color::Rgba::rgb(255, 0, 0), 2.0, 0));
+        show.timings.push((slide, 1.0));
     }
     app.start_show(0, false);
-    assert_eq!(closes.get(), 0, "a retryable take keeps the presenter open");
-    assert!(app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured), "the rejected take is restored");
+    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the refusal is reported: {:?}", app.status);
+    let show = app.show.as_ref().expect("the open take's show stays");
+    assert!(show.record && show.record_view.captured, "the take stays owned by its show");
+    assert_eq!(show.timings, vec![(slide, 1.0)], "the take's buffers are untouched");
+    assert!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+        "starting playback did not commit the take to the deck"
+    );
 }
 
 /// A show stays bound to its own deck while capturing: switching the active tab to another
@@ -2339,10 +2302,10 @@ fn a_pen_drag_is_recorded_and_saved() {
     assert!(saved, "the recorded pen stroke is saved");
 }
 
-/// Starting another show finalizes a pending take before replacing the show; a rejected take
-/// stays in the show and the new start is refused.
+/// Even a rejected take is never replaced or re-saved by a playback start: the open show and its
+/// buffers stay exactly as they were, for an explicit end/retry or discard.
 #[test]
-fn starting_another_show_keeps_a_rejected_take() {
+fn starting_another_show_never_finalizes_an_open_take() {
     let session = deckcraft_engine::Session::with_new();
     let mut app = crate::test_harness::test_app(session, Services::default());
     app.start_show(0, false);
@@ -2355,23 +2318,15 @@ fn starting_another_show_keeps_a_rejected_take() {
     show.record = true;
     show.record_view.captured = true;
     show.slide_id = Some(slide);
-    show.timings.push((slide, 2.0));
-    app.start_show(0, false);
-    let saved = app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms);
-    assert_eq!(saved, Some(2_000), "the pending take is finalized before the new show replaces it");
-    assert!(!app.show.as_ref().unwrap().record, "a fresh show is running");
-    let show = app.show.as_mut().unwrap();
-    show.begin_recording(0.0);
-    show.doc_uid = Some(uid);
-    show.record = true;
-    show.record_view.captured = true;
-    show.slide_id = Some(slide);
     show.recorded.push((slide, vec![(f64::NAN, 1.0)], super::InkMode::Pen, deckcraft_color::Rgba::BLACK, 2.0, 0));
     app.start_show(0, false);
-    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("could not be saved")), "{:?}", app.status);
+    assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("End the current show")), "the playback start is refused: {:?}", app.status);
+    let show = app.show.as_ref().unwrap();
+    assert!(show.record && show.record_view.captured, "the open take stays in its show");
+    assert_eq!(show.recorded.len(), 1, "its buffers are untouched");
     assert!(
-        app.show.as_ref().is_some_and(|s| s.record && s.record_view.captured),
-        "the rejected take stays in the show and the replacement is refused"
+        app.session.active().unwrap().doc.slides[0].shapes.iter().all(|sh| !deckcraft_engine::cmd::is_recorded_ink(sh)),
+        "nothing was written to the deck by the refused playback start"
     );
 }
 

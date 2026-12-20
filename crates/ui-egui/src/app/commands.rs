@@ -222,9 +222,9 @@ impl SlideApp {
                 {
                     return Err(format!("custom show `{name}` has no playable slides"));
                 }
-                // Validate the destination first: an invalid start must leave an open take
-                // recording instead of finalizing and removing its show.
-                self.finish_open_take()?;
+                // Starting playback has no authority to finalize an open take: refuse while one
+                // is owned by the user, leaving it recording/retained for explicit ending.
+                self.refuse_open_take()?;
                 if let Some(name) = custom {
                     self.start_custom_show(&name, false);
                 } else {
@@ -245,9 +245,27 @@ impl SlideApp {
                 }
             }
             "record.start" => {
-                // The engine command queues the show start that the Record shell picks up on its
-                // next pass (it also validates `from` and an empty deck).
-                return self.session.execute("show.record", p).map_err(|e| e.to_string());
+                if self.audio_recording() {
+                    return Err("Stop or cancel the audio recording first: it owns the microphone".into());
+                }
+                let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
+                let slides = self.session.active().map_or(0, |d| d.doc.slides.len());
+                if slides == 0 {
+                    return Err("no slides".into());
+                }
+                if from >= slides {
+                    return Err(format!("`from` is not a slide: {from}"));
+                }
+                self.refuse_open_take()?;
+                let raw = self.frame_now;
+                self.start_show(from, false);
+                let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
+                show.record = true;
+                show.recording_preview = false;
+                let now = show.clock(raw);
+                let result = crate::show::record::control_now(self, &mut show, crate::show::record::RecordControl::Toggle, now);
+                self.show = Some(show);
+                return result;
             }
             "record.toggle" | "record.pause" | "record.resume" | "record.stop" | "record.reset" | "record.undo" => {
                 let cmd = match id {
