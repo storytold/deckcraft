@@ -877,7 +877,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // History entries and nested batches would change the outer batch's undo chain or hide
         // their failures; refuse them as entries instead of reporting a partial success.
-        if matches!(id, "edit.undo" | "edit.redo" | "edit.batch") {
+        if matches!(id, "edit.undo" | "edit.redo" | "edit.batch" | "text.compose" | "text.commit") {
             failed.push(format!("{id}: cannot run inside a batch"));
             continue;
         }

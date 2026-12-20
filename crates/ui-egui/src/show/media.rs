@@ -72,8 +72,8 @@ pub(crate) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         if show.media_slide != current {
             return false;
         }
-        let Some(clip) = crate::media::find_clip(doc, *id, current) else { return false };
-        app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
+        let Some(slide) = current.and_then(|i| crate::media::clip_on(doc, i, *id)) else { return false };
+        app.media.play(doc_uid, doc, *id, &slide, None, crate::media::Owner::Show);
         false
     });
 }

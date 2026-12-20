@@ -1334,10 +1334,9 @@ fn clear_timing(s: &mut Session, p: &Value) -> Result<Value> {
             if had {
                 n += 1;
             }
-            let bare = sl
-                .transition
-                .as_ref()
-                .is_some_and(|t| t.kind == "none" && t.option.is_empty() && t.advance_on_click && t.sound.is_none() && t.raw.is_none());
+            let bare = sl.transition.as_ref().is_some_and(|t| {
+                t.kind == "none" && t.option.is_empty() && t.advance_on_click && !t.stop_sound && t.sound.is_none() && t.raw.is_none()
+            });
             if bare {
                 sl.transition = None;
             }
@@ -1661,10 +1660,9 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
                 cleared = cleared.saturating_add(1);
                 touched = true;
             }
-            let bare = sl
-                .transition
-                .as_ref()
-                .is_some_and(|t| t.kind == "none" && t.option.is_empty() && t.advance_on_click && t.sound.is_none() && t.raw.is_none());
+            let bare = sl.transition.as_ref().is_some_and(|t| {
+                t.kind == "none" && t.option.is_empty() && t.advance_on_click && !t.stop_sound && t.sound.is_none() && t.raw.is_none()
+            });
             if bare {
                 sl.transition = None;
             }

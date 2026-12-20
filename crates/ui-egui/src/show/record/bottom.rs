@@ -80,7 +80,7 @@ fn record_nav_enabled(show: &Show, doc: &Presentation) -> (bool, bool) {
     let count = doc.slides.len();
     let steps = deckcraft_anim::ShowState::steps(doc, slide);
     let prev = slide > 0 || show.state.step > 0 || show.trans.is_some();
-    let next = slide.saturating_add(1) < count || show.state.step.saturating_add(1) < steps || show.trans.is_some();
+    let next = slide.saturating_add(1) < count || show.state.step < steps || show.trans.is_some();
     (prev, next)
 }
 
@@ -208,11 +208,17 @@ pub(super) fn ui(
         let action = show.state.prev(doc);
         // The chevrons are the Record view's main navigation: the take ends here, on the slide
         // being left, exactly as the keyboard and the reading bar do it.
+        if matches!(action, deckcraft_anim::ShowAction::Slide(_)) {
+            show.stash_annotations(doc, now);
+        }
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
     }
     if next.clicked() && next_on {
         let action = show.state.next(doc);
+        if matches!(action, deckcraft_anim::ShowAction::Slide(_)) {
+            show.stash_annotations(doc, now);
+        }
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
     }
