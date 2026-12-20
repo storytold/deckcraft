@@ -87,6 +87,8 @@ pub struct Show {
     current_slide: usize,
     /// The departing slide whose microphone buffer still needs to be drained into narration.
     pending_departure: Option<usize>,
+    /// A departure whose buffer was already drained synchronously before `apply` ran.
+    drained_departure: Option<usize>,
     pub reading: bool,
     pub presenter: bool,
     /// Preview from the Transitions/Animations tab: exits after the current slide.
@@ -305,6 +307,7 @@ impl Show {
             instance: 0,
             current_slide: state.slide,
             pending_departure: None,
+            drained_departure: None,
             state,
             reading,
             presenter,
@@ -655,6 +658,7 @@ impl Show {
     pub(crate) fn begin_recording(&mut self, now: f64) {
         self.current_slide = self.state.slide;
         self.pending_departure = None;
+        self.drained_departure = None;
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -846,11 +850,12 @@ impl Show {
                 self.ended = false;
                 let departing = self.current_slide;
                 self.current_slide = i;
-                if self.rehearse || (self.record && self.record_view.captured) {
-                    self.timings.push((departing, now - self.slide_start));
-                }
+                let already_drained = self.drained_departure.take() == Some(departing);
                 if self.keeps_recording() {
-                    self.pending_departure.get_or_insert(departing);
+                    self.timings.push((departing, now - self.slide_start));
+                    if !already_drained {
+                        self.pending_departure.get_or_insert(departing);
+                    }
                     self.stash_ink(doc, departing, true, now);
                     self.stash_laser(departing, true);
                 }
@@ -1213,6 +1218,7 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
         take_narration(mic.as_deref_mut(), show, show.current_slide);
+        show.drained_departure = Some(show.current_slide);
     }
 }
 
@@ -1413,6 +1419,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         show.take_save_failed = true;
         show.take_sealed = false;
         show.mic_ok = false;
+        show.mic_tried = false;
     } else {
         show.take_sealed = false;
         show.take_save_failed = false;

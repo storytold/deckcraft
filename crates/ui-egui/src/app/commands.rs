@@ -103,7 +103,9 @@ impl SlideApp {
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
             "view.reading" => {
-                self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
+                if !self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true) {
+                    return Err("Finish or discard the current recording take before starting another show".into());
+                }
             }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),
@@ -218,7 +220,10 @@ impl SlideApp {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
                     self.start_show(from, false)
                 };
-                if started && let Some(show) = self.show.as_mut() {
+                if !started {
+                    return Err("Finish or discard the current recording take before starting another show".into());
+                }
+                if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
                 }
             }
