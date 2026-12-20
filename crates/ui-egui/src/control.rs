@@ -100,7 +100,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            if id == "show.subtitles" {
+            if matches!(id, "show.subtitles" | "show.start" | "show.fromStart") {
                 app.subtitles.remember_start_grant(deckcraft_engine::file_access::current());
             }
             wrap(app.run(id, params))
@@ -241,7 +241,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             }
             ok(Value::Null)
         }
-        "show.start" => wrap(start_show(app, ctx, p)),
+        "show.start" => {
+            // The show start can begin model reconciliation in a later pass; keep its authority.
+            app.subtitles.remember_start_grant(deckcraft_engine::file_access::current());
+            wrap(start_show(app, ctx, p))
+        }
         "show.end" => {
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
