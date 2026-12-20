@@ -53,7 +53,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             }
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
-                delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0)),
+                delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id)),
                 _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
             }
         }
@@ -66,12 +66,13 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let current = Some(show.state.slide);
     let slide = show.state.slide;
+    let slide_id = doc.slides.get(slide).map(|s| s.id);
     let without_narration = show.without_narration(doc);
-    show.pending_media.retain(|(id, due)| {
+    show.pending_media.retain(|(id, due, scheduled_slide)| {
         if *due > now {
             return true;
         }
-        if show.media_slide != current {
+        if show.media_slide != current || slide_id != Some(*scheduled_slide) {
             return false;
         }
         let Some(clip) = crate::media::clip_on(doc, slide, *id) else { return false };
@@ -86,7 +87,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// Drop a clip's pending automatic start: the presenter took it over by hand, so the deadline
 /// must not fire the clip back up (or resume a manual pause) later.
 pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
-    show.pending_media.retain(|(pending, _)| *pending != id);
+    show.pending_media.retain(|(pending, ..)| *pending != id);
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
@@ -180,10 +181,10 @@ pub(super) fn media_hit(show: &mut Show, doc: &Presentation, at: Point, under: O
         if !crate::media::click_plays(cameo, &clip) {
             continue;
         }
-        if !(at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h) {
-            continue;
-        }
         if !cameo {
+            if !(at.x >= x.x && at.x <= x.x + x.w && at.y >= x.y && at.y <= x.y + x.h) {
+                continue;
+            }
             return Some((id, clip));
         }
         let Some(under) = under else { continue };

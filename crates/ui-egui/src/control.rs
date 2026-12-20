@@ -100,7 +100,13 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            wrap(app.run(id, params))
+            let result = app.run(id, params);
+            if id == "show.start"
+                && let Some(show) = app.show.as_mut()
+            {
+                show.agent_started = true;
+            }
+            wrap(result)
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
@@ -610,6 +616,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         app.start_show_with(from, reading, presenter);
     }
     if let Some(show) = app.show.as_mut() {
+        show.agent_started = true;
         show.rehearse |= rehearse;
         show.record = record && !preview;
         show.recording_preview = preview;

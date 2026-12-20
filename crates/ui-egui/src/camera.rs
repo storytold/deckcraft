@@ -250,7 +250,7 @@ impl CameraHost {
             // A terminal end leaves the preview off, not stranded on: the toggle and its tooltip
             // stay honest, and the next click starts a fresh attempt from the off state.
             self.preview = false;
-            if in_show {
+            if in_show || self.show_key.is_some_and(|key| key.2) {
                 // A terminal failure on this exact show slide must not be retried by the next
                 // pass until the slide content or key changes.
                 self.failed_show = self.show_key;
@@ -1260,6 +1260,7 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_show(Some((1, 0)), Some(doc.as_ref()));
         assert_eq!(fake.starts(), 1);
+        host.tick(&ctx);
         fake.fail(CameraError::Lost);
         host.tick(&ctx);
         assert!(matches!(host.status(), CameraStatus::Failed(_)));
@@ -1281,6 +1282,7 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_show(Some((1, 0)), Some(doc.as_ref()));
         assert_eq!(fake.starts(), 1);
+        host.tick(&ctx);
         fake.fail(CameraError::Lost);
         host.tick(&ctx);
         host.toggle_preview();
@@ -1291,6 +1293,26 @@ mod tests {
         host.toggle_preview();
         assert!(!host.preview_on());
         assert_eq!(fake.stops(), 0, "show capture survives turning the preview off after recovery");
+    }
+
+    #[test]
+    fn an_explicit_retry_that_fails_before_show_demand_returns_is_relatched() {
+        let ctx = egui::Context::default();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let doc = session.active().expect("document").doc.clone();
+        let fake = FakeCamera::default();
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        host.tick(&ctx);
+        fake.fail(CameraError::Lost);
+        host.tick(&ctx);
+        fake.queue(CameraEvent::Failed(CameraError::Lost));
+        host.toggle_preview();
+        host.tick(&ctx);
+        assert!(matches!(host.status(), CameraStatus::Failed(_)), "{:?}", host.status());
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 2, "the failed explicit retry blocks the unchanged show key");
     }
 
     #[test]
