@@ -228,37 +228,7 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_shape = None;
                 }
             }
-            "edit.select" => {
-                let ids = params.get("ids").and_then(Value::as_array);
-                let mut valid: Vec<ShapeId> = ids
-                    .map(|ids| ids.iter().filter_map(Value::as_u64).filter_map(|id| u32::try_from(id).ok()).map(ShapeId).collect())
-                    .unwrap_or_else(|| {
-                        params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId).into_iter().collect()
-                    });
-                valid.retain(|id| shape_on_slide(&app.session, state.slide, *id));
-                let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
-                let toggle = params.get("toggle").and_then(Value::as_bool).unwrap_or(false);
-                if toggle {
-                    for id in valid {
-                        if let Some(at) = state.shapes.iter().position(|shape| *shape == id) {
-                            state.shapes.remove(at);
-                        } else {
-                            state.shapes.push(id);
-                        }
-                    }
-                } else if add {
-                    for id in valid {
-                        if !state.shapes.contains(&id) {
-                            state.shapes.push(id);
-                        }
-                    }
-                } else {
-                    state.shapes = valid;
-                }
-                state.text_editing = false;
-                state.text_notes = false;
-                state.text_shape = None;
-            }
+            "edit.select" => apply_edit_select(app, state, params),
             "edit.deselect" => {
                 if state.text_editing {
                     if !state.text_notes {
@@ -462,6 +432,37 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         }
     }
     false
+}
+
+/// Apply `edit.select`'s add/toggle semantics to the simulated shape selection.
+fn apply_edit_select(app: &SlideApp, state: &mut BatchResolution, params: &Value) {
+    let ids = params.get("ids").and_then(Value::as_array);
+    let mut valid: Vec<ShapeId> = ids
+        .map(|ids| ids.iter().filter_map(Value::as_u64).filter_map(|id| u32::try_from(id).ok()).map(ShapeId).collect())
+        .unwrap_or_else(|| params.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).map(ShapeId).into_iter().collect());
+    valid.retain(|id| shape_on_slide(&app.session, state.slide, *id));
+    let add = params.get("add").and_then(Value::as_bool).unwrap_or(false);
+    let toggle = params.get("toggle").and_then(Value::as_bool).unwrap_or(false);
+    if toggle {
+        for id in valid {
+            if let Some(at) = state.shapes.iter().position(|shape| *shape == id) {
+                state.shapes.remove(at);
+            } else {
+                state.shapes.push(id);
+            }
+        }
+    } else if add {
+        for id in valid {
+            if !state.shapes.contains(&id) {
+                state.shapes.push(id);
+            }
+        }
+    } else {
+        state.shapes = valid;
+    }
+    state.text_editing = false;
+    state.text_notes = false;
+    state.text_shape = None;
 }
 
 /// Whether this batch child can change the deck's slides once earlier children have run.
