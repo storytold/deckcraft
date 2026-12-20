@@ -68,8 +68,20 @@ pub(super) fn progress_fraction(slide: usize, count: usize) -> f32 {
 }
 
 /// Previous is live after the first slide; next is live before the last.
+#[cfg(test)]
 pub(super) fn nav_enabled(slide: usize, count: usize) -> (bool, bool) {
     (slide > 0, slide.saturating_add(1) < count)
+}
+
+/// Chevron state that matches `ShowState::{prev,next}`: builds and the running transition count
+/// as navigation, not only the slide index.
+fn record_nav_enabled(show: &Show, doc: &Presentation) -> (bool, bool) {
+    let slide = show.state.slide;
+    let count = doc.slides.len();
+    let steps = deckcraft_anim::ShowState::steps(doc, slide);
+    let prev = slide > 0 || show.state.step > 0 || show.trans.is_some();
+    let next = slide.saturating_add(1) < count || show.state.step.saturating_add(1) < steps || show.trans.is_some();
+    (prev, next)
 }
 
 /// The slide count label, as PowerPoint reads it.
@@ -162,7 +174,7 @@ pub(super) fn ui(
     let reserve = (bottom.max.x - layout.camera_preview.min.x).max(0.0) + 16.0;
     let r = rects(bottom, reserve);
     let count = doc.slides.len();
-    let (prev_on, next_on) = nav_enabled(show.state.slide, count);
+    let (prev_on, next_on) = record_nav_enabled(show, doc);
 
     let prev = ui.interact(r.prev, ui.scope_id().with("record_bottom_prev"), click_sense(prev_on));
     prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev_on, "Previous slide"));

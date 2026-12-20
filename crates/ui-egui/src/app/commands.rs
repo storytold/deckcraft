@@ -79,6 +79,16 @@ impl SlideApp {
             self.set_status(error.clone());
             return Err(error);
         }
+        if id == "show.record" && self.audio_recording() {
+            let error = "Stop or cancel the audio recording before starting a show recording".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
+        if id == "show.record" && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            let error = "Finish or cancel the recorded take before starting another".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
         let pastes_slides = id == "edit.paste"
             || (id == "edit.batch"
                 && params
