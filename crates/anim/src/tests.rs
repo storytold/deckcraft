@@ -1873,6 +1873,21 @@ fn morph_group_signature_ignores_nested_presentation_formatting() {
     let a = Slide { shapes: vec![group(1, 2, 3, 4, 0.0, false)], ..Default::default() };
     let b = Slide { shapes: vec![group(5, 6, 7, 8, 200.0, true)], ..Default::default() };
     assert!(morph_pairs(&a, &b).contains(&(ShapeId(1), ShapeId(5))));
+    let presentation = deckcraft_model::defaults::new_presentation(None);
+    let frame = morph_frame(&presentation, &a, &b, 0.5, &|_| false);
+    let layers: Vec<_> = frame
+        .shapes
+        .iter()
+        .filter_map(|(layer, old)| {
+            let ShapeKind::Group { children, .. } = &layer.kind else { return None };
+            Some((layer.xfrm.unwrap(), *old, children[1].line.is_some(), children[2].line.is_some()))
+        })
+        .collect();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[0].0, layers[1].0);
+    assert!(0.0 < layers[0].0.x && layers[0].0.x < 200.0, "both layers move through the same intermediate position");
+    assert!(layers.iter().any(|&(_, old, connector, table)| old && !connector && !table), "the old layer retains its original formatting");
+    assert!(layers.iter().any(|&(_, old, connector, table)| !old && connector && table), "the new layer retains its changed formatting");
 
     // Connector endpoints, child order and kind remain part of the group signature.
     #[derive(Debug)]
