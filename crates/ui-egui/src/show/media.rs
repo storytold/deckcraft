@@ -65,6 +65,8 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 #[allow(dead_code)]
 pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
     let current = Some(show.state.slide);
+    let slide = show.state.slide;
+    let without_narration = show.without_narration(doc);
     show.pending_media.retain(|(id, due)| {
         if *due > now {
             return true;
@@ -72,7 +74,10 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         if show.media_slide != current {
             return false;
         }
-        let Some(clip) = crate::media::find_clip(doc, *id, current) else { return false };
+        let Some(clip) = crate::media::clip_on(doc, slide, *id) else { return false };
+        if !super::play_on_enter(&clip, without_narration) {
+            return false;
+        }
         app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
         false
     });
@@ -440,6 +445,26 @@ mod tests {
         // Past the deadline the automatic start must not fire the clip back up.
         run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
         assert!(!app.media.is_playing(id), "manual pause holds past the deadline");
+    }
+
+    #[test]
+    fn a_delayed_clip_removed_from_its_slide_never_plays_another_slide_clip() {
+        let mut app = app_with_delayed_clip(Some(2_000));
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        assert_eq!(show.pending_media.len(), 1);
+        let id = show.pending_media[0].0;
+        let mut moved = (*doc).clone();
+        let first = (*moved.slides[0]).clone();
+        let mut emptied = first.clone();
+        emptied.shapes.clear();
+        moved.slides[0] = std::sync::Arc::new(emptied);
+        moved.slides.push(std::sync::Arc::new(first));
+        run_pending_media(&mut app, &mut show, uid, &moved, 13.0);
+        assert!(show.pending_media.is_empty(), "the stale entry is dropped");
+        assert!(!app.media.ids().contains(&id), "the other slide's same-id clip must not start");
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

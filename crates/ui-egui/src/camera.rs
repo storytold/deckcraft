@@ -41,10 +41,10 @@ pub struct CameraHost {
     preview: bool,
     /// The running show contains at least one cameo, so the camera is live on it.
     show_wants: bool,
-    /// The live show key (instance, slide, whether the slide demands a live Cameo) and the key
-    /// whose terminal failure must not reopen the camera until the key changes.
-    show_key: Option<(u64, usize, bool)>,
-    failed_show: Option<(u64, usize, bool)>,
+    /// The live show key (instance, slide, whether the slide demands a live Cameo, live Cameo
+    /// count) and the key whose terminal failure must not reopen the camera until the key changes.
+    show_key: Option<(u64, usize, bool, usize)>,
+    failed_show: Option<(u64, usize, bool, usize)>,
     /// The last value of `preview || show_wants` a start/stop acted on.
     wanted: bool,
     /// Editor overlays of the shapes stacked above live frames, one per slice so content between
@@ -186,11 +186,14 @@ impl CameraHost {
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
-        let wants = match (instance, doc) {
-            (Some((_, slide)), Some(doc)) => doc.slides.get(slide).is_some_and(|s| !s.hidden && !cameo_boxes(&s.shapes).is_empty()),
-            _ => false,
+        let (wants, cameos) = match (instance, doc) {
+            (Some((_, slide)), Some(doc)) => doc.slides.get(slide).filter(|s| !s.hidden).map_or((false, 0), |s| {
+                let n = cameo_boxes(&s.shapes).len();
+                (n > 0, n)
+            }),
+            _ => (false, 0),
         };
-        let key = instance.map(|(instance, slide)| (instance, slide, wants));
+        let key = instance.map(|(instance, slide)| (instance, slide, wants, cameos));
         self.show_key = key;
         if self.failed_show != key {
             self.failed_show = None;
@@ -207,7 +210,11 @@ impl CameraHost {
         if let Some(session) = self.session.as_ref() {
             loop {
                 match session.events.try_recv() {
-                    Ok(CameraEvent::Opened(info)) => self.status = CameraStatus::Live(info),
+                    Ok(CameraEvent::Opened(info)) => {
+                        self.status = CameraStatus::Live(info);
+                        // An explicit retry that opens the device restores show demand.
+                        self.failed_show = None;
+                    }
                     Ok(CameraEvent::Frame(frame)) => self.frame = Some(Arc::new(frame)),
                     Ok(CameraEvent::Failed(error)) => {
                         self.notice = Some(error_text_for(&error, in_show));
@@ -305,6 +312,10 @@ impl CameraHost {
                 self.status = CameraStatus::Failed(error);
                 self.preview = false;
                 self.wanted = false;
+                if self.show_wants {
+                    self.failed_show = self.show_key;
+                    self.show_wants = false;
+                }
             }
         }
     }
@@ -1237,6 +1248,63 @@ mod tests {
         assert!(!host.preview_on());
         host.set_show(None, None);
         assert_eq!(fake.stops(), 1);
+    }
+
+    #[test]
+    fn a_show_camera_failure_blocks_unchanged_retries_until_the_content_changes() {
+        let ctx = egui::Context::default();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let doc = session.active().expect("document").doc.clone();
+        let fake = FakeCamera::default();
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1);
+        fake.fail(CameraError::Lost);
+        host.tick(&ctx);
+        assert!(matches!(host.status(), CameraStatus::Failed(_)));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1, "an unchanged slide does not retry a failed open every pass");
+        session.execute("insert.cameo", &serde_json::json!({})).expect("second cameo");
+        let changed = session.active().expect("document").doc.clone();
+        host.set_show(Some((1, 0)), Some(changed.as_ref()));
+        assert_eq!(fake.starts(), 2, "inserting another live Cameo changes the key and retries");
+    }
+
+    #[test]
+    fn a_successful_explicit_retry_restores_show_demand() {
+        let ctx = egui::Context::default();
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let doc = session.active().expect("document").doc.clone();
+        let fake = FakeCamera::default();
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1);
+        fake.fail(CameraError::Lost);
+        host.tick(&ctx);
+        host.toggle_preview();
+        assert_eq!(fake.starts(), 2, "an explicit preview retry opens a fresh session");
+        host.tick(&ctx);
+        assert!(host.status().is_live(), "{:?}", host.status());
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        host.toggle_preview();
+        assert!(!host.preview_on());
+        assert_eq!(fake.stops(), 0, "show capture survives turning the preview off after recovery");
+    }
+
+    #[test]
+    fn a_show_start_error_is_recorded_so_the_same_key_is_not_retried() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let doc = session.active().expect("document").doc.clone();
+        let fake = FakeCamera::default().fail_start(CameraError::PermissionDenied);
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1);
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1, "a failed show start is not retried every pass");
+        assert!(matches!(host.status(), CameraStatus::Failed(CameraError::PermissionDenied)));
     }
 
     #[test]

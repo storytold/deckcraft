@@ -712,6 +712,9 @@ impl Show {
         let moved = self.pause_entered || self.pause_slide.take().is_some_and(|held| held != self.state.slide);
         self.pause_entered = false;
         if moved {
+            // Resuming on a revisited slide starts a new visit: earlier laser samples belong to
+            // the previous visit and must not sit beside this visit's timing.
+            self.laser_saved.retain(|(s, _)| *s != self.state.slide);
             self.step_start = now;
             self.slide_start = now;
         } else if dt.is_finite() {
