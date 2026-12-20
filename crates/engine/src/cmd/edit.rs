@@ -868,7 +868,10 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // from under the later entries (the outer rollback cannot restore a closed document,
         // and later entries would run against whatever document became active): report such
         // entries and carry on with the still-open document.
-        if matches!(id, "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert") {
+        if matches!(
+            id,
+            "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert" | "window.next"
+        ) {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
         }
@@ -942,7 +945,7 @@ mod batch_tests {
     /// entries still run against the still-open document.
     #[test]
     fn document_changing_entries_are_reported_not_run() {
-        for id in ["file.close", "file.new", "file.open", "file.openBytes", "file.adopt", "file.recovery.open", "file.revert"] {
+        for id in ["file.close", "file.new", "file.open", "file.openBytes", "file.adopt", "file.recovery.open", "file.revert", "window.next"] {
             let mut s = Session::with_new();
             s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
             let uid = s.doc().unwrap().uid;

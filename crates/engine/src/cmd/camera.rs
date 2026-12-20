@@ -572,6 +572,20 @@ mod tests {
         assert_eq!(super::style_of(sh), Some("none"));
     }
 
+    /// An explicit Cameo target works even when the current selection is an ordinary shape:
+    /// the enabled check cannot depend on what happens to be selected.
+    #[test]
+    fn an_explicit_cameo_target_works_with_an_ordinary_selection() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
+        let cameo = s.execute("insert.cameo", &json!({})).expect("cameo")["id"].as_u64().expect("id");
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).expect("ordinary shape selected");
+        let styled = s.execute("camera.style", &json!({"style": "centerShadowCircle", "ids": [cameo]})).expect("explicit target");
+        assert_eq!(styled["style"], "centerShadowCircle");
+        let shape = s.doc().unwrap().doc.slides.iter().flat_map(|sl| sl.shapes.iter()).find(|sh| sh.id.0 as u64 == cameo).expect("cameo");
+        assert!(shape.is_cameo());
+    }
+
     #[test]
     fn camera_style_values_survive_a_pptx_round_trip() {
         let mut s = Session::with_new();
