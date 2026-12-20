@@ -197,6 +197,11 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        // A staged take makes its owning deck unsaved state before the close decides whether to
+        // prompt and which document to hand the closing guard.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+            return;
+        }
         match self.session.active() {
             None => {}
             Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),

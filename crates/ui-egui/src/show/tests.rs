@@ -110,6 +110,27 @@ fn a_failed_take_save_keeps_the_take_open() {
     assert!(app.status.as_ref().is_some_and(|s| s.0.contains("not saved")), "{:?}", app.status);
 }
 
+/// Closing the active presentation commits a staged take into it first, so the take cannot be
+/// removed together with its owner before it is saved or explicitly discarded.
+#[test]
+fn closing_a_presentation_commits_the_staged_take_first() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.show = Some(show);
+    app.close_presentation();
+    assert_eq!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the take lands in the presentation before it closes"
+    );
+}
+
 /// A close request on a clean document commits the staged take before the dirty guard sees it,
 /// so Save and Don't Save both operate on a document that holds the take.
 #[test]

@@ -252,7 +252,7 @@ impl SlideApp {
 
     /// Saves a staged take into its own document before a close request. A failed save keeps the
     /// show and take open (and the microphone stopped) instead of dropping the capture.
-    fn commit_open_take(&mut self) -> bool {
+    pub(crate) fn commit_open_take(&mut self) -> bool {
         if self.show.as_ref().is_some_and(|show| show.take_save_failed()) {
             return false;
         }

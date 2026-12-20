@@ -1209,12 +1209,21 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
     if previous_active != Some(owner_idx) {
         app.session.set_active(owner_idx);
     }
+    let before = app.session.documents().get(owner_idx).map(|d| d.doc.clone());
     let failed = match app.run("edit.batch", json!({"commands": commands})) {
         Ok(v) => {
             v.get("failed").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
         }
         Err(e) => vec![e],
     };
+    if !failed.is_empty()
+        && let Some(before) = before
+        && app.session.documents().get(owner_idx).is_some_and(|d| !std::sync::Arc::ptr_eq(&before, &d.doc))
+    {
+        // The batch is one undo step: revert the partial replacement so a failed save leaves the
+        // deck's prior recording intact and the retained take can be retried.
+        let _ = app.run("edit.undo", json!({}));
+    }
     if let Some(prev) = previous_active.filter(|i| *i < app.session.documents().len() && Some(*i) != Some(owner_idx)) {
         app.session.set_active(prev);
     }
