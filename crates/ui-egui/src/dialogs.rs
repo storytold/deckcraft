@@ -1,7 +1,7 @@
 //! Dialog requests, hosted forms and typed dialog lifecycles for the main window.
 
 use craft::automation::{dialogs as automation, protocol::Params};
-use craft::ui::dialog::{DialogHost, DialogId, DialogResult, StackDialog, UnsavedChangesDialog};
+use craft::ui::dialog::{DialogHost, DialogId, DialogResult, HostedUnsavedChangesDialog, StackDialog};
 use craft::ui::patterns::form_dialogs::{HostedAbout, HostedListManager, HostedParamDialog, ParamResult};
 use craft::ui::runtime::env::{Label, WindowKey};
 use craft::ui::shell::WindowDialogs;
@@ -191,7 +191,7 @@ fn matching_dialog(host: &DialogHost, key: &str) -> Option<DialogId> {
         "customShow" => typed_id::<HostedListManager>(host),
         "spelling" => typed_id::<craft::text::ui::spelling::CheckSpellingDialog>(host),
         "find" => typed_id::<craft::text::ui::find::FindReplaceDialog>(host),
-        "quit" | "close" => typed_id::<UnsavedChangesDialog>(host),
+        "quit" | "close" => typed_id::<HostedUnsavedChangesDialog>(host),
         "about" => typed_id::<HostedAbout>(host),
         _ => host.open_dialogs().into_iter().find(|dialog| dialog.key.as_deref() == Some(key)).map(|dialog| dialog.id),
     }

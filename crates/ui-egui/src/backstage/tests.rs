@@ -91,7 +91,7 @@ fn saved_path(files: &ScriptedFiles, extension: &str) -> PathBuf {
 /// Whether the closing guard's unsaved-changes question is open; the typed prompt carries no command key.
 fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
     craft::ui::shell::WindowDialogs::of(&h.ctx, &craft::ui::runtime::env::WindowKey::main())
-        .with(|host| host.get::<craft::ui::dialog::UnsavedChangesDialog>().is_some())
+        .with(|host| host.get::<craft::ui::dialog::HostedUnsavedChangesDialog>().is_some())
 }
 
 fn wait_for_open(h: &mut Harness<'_, SlideApp>) {

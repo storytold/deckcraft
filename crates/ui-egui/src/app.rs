@@ -366,6 +366,7 @@ impl SlideApp {
                     path: Some(file.path().to_owned()),
                     name: file.path().file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default(),
                     bytes: None,
+                    handle: None,
                 })
                 .collect();
             intake.sender().dropped(dropped);
