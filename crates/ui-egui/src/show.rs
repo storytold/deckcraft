@@ -1218,17 +1218,7 @@ fn run_take_commands(app: &mut SlideApp, owner_idx: usize, commands: Vec<serde_j
     }
     // Close a live pointer interaction into its own undo step first, so the batch pushes its
     // own undo entry and a failed batch can be rolled back without touching the earlier edit.
-    if let Some(st) = app.session.active_mut()
-        && let Some(interaction) = st.interaction.take()
-    {
-        st.history.undo.push(deckcraft_engine::HistoryEntry {
-            label: interaction.label,
-            doc: interaction.doc,
-            selection: interaction.selection,
-            vertex_kind: interaction.vertex_kind,
-        });
-        st.history.redo.clear();
-    }
+    app.session.finalize_interaction();
     let before = app.session.documents().get(owner_idx).map(|d| d.doc.clone());
     let failed = match app.run("edit.batch", json!({"commands": commands})) {
         Ok(v) => {
@@ -1302,6 +1292,8 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         show.take_sealed = true;
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();
+    let narration_ready: std::collections::HashSet<usize> =
+        show.narration.iter().filter_map(|(i, rate, samples)| narration_wav(*rate, samples).map(|_| *i)).collect();
     if show.record {
         let mut touched: Vec<usize> = show.timings.iter().map(|(i, _)| *i).collect();
         touched.extend(show.recorded.iter().map(|(i, ..)| *i));
@@ -1310,7 +1302,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         touched.sort_unstable();
         touched.dedup();
         for i in touched {
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i, "cameo": false}}));
+            commands.push(json!({"id": "show.clearRecording", "params": {
+                "scope": "current", "index": i, "cameo": false, "narration": narration_ready.contains(&i)
+            }}));
         }
     }
     let mut timings = std::collections::BTreeMap::new();
@@ -1353,6 +1347,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
     let failed = run_take_commands(app, owner_idx, commands);
     if !failed.is_empty() {
         show.take_save_failed = true;
+        show.take_sealed = false;
     } else {
         show.take_sealed = false;
         show.take_save_failed = false;

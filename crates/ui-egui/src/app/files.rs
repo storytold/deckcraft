@@ -197,6 +197,9 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        // A typed description in the Alt Text pane belongs to the document before the dirty
+        // check decides whether a close prompt is needed.
+        crate::panels::flush_alt_text(self);
         // A staged take makes its owning deck unsaved state before the close decides whether to
         // prompt and which document to hand the closing guard.
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {

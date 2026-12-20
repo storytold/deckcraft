@@ -662,6 +662,15 @@ impl Session {
         }
         self.forget_vertex_kind_unless(was);
     }
+    /// Close a live pointer interaction into its own bounded undo step.
+    pub fn finalize_interaction(&mut self) {
+        let Some(st) = self.active_mut() else { return };
+        let Some(interaction) = st.interaction.take() else { return };
+        push_undo(
+            st,
+            HistoryEntry { label: interaction.label, doc: interaction.doc, selection: interaction.selection, vertex_kind: interaction.vertex_kind },
+        );
+    }
     pub fn add_document(&mut self, d: DocState) -> usize {
         let was = self.active().map(|d| d.uid);
         self.docs.push(d);

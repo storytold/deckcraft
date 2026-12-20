@@ -170,7 +170,7 @@ impl RecordView {
 
     /// Start capturing from `now`. The slide clocks restart so the first recorded timing does not
     /// include the time spent looking at the view before Record was pressed.
-    pub(super) fn start(&mut self, show: &mut Show, now: f64) {
+    pub(crate) fn start(&mut self, show: &mut Show, now: f64) {
         self.status = RecordStatus::Recording;
         self.timer = PresenterTimer::start(now);
         self.undo_elapsed = None;

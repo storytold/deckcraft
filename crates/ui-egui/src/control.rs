@@ -326,8 +326,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "app.quit" => {
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
-            if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
-                return err("not every presentation could be saved");
+            if p.get("save").and_then(Value::as_bool) == Some(true) {
+                // Save-and-quit commits a staged take into its deck before the document snapshots
+                // are written; a failed save keeps the show open and reports the error.
+                if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !app.commit_open_take() {
+                    return err("the recording could not be saved; the take is still open");
+                }
+                if !app.save_all() {
+                    return err("not every presentation could be saved");
+                }
             }
             // An empty Quit guard records automation's decision to discard without a prompt.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
@@ -602,10 +609,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
             if let Some(document) = app.session.active() {
                 show.refresh_take_slides(&document.doc);
             }
-            show.begin_recording(ctx.input(|input| input.time));
-            // The shell's Record button sets this too: save_take gates on it, so a control-only
-            // take would otherwise be discarded at show.end.
-            show.record_view.captured = true;
+            let mut rec = std::mem::take(&mut show.record_view);
+            rec.start(show, ctx.input(|input| input.time));
+            show.record_view = rec;
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));

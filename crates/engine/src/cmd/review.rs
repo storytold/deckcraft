@@ -1548,9 +1548,13 @@ fn shape_media_ids(sh: &Shape) -> Vec<deckcraft_model::MediaId> {
 /// Shapes Record Slide Show added: narration clips, the tagged camera/screen media and the tagged
 /// ink layer. The user's ordinary media and ink carry no recording tag.
 fn recorded_shape_ids(shapes: &[Shape]) -> Vec<ShapeId> {
+    recorded_shape_ids_for(shapes, true)
+}
+
+fn recorded_shape_ids_for(shapes: &[Shape], include_narration: bool) -> Vec<ShapeId> {
     let mut out = Vec::new();
     deckcraft_model::walk(shapes, &mut |sh, _| {
-        let narration = matches!(&sh.kind, ShapeKind::Media(c) if c.narration);
+        let narration = include_narration && matches!(&sh.kind, ShapeKind::Media(c) if c.narration);
         let tagged = recording_tag(sh).is_some() && !is_recorded_ink(sh);
         if narration || tagged || is_recorded_ink(sh) {
             out.push(sh.id);
@@ -1607,12 +1611,13 @@ fn drop_unused_media(doc: &mut deckcraft_model::Presentation, mut media: Vec<dec
 /// user's own ink stay.
 fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
     let clear_cameo = p.get("cameo").and_then(Value::as_bool).unwrap_or(true);
+    let clear_narration = p.get("narration").and_then(Value::as_bool).unwrap_or(true);
     let list = recording_scope(s, p, "show.clearRecording")?;
     let any = {
         let st = s.doc()?;
         list.iter().any(|i| {
             st.doc.slides.get(*i).is_some_and(|sl| {
-                !recorded_shape_ids(&sl.shapes).is_empty()
+                !recorded_shape_ids_for(&sl.shapes, clear_narration).is_empty()
                     || sl.laser.is_some()
                     || sl.transition.as_ref().is_some_and(|t| t.advance_after_ms.is_some())
                     || (clear_cameo && cameo_recorded(&sl.shapes))
@@ -1629,7 +1634,7 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
         for i in &list {
             let Some(sl) = doc.slides.get_mut(*i) else { continue };
             let sl = Arc::make_mut(sl);
-            let ids = recorded_shape_ids(&sl.shapes);
+            let ids = recorded_shape_ids_for(&sl.shapes, clear_narration);
             let mut touched = false;
             if !ids.is_empty() {
                 // The ids come from a tree walk, so the media must too: a recorded shape inside a
