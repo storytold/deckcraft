@@ -95,6 +95,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     if stale || (rec.notes_edit.slide != slide_id && !rec.notes_edit.draft.edited) {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
+        // The editor's undo history belongs to the text it just left behind.
+        rec.notes_edit.undo_for = None;
     }
     // The editor id is shared by every slide so focus survives navigation; its undo history is
     // not, because undo restores whole-text snapshots from the previous slide.
@@ -237,7 +239,9 @@ mod tests {
         let (mut app, doc) = app_with("original");
         let mut rec = RecordView::default();
         rec.notes_edit.reset(Some(doc.slides[0].id));
-        rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("original"));
+        rec.notes_edit.draft.text = "edited".into();
+        rec.notes_edit.draft.body = TextBody::from_text("edited");
         rec.notes_edit.draft.edited = true;
 
         flush(&mut app, &mut rec, 0).unwrap();
@@ -278,7 +282,9 @@ mod tests {
 
         let mut rec = RecordView::default();
         rec.notes_edit.reset_in(owner_uid, Some(owner_slide));
-        rec.notes_edit.draft = Draft::new(&TextBody::from_text("owner notes edited"));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("owner notes"));
+        rec.notes_edit.draft.text = "owner notes edited".into();
+        rec.notes_edit.draft.body = TextBody::from_text("owner notes edited");
         rec.notes_edit.draft.edited = true;
         flush(&mut app, &mut rec, 0).unwrap();
 

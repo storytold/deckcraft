@@ -354,13 +354,13 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
     let (uid, written, outcome) = closing.completion.take()?;
     closing.pending_uid = None;
     let snapshot = closing.pending_snapshot.take();
-    if closing.stale_pending {
-        // This completion belongs to a save requested before the guard's snapshot: save again.
-        closing.stale_pending = false;
-        return Some(GuardStep::Save(uid));
-    }
     Some(match outcome {
         SaveOutcome::Saved | SaveOutcome::Downloaded => {
+            if closing.stale_pending {
+                // This success belongs to a save requested before the guard's snapshot: save again.
+                closing.stale_pending = false;
+                return Some(GuardStep::Save(uid));
+            }
             let live = live_snapshot(app, uid);
             // A success only covers the state the guard asked to save: an earlier save that was
             // already pending when Save was chosen reports its older snapshot here. Saving again

@@ -468,7 +468,12 @@ fn apply_edit_select(app: &SlideApp, state: &mut BatchResolution, params: &Value
 /// Whether this batch child can change the deck's slides once earlier children have run.
 fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, state: &mut BatchResolution) -> bool {
     let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
-    if state.unsettled && matches!(id, "edit.delete" | "edit.cut" | "edit.paste" | "edit.pasteSpecial" | "review.accept") {
+    let unsettled_structural = match id {
+        "edit.delete" | "edit.cut" => params.get("ids").and_then(Value::as_array).is_none(),
+        "edit.paste" | "edit.pasteSpecial" | "review.accept" => true,
+        _ => false,
+    };
+    if state.unsettled && unsettled_structural {
         return true;
     }
     if changes_deck_order(id) {
