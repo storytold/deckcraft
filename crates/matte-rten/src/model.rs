@@ -286,6 +286,12 @@ fn download_into(target: &Path, control: &DownloadControl, on_progress: &mut dyn
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
+    // The stop can arrive after the last read check and before the rename: honour it here, so
+    // "Download cancelled" never races a job that still installs the weights.
+    if let Some(reason) = control.stopped() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(reason);
+    }
     commit_part(&tmp, target)
 }
 
@@ -316,6 +322,9 @@ fn transfer(tmp: &Path, file: &mut std::fs::File, control: &DownloadControl, on_
         }
         file.write_all(buf.get(..n).unwrap_or_default()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
         on_progress(received, if total == 0 { m.bytes } else { total });
+    }
+    if let Some(reason) = control.stopped() {
+        return Err(reason);
     }
     if received != m.bytes {
         return Err(format!("the download stopped at {received} bytes, the model is {} bytes", m.bytes));
@@ -359,6 +368,27 @@ impl RtenSegmenter {
     /// never a parse, so a status query on the UI thread stays cheap; a preview proves the bytes.
     pub fn installed_name() -> Option<&'static str> {
         model_roots().iter().any(|root| present_model(root).is_some()).then_some(RtenSegmenter::NAME)
+    }
+
+    /// A cheap identity for the installed model file: size plus modification time plus a change
+    /// marker, never a hash. The engine retries a cached load failure when this changes, so
+    /// repairing the weights in place is adopted without a restart.
+    pub fn installed_identity() -> Option<u64> {
+        let path = model_roots().iter().find_map(|root| present_model(root))?;
+        let meta = std::fs::metadata(path).ok()?;
+        let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64;
+        let mut identity = modified ^ meta.len().rotate_left(7);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            identity ^= meta.ino().rotate_left(17) ^ (meta.ctime() as u64).rotate_left(29) ^ meta.ctime_nsec() as u64;
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            identity ^= meta.file_index().unwrap_or(0).rotate_left(37);
+        }
+        Some(identity)
     }
 
     /// Load from the first model root that holds a verified install.

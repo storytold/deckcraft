@@ -62,6 +62,9 @@ impl RgbaFrame {
 
     /// Write one pixel. Out-of-range coordinates are ignored.
     pub fn set(&mut self, x: u32, y: u32, px: [u8; 4]) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let i = (y as usize * self.width as usize + x as usize) * 4;
         if let Some(dst) = self.pixels.get_mut(i..i + 4) {
             dst.copy_from_slice(&px);
@@ -257,6 +260,19 @@ mod tests {
         assert!(Matte::new(2, 2, vec![0; 3]).is_err());
         let ok = RgbaFrame::new(2, 2, vec![7; 16]).expect("frame");
         assert_eq!(ok.at(1, 1), [7, 7, 7, 7]);
+    }
+
+    /// A write past the right or bottom edge is ignored; the byte-offset check alone would wrap
+    /// `x == width` into the next row and overwrite a visible pixel.
+    #[test]
+    fn a_write_outside_the_frame_is_ignored() {
+        let mut f = RgbaFrame::solid(2, 2, [1, 2, 3, 255]).expect("frame");
+        f.set(2, 0, [9, 9, 9, 9]);
+        assert_eq!(f.at(0, 1), [1, 2, 3, 255], "x past the width must not wrap into the next row");
+        f.set(0, 2, [9, 9, 9, 9]);
+        assert_eq!(f.at(1, 1), [1, 2, 3, 255], "y past the height is ignored");
+        f.set(1, 1, [9, 9, 9, 9]);
+        assert_eq!(f.at(1, 1), [9, 9, 9, 9], "a valid write still lands");
     }
 
     /// The sliding-window blur must equal the naive window it replaced, edges included.

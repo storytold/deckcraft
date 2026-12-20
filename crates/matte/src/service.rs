@@ -92,6 +92,12 @@ pub trait MatteService: Send {
     fn unavailable_reason(&mut self) -> Option<String>;
     /// The latest matte, for tests and diagnostics.
     fn last_matte(&mut self) -> Option<Matte>;
+    /// Changes when the installed model actually changed (a successful job, or a different file
+    /// at the probed path). A panel that mirrors model availability into the engine can then
+    /// synchronize on a real change instead of on every `Ready` observation.
+    fn generation(&self) -> u64 {
+        0
+    }
     /// The accelerator inference uses now.
     fn accelerator(&self) -> Accelerator {
         Accelerator::Cpu

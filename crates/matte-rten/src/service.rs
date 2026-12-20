@@ -19,6 +19,17 @@ use crate::worker::MatteWorker;
 pub const DEFAULT_INTERVAL_MS: u64 = 2_000;
 
 /// What the desktop host installs into `Platform::matte`.
+/// A model file's identity for cached failure invalidation: metadata that a plain copy or a
+/// metadata-preserving replacement changes, without hashing 191 MB on every refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileIdentity {
+    modified: std::time::SystemTime,
+    size: u64,
+    /// Inode + change time on Unix, the file index on Windows, 0 elsewhere: a copy that preserves
+    /// size and modification time usually still changes this.
+    marker: u64,
+}
+
 pub struct Service {
     root: PathBuf,
     /// `with_root` pinned discovery to that one root; `refresh` then probes it alone instead of
@@ -29,6 +40,9 @@ pub struct Service {
     /// The model path the current worker was created from: a refresh can then tell a load failure
     /// for this path (keep it) from a stale worker whose path changed (drop it).
     worker_path: Option<String>,
+    /// The file identity captured before the worker started loading. A failure is recorded against
+    /// the bytes the worker actually read, not against a replacement that landed meanwhile.
+    worker_identity: Option<FileIdentity>,
     /// The one file job at a time: a consented download or a picked-file import. Both write the
     /// same `model.onnx.part`, so they share this slot and cannot race each other.
     job: Option<std::thread::JoinHandle<()>>,
@@ -48,9 +62,14 @@ pub struct Service {
     /// ready path actually changed: re-hashing 191 MB every probe interval would be worse than
     /// the cached failure.
     failed_load_path: Option<String>,
-    /// The file identity (modified time, size) the failure belongs to: replacing the model in
-    /// place at the same path must clear the cached failure so the new bytes are tried.
-    failed_load_identity: Option<(std::time::SystemTime, u64)>,
+    /// The file identity the failure belongs to: replacing the model in place at the same path
+    /// must clear the cached failure so the new bytes are tried, including a copy that preserves
+    /// size and modification time.
+    failed_load_identity: Option<FileIdentity>,
+    /// The model file identity last observed at the probed path, and a counter that changes when it
+    /// changes or a job succeeds: the panel mirrors this into the engine's loader cache.
+    last_model_identity: Option<FileIdentity>,
+    generation: u64,
     interval: Duration,
     accelerator: Accelerator,
 }
@@ -89,7 +108,10 @@ impl Service {
             state,
             worker: None,
             worker_path: None,
+            worker_identity: None,
             failed_load_identity: None,
+            last_model_identity: None,
+            generation: 0,
             job: None,
             job_state: None,
             job_control: None,
@@ -111,6 +133,14 @@ impl Service {
     pub fn refresh(&mut self) {
         let (root, state) = if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
         self.root = root;
+        let identity = match &state {
+            ModelState::Ready { path, .. } => Self::file_identity(path),
+            _ => None,
+        };
+        if identity != self.last_model_identity {
+            self.last_model_identity = identity;
+            self.generation = self.generation.wrapping_add(1);
+        }
         if self.job.is_some() {
             return;
         }
@@ -126,6 +156,7 @@ impl Service {
                 if self.worker_path.as_deref() == Some(failed_path.as_str()) {
                     self.worker = None;
                     self.worker_path = None;
+                    self.worker_identity = None;
                 }
                 self.failed_load_path = None;
                 self.failed_load_identity = None;
@@ -149,12 +180,13 @@ impl Service {
                     self.state = ModelState::Failed { detail };
                 }
                 self.failed_load_path = Some(path.clone());
-                self.failed_load_identity = Self::file_identity(path);
+                self.failed_load_identity = self.worker_identity;
                 return;
             }
             if load_failed {
                 self.worker = None;
                 self.worker_path = None;
+                self.worker_identity = None;
                 self.failed_load_path = None;
                 self.failed_load_identity = None;
             }
@@ -169,11 +201,26 @@ impl Service {
         self.state = state;
     }
 
-    /// The identity a cached load failure belongs to: replacing the file at the same path changes
-    /// this (even when the size does not), so the failure is cleared and the bytes are tried.
-    fn file_identity(path: &str) -> Option<(std::time::SystemTime, u64)> {
+    /// The identity of the file a worker loads: replacement detection needs more than the path,
+    /// and more than size + modification time (a metadata-preserving copy keeps both).
+    fn file_identity(path: &str) -> Option<FileIdentity> {
         let meta = std::fs::metadata(path).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+        let modified = meta.modified().ok()?;
+        let size = meta.len();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let marker = meta.ino() ^ (meta.ctime() as u64).rotate_left(17) ^ meta.ctime_nsec() as u64;
+            return Some(FileIdentity { modified, size, marker });
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let marker = meta.file_index().unwrap_or(0);
+            return Some(FileIdentity { modified, size, marker });
+        }
+        #[cfg(not(any(unix, windows)))]
+        Some(FileIdentity { modified, size, marker: 0 })
     }
 
     /// Create the worker, if there is not one. The model is loaded on the worker's own thread: a
@@ -188,6 +235,9 @@ impl Service {
             other => return Err(MatteError::Unavailable(other.message())),
         };
         let worker_path = path.clone();
+        // Snapshot the file before the load starts: a replacement that lands while the worker is
+        // reading must not be recorded as the identity of the old bytes' failure.
+        let worker_identity = Self::file_identity(&path);
         let target = PathBuf::from(path);
         let worker = MatteWorker::with_loader(
             Box::new(move || RtenSegmenter::load(&target).map(|s| Box::new(s) as Box<dyn Segmenter>).map_err(MatteError::Unavailable)),
@@ -198,6 +248,7 @@ impl Service {
         })?;
         self.worker = Some(worker);
         self.worker_path = Some(worker_path);
+        self.worker_identity = worker_identity;
         Ok(())
     }
 
@@ -227,8 +278,10 @@ impl Service {
         if failure.is_none() {
             self.worker = None;
             self.worker_path = None;
+            self.worker_identity = None;
             self.failed_load_path = None;
             self.failed_load_identity = None;
+            self.generation = self.generation.wrapping_add(1);
         }
         self.refresh();
         if let Some(failed) = failure {
@@ -254,6 +307,10 @@ impl MatteService for Service {
 
     fn job_error(&self) -> Option<String> {
         self.job_error.clone()
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation
     }
 
     fn refresh(&mut self) {
@@ -355,7 +412,7 @@ impl MatteService for Service {
         if let Err(MatteError::Unavailable(detail)) = &result {
             if let ModelState::Ready { path, .. } = &self.state {
                 self.failed_load_path = Some(path.clone());
-                self.failed_load_identity = Self::file_identity(path);
+                self.failed_load_identity = self.worker_identity;
             }
             self.state = ModelState::Failed { detail: detail.clone() };
         }
@@ -632,6 +689,60 @@ mod tests {
         s.refresh();
         assert!(s.failed_load_path.is_none(), "the wrong-size replacement clears the stale load failure");
         assert!(!s.state.is_ready(), "the probe's wrong-size failure is reported instead: {:?}", s.state);
+    }
+
+    /// A replacement that lands while the worker is loading must not inherit the old failure: the
+    /// failure belongs to the bytes the worker read, so the next refresh retries the successor.
+    #[test]
+    fn a_replacement_during_the_load_is_not_attributed_to_the_old_failure() {
+        let dir = crate::test_temp::TempDir::new("replace-during-load");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let mut s = Service::with_root(root, 0);
+        s.ensure_worker().expect("worker");
+        // The worker's identity was captured already; replace the file before the failure lands.
+        let later = std::time::SystemTime::now() + Duration::from_secs(60);
+        let file = std::fs::OpenOptions::new().write(true).open(&model).expect("model");
+        file.set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("size");
+        file.set_times(std::fs::FileTimes::new().set_modified(later)).expect("mtime");
+        drop(file);
+        wait_for_load_failure(&mut s);
+        s.refresh();
+        assert!(s.failed_load_path.is_some(), "the failure is recorded");
+        s.refresh();
+        assert!(s.failed_load_path.is_none(), "the successor is not treated as the failed bytes");
+        assert!(s.worker.is_none(), "the worker for the old bytes is dropped");
+        assert!(s.state.is_ready(), "the successor is probed ready: {:?}", s.state);
+    }
+
+    /// A copy that preserves size and modification time still changes the identity marker (inode /
+    /// change time on Unix), so the repaired model is retried instead of keeping the old failure.
+    #[cfg(unix)]
+    #[test]
+    fn a_metadata_preserving_replacement_clears_the_cached_load_failure() {
+        use std::io::Write as _;
+
+        let dir = crate::test_temp::TempDir::new("metadata-preserving-replacement");
+        let root = dir.path().to_path_buf();
+        let model = deckcraft_matte::manifest::MANIFEST.path_in(&root);
+        std::fs::create_dir_all(model.parent().expect("model parent")).expect("dir");
+        std::fs::File::create(&model).expect("model").set_len(deckcraft_matte::manifest::MODEL_BYTES).expect("sparse model");
+        let modified = std::fs::metadata(&model).expect("metadata").modified().expect("mtime");
+        let mut s = Service::with_root(root, 0);
+        s.ensure_worker().expect("worker");
+        wait_for_load_failure(&mut s);
+        s.refresh();
+        assert!(s.failed_load_path.is_some(), "the failure is cached");
+        let mut file = std::fs::OpenOptions::new().write(true).open(&model).expect("model");
+        file.write_all(b"replace").expect("write new bytes");
+        file.set_times(std::fs::FileTimes::new().set_modified(modified)).expect("preserve mtime");
+        drop(file);
+        s.refresh();
+        assert!(s.failed_load_path.is_none(), "a metadata-preserving replacement is detected");
+        assert!(s.worker.is_none(), "the old worker is dropped");
+        assert!(s.state.is_ready(), "the replacement is tried again: {:?}", s.state);
     }
 
     /// A finished job that replaced the model file drops the old worker even when it had not
