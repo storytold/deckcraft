@@ -34,6 +34,17 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
+        // Closing a presentation through generic command dispatch must not strand an open
+        // recording take owned by that deck: require the Show-aware end/discard first.
+        if id == "file.close"
+            && let Some(show) = self.show.as_ref()
+            && self.session.active().is_some_and(|d| show.doc_uid.is_none_or(|uid| uid == d.uid))
+            && (show.has_unsaved_take() || show.record_view.awaiting_retry)
+        {
+            let problem = "End the current show to save or discard its recording before closing the presentation".to_string();
+            self.set_status(problem.clone());
+            return Err(problem);
+        }
         let mut r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
@@ -306,6 +317,11 @@ impl SlideApp {
                 return result;
             }
             "record.discard" => {
+                // Discarding a retained take is destructive and window-only; an automation client
+                // cannot erase the user's only copy.
+                if !self.session.ui_caller() {
+                    return Err("the retained recording can only be discarded from the DeckCraft window".into());
+                }
                 let discarded = if let Some(show) = self.show.as_mut() {
                     let mut rec = std::mem::take(&mut show.record_view);
                     let was = rec.awaiting_retry;

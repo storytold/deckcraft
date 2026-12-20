@@ -442,7 +442,13 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     if was_recording && show.record_view.status != RecordStatus::Recording {
         show.finalize_take_segment(app, &doc, now);
     }
-    if show.record_view.status == RecordStatus::Recording && show.record_view.devices.mic.status == devices::DeviceStatus::On && !show.mic_tried {
+    // Only the window's own start/resume opens the microphone; automation cannot resume speech
+    // capture on an existing On-microphone take.
+    if app.session.ui_caller()
+        && show.record_view.status == RecordStatus::Recording
+        && show.record_view.devices.mic.status == devices::DeviceStatus::On
+        && !show.mic_tried
+    {
         show.open_mic(app.services.mic.as_deref_mut());
         if !show.mic_ok {
             show.record_view.devices.mic.status = devices::DeviceStatus::Unavailable;

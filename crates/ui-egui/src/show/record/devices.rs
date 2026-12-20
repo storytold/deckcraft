@@ -66,20 +66,21 @@ pub(super) fn connect(rec: &mut RecordView, services: &crate::Services, screen_a
 }
 
 pub(super) fn camera_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.camera, "Camera")
+    toggle(ui, &mut rec.devices.camera, "Camera", true)
 }
 
-pub(super) fn mic_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.mic, "Microphone")
+pub(super) fn mic_button(ui: &mut Ui, rec: &mut RecordView, _now: f64, allowed: bool) -> bool {
+    toggle(ui, &mut rec.devices.mic, "Microphone", allowed)
 }
 
 pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.screen, "Screen recording")
+    toggle(ui, &mut rec.devices.screen, "Screen recording", true)
 }
 
 /// One status-capable toggle. Returns whether the requested state changed; an unavailable,
-/// denied or busy device never flips to a fake "on".
-fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str) -> bool {
+/// denied or busy device never flips to a fake "on". A toggle a caller may not change (an
+/// automation click on the microphone) leaves the state untouched and reports no change.
+fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allowed: bool) -> bool {
     let label = match state.status {
         DeviceStatus::On => format!("{name} on"),
         DeviceStatus::Off => format!("{name} off"),
@@ -98,7 +99,7 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str) -> bool {
         DeviceStatus::On | DeviceStatus::Off => "Device is available",
     };
     let resp = resp.on_hover_text(detail);
-    if resp.clicked() {
+    if resp.clicked() && allowed {
         state.failed = false;
         state.status = if state.status == DeviceStatus::On { DeviceStatus::Off } else { DeviceStatus::On };
         return true;

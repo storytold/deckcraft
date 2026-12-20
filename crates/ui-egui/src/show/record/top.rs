@@ -143,7 +143,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     // The microphone toggle is the user's explicit request: turning it on starts a fresh attempt
     // (also after a lost stream), turning it off stops capture until the next take or toggle.
-    if devices::mic_button(&mut right_ui, rec, now) {
+    if devices::mic_button(&mut right_ui, rec, now, app.session.ui_caller()) {
         if rec.devices.mic.status == devices::DeviceStatus::On {
             show.mic_tried = false;
             show.mic_ok = false;
