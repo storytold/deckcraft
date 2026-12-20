@@ -88,6 +88,10 @@ impl Recorder {
         self.take.is_some()
     }
 
+    pub(crate) fn discard_pending(&mut self) {
+        self.pending = None;
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -123,6 +127,9 @@ impl Recorder {
     pub(crate) fn start(&mut self, mic: Option<&mut (dyn MicIn + '_)>, now: f64, target: crate::FileTarget) -> Result<(), String> {
         if self.is_recording() {
             return Err("A recording is already in progress".into());
+        }
+        if self.pending.is_some() {
+            return Err("Finish saving or discard the previous recording first".into());
         }
         let mic = mic.ok_or_else(|| "Audio recording isn't available here".to_string())?;
         mic.stop();
@@ -302,6 +309,7 @@ impl SlideApp {
 
     /// Cancel the take: stop the microphone and insert nothing.
     pub(crate) fn cancel_audio_recording(&mut self) {
+        self.record.discard_pending();
         self.record.cancel(self.services.mic.as_deref_mut());
         self.set_status("Recording cancelled");
     }
@@ -322,7 +330,9 @@ impl SlideApp {
 
 /// The floating record bar: elapsed time, Stop and Cancel.
 pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
-    if !app.record.is_recording() {
+    let recording = app.record.is_recording();
+    let pending = app.record.has_pending();
+    if !recording && !pending {
         return;
     }
     ctx.request_repaint_after(Duration::from_millis(100));
@@ -337,16 +347,23 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
-                        ui.label(dot);
-                        ui.label("Recording audio");
-                        let seconds = if app.record.elapsed() > 0.0 { app.record.elapsed() } else { app.record.started_ago(monotonic_secs()) };
-                        ui.monospace(elapsed_text(seconds));
-                        if app.record.full() {
-                            ui.label("maximum length reached");
-                        }
-                        if ui.button("Stop").clicked() {
-                            let _ = app.stop_audio_recording();
+                        if pending && !recording {
+                            ui.label("Recording not saved");
+                            if ui.button("Retry save").clicked() {
+                                let _ = app.stop_audio_recording();
+                            }
+                        } else {
+                            let dot = egui::RichText::new("●").color(egui::Color32::from_rgb(0xE0, 0x3B, 0x3B));
+                            ui.label(dot);
+                            ui.label("Recording audio");
+                            let seconds = if app.record.elapsed() > 0.0 { app.record.elapsed() } else { app.record.started_ago(monotonic_secs()) };
+                            ui.monospace(elapsed_text(seconds));
+                            if app.record.full() {
+                                ui.label("maximum length reached");
+                            }
+                            if ui.button("Stop").clicked() {
+                                let _ = app.stop_audio_recording();
+                            }
                         }
                         if ui.button("Cancel").clicked() {
                             app.cancel_audio_recording();

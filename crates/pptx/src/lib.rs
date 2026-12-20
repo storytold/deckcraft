@@ -700,24 +700,26 @@ fn collect_ink_times(shapes: &[deckcraft_model::Shape], out: &mut Vec<Option<u32
     }
 }
 
-fn collect_narration_ids(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, u32)>) {
+fn collect_narration_ids(shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, u32, u32)>) {
+    let mut ordinal = 0u32;
     assign_spids(shapes, |spid, shape| {
-        if let ShapeKind::Media(clip) = &shape.kind
-            && clip.narration
-        {
-            out.push((spid, clip.media.0));
+        if let ShapeKind::Media(clip) = &shape.kind {
+            if clip.narration {
+                out.push((spid, clip.media.0, ordinal));
+            }
+            ordinal = ordinal.saturating_add(1);
         }
     });
 }
 
-fn patch_slide_narration(bytes: &[u8], ids: &[(u32, u32)]) -> Vec<u8> {
+fn patch_slide_narration(bytes: &[u8], ids: &[(u32, u32, u32)]) -> Vec<u8> {
     if ids.is_empty() {
         return bytes.to_vec();
     }
     let mut body = String::new();
-    for (id, media) in ids.iter().take(10_000) {
+    for (id, media, ordinal) in ids.iter().take(10_000) {
         use std::fmt::Write as _;
-        let _ = write!(body, "<dc:n id=\"{id}\" m=\"{media}\"/>");
+        let _ = write!(body, "<dc:n id=\"{id}\" m=\"{media}\" o=\"{ordinal}\"/>");
     }
     let ext = format!("<p:ext uri=\"{NARRATION_EXT_URI}\"><dc:narration xmlns:dc=\"{NS_DC_NARRATION}\">{body}</dc:narration></p:ext>");
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
@@ -738,7 +740,7 @@ fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
         }
         for child in node.descendants() {
             if child.local() == "n"
-                && let Some(id) = attr_local(&child.attrs, "m").and_then(|v| v.parse::<u32>().ok())
+                && let Some(id) = attr_local(&child.attrs, "o").and_then(|v| v.parse::<u32>().ok())
             {
                 ids.push(id);
             }
@@ -748,16 +750,22 @@ fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
 }
 
 fn apply_narration(shapes: &mut [deckcraft_model::Shape], ids: &[u32]) {
-    for shape in shapes {
-        if let deckcraft_model::ShapeKind::Media(clip) = &mut shape.kind
-            && ids.contains(&clip.media.0)
-        {
-            clip.narration = true;
-        }
-        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut shape.kind {
-            apply_narration(children, ids);
+    fn walk(shapes: &mut [deckcraft_model::Shape], ids: &[u32], ordinal: &mut u32) {
+        for shape in shapes {
+            match &mut shape.kind {
+                deckcraft_model::ShapeKind::Media(clip) => {
+                    if ids.contains(ordinal) {
+                        clip.narration = true;
+                    }
+                    *ordinal = ordinal.saturating_add(1);
+                }
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, ids, ordinal),
+                _ => {}
+            }
         }
     }
+    let mut ordinal = 0;
+    walk(shapes, ids, &mut ordinal);
 }
 
 fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {
@@ -1361,7 +1369,7 @@ fn patch_large_geom_adjs(xml_bytes: &[u8], adjs: &[(u32, &[f64])]) -> Vec<u8> {
 
 fn patch_exported_slides(p: &Presentation, bytes: Vec<u8>) -> Result<Vec<u8>, PptxError> {
     let slide_media: Vec<Vec<(u32, &deckcraft_model::MediaClip)>> = p.slides.iter().map(|s| collect_export_media(&s.shapes)).collect();
-    let slide_narrations: Vec<Vec<(u32, u32)>> = p
+    let slide_narrations: Vec<Vec<(u32, u32, u32)>> = p
         .slides
         .iter()
         .map(|s| {
@@ -1749,8 +1757,8 @@ mod ink_time_tests {
 
     #[test]
     fn a_narration_marker_survives_the_slide_extension() {
-        let xml = patch_slide_narration(&slide_xml(), &[(7, 9), (8, 11)]);
-        assert_eq!(read_slide_narration(&xml), Some(vec![9, 11]));
+        let xml = patch_slide_narration(&slide_xml(), &[(7, 9, 0), (8, 11, 2)]);
+        assert_eq!(read_slide_narration(&xml), Some(vec![0, 2]));
         let text = String::from_utf8(xml).unwrap();
         assert_eq!(text.matches("<p:extLst>").count(), 1, "{text}");
         assert!(text.contains(NARRATION_EXT_URI), "{text}");

@@ -168,6 +168,7 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
+        show.last_now = show_time;
         let keep = show.advance_hidden(&doc, show_time);
         if !keep {
             self.show = None;
