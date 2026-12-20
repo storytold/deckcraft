@@ -174,6 +174,8 @@ pub struct SlideApp {
     clock: craft::platform::clock::Clock,
     /// The current pass's runtime clock (`frame::clock`), the time base the show uses.
     pub(crate) frame_now: f64,
+    /// A close request's take save was refused; hold the close until the take is saved/discarded.
+    pub(crate) close_take_refused: bool,
     /// The token-size configuration keeps one identity across frames.
     root: craft::ui::runtime::env::RootEnv,
     #[cfg(not(target_arch = "wasm32"))]

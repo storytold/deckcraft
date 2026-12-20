@@ -167,6 +167,7 @@ impl SlideApp {
             twist_frame: None,
             clock: Default::default(),
             frame_now: 0.0,
+            close_take_refused: false,
             root: crate::theme::root_env(),
             #[cfg(not(target_arch = "wasm32"))]
             opening_jobs,
@@ -244,6 +245,23 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        // Save an open take before dropping the show or opening the quit guard; a retryable
+        // refusal holds the close with the show intact, and a saved take makes the deck dirty so
+        // the existing dialog runs and Cancel keeps the saved take.
+        let has_take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry);
+        if has_take && !self.close_take_refused {
+            if let Err(problem) = self.finish_take_for_close() {
+                self.close_take_refused = true;
+                self.set_status(problem);
+                return embed::CloseDecision::Hold;
+            }
+        }
+        if self.close_take_refused {
+            if has_take {
+                return embed::CloseDecision::Hold;
+            }
+            self.close_take_refused = false;
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {

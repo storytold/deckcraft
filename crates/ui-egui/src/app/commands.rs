@@ -34,7 +34,7 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
-        let r = if is_ui_command(id) {
+        let mut r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
             match self.session.active() {
@@ -67,7 +67,18 @@ impl SlideApp {
             Ok(_) => {}
             Err(e) => self.set_status(e.clone()),
         }
-        self.drain_requests();
+        if let Some(refusal) = self.drain_requests()
+            && r.is_ok()
+        {
+            r = Err(refusal);
+        }
+        if r.is_ok() && id == "show.record" {
+            // The window has drained the start intent synchronously (or refused it above):
+            // report the real recorder state rather than the queued engine intent.
+            if let Some(show) = self.show.as_ref() {
+                r = Ok(show.record_view.state_json(show.state.slide, self.frame_now));
+            }
+        }
         if let Some(d) = self.session.active()
             && before != Some(current(d))
         {
@@ -263,7 +274,18 @@ impl SlideApp {
                 show.record = true;
                 show.recording_preview = false;
                 let now = show.clock(raw);
-                let result = crate::show::record::control_now(self, &mut show, crate::show::record::RecordControl::Toggle, now);
+                let doc = show
+                    .doc_uid
+                    .and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid))
+                    .map(|d| d.doc.clone())
+                    .or_else(|| self.session.active().map(|d| d.doc.clone()));
+                let result = match doc {
+                    Some(doc) => {
+                        show.start_now(&doc, now);
+                        crate::show::record::control_now(self, &mut show, crate::show::record::RecordControl::Toggle, now)
+                    }
+                    None => Err("no presentation open".to_string()),
+                };
                 self.show = Some(show);
                 return result;
             }

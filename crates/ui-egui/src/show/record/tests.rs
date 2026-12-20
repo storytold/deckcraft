@@ -81,6 +81,45 @@ fn record_start_reports_the_started_take_and_refuses_a_retained_one() {
     assert!(app.show.as_ref().is_some_and(|s| s.record_view.awaiting_retry), "the retained take stayed protected");
 }
 
+/// A synchronous non-rendering `record.start` initializes device availability, opens an installed
+/// microphone, and anchors the show lifecycle so the first visible pass cannot reset capture time.
+#[test]
+fn record_start_initializes_microphone_and_show_clock() {
+    let session = deckcraft_engine::Session::with_new();
+    let mic = BufferedMic {
+        samples: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        stopped: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        started: false,
+    };
+    let mut app = crate::test_harness::test_app(session, crate::Services { mic: Some(Box::new(mic)), ..Default::default() });
+    let v = app.run("record.start", json!({})).unwrap();
+    assert_eq!(v["status"], "recording", "{v}");
+    let show = app.show.as_ref().expect("the show is open");
+    assert_eq!(show.record_view.devices.mic.status, devices::DeviceStatus::On);
+    assert!(show.mic_tried && show.mic_ok, "the installed microphone opened for the take");
+    assert!(show.started, "the show lifecycle is anchored before capture starts");
+}
+
+/// The engine `show.record` command reports the real recorder state on success and propagates a
+/// window refusal (an open take) as an error instead of returning the queued engine success.
+#[test]
+fn engine_show_record_reports_state_and_propagates_refusal() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let v = app.run("show.record", json!({})).unwrap();
+    assert_eq!(v["status"], "recording", "{v}");
+    assert!(app.show.as_ref().is_some_and(|s| s.record), "the Record view started");
+    {
+        let show = app.show.as_mut().unwrap();
+        show.end_recording();
+        show.record_view.status = RecordStatus::Idle;
+        show.record_view.captured = true;
+        show.record_view.awaiting_retry = true;
+    }
+    let err = app.run("show.record", json!({})).unwrap_err();
+    assert!(err.contains("End the current show"), "the window refusal is returned: {err}");
+}
+
 /// Record control times follow the show's clock policy (a held show clock), not the raw frame clock.
 #[test]
 fn control_times_follow_the_show_hold_clock() {

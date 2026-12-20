@@ -354,6 +354,22 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
     (width.round().clamp(1.0, limit) as u32, (width / aspect).round().clamp(1.0, limit) as u32)
 }
 
+/// Hide recorded-ink strokes stamped after `cutoff` in a shape subtree (groups included).
+pub(super) fn filter_ink_recursive(shape: &mut deckcraft_model::Shape, cutoff: Option<u32>) {
+    let Some(until) = cutoff else { return };
+    match &mut shape.kind {
+        deckcraft_model::ShapeKind::Ink { strokes } => {
+            strokes.retain(|stroke| stroke.at_ms.is_none_or(|at| at <= until));
+        }
+        deckcraft_model::ShapeKind::Group { children, .. } => {
+            for child in children {
+                filter_ink_recursive(child, Some(until));
+            }
+        }
+        _ => {}
+    }
+}
+
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
     Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink_until_ms: None }
 }
@@ -606,13 +622,11 @@ fn prepare_transition(
             })
             .collect();
         // The blend renderer has one option set for both sides, so filter each side's ink here
-        // with its own reveal cutoff before morphing.
+        // with its own reveal cutoff before morphing (including strokes nested in groups).
         let mut shapes = morph.shapes.clone();
         for (shape, from_old) in &mut shapes {
             let cutoff = if *from_old { from_cutoff } else { to_cutoff };
-            if let (Some(until), deckcraft_model::ShapeKind::Ink { strokes }) = (cutoff, &mut shape.kind) {
-                strokes.retain(|stroke| stroke.at_ms.is_none_or(|at| at <= until));
-            }
+            filter_ink_recursive(shape, cutoff);
         }
         let image = deckcraft_render::render_blend(doc, (from, slide), morph.mix, &shapes, &text, &paths, &opts);
         let key = FrameKey::Morph(frame.key.clone(), from);

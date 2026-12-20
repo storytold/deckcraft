@@ -1,7 +1,7 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
 use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
-use super::presenter::{PresenterTimer, presenter_pass};
+use super::presenter::presenter_pass;
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
 use craft::behavior::canvas::zoom;
@@ -535,18 +535,8 @@ fn media_bar(
 }
 
 fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
-    if !show.started {
-        show.started = true;
-        show.slide_id = doc.slides.get(show.state.slide).map(|slide| slide.id);
-        show.slide_start = now;
-        show.step_start = now;
-        // Each origin uses a visible frame time so hiding shifts every clock by the same interval.
-        show.step_end = now;
-        show.show_start = now;
-        show.timer = PresenterTimer::start(now);
-        show.last_move = now;
-        show.after_enter(doc, now);
-    }
+    // Each origin uses a visible frame time so hiding shifts every clock by the same interval.
+    show.start_now(doc, now);
 }
 
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {

@@ -895,6 +895,23 @@ impl Show {
         });
     }
 
+    /// Anchor the show's clocks and slide entry now, before capture starts without a rendered
+    /// pass (a synchronous control start). Ordinary playback still enters on its first frame.
+    pub(crate) fn start_now(&mut self, doc: &Presentation, now: f64) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        self.slide_id = doc.slides.get(self.state.slide).map(|slide| slide.id);
+        self.slide_start = now;
+        self.step_start = now;
+        self.step_end = now;
+        self.show_start = now;
+        self.timer = PresenterTimer::start(now);
+        self.last_move = now;
+        self.after_enter(doc, now);
+    }
+
     /// Record the parts of a live stroke collected while a take was capturing, splitting at
     /// capture changes so points drawn while paused stay out and captured points survive a later
     /// pause before release.

@@ -2302,6 +2302,81 @@ fn a_pen_drag_is_recorded_and_saved() {
     assert!(saved, "the recorded pen stroke is saved");
 }
 
+/// The Morph ink filter walks group children, not only top-level ink shapes.
+#[test]
+fn morph_ink_filter_walks_group_children() {
+    let stroke = deckcraft_model::InkStroke {
+        points: vec![(0.0, 0.0, 0.5), (1.0, 1.0, 0.5)],
+        color: deckcraft_model::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        highlighter: false,
+        at_ms: Some(5_000),
+    };
+    let mut shape = deckcraft_model::Shape {
+        id: ShapeId(1),
+        kind: deckcraft_model::ShapeKind::Group {
+            children: vec![deckcraft_model::Shape {
+                id: ShapeId(2),
+                kind: deckcraft_model::ShapeKind::Ink { strokes: vec![stroke] },
+                ..Default::default()
+            }],
+            child: deckcraft_model::Xfrm::default(),
+        },
+        ..Default::default()
+    };
+    super::frames::filter_ink_recursive(&mut shape, Some(0));
+    let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind else { panic!("group") };
+    let deckcraft_model::ShapeKind::Ink { strokes } = &children[0].kind else { panic!("ink") };
+    assert!(strokes.is_empty(), "a future stroke inside a group is hidden by the side cutoff");
+}
+
+/// A window close saves an open take before dropping the show or opening the quit guard; the
+/// saved take makes the deck dirty and keeps the close held for the dialog.
+#[test]
+fn a_close_decision_saves_the_open_take_before_the_quit_guard() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    app.start_show(0, false);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    {
+        let show = app.show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.doc_uid = Some(uid);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.timings.push((slide, 2.0));
+    }
+    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold), "the dirty saved deck holds for the dialog");
+    assert!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_some_and(|ms| ms == 2_000),
+        "the take was saved before the close guard"
+    );
+}
+
+/// A retryable close save keeps the show and holds the close until the take is saved or discarded.
+#[test]
+fn a_rejected_close_save_keeps_the_show_for_a_retry() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    app.start_show(0, false);
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    {
+        let show = app.show.as_mut().unwrap();
+        show.begin_recording(0.0);
+        show.doc_uid = Some(uid);
+        show.record = true;
+        show.record_view.captured = true;
+        show.slide_id = Some(slide);
+        show.recorded.push((slide, vec![(f64::NAN, 1.0)], super::InkMode::Pen, deckcraft_color::Rgba::BLACK, 2.0, 0));
+    }
+    assert!(matches!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold));
+    let show = app.show.as_ref().expect("the refused take's show stays");
+    assert!(show.record_view.awaiting_retry, "the take stays retained for retry");
+}
+
 /// Even a rejected take is never replaced or re-saved by a playback start: the open show and its
 /// buffers stay exactly as they were, for an explicit end/retry or discard.
 #[test]

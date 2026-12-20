@@ -71,6 +71,38 @@ impl SlideApp {
         Ok(())
     }
 
+    /// Save an open take before a window/document close path drops its show. A retryable refusal
+    /// keeps the show for the user and is returned; a closed destination's loss is reported and
+    /// the discarded show's media/presenter are cleaned up.
+    pub(crate) fn finish_take_for_close(&mut self) -> Result<(), String> {
+        let Some(mut show) = self.show.take() else { return Ok(()) };
+        if !(show.has_unsaved_take() || show.record_view.awaiting_retry) {
+            self.show = Some(show);
+            return Ok(());
+        }
+        let now = show.end_time();
+        match show::save_take(self, &mut show, now) {
+            show::SaveOutcome::Saved => {
+                if let Some(host) = self.services.presenter.as_mut() {
+                    host.close();
+                }
+                self.media.stop_owned(media::Owner::Show);
+                Ok(())
+            }
+            show::SaveOutcome::Retry(problem) => {
+                self.show = Some(show);
+                Err(problem)
+            }
+            show::SaveOutcome::Failed(problem) => {
+                if let Some(host) = self.services.presenter.as_mut() {
+                    host.close();
+                }
+                self.media.stop_owned(media::Owner::Show);
+                Err(problem)
+            }
+        }
+    }
+
     /// The current slide's animations are playing on the editor canvas.
     pub fn anim_preview_active(&self) -> bool {
         self.anim_preview.is_some()

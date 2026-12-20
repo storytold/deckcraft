@@ -197,6 +197,10 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        if let Err(problem) = self.finish_take_for_close() {
+            self.set_status(problem);
+            return;
+        }
         match self.session.active() {
             None => {}
             Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
@@ -532,29 +536,19 @@ impl SlideApp {
     }
 
     /// Act on requests commands left for the UI.
-    pub(super) fn drain_requests(&mut self) {
+    /// Drain UI requests; returns the first start refusal so the initiating command reports it.
+    pub(super) fn drain_requests(&mut self) -> Option<String> {
+        let mut refusal = None;
         for r in std::mem::take(&mut self.session.ui_requests) {
             match r {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
                 UiRequest::StartShow { from, record, preview } => {
-                    if self.audio_recording() && (record || preview) {
-                        self.set_status("Stop or cancel the audio recording first: it owns the microphone");
-                        continue;
-                    }
-                    if let Err(problem) = self.refuse_open_take() {
-                        self.set_status(problem);
-                        continue;
-                    }
-                    self.start_show(from, false);
-                    if let Some(show) = self.show.as_mut() {
-                        show.recording_preview = preview;
-                        show.record = record && !preview;
-                        if show.record {
-                            // The Record view begins the take on its next pass, on its own clock:
-                            // without it the take is never captured and `save_take` discards it.
-                            show.record_view.pending_start = true;
+                    if let Err(problem) = self.start_show_request(from, record, preview) {
+                        if refusal.is_none() {
+                            refusal = Some(problem.clone());
                         }
+                        self.set_status(problem);
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {
@@ -576,6 +570,41 @@ impl SlideApp {
                 }
             }
         }
+        refusal
+    }
+
+    /// Carry out an engine start request for the window: refuse while an open take owns the show
+    /// or an audio recording owns the microphone; recording starts synchronously on the current
+    /// clock (with the show lifecycle anchored), playback starts on its next pass.
+    fn start_show_request(&mut self, from: usize, record: bool, preview: bool) -> Result<(), String> {
+        if self.audio_recording() && (record || preview) {
+            return Err("Stop or cancel the audio recording first: it owns the microphone".into());
+        }
+        self.refuse_open_take()?;
+        let raw = self.frame_now;
+        self.start_show(from, false);
+        let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
+        show.recording_preview = preview;
+        show.record = record && !preview;
+        let result = if show.record {
+            let now = show.clock(raw);
+            let doc = show
+                .doc_uid
+                .and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid))
+                .map(|d| d.doc.clone())
+                .or_else(|| self.session.active().map(|d| d.doc.clone()));
+            match doc {
+                Some(doc) => {
+                    show.start_now(&doc, now);
+                    crate::show::record::control_now(self, &mut show, crate::show::record::RecordControl::Toggle, now).map(|_| ())
+                }
+                None => Err("no presentation open".to_string()),
+            }
+        } else {
+            Ok(())
+        };
+        self.show = Some(show);
+        result
     }
 
     /// Apply a drop at the place captured by the pass that receives its bytes.

@@ -735,12 +735,15 @@ impl ScreenState {
             // A take whose first frame failed to encode reports `Empty` and the failure together:
             // keep the failure so the message says why, not just that nothing was recorded.
             let failed = active.encoder.failure().map(str::to_string).or_else(|| (!reason.is_empty()).then(|| reason.clone()));
+            // A partial file written after an encoder failure keeps that failure as its reason too,
+            // not just the ordinary empty stop reason.
+            let outcome_reason = if reason.is_empty() { failed.clone().unwrap_or_default() } else { reason };
             self.active = None;
             return match done {
                 Ok(out) if out.frames > 0 => {
                     self.ended =
                         Some(StoppedRecording { path, frames: out.frames, width: out.width, height: out.height, duration_ms: out.duration_ms });
-                    self.ended_reason = Some(reason);
+                    self.ended_reason = Some(outcome_reason);
                     None
                 }
                 // No file was written for an empty take, and the recorder says so: that is not a
@@ -1549,6 +1552,46 @@ mod tests {
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
         assert!(drain_retained(&mut active, now).is_none());
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP - 1, "one excess interval dropped and one accepted leaves 239 owed");
+        drop(job_rx);
+    }
+
+    /// A partial file written after an encoder failure keeps that failure as its stopped reason.
+    #[test]
+    fn a_partial_output_after_a_failure_keeps_the_encoder_reason() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(1);
+        let (_event_tx, event_rx) = channel::<Event>();
+        let mut s = ScreenState::default();
+        s.active = Some(Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 5,
+                failure: Some("encoder boom".into()),
+                finished: Some(Ok(RecorderOutput { frames: 5, width: 160, height: 120, duration_ms: 166 })),
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            due: false,
+            next_at: 0.0,
+            frames: 5,
+            pending: None,
+            paused_frame: None,
+            draining: false,
+            drain_from: None,
+            stopping: true,
+            reason: String::new(),
+        });
+        assert_eq!(s.tick(0.0), None);
+        let (rec, why) = s.take_ended_with_reason().expect("the partial take is handed over");
+        assert_eq!(rec.frames, 5, "the partial video is preserved");
+        assert!(why.contains("encoder boom"), "the encoder failure is kept: {why}");
         drop(job_rx);
     }
 

@@ -401,6 +401,9 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     if !show.record || show.recording_preview {
         return Err("the Record view is not open".into());
     }
+    // A non-rendering control start has not run the Record shell's device pass yet: establish the
+    // device availability now (preserving an existing selection or failure).
+    devices::connect(&mut show.record_view, &app.services, app.session.screen.host_installed());
     let doc = show
         .doc_uid
         .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))

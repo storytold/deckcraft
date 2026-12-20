@@ -344,6 +344,11 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if app.screen_take_busy() {
                 return err("stop the screen recording from the window before quitting");
             }
+            // An open take is saved before the quit guard clears the show; a retryable refusal
+            // keeps the take and reports the error to the caller.
+            if let Err(problem) = app.finish_take_for_close() {
+                return err(problem);
+            }
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) && !app.save_all() {
@@ -614,23 +619,36 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         app.refuse_open_take()?;
         app.start_show_with(from, reading, presenter);
     }
-    if let Some(show) = app.show.as_mut() {
+    let mut show = app.show.take();
+    let mut result: Result<(), String> = Ok(());
+    if let Some(show) = show.as_mut() {
         show.rehearse |= rehearse;
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
-            // The Record button's own start transition: it sets the view's status, timer and
-            // captured flag together with the show's capture state, so a control-only take is
-            // captured and `save_take` keeps it at show.end.
-            let now = ctx.input(|input| input.time);
-            let mut rec = std::mem::take(&mut show.record_view);
-            rec.start(show, now);
-            show.record_view = rec;
+            // Anchor the show lifecycle before capture starts and run the shared immediate start
+            // path (device availability, microphone open, status and timer).
+            let raw = ctx.input(|input| input.time);
+            let now = show.clock(raw);
+            let doc = show
+                .doc_uid
+                .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))
+                .map(|d| d.doc.clone())
+                .or_else(|| app.session.active().map(|d| d.doc.clone()));
+            result = match doc {
+                Some(doc) => {
+                    show.start_now(&doc, now);
+                    crate::show::record::control_now(app, show, crate::show::record::RecordControl::Toggle, now).map(|_| ())
+                }
+                None => Err("no presentation open".into()),
+            };
         }
         if transition_preview && let Some(document) = app.session.active() {
             show.start_transition_preview(&document.doc, ctx.input(|input| input.time));
         }
     }
+    app.show = show;
+    result?;
     Ok(Value::Null)
 }
 
