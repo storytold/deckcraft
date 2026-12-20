@@ -592,9 +592,9 @@ fn an_agent_folder_grant_confines_the_model_download() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(subs.download.is_none(), "the download worker finishes");
-    assert!(
-        subs.download_error.as_deref().is_some_and(|e| e.contains("automation path rejected")),
-        "the install root outside the grant is refused: {:?}",
-        subs.download_error
+    assert_eq!(
+        subs.download_error.as_deref(),
+        Some("the model download was refused"),
+        "a confined job gets a path-free refusal, not the host's canonical path"
     );
 }

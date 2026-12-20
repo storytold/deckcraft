@@ -652,7 +652,11 @@ impl Subtitles {
                     self.adopted = None;
                     self.verify_off_thread_under(dir, job_roots);
                 }
-                Err(e) => self.download_error = Some(e),
+                Err(e) => {
+                    // A job started under a grant must not echo the host's canonical path or
+                    // grant-root text back to the confined client that started it.
+                    self.download_error = Some(if job_roots.is_some() { "the model download was refused".into() } else { e });
+                }
             }
         }
     }
