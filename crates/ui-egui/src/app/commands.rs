@@ -65,6 +65,23 @@ fn shapes_on_slide(session: &deckcraft_engine::Session, slide: usize) -> Vec<(Sh
     out
 }
 
+/// Character length of the edited text body, when it can be resolved.
+fn selected_text_len(session: &deckcraft_engine::Session) -> Option<usize> {
+    let d = session.active()?;
+    let t = d.selection.text.as_ref()?;
+    if t.notes {
+        return d.doc.slides.get(d.selection.slide).map(|slide| slide.notes.text().chars().count());
+    }
+    let slide = d.doc.slides.get(d.selection.slide)?;
+    let mut len = None;
+    deckcraft_model::walk(&slide.shapes, &mut |shape, _| {
+        if shape.id == t.shape {
+            len = Some(shape.text.as_ref().map_or(0, |body| body.text().chars().count()));
+        }
+    });
+    len
+}
+
 /// Whether `id` names a shape on `slide`.
 fn shape_on_slide(session: &deckcraft_engine::Session, slide: usize, id: ShapeId) -> bool {
     shapes_on_slide(session, slide).iter().any(|(shape, _, _)| *shape == id)
@@ -391,18 +408,21 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 }
             }
             "text.select" => {
-                if state.text_editing {
-                    state.text_range = params.get("anchor") != params.get("caret");
+                if state.text_editing
+                    && let Some(anchor) = params.get("anchor")
+                {
+                    let caret = params.get("caret").unwrap_or(anchor);
+                    state.text_range = anchor != caret;
                 }
             }
             "text.selectAll" => {
                 if state.text_editing {
-                    state.text_range = true;
+                    state.text_range = selected_text_len(&app.session).is_some_and(|len| len > 0);
                 }
             }
             "text.move" => {
                 if state.text_editing {
-                    state.text_range = false;
+                    state.text_range = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
                 }
             }
             "edit.copy" | "edit.cut" => {
