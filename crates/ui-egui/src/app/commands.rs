@@ -125,6 +125,7 @@ struct BatchResolution {
     clipboard_shapes: bool,
     clipboard_plain: String,
     comparing: bool,
+    unsettled: bool,
 }
 
 impl BatchResolution {
@@ -145,6 +146,7 @@ impl BatchResolution {
             clipboard_shapes: !session.clipboard.shapes.is_empty(),
             clipboard_plain: session.clipboard.plain.clone(),
             comparing: d.compare.is_some(),
+            unsettled: false,
         }
     }
 
@@ -209,12 +211,26 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         let Some(id) = c.get("id").and_then(Value::as_str) else { continue };
         let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
         let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
-        let structural = changes_deck_order(id)
+        let unsettled_structural = state.unsettled && matches!(id, "edit.delete" | "edit.cut" | "edit.paste" | "edit.pasteSpecial" | "review.accept");
+        let structural = unsettled_structural
+            || changes_deck_order(id)
             || match id {
                 "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
                 "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, state),
                 "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
-                "edit.batch" => batch_changes_deck_order_in(app, params, state),
+                "edit.batch" => {
+                    let nested = batch_changes_deck_order_in(app, params, state);
+                    if nested {
+                        true
+                    } else {
+                        // An atomic nested batch may roll its selection back on failure; later
+                        // selection-dependent commands cannot be classified from this state.
+                        if params.get("atomic").and_then(Value::as_bool) == Some(true) {
+                            state.unsettled = true;
+                        }
+                        false
+                    }
+                }
                 _ => false,
             };
         if structural {
@@ -297,6 +313,11 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.text_notes = false;
                     state.text_range = false;
                     state.text_shape = Some(id);
+                    state.text_cell = params.get("cell").and_then(Value::as_array).and_then(|cell| {
+                        let row = cell.first()?.as_u64().and_then(|row| usize::try_from(row).ok())?;
+                        let col = cell.get(1)?.as_u64().and_then(|col| usize::try_from(col).ok())?;
+                        Some((row, col))
+                    });
                     state.shapes = vec![id];
                 }
                 // An id that names no shape makes the child fail: leave the state as it was.
@@ -434,7 +455,9 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             }
             "text.move" => {
                 if state.text_editing {
-                    state.text_range = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
+                    // A move that changes nothing (e.g. extend right at the end of the text)
+                    // leaves a collapsed selection; preserving the clipboard is the safe result.
+                    state.text_range = false;
                 }
             }
             "edit.copy" | "edit.cut" => {
