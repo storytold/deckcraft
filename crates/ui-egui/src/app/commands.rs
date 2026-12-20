@@ -24,17 +24,30 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 /// Commands that change which slide is at an index. A captured take stores its timings, ink,
 /// narration and laser by index, so none of these may run until the take has been saved.
-fn changes_slide_layout(id: &str, params: &Value) -> bool {
+fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
     match id {
-        "slide.new" | "slide.duplicate" | "slide.delete" | "slide.move" | "file.new" | "file.open" | "app.open" | "edit.undo" | "edit.redo" => true,
+        "slide.new" | "slide.duplicate" | "slide.delete" | "slide.move" | "slide.fromOutline" | "slide.reuse" | "section.move" | "file.new"
+        | "file.open" | "app.open" | "edit.undo" | "edit.redo" => true,
+        "edit.delete" | "edit.cut" => slides_scope(params, active),
+        "section.remove" => params.get("slides").and_then(Value::as_bool) == Some(true),
         "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
             commands.iter().any(|command| {
                 let id = command.get("id").and_then(Value::as_str).unwrap_or_default();
-                changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null))
+                changes_slide_layout(id, command.get("params").unwrap_or(&Value::Null), active)
             })
         }),
         _ => false,
     }
+}
+
+/// The engine routes Delete/Cut to the slide list when the request says `scope: slides`, or when
+/// the selection holds only slides; match that routing before the command reaches the engine.
+fn slides_scope(params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
+    params.get("scope").and_then(Value::as_str) == Some("slides")
+        || active.is_some_and(|d| {
+            let sel = &d.selection;
+            sel.shapes.is_empty() && sel.text.is_none() && !sel.slides.is_empty()
+        })
 }
 
 impl SlideApp {
@@ -42,7 +55,7 @@ impl SlideApp {
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && changes_slide_layout(id, &params) {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && changes_slide_layout(id, &params, self.session.active()) {
             let error = "finish or cancel the recorded take before changing slides".to_string();
             self.set_status(error.clone());
             return Err(error);
