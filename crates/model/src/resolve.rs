@@ -230,7 +230,18 @@ pub fn detach_placeholder(ctx: &Ctx, shape: &mut Shape) {
         return;
     }
     // The text first: `level_style` reads the shape's own style, which changes below.
-    let text = shape.text.as_ref().map(|_| (body(ctx, shape), (0..9).map(|l| Some(level_style(ctx, shape, l))).collect::<Vec<_>>()));
+    let text = shape.text.as_ref().map(|_| {
+        let levels = (0..9)
+            .map(|l| {
+                let mut style = level_style(ctx, shape, l);
+                // An uncoloured placeholder uses tx1. Once detached, an unset fill would
+                // inherit the presentation's default text colour instead.
+                style.run.fill.get_or_insert_with(|| Fill::solid(ColorRef::scheme(SchemeSlot::Tx1)));
+                Some(style)
+            })
+            .collect();
+        (body(ctx, shape), levels)
+    });
     let own = shape.clone();
     let (lp, mp) = parents(ctx, &own);
     let chain = [Some(&own), lp, mp].into_iter().flatten();
