@@ -50,12 +50,18 @@ pub(in crate::show) struct Devices {
 /// Attach the presentation services' device hosts to the shell once per frame. The microphone
 /// follows the capture service — absent, the control reads unavailable; present, it starts on,
 /// as PowerPoint's narration capture does — and the take honours the user's toggle.
-pub(super) fn connect(rec: &mut RecordView, services: &crate::Services) {
+pub(super) fn connect(rec: &mut RecordView, services: &crate::Services, screen_available: bool) {
     let mic = &mut rec.devices.mic;
     if services.mic.is_none() {
         mic.status = DeviceStatus::Unavailable;
     } else if mic.status == DeviceStatus::Unavailable && !mic.failed {
         mic.status = DeviceStatus::On;
+    }
+    let screen = &mut rec.devices.screen;
+    if !screen_available {
+        screen.status = DeviceStatus::Unavailable;
+    } else if screen.status == DeviceStatus::Unavailable && !screen.failed {
+        screen.status = DeviceStatus::Off;
     }
 }
 

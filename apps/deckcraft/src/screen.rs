@@ -50,6 +50,27 @@ pub fn host(wake: Wake) -> Option<Box<dyn ScreenIn>> {
 /// permission prompt must not hold the UI thread, which lists the targets, forever.
 const CAPTURE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// The pause between capture starts for a requested frame rate. The recorder receives at most one
+/// picture per interval, so capturing faster only burns CPU (and requests repaints it discards).
+fn capture_interval(fps: u32) -> std::time::Duration {
+    std::time::Duration::from_secs_f64(1.0 / f64::from(fps.clamp(1, 240)))
+}
+
+/// Sleep until `deadline`, checking `keep_going` along the way so a Stop cancels the wait.
+/// Returns false when the take ended during the wait.
+fn wait_until(deadline: std::time::Instant, keep_going: &dyn Fn() -> bool) -> bool {
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return keep_going();
+        }
+        if !keep_going() {
+            return false;
+        }
+        std::thread::sleep((deadline - now).min(std::time::Duration::from_millis(4)));
+    }
+}
+
 /// What the capture worker and the UI share.
 struct Shared {
     /// The worker is capturing.
@@ -321,7 +342,13 @@ fn fail(shared: &Arc<Mutex<Shared>>, generation: u64, error: ScreenError, status
 /// is replaced.
 fn capture_loop(wake: Wake, options: CaptureOptions, chosen: Chosen, shared: Arc<Mutex<Shared>>, generation: u64) {
     let running = || shared.lock().map(|s| s.running && s.generation == generation).unwrap_or(false);
+    let interval = capture_interval(options.fps);
+    let mut next_at = std::time::Instant::now();
     while running() {
+        if !wait_until(next_at, &running) {
+            return;
+        }
+        next_at = std::time::Instant::now() + interval;
         let handle = craft::platform::screen::capture(1.0, wake.clone());
         // A capture that never answers ends the take instead of spinning the worker forever.
         let Some(result) = wait_while(|| handle.try_take(), running, CAPTURE_WAIT) else {
@@ -397,6 +424,12 @@ fn bgra(image: &craft::platform::screen::ScreenImage, region: Option<deckcraft_s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_capture_interval_follows_the_requested_frame_rate() {
+        assert!((super::capture_interval(30).as_secs_f64() - 1.0 / 30.0).abs() < 1e-9);
+        assert_eq!(super::capture_interval(0), super::capture_interval(1), "a zero rate is clamped to one frame a second");
+        assert_eq!(super::capture_interval(1000), super::capture_interval(240), "the rate is capped at 240 fps");
+    }
     use super::{CAPTURE_WAIT, Chosen, DisplayKey, classify, pick_image, targets_for, wait_while};
 
     fn display(name: &str, origin: [i32; 2], size: [u32; 2]) -> craft::platform::screen::ScreenImage {

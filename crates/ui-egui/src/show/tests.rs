@@ -510,7 +510,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -561,8 +561,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back), None);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -1908,6 +1908,78 @@ fn narration_keeps_its_slide_relative_offset_when_the_microphone_turns_on_late()
     assert_eq!(entry.samples, revisit, "the new visit replaces the old narration");
 }
 
+/// A preview's ink cutoff is the latest reveal already due, and the next reveal becomes the
+/// frame's wake deadline; untimed slides never filter ink.
+#[test]
+fn a_preview_reveal_cutoff_tracks_recorded_stroke_times() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]], "at": 5000})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let slide = &doc.slides[0];
+    assert_eq!(super::frames::ink_reveal(slide, 1000), (Some(0), Some(5000)));
+    assert_eq!(super::frames::ink_reveal(slide, 5000), (Some(5000), None));
+    let mut plain = deckcraft_engine::Session::with_new();
+    plain.execute("ink.stroke", &serde_json::json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]]})).unwrap();
+    let plain_doc = plain.active().unwrap().doc.clone();
+    assert_eq!(super::frames::ink_reveal(&plain_doc.slides[0], 1000), (None, None), "untimed ink is never filtered");
+}
+
+/// Captured microphone silence after audible speech must not dilute the RMS below the threshold.
+#[test]
+fn captured_silence_after_speech_does_not_discard_the_narration() {
+    let session = deckcraft_engine::Session::with_new();
+    let slide = session.active().unwrap().doc.slides[0].id;
+    let rate = 8_000u32;
+    let mut entry = super::NarrationTake::new(slide, 1, rate);
+    let mut speech = vec![0.05f32; rate as usize];
+    speech.extend(vec![0.0f32; 59 * rate as usize]);
+    let mut cut = false;
+    super::push_narration(&mut entry, 0, speech, &mut cut);
+    assert!(!cut);
+    assert!(super::narration_wav(&entry).is_some(), "the one second of speech stays audible beside 59 s of silence");
+}
+
+/// Pause/Stop segments of one slide visit are one laser trace; a new visit keeps its own entry
+/// so `show.laser` replaces the earlier visit's trace.
+#[test]
+fn laser_segments_of_one_visit_combine() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.slide_id = Some(slide);
+    show.begin_recording(0.0);
+    show.laser_live = vec![(1.0, 1.0, 0)];
+    show.stash_laser(&doc, true);
+    show.laser_live = vec![(2.0, 2.0, 100)];
+    show.stash_laser(&doc, true);
+    assert_eq!(show.laser_saved.len(), 1, "two segments in one visit make one trace");
+    assert_eq!(show.laser_saved[0].2.len(), 2);
+    show.slide_visit = show.slide_visit.wrapping_add(1);
+    show.laser_live = vec![(3.0, 3.0, 200)];
+    show.stash_laser(&doc, true);
+    assert_eq!(show.laser_saved.len(), 2, "a later visit is a separate entry that replaces the earlier trace");
+}
+
+/// A pen drag spanning a stop and restart only records the points collected after the restart.
+#[test]
+fn restarting_a_take_clears_captured_flags_on_live_strokes() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.slide_id = Some(slide);
+    show.record = true;
+    show.begin_recording(0.0);
+    show.strokes.push(super::LiveStroke {
+        points: vec![craft::behavior::kurbo::Point::new(1.0, 1.0), craft::behavior::kurbo::Point::new(2.0, 2.0)],
+        in_take: vec![true, true],
+        at_ms: vec![0, 0],
+    });
+    show.begin_recording(1.0);
+    assert!(show.strokes[0].in_take.iter().all(|captured| !captured), "the previous take's captured points are cleared");
+}
+
 /// Microphone-off silence padding does not hide quiet captured speech from the audibility check.
 #[test]
 fn narration_padding_does_not_hide_captured_speech() {
@@ -1949,6 +2021,10 @@ fn a_rejected_take_is_kept_for_a_retry() {
         _ => panic!("the bad stroke rejects the take"),
     };
     assert!(problem.contains("could not be saved") && problem.contains("retry"), "{problem}");
+    assert!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms).is_none(),
+        "a rejected save rolls back the parts its batch applied (the timing)"
+    );
     assert!(show.record_view.captured, "the take is still marked for saving");
     assert!(show.record_view.awaiting_retry, "the rejected take awaits retry instead of ordinary Idle");
     assert!(show.record, "the show stays a recording");

@@ -561,6 +561,7 @@ impl SlideApp {
                     self.apply_camera_request(on, device);
                 }
                 UiRequest::Message { text } => self.set_status(text),
+                UiRequest::ScreenTake { text } => self.notify(text),
                 UiRequest::PickFile { purpose } => {
                     if purpose == "saveAs" {
                         self.save_as_dialog("deckcraft");

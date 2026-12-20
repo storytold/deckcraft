@@ -65,9 +65,13 @@ pub fn inspect(app: &SlideApp, ctx: &egui::Context) -> Value {
         "home": app.backstage_open(),
         "backstage": app.backstage.as_ref().map(|b| b.page.id()),
         "showing": app.show.as_ref().map(|s| {
-            let (n, aspect) = app.session.active().map(|d| {
-                let h = d.doc.slide_size.height.max(1.0) as f32;
-                (d.doc.slides.len(), d.doc.slide_size.width as f32 / h)
+            // A show owned by another deck draws that deck's grid; resolve the same owner the
+            // show UI uses, falling back to the active document when the show has no owner.
+            let doc = s.doc_uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).map(|d| &d.doc)
+                .or_else(|| app.session.active().map(|d| &d.doc));
+            let (n, aspect) = doc.map(|doc| {
+                let h = doc.slide_size.height.max(1.0) as f32;
+                (doc.slides.len(), doc.slide_size.width as f32 / h)
             }).unwrap_or((0, 16.0 / 9.0));
             let now = ctx.input(|i| i.time);
             // PLAN: assumed Show::showing_value(&self, &egui::Context, usize, f32, egui::Rect, f64) -> Value (show-w4)
@@ -255,13 +259,29 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                         app.media.stop_owned(crate::media::Owner::Show);
                         return err(problem);
                     }
-                    crate::show::SaveOutcome::Saved => app.show = Some(show),
+                    crate::show::SaveOutcome::Saved => {
+                        // Terminal cleanup directly instead of injecting Escape: the audience
+                        // Cancel path depends on what is open (a grid would swallow it) and did
+                        // not end the show after a successful save.
+                        if let Some(host) = app.services.presenter.as_mut() {
+                            host.close();
+                        }
+                        app.media.stop_owned(crate::media::Owner::Show);
+                        let last = show.state.slide;
+                        if let Some(idx) = show.doc_uid.and_then(|uid| app.session.documents().iter().position(|d| d.uid == uid)) {
+                            let previous = app.session.active_index();
+                            if previous != Some(idx) {
+                                app.session.set_active(idx);
+                            }
+                            let _ = app.run("slide.go", json!({"index": last}));
+                            if let Some(prev) = previous.filter(|p| *p != idx && *p < app.session.documents().len()) {
+                                app.session.set_active(prev);
+                            }
+                        } else {
+                            let _ = app.run("slide.go", json!({"index": last}));
+                        }
+                    }
                 }
-            }
-            if app.show.is_some() {
-                host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
-                app.note_injected(ctx);
-                return Reply::AfterInput;
             }
             ok(Value::Null)
         }

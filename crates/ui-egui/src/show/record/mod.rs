@@ -36,6 +36,18 @@ pub(super) enum RecordStatus {
     Paused,
 }
 
+/// A `record.*` control command waiting for the Record shell's next pass, where the frame clock
+/// and the take's lifecycle hooks (stashing ink, draining the microphone) are available.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecordControl {
+    Toggle,
+    Pause,
+    Resume,
+    Stop,
+    Reset,
+    Undo,
+}
+
 /// An explicit request for a section that is not wired yet. A section consumes it and must not
 /// report success unless it actually did the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +121,8 @@ pub(crate) struct RecordView {
     /// A command (`show.record`) asked for a take: the view begins it on its next pass, on its own
     /// clock, exactly as its Record button does.
     pub(crate) pending_start: bool,
+    /// A control command (`record.pause` etc.) waiting for the shell's next pass.
+    pub(crate) pending_cmd: Option<RecordControl>,
     /// The Discard take button asked for the registered discard command after the shell restores.
     pub(crate) pending_discard: bool,
     /// Leaving the view while a take is running asks for a confirmation first.
@@ -141,6 +155,7 @@ impl Default for RecordView {
             captured: false,
             awaiting_retry: false,
             pending_start: false,
+            pending_cmd: None,
             pending_discard: false,
             close_confirm: false,
             undo_elapsed: None,
@@ -153,6 +168,21 @@ impl RecordView {
     /// Capture time so far. A view opens with a paused clock, so nothing is counted until Record.
     pub(super) fn elapsed(&self, now: f64) -> f64 {
         self.timer.elapsed(now)
+    }
+
+    /// The status `record.*` commands return to a control client.
+    pub(crate) fn state_json(&self, slide: usize, now: f64) -> serde_json::Value {
+        let status = match self.status {
+            RecordStatus::Idle => "idle",
+            RecordStatus::Recording => "recording",
+            RecordStatus::Paused => "paused",
+        };
+        serde_json::json!({
+            "status": status,
+            "captured": self.captured,
+            "elapsed": self.elapsed(now),
+            "slide": slide,
+        })
     }
 
     /// The deck's timed length, or zero when no slide carries a recorded advance.
@@ -318,8 +348,15 @@ pub(super) fn layout(full: Rect, doc: &Presentation, rec: &RecordView) -> Layout
     let canvas =
         Rect::from_min_max(pos2(full.min.x + EDGE, notes.max.y + 12.0), pos2(full.max.x - EDGE, (bottom.min.y - 14.0).max(notes.max.y + 12.0)));
     let slide = if canvas.width() > 1.0 && canvas.height() > 1.0 { fit(canvas, doc) } else { Rect::from_min_size(canvas.min, vec2(0.0, 0.0)) };
-    let radius = (slide.height() * 0.14).clamp(48.0, 120.0);
-    let camera = Rect::from_center_size(pos2(slide.max.x - radius - 16.0, slide.max.y - radius - 16.0), vec2(radius * 2.0, radius * 2.0));
+    // The bubble shrinks to stay inside the slide; a window too short for a visible circle hides
+    // it rather than painting over the top bar.
+    let max_radius = ((slide.width().min(slide.height()) - 32.0) * 0.5).max(0.0);
+    let radius = (slide.height() * 0.14).clamp(48.0, 120.0).min(max_radius);
+    let camera = if radius >= 12.0 {
+        Rect::from_center_size(pos2(slide.max.x - radius - 16.0, slide.max.y - radius - 16.0), vec2(radius * 2.0, radius * 2.0))
+    } else {
+        Rect::NOTHING
+    };
     let views = views_rect(bottom);
     let camera_preview = Rect::from_min_size(pos2(views.min.x - 44.0, views.min.y), vec2(30.0, 30.0));
     let next = (rec.view == views::ViewKind::Presenter).then_some(notes_below);
@@ -371,9 +408,23 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         rec.pending_start = false;
         rec.start(show, now);
     }
-    devices::connect(&mut rec, &app.services);
+    devices::connect(&mut rec, &app.services, app.session.screen.host_installed());
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
+    // Control-channel `record.*` commands run here, where the frame clock and the lifecycle
+    // hooks that finalize a pause/stop exist; the transition below sees a status they changed.
+    if let Some(cmd) = rec.pending_cmd.take() {
+        match cmd {
+            RecordControl::Toggle => rec.toggle_record(show, now),
+            RecordControl::Pause => rec.pause(show, now),
+            RecordControl::Resume => rec.resume(show, now),
+            RecordControl::Stop => rec.stop(show, now),
+            RecordControl::Reset => rec.reset(now),
+            RecordControl::Undo => {
+                rec.undo(now);
+            }
+        }
+    }
     let mut keep = true;
     paint_backdrop(ui, layout);
     // The slide is drawn by the show before this call; the pane backgrounds sit around it.

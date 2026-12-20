@@ -117,7 +117,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
-    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+    // While a Record take runs, Escape belongs to the Record shell (its own close confirmation
+    // asks before ending the show): the audience Cancel command must not eat the key or end the
+    // show first.
+    let record_take = show.record && !show.recording_preview && show.record_view.status != super::record::RecordStatus::Idle;
+    if out.keep && !record_take && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom, &mut app.services.mic);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
@@ -456,10 +460,13 @@ fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid
     #[cfg(target_arch = "wasm32")]
     show.frames.run_inline(1);
     let room_px = (room.size() * ctx.pixels_per_point()).min(egui::Vec2::splat(texture_side(ctx) as f32));
-    frames::prepare(show, doc, &app.media, ctx, now, &gifs, room_px)
+    // A paused take freezes animations at the held playback time; the pause length still comes
+    // from the running clock in `record`.
+    let playback = show.playback_time(now);
+    frames::prepare(show, doc, &app.media, ctx, playback, &gifs, room_px)
 }
 
-fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
+fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Presentation, doc_uid: u64, now: f64, view: CanvasView) {
     if !doc.show.show_media_controls || !show.pointer_awake(now) || show.zoomed || show.zoom_arm || show.ended || show.blank.is_some() {
         return;
     }
@@ -467,7 +474,7 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
     if let Some(at) = pointer.map(|p| view.to_doc(p)) {
         let height = media_bar_height(ui.ctx(), &craft::ui::runtime::env::Env::of(ui));
         if let Some((id, clip, rect)) = media_bar_target(doc, show, view, at, height) {
-            media_bar(app, ui, doc, doc_uid, id, &clip, rect);
+            media_bar(app, ui, show, doc, doc_uid, id, &clip, rect);
         }
     }
     if show.pen || show.laser {
@@ -494,9 +501,11 @@ fn media_controls(app: &mut SlideApp, ui: &mut Ui, show: &Show, doc: &Presentati
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn media_bar(
     app: &mut SlideApp,
     ui: &mut Ui,
+    show: &mut Show,
     doc: &Presentation,
     doc_uid: u64,
     id: deckcraft_model::ShapeId,
@@ -518,10 +527,10 @@ fn media_bar(
     let mut child = ui.new_child(UiBuilder::new().id_salt(("show.media", id.0)).max_rect(rect));
     let result = controls.show(&mut child);
     if result.toggle {
-        app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
+        super::media::apply_media_bar(app, show, doc_uid, doc, id, clip, super::media::MediaBarAction::Toggle);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
-        app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
+        super::media::apply_media_bar(app, show, doc_uid, doc, id, clip, super::media::MediaBarAction::Seek(position));
     }
 }
 

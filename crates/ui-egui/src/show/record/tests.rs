@@ -88,6 +88,19 @@ fn the_shell_geometry_matches_the_powerpoint_layout() {
     assert!(layout.next.is_none(), "only Presenter view reserves a next-slide strip");
 }
 
+/// A short window shrinks (or hides) the camera bubble so it stays inside the slide area and
+/// does not overlap the top bar.
+#[test]
+fn a_short_window_keeps_the_camera_bubble_inside_the_slide() {
+    let doc = doc_with(1);
+    let rec = RecordView::default();
+    let full = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(500.0, 260.0));
+    let layout = layout(full, &doc, &rec);
+    assert!(!layout.slide.is_negative(), "the slide has an area");
+    assert!(layout.camera == Rect::NOTHING || layout.slide.contains_rect(layout.camera), "bubble {:?} fits slide {:?}", layout.camera, layout.slide);
+    assert!(layout.camera == Rect::NOTHING || layout.camera.min.y >= layout.top.max.y, "bubble clears the top bar");
+}
+
 #[test]
 fn view_kind_resizes_the_notes_and_reserves_the_next_strip() {
     let doc = doc_with(3);

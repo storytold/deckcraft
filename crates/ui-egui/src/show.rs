@@ -167,9 +167,10 @@ pub struct Show {
     slide_id: Option<SlideId>,
     /// Pen strokes kept while recording, in slide points with the time drawn.
     recorded: Vec<(SlideId, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
-    /// Laser samples on the current slide, and the traces saved with a take.
+    /// Laser samples on the current slide, and the traces saved with a take: slide identity, the
+    /// slide visit that produced the trace, and its samples.
     laser_live: Vec<(f64, f64, u32)>,
-    laser_saved: Vec<(SlideId, Vec<(f64, f64, u32)>)>,
+    laser_saved: Vec<(SlideId, u64, Vec<(f64, f64, u32)>)>,
     /// Raw narration samples by slide visit, encoded once when the take is saved.
     narration: Vec<NarrationTake>,
     narration_cut: bool,
@@ -228,6 +229,8 @@ struct Key {
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
     gif: u64,
+    /// Recorded-ink reveal cutoff in a recording preview (None keeps every stroke, as thumbnails do).
+    ink_until_ms: Option<u32>,
 }
 
 /// What a slide's backdrop was rendered for.
@@ -664,6 +667,13 @@ impl Show {
         self.slide_visit = self.slide_visit.wrapping_add(1);
         self.ink_strokes.clear();
         self.laser_live.clear();
+        // A pen drag that spans a stop and a restart belongs to the old take up to the stop: clear
+        // the captured flags so only points collected after the restart join the new take.
+        for stroke in &mut self.strokes {
+            for captured in &mut stroke.in_take {
+                *captured = false;
+            }
+        }
     }
 
     /// Drop a retained take's buffers on an explicit discard, leaving nothing to save or retry.
@@ -742,6 +752,7 @@ impl Show {
         if moved {
             self.step_start = now;
             self.slide_start = now;
+            self.pending_media.clear();
             // Moving while paused entered a fresh visit; its capture resumes now, so any earlier
             // visit's pending narration must not be saved under this visit's timing.
             if self.record
@@ -754,6 +765,10 @@ impl Show {
             self.step_start += dt;
             self.slide_start += dt;
             self.step_end += dt;
+            // Delayed automatic starts keep their remaining delay across the hold.
+            for (_, due) in &mut self.pending_media {
+                *due += dt;
+            }
         }
         if dt.is_finite() {
             self.show_start += dt;
@@ -912,7 +927,17 @@ impl Show {
         let pts = std::mem::take(&mut self.laser_live);
         let Some(slide) = self.slide_id.or_else(|| doc.slides.get(self.state.slide).map(|s| s.id)) else { return };
         if keep && !pts.is_empty() {
-            self.laser_saved.push((slide, pts));
+            let visit = self.slide_visit;
+            // Pause and Stop segments of one slide visit are one continuous trace: `show.laser`
+            // replaces the slide's trace, so separate entries would drop the earlier segments.
+            if let Some((last_slide, last_visit, last_pts)) = self.laser_saved.last_mut()
+                && *last_slide == slide
+                && *last_visit == visit
+            {
+                last_pts.extend(pts);
+            } else {
+                self.laser_saved.push((slide, visit, pts));
+            }
         }
     }
 
@@ -1202,7 +1227,8 @@ impl Show {
                 }
             }
         }
-        if self.media_slide == Some(self.state.slide)
+        if self.record_paused_at.is_none()
+            && self.media_slide == Some(self.state.slide)
             && let Some(due) = self.pending_media.iter().map(|(_, due)| *due).min_by(f64::total_cmp)
         {
             consider(due);
@@ -1332,26 +1358,45 @@ fn narration_wav(entry: &NarrationTake) -> Option<NarrationWav> {
     let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
     let cut = entry.samples.len() > max;
     let len = entry.samples.len().min(max);
-    let mut sum = 0.0f64;
+    // Audible content is judged in short windows: a long captured silence after quiet speech must
+    // not dilute the RMS of the speech below the threshold.
+    const WINDOW_SECS: f64 = 0.1;
+    const AUDIBLE_RMS: f64 = 0.008;
+    let window = ((f64::from(rate) * WINDOW_SECS).round() as usize).max(1);
     let mut n = 0u64;
+    let mut audible = false;
     for &(start, count) in &entry.captured {
         if start >= len {
             break;
         }
         let end = start.saturating_add(count).min(len);
-        for s in &entry.samples[start..end] {
-            if s.is_finite() {
-                let v = *s as f64;
-                sum += v * v;
-                n += 1;
+        let range = &entry.samples[start..end];
+        n = n.saturating_add(range.iter().filter(|s| s.is_finite()).count() as u64);
+        let mut at = 0;
+        while at < range.len() && !audible {
+            let stop = (at + window).min(range.len());
+            let mut sum = 0.0f64;
+            let mut wn = 0u64;
+            for s in &range[at..stop] {
+                if s.is_finite() {
+                    let v = *s as f64;
+                    sum += v * v;
+                    wn += 1;
+                }
             }
+            if wn > 0 {
+                let rms = (sum / wn as f64).sqrt();
+                if rms.is_finite() && rms >= AUDIBLE_RMS {
+                    audible = true;
+                }
+            }
+            at = stop;
+        }
+        if audible {
+            break;
         }
     }
-    if n < min_n.max(1) {
-        return None;
-    }
-    let rms = (sum / n as f64).sqrt();
-    if !rms.is_finite() || rms < 0.008 {
+    if n < min_n.max(1) || !audible {
         return None;
     }
     Some(NarrationWav { wav: deckcraft_media::wav_mono(rate, &entry.samples[..len]).ok()?, cut })
@@ -1524,7 +1569,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
         .map(|(slide, _)| *slide)
         .chain(show.recorded.iter().map(|(slide, _, _, _, _, _)| *slide))
         .chain(show.narration.iter().map(|entry| entry.slide))
-        .chain(show.laser_saved.iter().map(|(slide, _)| *slide))
+        .chain(show.laser_saved.iter().map(|(slide, _, _)| *slide))
         .filter(|slide| doc.slide_index(*slide).is_none())
         .count();
     if missing > 0 {
@@ -1579,7 +1624,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
             }}));
         }
         let lc = doc.show.laser_color;
-        for (slide, pts) in &show.laser_saved {
+        for (slide, _, pts) in &show.laser_saved {
             let Some(index) = doc.slide_index(*slide) else { continue };
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": index, "points": points, "color": [lc.r, lc.g, lc.b]}}));
@@ -1590,6 +1635,13 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
     if previous_active != Some(owner_idx) {
         app.session.set_active(owner_idx);
     }
+    // A rejected save must not leave some parts of the take in the presentation while keeping the
+    // rest for retry: snapshot the document, selection and history so a partial batch is undone.
+    let owner_uid = app.session.documents()[owner_idx].uid;
+    let before_doc = app.session.documents()[owner_idx].doc.clone();
+    let before_selection = app.session.documents()[owner_idx].selection.clone();
+    let before_history = app.session.documents()[owner_idx].history.clone();
+    let before_revision = app.session.documents()[owner_idx].revision;
     const MAX_BATCH: usize = 10_000;
     let mut failed: Vec<String> = Vec::new();
     let mut ran = 0usize;
@@ -1612,13 +1664,29 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOu
     }
     let record = show.record;
     if !failed.is_empty() {
+        // Roll back the parts the document accepted: keeping some edits in the deck while the take
+        // stays retained would leave Discard unable to revert them and a later save/export seeing
+        // material the user abandoned. The whole take is replayed on retry.
+        if let Some(state) = app.session.active_mut()
+            && state.uid == owner_uid
+        {
+            state.doc = before_doc;
+            state.selection = before_selection;
+            state.history = before_history;
+            state.revision = before_revision.saturating_add(1);
+        }
         // Nothing the document rejected is dropped: every take command replaces its part of
         // the slide, so ending the show again replays the whole take safely after the cause is
         // corrected. Keep the take marked captured so that retry has something to save.
         let parts = if ran == 0 {
             format!("The recording could not be saved ({})", failed[0])
         } else {
-            format!("{} part{} of the take could not be saved ({})", failed.len(), if failed.len() == 1 { "" } else { "s" }, failed[0])
+            format!(
+                "{} part{} of the take could not be saved ({}); the applied parts were undone",
+                failed.len(),
+                if failed.len() == 1 { "" } else { "s" },
+                failed[0]
+            )
         };
         let message = match &show.mic_take_error {
             Some(e) if record => format!("{parts}; the microphone had stopped: {e}. End the show again to retry."),

@@ -28,7 +28,7 @@ because it mostly follows from hardware use.
 | Audio output | Core Audio / WASAPI | `cpal` (Core Audio, WASAPI, ALSA); browser Web Audio |
 | Microphone (record audio, narration) | yes | desktop only: Record Slide Show narration (cpal default input, one clip per slide) and Record ▸ Audio, which inserts a WAV on the slide the take started on; default input only. The web build has no microphone, so both controls read unavailable there |
 | Camera (Cameo, record with camera) | yes | no |
-| Screen recording | yes | no |
+| Screen recording | yes | desktop only: display and region capture into an H.264/MP4 clip (`show.screenRecord`); no individual-window capture, no pointer recording and no microphone or system audio |
 
 ## Displays
 

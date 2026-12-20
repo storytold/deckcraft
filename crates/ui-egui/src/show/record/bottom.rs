@@ -49,7 +49,6 @@ pub(super) fn ink_mode(tool: InkTool) -> InkMode {
 }
 
 /// The toolbar choice for the show's ink mode.
-#[cfg(test)]
 pub(super) fn ink_tool(mode: InkMode) -> InkTool {
     match mode {
         InkMode::Arrow => InkTool::Arrow,
@@ -107,6 +106,8 @@ pub(super) struct Rects {
     pub progress: Rect,
     pub tools: Rect,
     pub swatches: Rect,
+    /// Swatches per row: ten in one row when the strip is wide, five in two rows when narrow.
+    swatch_cols: usize,
 }
 
 impl Rects {
@@ -116,8 +117,15 @@ impl Rects {
     }
 
     pub(super) fn swatch(&self, i: usize) -> Rect {
-        let x = self.swatches.min.x + i as f32 * (SWATCH + SWATCH_GAP);
-        Rect::from_center_size(pos2(x + SWATCH * 0.5, self.swatches.center().y), vec2(SWATCH, SWATCH))
+        let cols = self.swatch_cols.max(1);
+        let rows = INK_COLORS.len().div_ceil(cols).max(1);
+        let (col, row) = (i % cols, i / cols);
+        let gap_y = if rows > 1 { (self.swatches.height() - rows as f32 * SWATCH) / (rows - 1) as f32 } else { 0.0 };
+        let total = rows as f32 * SWATCH + (rows - 1) as f32 * gap_y;
+        let top = self.swatches.min.y + (self.swatches.height() - total).max(0.0) * 0.5;
+        let x = self.swatches.min.x + col as f32 * (SWATCH + SWATCH_GAP);
+        let y = top + row as f32 * (SWATCH + gap_y);
+        Rect::from_min_size(pos2(x, y), vec2(SWATCH, SWATCH))
     }
 }
 
@@ -133,17 +141,34 @@ pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
     let count_w = 108.0;
     let count = Rect::from_min_size(pos2(left + 2.0 * (NAV + GAP), y), vec2(count_w, ROW));
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
-    let swatches_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
+    let min_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
+    let single_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
+    let single_cluster = tools_w + 12.0 + single_w;
+    // A narrow strip wraps the palette into two rows of five and lifts the ink cluster above the
+    // lower-right Views/camera slots, so every swatch stays inside the strip and clickable.
+    let narrow = right - single_cluster < min_left;
+    let (swatch_cols, swatches_w, ink_y) = if narrow {
+        let cols = INK_COLORS.len().div_ceil(2);
+        let w = cols as f32 * SWATCH + (cols as f32 - 1.0) * SWATCH_GAP;
+        (cols, w, bottom.min.y + 8.0)
+    } else {
+        (INK_COLORS.len(), single_w, y)
+    };
     let cluster_w = tools_w + 12.0 + swatches_w;
-    let cluster_left = (right - cluster_w).max(left + 2.0 * (NAV + GAP) + count_w + 8.0);
+    let cluster_left = if narrow {
+        let fit_right = (bottom.max.x - 8.0 - cluster_w).max(left);
+        if min_left + cluster_w <= bottom.max.x - 8.0 { min_left } else { fit_right }
+    } else {
+        (right - cluster_w).max(min_left)
+    };
     let progress_left = count.max.x + 8.0;
     let progress_right = (cluster_left - 12.0).max(progress_left);
     // Below a readable width the bar would be a sliver: collapse it and keep the controls apart.
-    let progress_w = if progress_right - progress_left >= 16.0 { progress_right - progress_left } else { 0.0 };
+    let progress_w = if !narrow && progress_right - progress_left >= 16.0 { progress_right - progress_left } else { 0.0 };
     let progress = Rect::from_min_size(pos2(progress_left, bottom.center().y - 3.0), vec2(progress_w, 6.0));
-    let tools = Rect::from_min_size(pos2(cluster_left, y), vec2(tools_w, ROW));
-    let swatches = Rect::from_min_size(pos2(cluster_left + tools_w + 12.0, y), vec2(swatches_w, ROW));
-    Rects { prev, next, count, progress, tools, swatches }
+    let tools = Rect::from_min_size(pos2(cluster_left, ink_y), vec2(tools_w, ROW));
+    let swatches = Rect::from_min_size(pos2(cluster_left + tools_w + 12.0, ink_y), vec2(swatches_w, ROW));
+    Rects { prev, next, count, progress, tools, swatches, swatch_cols }
 }
 
 /// Draw the strip and handle its clicks. `doc` is the live deck; the strip never captures the
@@ -214,10 +239,16 @@ pub(super) fn ui(
         }
     }
 
-    // One source of truth for the canvas and the recording.
+    // One source of truth for the canvas and the recording. A click in the strip drives the show;
+    // a show command (Pen/Arrow/Laser) drives the strip instead of being overwritten every pass.
+    let toolbar_changed = tools.iter().any(|(_, resp)| resp.clicked()) || swatches.iter().any(|resp| resp.clicked());
     let mode = ink_mode(rec.ink.tool);
     if show.ink_mode() != mode {
-        show.set_ink_mode(mode);
+        if toolbar_changed {
+            show.set_ink_mode(mode);
+        } else {
+            rec.ink.tool = ink_tool(show.ink_mode());
+        }
     }
     let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
     let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());

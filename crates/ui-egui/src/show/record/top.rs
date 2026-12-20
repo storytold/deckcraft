@@ -104,7 +104,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.set_status("Export is waiting for the recording pipeline.");
+                    app.notify("Export did not run: the recording export pipeline is not wired yet.");
                 }
             }
         }
@@ -121,7 +121,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
 
     // The clock sits in the middle of the bar, whatever the groups on either side.
-    timer::paint(&painter, rect, rec, now);
+    timer::paint(&mut child, &painter, rect, rec, now);
 
     // Right-hand group, laid out from the right edge inward.
     let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
@@ -130,13 +130,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right_ui.visuals_mut().override_text_color = Some(FG);
 
     if export::ui(&mut right_ui, rec) {
-        app.set_status("Export is waiting for the recording pipeline.");
+        app.notify("Export did not run: the recording export pipeline is not wired yet.");
     }
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
-        // Screen capture is a device hook with no backend yet: say so instead of queueing the
-        // video-export request, which belongs to the export section.
-        app.set_status("Screen recording is not available yet.");
+        if app.session.screen.host_installed() {
+            rec.devices.screen.status = devices::DeviceStatus::Off;
+            crate::screen::pick(app);
+        } else {
+            app.notify("Screen recording is not available here.");
+        }
     }
     // The microphone toggle is the user's explicit request: turning it on starts a fresh attempt
     // (also after a lost stream), turning it off stops capture until the next take or toggle.
@@ -160,7 +163,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let discard_label = crate::tl!("Discard take");
     if rec.awaiting_retry
         && button(&mut right_ui, &discard_label, true)
-            .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved"))
+            .on_hover_text(crate::tl!("Throw away the retained recording that could not be saved; nothing from that failed save was kept"))
             .clicked()
     {
         rec.pending_discard = true;

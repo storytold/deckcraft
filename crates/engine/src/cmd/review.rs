@@ -1062,15 +1062,15 @@ fn ink_stroke(s: &mut Session, p: &Value) -> Result<Value> {
         };
         if replace {
             // A duplicated recorded-ink layer keeps its tag: clearing only the last one would
-            // leave the earlier take's ink in the deck. Untagged user ink is never touched.
-            let shapes = &mut Arc::make_mut(sl).shapes;
-            for sh in shapes.iter_mut() {
+            // leave the earlier take's ink in the deck. Grouped tagged layers are cleared too,
+            // and untagged user ink is never touched.
+            walk_mut(&mut Arc::make_mut(sl).shapes, &mut |sh| {
                 if is_recorded_ink(sh)
                     && let ShapeKind::Ink { strokes } = &mut sh.kind
                 {
                     strokes.clear();
                 }
-            }
+            });
         }
         let existing = Arc::make_mut(sl).shapes.iter().rev().find(|sh| is_recorded_ink(sh)).map(|sh| sh.id);
         let id = if let Some(id) = existing {
@@ -1204,9 +1204,20 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             ..Default::default()
         };
         // Only a clip this command wrote before is replaced: a shape merely named "Narration"
-        // may be the user's text box, picture or group, and its content must survive.
-        let existing =
-            doc.slides.get(index).and_then(|sl| sl.shapes.iter().find(|sh| matches!(&sh.kind, ShapeKind::Media(c) if c.narration)).map(|sh| sh.id));
+        // may be the user's text box, picture or group, and its content must survive. A take
+        // grouped with other shapes keeps its tag and must still be found and replaced.
+        let mut found: Option<(ShapeId, bool)> = None;
+        if let Some(sl) = doc.slides.get(index) {
+            deckcraft_model::walk(&sl.shapes, &mut |sh, depth| {
+                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    found = Some((sh.id, depth > 0));
+                }
+            });
+        }
+        let (existing, nested) = match found {
+            Some((id, nested)) => (Some(id), nested),
+            None => (None, false),
+        };
         let id = if let Some(id) = existing {
             id
         } else {
@@ -1234,7 +1245,11 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
             }
             sh.name = "Narration".into();
             sh.hidden = true;
-            sh.xfrm = Some(rect);
+            // A grouped take stays in its owning group's coordinate space; the slide-space
+            // bottom-right placement only applies to a top-level narration shape.
+            if !nested {
+                sh.xfrm = Some(rect);
+            }
             sh.kind = ShapeKind::Media(clip);
         }
         // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
@@ -1348,10 +1363,15 @@ fn clear_timing(s: &mut Session, p: &Value) -> Result<Value> {
             if had {
                 n += 1;
             }
-            let bare = sl
-                .transition
-                .as_ref()
-                .is_some_and(|t| t.kind == "none" && t.option.is_empty() && t.advance_on_click && t.sound.is_none() && t.raw.is_none());
+            let bare = sl.transition.as_ref().is_some_and(|t| {
+                t.kind == "none"
+                    && t.option.is_empty()
+                    && t.advance_on_click
+                    && t.sound.is_none()
+                    && t.raw.is_none()
+                    && !t.stop_sound
+                    && !t.sound_loop
+            });
             if bare {
                 sl.transition = None;
             }
@@ -1672,10 +1692,15 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
                 cleared = cleared.saturating_add(1);
                 touched = true;
             }
-            let bare = sl
-                .transition
-                .as_ref()
-                .is_some_and(|t| t.kind == "none" && t.option.is_empty() && t.advance_on_click && t.sound.is_none() && t.raw.is_none());
+            let bare = sl.transition.as_ref().is_some_and(|t| {
+                t.kind == "none"
+                    && t.option.is_empty()
+                    && t.advance_on_click
+                    && t.sound.is_none()
+                    && t.raw.is_none()
+                    && !t.stop_sound
+                    && !t.sound_loop
+            });
             if bare {
                 sl.transition = None;
             }
@@ -2013,6 +2038,38 @@ mod tests {
         assert!(undone.iter().all(|l| l.len() == 1 && l[0].points[0].0 == 0.0), "undo restores every layer: {undone:?}");
     }
 
+    /// A grouped recorded-ink layer keeps its tag, so a later take must clear its strokes too.
+    #[test]
+    fn recorded_ink_replace_clears_a_grouped_tagged_layer() {
+        fn all_strokes(s: &Session) -> Vec<InkStroke> {
+            let doc = s.doc().unwrap();
+            let mut out = Vec::new();
+            deckcraft_model::walk(&doc.doc.slides[0].shapes, &mut |sh, _| {
+                if let ShapeKind::Ink { strokes } = &sh.kind {
+                    out.extend(strokes.iter().cloned());
+                }
+            });
+            out
+        }
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[0.0, 0.0], [10.0, 10.0]]})).unwrap();
+        let ink = s.doc().unwrap().doc.slides[0].shapes.iter().find(|sh| is_recorded_ink(sh)).unwrap().id.0;
+        let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 40.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("arrange.group", &json!({"ids": [ink, rect]})).unwrap();
+        assert_eq!(all_strokes(&s).len(), 1);
+        s.execute("ink.stroke", &json!({"index": 0, "points": [[20.0, 20.0], [30.0, 30.0]], "replace": true})).unwrap();
+        let strokes = all_strokes(&s);
+        assert_eq!(strokes.len(), 1, "the grouped tagged layer is cleared, leaving only the replacement: {strokes:?}");
+        assert_eq!(strokes[0].points[0].0, 20.0);
+        let top = s.doc().unwrap().doc.slides[0]
+            .shapes
+            .iter()
+            .filter(|sh| is_recorded_ink(sh) && matches!(&sh.kind, ShapeKind::Ink { strokes } if !strokes.is_empty()))
+            .count();
+        assert_eq!(top, 1, "the replacement stays in a slide-space layer");
+    }
+
     #[test]
     fn recorded_ink_rejects_a_short_or_missing_stroke() {
         let mut s = Session::new();
@@ -2101,6 +2158,39 @@ mod tests {
         assert!(!sh.hidden);
         assert_eq!(sh.xfrm, Some(Xfrm::new(10.0, 20.0, 300.0, 80.0)));
         assert_eq!(narrations(&s, 0).len(), 1);
+    }
+
+    /// A grouped narration clip keeps its tag, so a later take must replace it in place and leave
+    /// its xfrm in the owning group's coordinate space.
+    #[test]
+    fn narration_replaces_a_grouped_take_in_place() {
+        fn any_narrations(s: &Session, slide: usize) -> Vec<Shape> {
+            let doc = s.doc().unwrap();
+            let mut out = Vec::new();
+            deckcraft_model::walk(&doc.doc.slides[slide].shapes, &mut |sh, _| {
+                if matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    out.push(sh.clone());
+                }
+            });
+            out
+        }
+        let mut s = Session::new();
+        open_sample(&mut s).unwrap();
+        let first = s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(4000))})).unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let rect = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 40.0, 40.0]})).unwrap()["id"].as_u64().unwrap();
+        s.execute("arrange.group", &json!({"ids": [first, rect]})).unwrap();
+        let before = any_narrations(&s, 0);
+        assert_eq!(before.len(), 1);
+        let xfrm = before[0].xfrm;
+        s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&tone(8000))})).unwrap();
+        let after = any_narrations(&s, 0);
+        assert_eq!(after.len(), 1, "the grouped take is replaced, not duplicated");
+        assert_eq!(after[0].id.0, first as u32);
+        assert_eq!(after[0].xfrm, xfrm, "the grouped take keeps its transform in its owning group's space");
+        let ShapeKind::Media(clip) = &after[0].kind else { panic!("the grouped take is media") };
+        assert_eq!(clip.duration_ms, 1000);
     }
 
     #[test]
@@ -2259,6 +2349,25 @@ mod tests {
         assert!(s.execute("show.clearTiming", &json!({"index": 99})).is_err());
         assert_eq!(s.execute("show.clearTiming", &json!({"index": 1})).unwrap()["cleared"], 1);
         assert_eq!(s.execute("show.clearTiming", &json!({"index": 1})).unwrap()["cleared"], 0);
+    }
+
+    /// Clearing timing must keep a transition that stops the previous sound: the sound behaviour
+    /// is not "bare" and must not be dropped with the advance-after time.
+    #[test]
+    fn clearing_timing_keeps_a_transition_with_a_sound_stop() {
+        let mut s = Session::with_new();
+        s.execute("transition.timing", &json!({"index": 0, "after": 800})).unwrap();
+        s.execute("transition.sound", &json!({"index": 0, "stopPrevious": true})).unwrap();
+        let v = s.execute("show.clearTiming", &json!({"index": 0})).unwrap();
+        assert_eq!(v["cleared"], 1);
+        let t = s.doc().unwrap().doc.slides[0].transition.clone().expect("a transition that stops the previous sound is not bare");
+        assert!(t.stop_sound);
+        assert!(t.advance_after_ms.is_none());
+        s.execute("transition.timing", &json!({"index": 0, "after": 500})).unwrap();
+        s.execute("show.clearRecording", &json!({"index": 0})).unwrap();
+        let t = s.doc().unwrap().doc.slides[0].transition.clone().expect("the sound stop survives clearRecording");
+        assert!(t.stop_sound);
+        assert!(t.advance_after_ms.is_none());
     }
 
     #[test]

@@ -63,6 +63,11 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 /// Start the automatic clips whose slide-start delay has come. Entries for a slide the show has
 /// left are dropped, so a pending start never fires late on another slide.
 pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    // A held recording pauses the slide clock, so a delayed start waits with it; `resume_recording`
+    // shifts the deadlines by the held period.
+    if show.record_paused_at.is_some() {
+        return;
+    }
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
         if *due > now {
@@ -81,6 +86,29 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// must not fire the clip back up (or resume a manual pause) later.
 pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
     show.pending_media.retain(|(pending, _)| *pending != id);
+}
+
+/// A manual action from the over-picture media bar. Taking over a clip with the bar cancels its
+/// pending automatic start so the deadline cannot resume it later.
+pub(super) enum MediaBarAction {
+    Toggle,
+    Seek(f64),
+}
+
+pub(super) fn apply_media_bar(
+    app: &mut SlideApp,
+    show: &mut Show,
+    doc_uid: u64,
+    doc: &Presentation,
+    id: ShapeId,
+    clip: &deckcraft_model::MediaClip,
+    action: MediaBarAction,
+) {
+    cancel_pending_media(show, id);
+    match action {
+        MediaBarAction::Toggle => app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show),
+        MediaBarAction::Seek(position) => app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show),
+    }
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
@@ -416,8 +444,8 @@ mod tests {
         show_media(&mut app, &mut show, uid, &doc, 10.0);
         assert!(show.pending_media.is_empty());
     }
-    /// A presenter who starts and pauses a delayed clip owns it: the pending automatic start
-    /// must not resume it at the deadline (thread `show/media.rs:70`).
+    /// A presenter who starts and pauses a delayed clip through the media bar owns it: the bar
+    /// action cancels the pending automatic start so the deadline cannot resume the clip.
     #[test]
     fn a_manually_paused_clip_stays_paused_past_its_deadline() {
         let mut app = app_with_delayed_clip(Some(2_000));
@@ -427,14 +455,37 @@ mod tests {
         show_media(&mut app, &mut show, uid, &doc, 10.0);
         assert_eq!(show.pending_media.len(), 1, "the delayed start is scheduled");
         let id = show.pending_media[0].0;
-        // The presenter takes over before the deadline: start, then pause.
-        app.media.play(uid, &doc, id, &clip_of(&doc, id), None, crate::media::Owner::Show);
-        super::cancel_pending_media(&mut show, id);
-        app.media.toggle(uid, &doc, id, &clip_of(&doc, id), crate::media::Owner::Show);
+        let clip = clip_of(&doc, id);
+        // The presenter takes over through the media bar: start, then pause.
+        apply_media_bar(&mut app, &mut show, uid, &doc, id, &clip, MediaBarAction::Toggle);
+        apply_media_bar(&mut app, &mut show, uid, &doc, id, &clip, MediaBarAction::Toggle);
         assert!(show.pending_media.is_empty(), "the manual take owns the clip now");
         // Past the deadline the automatic start must not fire the clip back up.
         run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
         assert!(!app.media.is_playing(id), "manual pause holds past the deadline");
+    }
+
+    /// Pausing a recording holds a delayed automatic start and preserves its remaining delay on
+    /// resume instead of starting the clip immediately (thread `show/media.rs:75`).
+    #[test]
+    fn a_recording_pause_holds_a_delayed_start_and_resume_keeps_the_remaining_delay() {
+        let mut app = app_with_delayed_clip(Some(2_000));
+        let doc = app.session.active().unwrap().doc.clone();
+        let uid = app.session.active().unwrap().uid;
+        let mut show = Show::new(&doc, 0, false, false);
+        show_media(&mut app, &mut show, uid, &doc, 10.0);
+        assert_eq!(show.pending_media.len(), 1);
+        let id = show.pending_media[0].0;
+        show.pause_recording(10.5);
+        run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
+        assert!(show.pending_media.len() == 1 && !app.media.is_playing(id), "the held take does not start the clip");
+        show.resume_recording(20.0);
+        assert!((show.pending_media[0].1 - 21.5).abs() < 1e-9, "the 1.5 s remaining delay shifts past the 9.5 s hold");
+        run_pending_media(&mut app, &mut show, uid, &doc, 21.0);
+        assert!(!app.media.is_playing(id), "not due yet after the hold");
+        run_pending_media(&mut app, &mut show, uid, &doc, 21.5);
+        assert!(app.media.is_playing(id), "the clip starts when its remaining delay ends");
+        assert!(show.pending_media.is_empty());
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

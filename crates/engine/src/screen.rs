@@ -929,6 +929,7 @@ fn owed_pictures(active: &Active, now: f64) -> u32 {
 fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let interval = 1.0 / f64::from(active.fps.max(1));
     let owed = owed_pictures(active, now);
+    let was_due = active.due;
     let pictures = if active.pending.is_some() { owed.max(1) } else { owed };
     if pictures == 0 {
         return None;
@@ -936,7 +937,14 @@ fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let (n, why) = schedule_pictures(active, pictures.clamp(1, MAX_CATCH_UP));
     if n > 0 {
         active.due = false;
-        active.next_at = now + interval;
+        // Only the accepted pictures advance the schedule: refused intervals stay owed for the
+        // next drain tick. The initial frame starts the schedule; a backlog past the cap is
+        // dropped as in `schedule_owed`.
+        if was_due || owed > MAX_CATCH_UP {
+            active.next_at = now + interval;
+        } else {
+            active.next_at += f64::from(n) * interval;
+        }
     }
     why
 }
@@ -1384,6 +1392,52 @@ mod tests {
         assert!(!s.is_recording() && !s.is_finishing(), "the take is over");
         assert!(ended(&mut s).is_none(), "there is no file to insert");
         assert!(!path.exists(), "the unfinished file is removed");
+    }
+
+    /// A drain whose queue accepts the pending picture but refuses the repeats keeps the refused
+    /// intervals owed for the next drain tick instead of dropping them with the schedule reset.
+    #[test]
+    fn a_partial_drain_keeps_the_refused_intervals_owed() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(JOB_QUEUE);
+        let (_event_tx, event_rx) = channel::<Event>();
+        for _ in 0..JOB_QUEUE - 1 {
+            job_tx.try_send(Job::Repeat(1)).expect("a free queue slot");
+        }
+        let mut active = Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 0,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: Some(ScreenFrame::solid(160, 120, [0, 0, 0, 255])),
+            paused_frame: None,
+            draining: true,
+            drain_from: Some(1.0),
+            stopping: false,
+            reason: String::new(),
+        };
+        assert_eq!(owed_pictures(&active, 1.0), 31);
+        assert!(drain_retained(&mut active, 1.0).is_none());
+        assert_eq!(
+            owed_pictures(&active, 1.0),
+            30,
+            "the one accepted picture advances the schedule by one interval; the 30 refused repeats stay owed"
+        );
+        drop(job_rx);
     }
 
     /// A discard must not sit in the join while the worker works through its queued backlog.

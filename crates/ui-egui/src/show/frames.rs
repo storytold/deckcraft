@@ -353,7 +353,31 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink_until_ms: None }
+}
+
+/// The recorded-ink cutoff for a preview at `preview_ms` and the next reveal time after it.
+/// Returns `(None, None)` when the slide has no timed strokes. The cutoff is the latest reveal
+/// already due, so the frame key changes only when a stroke actually appears.
+pub(super) fn ink_reveal(slide: &deckcraft_model::Slide, preview_ms: u32) -> (Option<u32>, Option<u32>) {
+    let mut any = false;
+    let mut due = 0u32;
+    let mut next: Option<u32> = None;
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+        if let deckcraft_model::ShapeKind::Ink { strokes } = &sh.kind {
+            for stroke in strokes {
+                if let Some(at) = stroke.at_ms {
+                    any = true;
+                    if at <= preview_ms {
+                        due = due.max(at);
+                    } else {
+                        next = Some(next.map_or(at, |n| n.min(at)));
+                    }
+                }
+            }
+        }
+    });
+    (any.then_some(due), next)
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -403,6 +427,16 @@ pub(crate) fn prepare(
         .collect();
     let animating = show.state.playing || show.state.trigger_playing();
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
+    // A recording preview replays recorded ink on the slide clock: strokes stamped in the future
+    // stay hidden until their reveal, which also wakes a repaint and changes the frame key.
+    let preview_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32);
+    let (ink_until_ms, next_ink_reveal) = match preview_ms {
+        Some(ms) => {
+            let (due, next) = doc.slides.get(slide).map(|sl| ink_reveal(sl, ms)).unwrap_or((None, None));
+            (due, next.map(|at| now + f64::from(at.saturating_sub(ms)) / 1000.0))
+        }
+        None => (None, None),
+    };
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
@@ -414,6 +448,7 @@ pub(crate) fn prepare(
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
+        ink_until_ms,
     };
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
@@ -433,8 +468,21 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image =
-            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            backdrop.as_deref(),
+            ink_until_ms,
+        );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -452,7 +500,21 @@ pub(crate) fn prepare(
     } else {
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+            let image = render_overlay(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &skip,
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                ink_until_ms,
+            );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
         Some(overlay)
@@ -481,6 +543,10 @@ pub(crate) fn prepare(
             }
         }
     }
+    let wake = match (wake, next_ink_reveal) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
     if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) { Some(0.0) } else { wake }
 }
 
@@ -560,7 +626,7 @@ fn prepare_transition(
             key.hidden.clear();
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

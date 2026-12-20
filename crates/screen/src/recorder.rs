@@ -35,6 +35,8 @@ fn index_reserve(frames: u64) -> u64 {
 }
 /// Largest recording side: the H.264 encoder's limit.
 pub const MAX_SIDE: u32 = 8192;
+/// Tallest picture the H.264 encoder accepts.
+const ENCODER_MAX_HEIGHT: u32 = 4320;
 /// The H.264 encoder's smallest side.
 const MIN_SIDE: u32 = 16;
 /// H.264 level 5.1's picture budget in macroblocks (an 8192×1152 picture). PowerPoint's decoder
@@ -301,8 +303,14 @@ impl ScreenRecorder {
     fn scaled(&self, w: u32, h: u32) -> (u32, u32, u32) {
         let fps = u64::from(self.cfg.fps.max(1));
         let fits = |n: u32| {
-            let mbs = u64::from((w / n).div_ceil(16)) * u64::from((h / n).div_ceil(16));
-            mbs <= LEVEL_51_MAX_MBS && mbs.saturating_mul(fps) <= LEVEL_51_MAX_MBS_PER_S
+            let (sw, sh) = (w / n, h / n);
+            let mbs = u64::from(sw.div_ceil(16)) * u64::from(sh.div_ceil(16));
+            sw >= MIN_SIDE
+                && sh >= MIN_SIDE
+                && sw <= MAX_SIDE
+                && sh <= ENCODER_MAX_HEIGHT
+                && mbs <= LEVEL_51_MAX_MBS
+                && mbs.saturating_mul(fps) <= LEVEL_51_MAX_MBS_PER_S
         };
         let n = (1..=MAX_DOWNSCALE).find(|n| fits(*n)).unwrap_or(MAX_DOWNSCALE);
         (n, (w / n) & !1, (h / n) & !1)
@@ -523,6 +531,8 @@ mod tests {
         assert_eq!(fast.scaled(1920, 1080), (1, 1920, 1080), "1080p at 60 fps still fits");
         assert_eq!(rec.scaled(5120, 2880), (2, 2560, 1440), "a 5K display records at half size");
         assert_eq!(rec.scaled(7680, 4320), (2, 3840, 2160), "8K records at 4K");
+        assert_eq!(rec.scaled(1440, 5120), (2, 720, 2560), "a portrait capture taller than the encoder's 4320 limit is downscaled");
+        assert_eq!(rec.scaled(5120, 1440), (1, 5120, 1440), "the same capture turned sideways fits the encoder as captured");
     }
 
     #[test]

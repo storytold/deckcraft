@@ -134,6 +134,26 @@ fn a_narrow_window_drops_the_progress_bar_instead_of_overlapping() {
     assert!(r.next.max.x <= r.count.min.x);
 }
 
+/// Below the single-row width the palette wraps to two rows inside the strip instead of
+/// overflowing past its right edge.
+#[test]
+fn a_narrow_strip_keeps_every_swatch_inside_the_strip() {
+    let bottom = Rect::from_min_size(pos2(0.0, 500.0), vec2(400.0, 96.0));
+    let r = rects(bottom, 218.0);
+    for rect in [r.prev, r.next, r.count, r.tools, r.swatches] {
+        assert!(bottom.contains_rect(rect), "{rect:?} escapes the narrow strip {bottom:?}");
+    }
+    let mut rects_seen = Vec::new();
+    for i in 0..INK_COLORS.len() {
+        let sw = r.swatch(i);
+        assert!(bottom.contains_rect(sw), "swatch {i} {sw:?} escapes the narrow strip");
+        assert!(r.swatches.expand(0.5).contains_rect(sw), "swatch {i} {sw:?} escapes the palette area");
+        rects_seen.push(sw);
+    }
+    assert_ne!(rects_seen[0].min.y, rects_seen[5].min.y, "the palette wraps to two rows");
+    assert_eq!(rects_seen[5].max.y - rects_seen[9].min.y > SWATCH * 0.9, true, "the second row is below the first");
+}
+
 #[test]
 fn the_strip_stays_centred_when_the_strip_is_taller() {
     let bottom = Rect::from_min_size(pos2(10.0, 700.0), vec2(1200.0, 120.0));

@@ -4,6 +4,7 @@
 
 > **Last updated:** 2026-11-04 · Screen recording and the recording show (row changes: Media 67% → 75%, Slide show 68% → 71%). Previously (2026-11-03): Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
 > **Last updated:** 2026-11-09 · Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
+> **Last updated:** 2026-12-20 · Screen recording is partial (display/region capture; no window, pointer or system audio) and Record Slide Show is partial (timings, narration, pen ink, laser; camera and screen capture stay open): P2 parity 56% → 58%, Media 75% → 71% (the row was previously mis-scored done), Slide show 68% → 71%.
 >
 > **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
 > **Previously (2026-11-03, Record):** Record ▸ Audio records a default-microphone take onto the slide it started on (desktop only), so the audio/screen recording row is partial; P2 parity 56% → 57%.
@@ -19,7 +20,7 @@ The summary between `<!-- SUMMARY -->
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
 | P1 | 65 | 45 | 16 | 4 | 82% |
-| P2 | 54 | 18 | 25 | 11 | 56% |
+| P2 | 54 | 18 | 27 | 9 | 58% |
 
 | Area | Parity |
 |---|---|
@@ -36,10 +37,10 @@ The summary between `<!-- SUMMARY -->
 | Charts | 65% |
 | SmartArt | 50% |
 | Pictures | 60% |
-| Media | 75% |
+| Media | 71% |
 | Transitions | 100% |
 | Animations | 85% |
-| Slide show | 68% |
+| Slide show | 71% |
 | Review | 70% |
 | Draw | 50% |
 | Undo & clipboard | 100% |
@@ -205,7 +206,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Media | Insert video | P1 | D |
 | Media | Audio/video playback in the show (WMA/WMV not decodable yet) | P0 | P |
 | Media | Trim, fade in/out, volume, loop, play across slides | P2 | D |
-| Media | Screen recording (display, window or region, pointer; no microphone or system audio). Recording a standalone audio narration is still open | P2 | D |
+| Media | Screen recording (desktop only; display or region capture with no individual-window or pointer capture and no microphone or system audio; Record ▸ Audio records a default-microphone take as audio) | P2 | P |
 | Media | Icons, 3-D models, stock content | P2 | M |
 | Media | Embedded objects (OLE): insert; foreign objects kept on round trip | P2 | P |
 | Transitions | Transition gallery (fade, push, wipe, split, cover, uncover, zoom, morph…) | P0 | D |
@@ -229,7 +230,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Slide show | Rehearse timings | P2 | D |
 | Slide show | Custom shows | P2 | D |
 | Slide show | Set up show (loop, kiosk, without animation) | P1 | D |
-| Slide show | Record slide show (narration) | P2 | M |
+| Slide show | Record slide show (timings, per-slide narration, pen ink and laser trace; camera and screen capture while recording stay open) | P2 | P |
 | Slide show | Multi-monitor presenting | P1 | M |
 | Review | Comments (add, reply, resolve, delete) | P1 | D |
 | Review | Accessibility checker | P2 | D |

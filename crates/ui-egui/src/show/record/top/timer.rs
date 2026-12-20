@@ -1,5 +1,5 @@
 //! The capture clock: elapsed against the deck's timed length.
-use egui::{Align2, Color32, Painter, Rect, pos2};
+use egui::{Align2, Color32, Painter, Rect, Sense, Ui, pos2, vec2};
 
 use super::super::{RecordStatus, RecordView, clock_total};
 use super::{DIM, FG, RED};
@@ -19,10 +19,16 @@ pub(super) fn dot_color(status: RecordStatus) -> Color32 {
 }
 
 /// Paint the status dot and the clock inside the bar. `rect` is the whole floating bar.
-pub(super) fn paint(painter: &Painter, rect: Rect, rec: &RecordView, now: f64) {
+pub(super) fn paint(ui: &mut Ui, painter: &Painter, rect: Rect, rec: &RecordView, now: f64) {
     let center = rect.center();
     painter.circle_filled(pos2(center.x - 66.0, center.y), 4.0, dot_color(rec.status));
-    painter.text(pos2(center.x - 54.0, center.y), Align2::LEFT_CENTER, text(rec, now), crate::theme::font(14.0), FG);
+    let clock = text(rec, now);
+    painter.text(pos2(center.x - 54.0, center.y), Align2::LEFT_CENTER, &clock, crate::theme::font(14.0), FG);
+    // The drawn clock has no widget of its own: expose it as a label so assistive technology can
+    // read the capture time. The label only changes when the displayed time does.
+    let clock_rect = Rect::from_min_size(pos2(center.x - 66.0, center.y - 12.0), vec2(190.0, 24.0));
+    let resp = ui.interact(clock_rect, ui.scope_id().with("record_capture_clock"), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Capture time {clock}")));
 }
 
 #[cfg(test)]

@@ -459,6 +459,11 @@ pub enum UiRequest {
     Message {
         text: String,
     },
+    /// The outcome of a screen recording take (inserted or failed), which must reach the user
+    /// even while a slide show hides the status bar; the host posts it as a notice.
+    ScreenTake {
+        text: String,
+    },
     PickFile {
         purpose: String,
     },
@@ -689,9 +694,9 @@ impl Session {
                     format!("{why}The screen recording couldn't be inserted: {e}. The take is kept at {}.", stopped.path.display())
                 }
             };
-            self.ui_requests.push(UiRequest::Message { text });
+            self.ui_requests.push(UiRequest::ScreenTake { text });
         } else if let Some(text) = reason {
-            self.ui_requests.push(UiRequest::Message { text });
+            self.ui_requests.push(UiRequest::ScreenTake { text });
         }
     }
 

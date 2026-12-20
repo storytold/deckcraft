@@ -244,6 +244,29 @@ impl SlideApp {
                     s.keep_cursor = self.ui.show_keep_cursor;
                 }
             }
+            "record.start" => {
+                // The engine command queues the show start that the Record shell picks up on its
+                // next pass (it also validates `from` and an empty deck).
+                return self.session.execute("show.record", p).map_err(|e| e.to_string());
+            }
+            "record.toggle" | "record.pause" | "record.resume" | "record.stop" | "record.reset" | "record.undo" => {
+                let Some(show) = self.show.as_mut() else { return Err("the Record view is not open".into()) };
+                if !show.record || show.recording_preview {
+                    return Err("the Record view is not open".into());
+                }
+                let cmd = match id {
+                    "record.toggle" => crate::show::record::RecordControl::Toggle,
+                    "record.pause" => crate::show::record::RecordControl::Pause,
+                    "record.resume" => crate::show::record::RecordControl::Resume,
+                    "record.stop" => crate::show::record::RecordControl::Stop,
+                    "record.reset" => crate::show::record::RecordControl::Reset,
+                    _ => crate::show::record::RecordControl::Undo,
+                };
+                show.record_view.pending_cmd = Some(cmd);
+                let now = show.last_now;
+                let slide = show.state.slide;
+                return Ok(show.record_view.state_json(slide, now));
+            }
             "record.discard" => {
                 let discarded = if let Some(show) = self.show.as_mut() {
                     let mut rec = std::mem::take(&mut show.record_view);

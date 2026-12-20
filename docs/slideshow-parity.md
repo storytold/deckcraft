@@ -5,7 +5,7 @@
 Presenting is the job PowerPoint is hired for. This doc covers the show window, presenter view,
 rehearsal and recording. Transition and animation playback are in
 [animation-parity.md](animation-parity.md); display hardware in
-[hardware-parity.md](hardware-parity.md). Area score: checklist breadth **68%** (measured), **~60%
+[hardware-parity.md](hardware-parity.md). Area score: checklist breadth **71%** (measured), **~60%
 ready** (estimated), **10–16 h** to parity.
 
 ## Running the show
@@ -59,8 +59,8 @@ ready** (estimated), **10–16 h** to parity.
 | Feature | PowerPoint | DeckCraft |
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
-| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | no |
-| Clear timing / narration | yes | timings only |
+| Record Slide Show (narration, ink, laser, camera; Cameo) | yes | partial: per-slide narration, timings, pen ink and laser trace are kept and saved; camera capture while recording stays open |
+| Clear timing / narration | yes | yes: current slide or all slides (engine commands; the ribbon does not expose a Clear menu yet) |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View
@@ -73,7 +73,7 @@ Reading View in a window with navigation: present (checklist row done).
 |---|---|
 | Highlighter, eraser, keep-annotations prompt, laser from presenter view | 2–4 |
 | Presenter view on the right display and a swap-displays command | 2–4 |
-| Record slide show with narration (no camera) | 5–8 |
+| Camera and screen capture while recording (screen: display/region only; no window, pointer or audio) | 4–8 |
 | **Total** | **~9–16** (the slide-show row of the feature table carries 10–16 h; recording overlaps the Media row) |
 
 ## Revision history
@@ -99,6 +99,7 @@ Reading View in a window with navigation: present (checklist row done).
 | 2026-10-23 | trivial | Presenter view draws the notes with their formatting (bullets, numbers, indents, bold/italic) instead of plain text (#1128) |
 | 2026-11-14 | minor | A slide the show advances to again starts over, so its entrance effects play again; Back and links still show it as it was left (#2090) |
 | 2026-11-03 | minor | Ordinary show: hold Ctrl for the laser pointer, colour in Set Up Slide Show. Clear Timing and Clear Narration on the current slide or all slides. Checklist breadth 71% |
+| 2026-12-20 | minor | Screen recording and Record Slide Show rows re-scored partial in the checklist: display/region capture and per-slide narration with timings, ink and laser are kept; window/pointer/audio capture and camera capture stay open. Area breadth 68% → 71% |
 | 2026-11-03 | minor | Record Slide Show keeps per-slide narration (played in the show, written to PPTX) and a laser trace. Camera and screen capture stay open |
 | 2026-11-03 | minor | Record Slide Show keeps timings and pen ink. Camera and screen capture stay open |
 | 2026-10-10 | major | Created: show, presenter view, rehearse and record, compared with PowerPoint 16.113's Slide Show tab and menu |

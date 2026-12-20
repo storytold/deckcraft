@@ -144,6 +144,28 @@ mod tests {
         assert!(overlay_rect_is_usable(Rect::from_min_size(pos2(10.0, 10.0), vec2(200.0, 100.0))));
     }
 
+    /// The read-only script keeps run formatting, bullets and indents instead of flattening the
+    /// notes to `body.text()`.
+    #[test]
+    fn the_script_job_keeps_run_formatting_bullets_and_indents() {
+        use deckcraft_model::text::RunProps;
+        let mut bold = Run::new("Bold");
+        bold.props = RunProps { bold: Some(true), italic: Some(true), underline: Some("sng".into()), ..Default::default() };
+        let para = Paragraph {
+            props: ParaProps { margin_left: Some(20.0), bullet: Some(Bullet::Char { char: "•".into() }), ..Default::default() },
+            runs: vec![bold, Run::new(" plain")],
+            ..Default::default()
+        };
+        let body = TextBody { paragraphs: vec![para], ..Default::default() };
+        let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
+        assert!(job.text.contains("• Bold plain"), "{:?}", job.text);
+        assert!(job.sections.iter().any(|s| s.format.italics), "italic survives");
+        assert!(job.sections.iter().any(|s| s.format.font_id.family != egui::FontFamily::Proportional), "bold uses the bold family");
+        assert!(job.sections.iter().any(|s| s.format.underline != egui::Stroke::NONE), "underline survives");
+        assert!(job.sections.iter().any(|s| s.leading_space >= 20.0), "the paragraph indent is applied");
+        assert!(job.sections.iter().all(|s| s.format.color == SCRIPT), "the chosen script colour is applied");
+    }
+
     #[test]
     fn script_lays_out_long_formatted_notes_and_empty_state_labels() {
         let ctx = Context::default();

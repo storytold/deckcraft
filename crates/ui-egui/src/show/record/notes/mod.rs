@@ -56,13 +56,102 @@ impl Draft {
     }
 }
 
-/// Draw read-only notes text at the pane's chosen size.
-pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
-    let mut text = egui::RichText::new(body.text()).size(look.size);
-    if let Some(color) = look.color {
-        text = text.color(color);
+/// Build the read-only script layout from the notes' paragraphs and runs, keeping bold/italic,
+/// underline/strike, bullets and paragraph indentation at the pane's chosen size and colour.
+pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) -> egui::text::LayoutJob {
+    use deckcraft_model::text::{Align as DocAlign, Bullet};
+    let color = look.color.unwrap_or(egui::Color32::from_gray(224));
+    let size = look.size;
+    let mut job = egui::text::LayoutJob::default();
+    for (i, para) in body.paragraphs.iter().enumerate() {
+        if i > 0 {
+            job.append("\n", 0.0, egui::TextFormat { font_id: crate::theme::font(size), color, ..Default::default() });
+        }
+        let indent = para.props.margin_left.unwrap_or(0.0) as f32 + f32::from(para.level) * 18.0 + para.props.indent.unwrap_or(0.0) as f32;
+        let mut prefix = String::new();
+        match &para.props.bullet {
+            Some(Bullet::Char { char }) => prefix.push_str(char),
+            Some(Bullet::AutoNum { scheme, start_at }) => {
+                let n = start_at.saturating_add(i as u32);
+                let marker = if scheme.contains("roman") {
+                    format!("{}.", roman(n))
+                } else if scheme.contains("alpha") {
+                    let c = char::from(b'a' + ((n.saturating_sub(1)) % 26) as u8);
+                    format!("{c}.")
+                } else {
+                    format!("{start_at}.").replace(&start_at.to_string(), &n.to_string())
+                };
+                prefix.push_str(&marker);
+            }
+            _ => {}
+        }
+        if !prefix.is_empty() {
+            prefix.push(' ');
+        }
+        job.halign = match para.props.align {
+            Some(DocAlign::Center) => egui::Align::Center,
+            Some(DocAlign::Right) => egui::Align::Max,
+            _ => egui::Align::Min,
+        };
+        let mut first = true;
+        if para.runs.is_empty() {
+            let format = egui::TextFormat { font_id: crate::theme::font(size), color, ..Default::default() };
+            job.append(&prefix, indent.max(0.0), format);
+            first = false;
+        }
+        for run in &para.runs {
+            let text = run.content();
+            let bold = run.props.bold.unwrap_or(false);
+            let italic = run.props.italic.unwrap_or(false);
+            let underlined = run.props.underline.as_deref().is_some_and(|u| u != "none");
+            let strike = run.props.strike.is_some_and(|s| s != deckcraft_model::text::Strike::None);
+            let format = egui::TextFormat {
+                font_id: if bold { crate::theme::bold(size) } else { crate::theme::font(size) },
+                color,
+                italics: italic,
+                underline: if underlined { egui::Stroke::new(1.0, color) } else { egui::Stroke::NONE },
+                strikethrough: if strike { egui::Stroke::new(1.0, color) } else { egui::Stroke::NONE },
+                ..Default::default()
+            };
+            let lead = if first { indent.max(0.0) } else { 0.0 };
+            let body_text = if first && !prefix.is_empty() { format!("{prefix}{text}") } else { text.to_string() };
+            job.append(&body_text, lead, format);
+            first = false;
+        }
     }
-    ui.add(egui::Label::new(text).wrap())
+    job
+}
+
+fn roman(mut n: u32) -> String {
+    let mut out = String::new();
+    for (v, s) in [
+        (1000, "m"),
+        (900, "cm"),
+        (500, "d"),
+        (400, "cd"),
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        while n >= v {
+            out.push_str(s);
+            n -= v;
+        }
+    }
+    out
+}
+
+/// Draw read-only notes text at the pane's chosen size, keeping its runs and paragraphs.
+pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
+    let mut job = script_job(body, look);
+    job.wrap.max_width = ui.available_width();
+    ui.add(egui::Label::new(job).wrap())
 }
 
 /// Draw the editable note field and record whether its text changed.
@@ -90,8 +179,9 @@ pub(super) fn editor(
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut RecordView, doc: &Arc<Presentation>, layout: &RecordLayout) {
     let rect = layout.notes;
     let slide = show.state.slide;
-    // The draft is bound to the presentation it was written in, not only to its slide.
-    let uid = app.session.active().map(|d| d.uid).unwrap_or(0);
+    // The draft is bound to the show's presentation (the document the displayed slides belong
+    // to), not whichever tab is active.
+    let uid = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid)).unwrap_or(0);
     if rect.height() < 1.0 || rec.view == ViewKind::Slide {
         // Leaving the pane must not lose an edit, and a script written on this slide is kept
         // for the next time the pane opens.
