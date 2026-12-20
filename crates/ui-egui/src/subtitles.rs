@@ -103,6 +103,8 @@ pub struct Subtitles {
     /// The grant the last discovery ran under; a different grant must be able to re-discover.
     discovery_confined: bool,
     discovery_grant: Option<Arc<file_access::AutomationRoots>>,
+    /// The grant of the command that changed the settings; startup and retries keep it.
+    start_roots: Option<Arc<file_access::AutomationRoots>>,
 }
 
 impl Default for Subtitles {
@@ -130,6 +132,7 @@ impl Default for Subtitles {
             show_instance: None,
             discovery_confined: false,
             discovery_grant: None,
+            start_roots: None,
         }
     }
 }
@@ -267,6 +270,11 @@ impl Subtitles {
         self.explicit_check = true;
     }
 
+    /// A direct command carries the authority it ran with into the later startup pass.
+    pub(crate) fn remember_start_grant(&mut self, roots: Option<Arc<file_access::AutomationRoots>>) {
+        self.start_roots = roots;
+    }
+
     /// A new show instance starts a fresh provider even when the settings did not change.
     pub(crate) fn forget_applied(&mut self) {
         self.applied = None;
@@ -303,6 +311,19 @@ impl Subtitles {
 
     /// Verify under the grant that owns the job, not whichever frame happens to receive it.
     fn verify_off_thread_under(&mut self, dir: PathBuf, roots: Option<Arc<file_access::AutomationRoots>>) {
+        let denied = file_access::confine(roots.as_ref(), || {
+            let manifest = whisper_tiny();
+            file_access::check_read_path(&dir).is_err()
+                || manifest.files.iter().any(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&dir.join(name)).is_err()))
+        });
+        if denied {
+            self.cancel_verification();
+            self.model =
+                ModelStatus { state: ModelState::Incomplete, dir: Some(dir), problem: Some("the model files are outside the read grant".into()) };
+            self.checked = true;
+            self.verify_error = Some("the model files are outside the read grant".into());
+            return;
+        }
         self.verify_off_thread_with(dir, move |worker_dir, worker_stop, tx| {
             std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
                 let status = file_access::confine(roots.as_ref(), || {
@@ -787,14 +808,18 @@ impl Subtitles {
         if self.model_dir.as_os_str().is_empty() || (self.adopted.is_none() && !same_scope) {
             self.locate();
         }
-        // Starting a show reads and hashes the model; an agent's start must stay inside its read grant.
+        // Starting a show reads and hashes the model; a direct command's grant (or the current
+        // pass's grant) must remain in force through startup.
         if !self.model_dir.as_os_str().is_empty() {
             let manifest = whisper_tiny();
-            let readable = file_access::check_read_path(&self.model_dir).is_ok()
-                && manifest
-                    .files
-                    .iter()
-                    .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()));
+            let roots = file_access::current().or_else(|| self.start_roots.clone());
+            let readable = file_access::confine(roots.as_ref(), || {
+                file_access::check_read_path(&self.model_dir).is_ok()
+                    && manifest
+                        .files
+                        .iter()
+                        .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()))
+            });
             if !readable {
                 self.model = ModelStatus {
                     state: ModelState::Incomplete,

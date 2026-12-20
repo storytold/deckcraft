@@ -431,11 +431,35 @@ fn a_provider_status_for_another_folder_does_not_revert_the_chosen_folder() {
     let _ = std::fs::remove_dir_all(&chosen);
 }
 
+/// A direct `show.subtitles` command runs in the request scope; the later UI startup must keep
+/// that grant instead of inheriting desktop authority.
+#[test]
+fn a_command_grant_is_kept_for_provider_startup() {
+    use deckcraft_engine::file_access::AutomationRoots;
+    let allowed = temp_dir("startup-grant");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let outside = temp_dir("outside-grant");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+        std::fs::write(outside.join(name), b"not the model").expect("write");
+    }
+    let roots = AutomationRoots::new(&[allowed.clone()], &[]).expect("roots").expect("some");
+    let settings = on(SubtitleSettings::default());
+    let mut subs = Subtitles::default();
+    subs.set_model_dir(outside.clone());
+    subs.remember_start_grant(Some(roots));
+    let message = subs.sync(&settings, true).expect("the startup is refused");
+    assert!(message.contains("read grant"), "{message}");
+    assert!(!subs.is_running(), "a confined command cannot start a provider outside its grant");
+}
+
 /// A confined caller must not see the desktop operator's cached verdict or selected folder:
 /// the cached diagnosis belongs to the grant that produced it.
 #[test]
 fn a_confined_caller_does_not_see_another_grants_cached_verdict() {
-    use deckcraft_engine::file_access::{self, AutomationRoots};
+    use deckcraft_engine::file_access::AutomationRoots;
     let allowed = temp_dir("scope-mask");
     let _ = std::fs::remove_dir_all(&allowed);
     std::fs::create_dir_all(&allowed).expect("granted folder");
@@ -530,7 +554,7 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
 /// worker cannot write the model under the host's root when that root is outside the grant.
 #[test]
 fn an_agent_folder_grant_confines_the_model_download() {
-    use deckcraft_engine::file_access::{self, AutomationRoots};
+    use deckcraft_engine::file_access::AutomationRoots;
     use std::sync::Arc;
     let allowed = temp_dir("agent-root");
     let _ = std::fs::remove_dir_all(&allowed);
