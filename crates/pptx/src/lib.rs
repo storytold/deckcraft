@@ -639,8 +639,19 @@ const NS_DC_INK: &str = "https://deckcraft.app/ns/ink";
 /// Add one private extension to the slide's extension list. Both recording extensions may be
 /// present: the list is created once and every later extension is appended inside it.
 fn insert_slide_ext(xml: &mut String, uri: &str, ext: &str) {
-    if xml.contains(uri) {
-        return;
+    // A slide can already carry this recording extension (a previous save, or a take that
+    // touched the slide earlier): replace it so the current take wins instead of being skipped.
+    if let Some(at) = xml.find(&format!("uri=\"{uri}\"")) {
+        if let Some(start) = xml[..at].rfind("<p:ext")
+            && let Some(open_end) = xml[start..].find('>')
+        {
+            let open_end = start + open_end + 1;
+            let self_closing = xml[..open_end].ends_with("/>");
+            let end =
+                if self_closing { open_end } else { xml[open_end..].find("</p:ext>").map_or(open_end, |close| open_end + close + "</p:ext>".len()) };
+            xml.replace_range(start..end, ext);
+            return;
+        }
     }
     if let Some(start) = xml.find("<p:extLst>")
         && let Some(end) = xml[start..].find("</p:extLst>")
@@ -1647,6 +1658,15 @@ mod ink_time_tests {
         apply_ink_times(&mut shapes, &read_slide_ink_times(&xml).unwrap());
         let ShapeKind::Ink { strokes } = &shapes[0].kind else { panic!("ink shape") };
         assert_eq!(strokes.iter().map(|s| s.at_ms).collect::<Vec<_>>(), times);
+    }
+
+    #[test]
+    fn an_existing_recording_extension_is_replaced_by_the_new_take() {
+        let mut xml = format!("<p:sld><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser>old</dc:laser></p:ext></p:extLst></p:cSld></p:sld>");
+        let new = format!("<p:ext uri=\"{LASER_EXT_URI}\"><dc:laser>new</dc:laser></p:ext>");
+        insert_slide_ext(&mut xml, LASER_EXT_URI, &new);
+        assert_eq!(xml.matches("<p:ext ").count(), 1, "{xml}");
+        assert!(xml.contains(">new<") && !xml.contains(">old<"), "{xml}");
     }
 
     #[test]
