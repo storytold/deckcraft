@@ -848,6 +848,55 @@ fn dragging_the_dial_turns_the_ruler() {
     assert!((after.angle - 135.0).abs() < 1e-3, "a quarter turn around the dial: {after:?}");
 }
 
+/// #1964: a control-channel write during a body drag is kept, not overwritten by the held grab.
+#[test]
+fn an_external_ruler_write_during_a_body_drag_is_kept() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 0.0})).unwrap();
+    h.run_steps(2);
+    let body = screen(h.state(), 400.0, 200.0);
+    let moved = screen(h.state(), 420.0, 200.0);
+    h.hover_at(body);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: body, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    // A client places the ruler while the button is still down.
+    h.state_mut().session.execute("draw.ruler", &json!({"x": 700.0})).unwrap();
+    h.run_steps(1);
+    assert!((h.state().session.view.ruler.x - 700.0).abs() < 1e-6, "the held grab kept the client's placement: {:?}", h.state().session.view.ruler);
+    // The drag continues from the client's placement, by the pointer's step.
+    h.event(Event::PointerMoved(moved));
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.x - 720.0).abs() < 1e-3, "the next step applies to the client's placement: {after:?}");
+}
+
+/// #1964: a control-channel angle during a dial drag is kept, not overwritten by the held grab.
+#[test]
+fn an_external_ruler_write_during_a_dial_drag_is_kept() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    let press = screen(h.state(), 310.0, 200.0);
+    let quarter = screen(h.state(), 300.0, 210.0);
+    h.hover_at(press);
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: press, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(quarter));
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 135.0).abs() < 1e-3, "the dial turned: {:?}", h.state().session.view.ruler);
+    // A client turns the ruler while the button is still down.
+    h.state_mut().session.execute("draw.ruler", &json!({"angle": 90.0})).unwrap();
+    h.run_steps(1);
+    assert!((h.state().session.view.ruler.angle - 90.0).abs() < 1e-6, "the held grab kept the client's angle: {:?}", h.state().session.view.ruler);
+    // A further pointer step turns from the client's angle.
+    h.event(Event::PointerMoved(screen(h.state(), 290.0, 200.0)));
+    h.run_steps(2);
+    let after = h.state().session.view.ruler;
+    assert!((after.angle - 180.0).abs() < 1e-3, "the next step applies to the client's angle: {after:?}");
+}
+
 /// #1964: the degree dial is a control: the keyboard opens the angle editor as a click does.
 #[test]
 fn the_dial_opens_the_angle_editor_from_the_keyboard() {
