@@ -195,7 +195,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if let Some(e) = &notes_error {
         // A second line: both failures can be present, and neither may hide behind the other.
         painter.text(
-            egui::pos2(row2.min.x + 2.0, row2.min.y + 13.0),
+            egui::pos2(row2.min.x + 130.0, row2.min.y + 13.0),
             egui::Align2::LEFT_TOP,
             format!("{}: {e}", tl!("Notes")),
             theme::font(10.0),

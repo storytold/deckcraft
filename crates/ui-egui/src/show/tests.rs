@@ -2169,9 +2169,15 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
         });
     }
     refused(&mut app, "review.accept", json!({"all": true}));
+    refused(
+        &mut app,
+        "edit.batch",
+        json!({"commands": [{"id": "edit.selectAll", "params": {"scope": "slides"}}, {"id": "edit.copy"}, {"id": "edit.paste"}]}),
+    );
 
     // Shape-only Delete and Cut still work, and Undo is not refused by the guard.
-    app.run("edit.delete", json!({"ids": [shape1]})).expect("shape-only delete");
+    app.run("edit.batch", json!({"commands": [{"id": "edit.select", "params": {"ids": [shape1]}}, {"id": "edit.delete"}]}))
+        .expect("shape-only batch");
     app.run("edit.select", json!({"ids": [shape2]})).expect("select shape");
     app.run("edit.cut", json!({})).expect("shape-only cut");
     let doc = app.session.active().unwrap().doc.clone();
@@ -2227,4 +2233,25 @@ fn narration_silence_check_ignores_inserted_mute_padding() {
     let wav = super::narration_wav(8_000, &samples).expect("one second of speech survives 60 s of padding");
     assert!(wav.wav.len() > samples.len() / 2);
     assert!(super::narration_wav(8_000, &vec![0.0f32; 16_000]).is_none(), "all-zero audio is still silent");
+}
+
+/// A batch that leaves text editing before pasting slides is still a structural mutation.
+#[test]
+fn a_batch_that_exits_text_before_pasting_slides_is_refused() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let text_box = session.execute("insert.textBox", &json!({"rect": [40.0, 40.0, 300.0, 40.0], "text": "note"})).unwrap()["id"].as_u64().unwrap();
+    session.execute("edit.copy", &json!({"scope": "slides"})).unwrap();
+    session.execute("text.edit", &json!({"id": text_box})).unwrap();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    app.start_show(0, false);
+    {
+        let show = app.show.as_mut().expect("show");
+        show.record = true;
+        show.record_view.captured = true;
+        show.begin_recording(0.0);
+    }
+    let err = app.run("edit.batch", json!({"commands": [{"id": "text.exit"}, {"id": "edit.paste"}]})).unwrap_err();
+    assert!(err.contains("changing the slide order"), "{err}");
+    assert_eq!(app.session.active().unwrap().doc.slides.len(), 2, "no slide was pasted");
 }

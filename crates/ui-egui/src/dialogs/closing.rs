@@ -126,8 +126,8 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                         let take = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid));
                         let audio = app.audio_unsaved_version_for(uid);
                         let notes = crate::show::has_unsaved_notes(app.show.as_ref(), app.session.active().map(|active| active.uid), uid);
-                        // Don't Save must drop the pending script too, or quit_allowed keeps refusing.
-                        crate::show::discard_notes_for(app, uid);
+                        // Keep the draft until Quit is confirmed: a later Cancel leaves this
+                        // presentation open and its script must still be there.
                         closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
                     }
                     closing.guard.discarded()
@@ -226,6 +226,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                             app.set_status(error.to_string());
                         }
                     }
+                }
+                // The Quit is confirmed: now drop the drafts answered Don't Save, so the finished
+                // guard can grant permission without touching them on a Cancel.
+                for uid in closing.answered.iter().filter(|a| a.discard && a.notes).map(|a| a.uid) {
+                    crate::show::discard_notes_for(app, uid);
                 }
                 // Retain permission after issuing Close, without issuing it again next pass.
                 closing.asked = true;
@@ -652,6 +657,31 @@ mod tests {
         let back = deckcraft_engine::cmd::file::loaded_file("Script.pptx", &bytes).expect("reopens");
         assert_eq!(back.doc.slides[0].notes_text(), "Typed script");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Don't Save keeps a pending Record script until Quit is confirmed: cancelling at a later
+    /// presentation leaves the open deck's draft intact.
+    #[test]
+    fn a_cancelled_quit_keeps_an_answered_record_script() {
+        let mut session = Session::with_new();
+        let first = session.active().unwrap().uid;
+        session.execute("file.new", &json!({})).unwrap();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let second = session.active().unwrap().uid;
+        session.set_active(0);
+        let slide = session.active().unwrap().doc.slides[0].id;
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        crate::show::record::notes::set_draft_for_tests(h.state_mut(), first, slide, "Keep me");
+        h.state_mut().start_closing(CloseScope::Quit, vec![first, second]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(first), first), "Don't Save keeps the draft until the Quit commits");
+        answer(&h, None);
+        h.run_steps(4);
+        assert!(crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(first), first), "cancelling the Quit restores the open deck's draft");
     }
 
     /// An earlier, already-pending save must not acknowledge a recording finalized after it: the

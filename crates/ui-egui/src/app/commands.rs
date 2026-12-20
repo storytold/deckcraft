@@ -57,8 +57,15 @@ fn deletes_slides(session: &deckcraft_engine::Session, params: &Value) -> bool {
 }
 
 /// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard.
-fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, slideless: bool) -> bool {
-    if slideless {
+fn pastes_slides(
+    session: &deckcraft_engine::Session,
+    id: &str,
+    params: &Value,
+    clipboard_slides: bool,
+    text_editing: bool,
+    text_notes: bool,
+) -> bool {
+    if !clipboard_slides {
         return false;
     }
     match id {
@@ -67,9 +74,7 @@ fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, 
             if external_text {
                 return false;
             }
-            let pastes_text = session.active().is_some_and(|d| {
-                d.selection.text.as_ref().is_some_and(|t| t.notes || session.clipboard.text.is_some() || session.clipboard.shapes.is_empty())
-            });
+            let pastes_text = text_editing && (text_notes || session.clipboard.text.is_some() || session.clipboard.shapes.is_empty());
             !pastes_text
         }
         "edit.pasteSpecial" => matches!(
@@ -80,18 +85,33 @@ fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, 
     }
 }
 
-/// Whether an earlier batch child can change the selection the engine resolves a later,
-/// selector-less Delete/Cut against.
-fn changes_selection(id: &str) -> bool {
-    matches!(id, "edit.selectAll" | "edit.select" | "edit.deselect" | "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last")
-}
-
 /// Batch state that later children resolve against instead of the selection/clipboard at preflight.
 #[derive(Default)]
 struct BatchResolution {
-    selection_changed: bool,
+    shape_selected: bool,
+    text_editing: bool,
+    text_notes: bool,
+    slides_selected: bool,
     clipboard_slides: bool,
     comparing: bool,
+}
+
+impl BatchResolution {
+    fn from_session(session: &deckcraft_engine::Session) -> Self {
+        let Some(d) = session.active() else { return BatchResolution::default() };
+        BatchResolution {
+            shape_selected: !d.selection.shapes.is_empty(),
+            text_editing: d.selection.text.is_some(),
+            text_notes: d.selection.text.as_ref().is_some_and(|t| t.notes),
+            slides_selected: !d.selection.slides.is_empty(),
+            clipboard_slides: !session.clipboard.slides.is_empty(),
+            comparing: d.compare.is_some(),
+        }
+    }
+
+    fn slide_scope(&self) -> bool {
+        !self.shape_selected && !self.text_editing && self.slides_selected
+    }
 }
 
 /// Whether running `id` with `params` can change the deck's slides: an order change, slide
@@ -101,7 +121,10 @@ fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool 
     changes_deck_order(id)
         || match id {
             "edit.delete" | "edit.cut" => deletes_slides(&app.session, params),
-            "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, app.session.clipboard.slides.is_empty()),
+            "edit.paste" | "edit.pasteSpecial" => {
+                let state = BatchResolution::from_session(&app.session);
+                pastes_slides(&app.session, id, params, state.clipboard_slides, state.text_editing, state.text_notes)
+            }
             "review.accept" => app.session.active().is_some_and(|d| d.compare.is_some()),
             "edit.batch" => batch_changes_deck_order(app, params),
             _ => false,
@@ -112,11 +135,7 @@ fn command_changes_deck_order(app: &SlideApp, id: &str, params: &Value) -> bool 
 /// bypass the app's direct-command check. Each child is checked against the state earlier children
 /// leave behind (selection, clipboard, comparison), and nested batches are inspected too.
 fn batch_changes_deck_order(app: &SlideApp, p: &Value) -> bool {
-    let mut state = BatchResolution {
-        clipboard_slides: !app.session.clipboard.slides.is_empty(),
-        comparing: app.session.active().is_some_and(|d| d.compare.is_some()),
-        ..Default::default()
-    };
+    let mut state = BatchResolution::from_session(&app.session);
     batch_changes_deck_order_in(app, p, &mut state)
 }
 
@@ -126,13 +145,13 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
     for c in commands {
         let Some(id) = c.get("id").and_then(Value::as_str) else { continue };
         let params = c.get("params").filter(|v| !v.is_null()).unwrap_or(&empty);
+        let slide_scope = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
         let structural = changes_deck_order(id)
             || match id {
-                "edit.delete" | "edit.cut" => {
-                    deletes_slides(&app.session, params)
-                        || (state.selection_changed && params.get("scope").is_none() && params.get("ids").and_then(Value::as_array).is_none())
+                "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
+                "edit.paste" | "edit.pasteSpecial" => {
+                    pastes_slides(&app.session, id, params, state.clipboard_slides, state.text_editing, state.text_notes)
                 }
-                "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, !state.clipboard_slides),
                 "review.accept" => state.comparing || app.session.active().is_some_and(|d| d.compare.is_some()),
                 "edit.batch" => batch_changes_deck_order_in(app, params, state),
                 _ => false,
@@ -140,14 +159,43 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
         if structural {
             return true;
         }
-        if changes_selection(id) {
-            state.selection_changed = true;
-        }
-        if matches!(id, "edit.copy" | "edit.cut") {
-            state.clipboard_slides = slides_scope(&app.session, params);
-        }
-        if id == "review.compare" {
-            state.comparing = true;
+        match id {
+            "edit.selectAll" => {
+                if params.get("scope").and_then(Value::as_str) == Some("slides") {
+                    state.shape_selected = false;
+                    state.text_editing = false;
+                    state.text_notes = false;
+                    state.slides_selected = true;
+                } else if !state.text_editing {
+                    state.shape_selected = true;
+                    state.text_editing = false;
+                    state.text_notes = false;
+                }
+            }
+            "edit.select" => {
+                state.shape_selected = params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty()) || params.get("id").is_some();
+                state.text_editing = false;
+                state.text_notes = false;
+            }
+            "edit.deselect" => {
+                state.shape_selected = state.text_editing;
+                state.text_editing = false;
+                state.text_notes = false;
+            }
+            "text.exit" => {
+                state.text_editing = false;
+                state.text_notes = false;
+            }
+            "text.edit" => {
+                state.shape_selected = false;
+                state.text_editing = true;
+                state.text_notes = params.get("notes").and_then(Value::as_bool) == Some(true);
+            }
+            "edit.copy" | "edit.cut" => {
+                state.clipboard_slides = params.get("scope").and_then(Value::as_str) == Some("slides") || state.slide_scope();
+            }
+            "review.compare" => state.comparing = true,
+            _ => {}
         }
     }
     false
@@ -167,8 +215,13 @@ impl SlideApp {
         {
             let take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && show.doc_uid.is_none_or(|owner| owner == uid));
             let audio = self.audio_recording() && self.audio_target_uid() == Some(uid);
-            if take || audio {
-                let message = "Finish or discard the recording before closing the presentation".to_string();
+            let notes = crate::show::has_unsaved_notes(self.show.as_ref(), self.session.active().map(|d| d.uid), uid);
+            if take || audio || notes {
+                let message = if notes {
+                    "Finish or discard the notes draft before closing the presentation".to_string()
+                } else {
+                    "Finish or discard the recording before closing the presentation".to_string()
+                };
                 self.set_status(message.clone());
                 return Err(message);
             }

@@ -283,6 +283,21 @@ fn a_deleted_slides_draft_reports_the_error_and_can_be_discarded() {
     assert!(h.state().show.is_none());
 }
 
+/// A direct `file.close` cannot drop the Record view holding an unsaved script draft.
+#[test]
+fn a_direct_file_close_is_refused_while_a_script_draft_is_pending() {
+    let mut h = harness(session_with(&["First"]));
+    open_record(&mut h, 0);
+    notes_editor(&h).click();
+    h.run_steps(2);
+    notes_editor(&h).type_text(" typed");
+    h.run_steps(2);
+    let err = h.state_mut().run("file.close", json!({})).unwrap_err();
+    assert!(err.contains("notes draft"), "{err}");
+    assert!(h.state().show.is_some(), "the Record view keeps the draft");
+    assert_eq!(h.state().session.documents().len(), 1, "the presentation stays open");
+}
+
 /// Saving one presentation does not flush a retained unwritable draft owned by another one.
 #[test]
 fn saving_another_presentation_skips_an_unwritable_draft_from_this_one() {

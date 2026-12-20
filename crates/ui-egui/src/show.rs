@@ -1456,15 +1456,16 @@ fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     }
     // Synchronization padding is inserted silence before a late segment; it is not captured
     // audio and must not dilute the RMS that decides whether the microphone heard anything.
+    // Validate a separate slice, but encode the padded buffer so the speech keeps its clock.
     let first = samples.iter().position(|s| s.is_finite() && *s != 0.0)?;
-    let samples = &samples[first..];
     let min_n = (rate as u64).saturating_mul(200) / 1000 + (rate as u64) / 100;
     let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
     let cut = samples.len() > max;
     let samples = &samples[..samples.len().min(max)];
+    let voice = &samples[first.min(samples.len())..];
     let mut sum = 0.0f64;
     let mut n = 0u64;
-    for s in samples {
+    for s in voice {
         if s.is_finite() {
             let v = *s as f64;
             sum += v * v;
