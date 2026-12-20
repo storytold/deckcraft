@@ -245,7 +245,13 @@ fn requested(p: &Value, cmd: &str) -> Result<CameraBackground> {
     let mode = parse_mode(p, cmd)?;
     let color = parse_color(p, cmd)?;
     let image = parse_image(p, cmd)?;
-    if mode == CameraBackgroundMode::Custom && color.is_none() && image.is_none() && p.get("imageData").is_none() {
+    // `imageData: null` is absent, not "a replacement was supplied"; another type is an error.
+    let inline_image = match p.get("imageData") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(_)) => true,
+        Some(_) => return Err(bad(cmd, "`imageData` must be base64 text")),
+    };
+    if mode == CameraBackgroundMode::Custom && color.is_none() && image.is_none() && !inline_image {
         return Err(bad(cmd, "custom needs `color` or `image` for the replacement"));
     }
     Ok(CameraBackground { mode, color, image })
@@ -688,6 +694,7 @@ mod tests {
                     Err("Background model not installed".to_string())
                 }
             }),
+            identity: Box::new(|| Some(1)),
         });
         assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], "stub-segmenter");
         assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], "stub-segmenter");
@@ -713,6 +720,35 @@ mod tests {
         assert_eq!(s.execute("cameo.background.state", &json!({})).expect("state")["segmenter"], "stub-segmenter");
         s.execute("cameo.backgroundPreview", &json!({"frame": png(8, 8, [1, 2, 3, 255]), "mode": "removed"})).expect("the model appeared");
         assert_eq!(loads.load(Ordering::Relaxed), attempts + 1);
+    }
+
+    /// A repaired model keeps the same name but changes identity: the cached failure must be
+    /// retried, so a session that started with broken weights adopts the fix without a restart.
+    #[test]
+    fn a_repaired_model_with_the_same_name_is_retried() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+        let identity = Arc::new(AtomicU64::new(1));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (identity_flag, load_count) = (Arc::clone(&identity), Arc::clone(&loads));
+        let mut s = with_cameo();
+        s.set_segmenter_loader(crate::SegmenterLoader {
+            name: Box::new(|| Some("stub-segmenter")),
+            identity: Box::new(move || Some(identity_flag.load(Ordering::Relaxed))),
+            load: Box::new(move || {
+                load_count.fetch_add(1, Ordering::Relaxed);
+                Err("the model is corrupt".to_string())
+            }),
+        });
+        let preview = json!({"frame": png(8, 8, [1, 2, 3, 255]), "mode": "removed"});
+        assert!(s.execute("cameo.backgroundPreview", &preview).is_err());
+        let attempts = loads.load(Ordering::Relaxed);
+        assert!(s.execute("cameo.backgroundPreview", &preview).is_err());
+        assert_eq!(loads.load(Ordering::Relaxed), attempts, "an unchanged file keeps the failure");
+        identity.store(2, Ordering::Relaxed);
+        assert!(s.execute("cameo.backgroundPreview", &preview).is_err());
+        assert_eq!(loads.load(Ordering::Relaxed), attempts + 1, "a repaired file is retried");
     }
 
     /// A scripted caller has no selection (`file.open` leaves none), and the Camera Format tab's
@@ -781,6 +817,17 @@ mod tests {
         assert!(s.execute("cameo.background", &json!({"mode": "custom"})).is_err(), "custom needs a replacement");
         assert!(s.execute("cameo.background", &json!({})).is_err(), "empty params are refused");
         assert!(s.execute("cameo.background", &json!({"mode": "blur", "color": "nope"})).is_err());
+    }
+
+    /// `imageData: null` (or another non-string type) is not a replacement: Custom must not be
+    /// accepted with no picture or colour and silently erase the previous background.
+    #[test]
+    fn custom_without_a_usable_replacement_is_refused() {
+        let mut s = with_cameo();
+        assert!(s.execute("cameo.background", &json!({"mode": "custom", "imageData": null})).is_err(), "null is absent");
+        assert!(s.execute("cameo.background", &json!({"mode": "custom", "imageData": 42})).is_err(), "a non-string is an error");
+        assert!(s.execute("cameo.backgroundApplyToAll", &json!({"mode": "custom", "imageData": null})).is_err(), "apply-to-all refuses it too");
+        assert_eq!(selected_background(&s).map(|b| b.mode), None, "nothing was overwritten");
     }
 
     #[test]

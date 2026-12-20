@@ -517,6 +517,10 @@ pub struct SegmenterLoader {
     pub name: Box<dyn Fn() -> Option<&'static str>>,
     /// Load and verify the installed model, or say why it cannot.
     pub load: Box<dyn Fn() -> std::result::Result<Box<dyn deckcraft_matte::Segmenter>, String>>,
+    /// A cheap identity of the installed model file (size, modification time, inode…). A cached
+    /// load failure is retried when it changes, so repairing the weights in place is adopted even
+    /// when the file name and the cheap `name` answer stay the same.
+    pub identity: Box<dyn Fn() -> Option<u64>>,
 }
 
 type TextEditTarget = (u64, usize, Target, ShapeId, Option<(usize, usize)>, bool);
@@ -571,6 +575,9 @@ pub struct Session {
     /// loader is asked again: an MCP server that started before the user installed the model
     /// picks it up without a restart.
     segmenter_failed_probe: Option<&'static str>,
+    /// The model identity the failure was recorded for (`None` = unknown). A repaired file keeps
+    /// its name but changes this, so the loader is asked again without a restart.
+    segmenter_failed_identity: Option<u64>,
     /// Text keys follow the Mac (Option+arrows move by word, Cmd+arrows to the line or text
     /// ends) instead of Windows and Linux (Ctrl+arrows by word or paragraph). Defaults to the
     /// platform DeckCraft was built for.
@@ -623,6 +630,7 @@ impl Session {
             segmenter_loader: None,
             segmenter_failed: None,
             segmenter_failed_probe: None,
+            segmenter_failed_identity: None,
             mac_keys: cfg!(target_os = "macos"),
             panics_caught: 0,
             loaded: vec![],
@@ -664,8 +672,10 @@ impl Session {
         // another attempt; an unchanged probe keeps the remembered sentence instead of hashing the
         // file on every call.
         let probe = self.probe_model();
+        let identity = self.probe_identity();
         if let Some(detail) = &self.segmenter_failed
             && self.segmenter_failed_probe == probe
+            && self.segmenter_failed_identity == identity
         {
             return Err(detail.clone());
         }
@@ -675,11 +685,13 @@ impl Session {
                 self.segmenter = Some(segmenter);
                 self.segmenter_failed = None;
                 self.segmenter_failed_probe = None;
+                self.segmenter_failed_identity = None;
                 Ok(())
             }
             Err(detail) => {
                 self.segmenter_failed = Some(detail.clone());
                 self.segmenter_failed_probe = probe;
+                self.segmenter_failed_identity = identity;
                 Err(detail)
             }
         }
@@ -690,12 +702,18 @@ impl Session {
         self.segmenter_loader.as_ref().and_then(|loader| (loader.name)())
     }
 
+    /// The host's cheap model identity, when it has one: a stat, never a load.
+    fn probe_identity(&self) -> Option<u64> {
+        self.segmenter_loader.as_ref().and_then(|loader| (loader.identity)())
+    }
+
     /// Drop the segmenter (the model was removed or failed verification) and the remembered
     /// failure, so the next command asks the loader again.
     pub fn clear_segmenter(&mut self) {
         self.segmenter = None;
         self.segmenter_failed = None;
         self.segmenter_failed_probe = None;
+        self.segmenter_failed_identity = None;
         self.preview_matte = None;
     }
 

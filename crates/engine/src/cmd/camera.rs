@@ -8,24 +8,16 @@
 use std::sync::Arc;
 
 use deckcraft_color::Rgba;
-use deckcraft_geom::Xfrm;
-use deckcraft_model::style::{Effects, PictureFill, Shadow};
+use deckcraft_model::style::{Effects, Shadow};
 use deckcraft_model::{Cameo, ColorRef, Fill, Geom, Line, Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
 use super::edit::walk_mut;
-use super::insert::first_free_name;
-use super::{CommandSpec, NO_ID_SPACE, always, bad, bool_or, cmd, edit_shapes, has_doc, has_slide, opt_usize_param, rect_param, str_param, targets};
+use super::{CommandSpec, always, bad, bool_or, cmd, edit_shapes, has_doc, str_param, targets};
 use crate::{Result, Session};
-
-/// Default side of an inserted cameo: 2.25 in.
-pub const DEFAULT_SIZE: f64 = 162.0;
-/// Gap between the cameo and the slide's right and bottom edges.
-pub const DEFAULT_MARGIN: f64 = 6.5;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("insert.cameo", "Cameo", ["Insert", "Images"], None, "{slide?: index, all?: bool, rect?: [x,y,w,h] pt}", has_slide, insert_cameo),
         cmd!(
             "camera.style",
             "Camera Styles",
@@ -153,105 +145,6 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
 
 fn list_styles(_s: &mut Session, _p: &Value) -> Result<Value> {
     Ok(STYLES.iter().map(|s| json!({"id": s.id, "label": s.label})).collect())
-}
-
-/// Our own cameo placeholder: a camera body and lens drawn as an SVG, no vendor artwork. It is
-/// embedded as the picture's image, so PowerPoint shows it and the capture layer can swap it for
-/// the live feed.
-pub const PLACEHOLDER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="320" viewBox="0 0 320 320">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#33404f"/>
-      <stop offset="1" stop-color="#141a22"/>
-    </linearGradient>
-  </defs>
-  <rect width="320" height="320" rx="36" fill="url(#bg)"/>
-  <path d="M104 112h36l14-22h44l14 22h32a18 18 0 0 1 18 18v92a18 18 0 0 1-18 18H104a18 18 0 0 1-18-18v-92a18 18 0 0 1 18-18Z"
-        fill="none" stroke="#e8eef7" stroke-width="11" stroke-linejoin="round"/>
-  <circle cx="160" cy="176" r="40" fill="#0d1218" stroke="#e8eef7" stroke-width="11"/>
-  <circle cx="160" cy="176" r="17" fill="#8fd3ff"/>
-  <circle cx="244" cy="128" r="6" fill="#8fd3ff"/>
-</svg>"##;
-
-/// Bottom-right default box for a slide.
-pub(super) fn default_rect(size: deckcraft_geom::Size) -> Xfrm {
-    let w = DEFAULT_SIZE.min(size.width.max(0.0));
-    let h = DEFAULT_SIZE.min(size.height.max(0.0));
-    Xfrm::new((size.width - w - DEFAULT_MARGIN).max(0.0), (size.height - h - DEFAULT_MARGIN).max(0.0), w, h)
-}
-
-fn cameo(id: ShapeId, name: String, xfrm: Xfrm, media: deckcraft_model::MediaId) -> Shape {
-    Shape {
-        id,
-        name,
-        xfrm: Some(xfrm),
-        kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
-        geom: Geom::preset("ellipse"),
-        cameo: Some(Cameo::live()),
-        descr: "Camera preview".into(),
-        ..Default::default()
-    }
-}
-
-/// Names and shape count of one slide, for `Camera N`.
-fn slide_names(shapes: &[Shape]) -> (std::collections::HashSet<String>, usize) {
-    let mut names = std::collections::HashSet::new();
-    let mut count = 0;
-    deckcraft_model::walk(shapes, &mut |sh, _| {
-        names.insert(sh.name.clone());
-        count += 1;
-    });
-    (names, count)
-}
-
-fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
-    let all = bool_or(p, "all", false);
-    let wanted = opt_usize_param(p, "slide", "insert.cameo")?;
-    let rect = rect_param(p, "rect");
-    if rect.is_some_and(|r| r.w < 1.0 || r.h < 1.0) {
-        return Err(bad("insert.cameo", "rect needs a positive width and height"));
-    }
-    let (target, ids, id) = s.edit(|doc, sel| {
-        let n = doc.slides.len();
-        if n == 0 {
-            return Err(bad("insert.cameo", "no slides"));
-        }
-        let target = match wanted {
-            Some(i) if i < n => i,
-            Some(i) => return Err(bad("insert.cameo", format!("no slide {}", i.saturating_add(1)))),
-            None => sel.slide.min(n - 1),
-        };
-        let size = doc.slide_size;
-        let media = doc
-            .add_media("cameo-placeholder.svg", "image/svg+xml", PLACEHOLDER_SVG.as_bytes().to_vec())
-            .ok_or_else(|| bad("insert.cameo", NO_ID_SPACE))?;
-        let box_ = rect.unwrap_or_else(|| default_rect(size));
-        let mut ids = Vec::new();
-        let mut on_target = None;
-        for i in 0..n {
-            if !all && i != target {
-                continue;
-            }
-            let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("insert.cameo", NO_ID_SPACE))?);
-            let shapes = &mut Arc::make_mut(&mut doc.slides[i]).shapes;
-            let (taken, count) = slide_names(shapes);
-            let name = first_free_name("Camera", &taken, count);
-            shapes.push(cameo(id, name, box_, media));
-            if i == target {
-                on_target = Some(id);
-            }
-            ids.push(id);
-        }
-        sel.target = crate::Target::Slides;
-        sel.slide = target;
-        sel.text = None;
-        let Some(first) = on_target.or_else(|| ids.first().copied()) else {
-            return Err(bad("insert.cameo", "no slide"));
-        };
-        sel.shapes = vec![first];
-        Ok((target, ids, first))
-    })?;
-    Ok(json!({"id": id, "ids": ids, "slide": target}))
 }
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {

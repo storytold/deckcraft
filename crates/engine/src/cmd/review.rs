@@ -1690,7 +1690,7 @@ fn reset_cameo(s: &mut Session, p: &Value) -> Result<Value> {
         let mut reset = 0u32;
         let mut slides = 0u32;
         let mut media = Vec::new();
-        let default = super::camera::default_rect(doc.slide_size);
+        let default = super::cameo_background::default_rect(doc.slide_size);
         for i in &list {
             let Some(sl) = doc.slides.get_mut(*i) else { continue };
             let sl = Arc::make_mut(sl);

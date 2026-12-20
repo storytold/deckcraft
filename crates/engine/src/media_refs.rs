@@ -175,6 +175,12 @@ macro_rules! walkers {
                     }
                 }
             }
+            if let Some(cameo) = &$($m)? s.cameo
+                && let Some(background) = &$($m)? cameo.background
+                && let Some(image) = &$($m)? background.image
+            {
+                f(image);
+            }
             opt_fill(&$($m)? s.fill, f);
             opt_line(&$($m)? s.line, f);
             if let Some(t) = &$($m)? s.text {
@@ -382,6 +388,20 @@ mod tests {
         let mut slide = p.slides.first().map(|s| slide_media(s)).unwrap_or_default();
         slide.sort();
         assert_eq!(slide, (9001..=9008).map(MediaId).collect::<Vec<_>>());
+    }
+
+    /// A Cameo's structured replacement image is a media reference of the shape, so copy/paste and
+    /// slide reuse carry it and remap its id like any other reference.
+    #[test]
+    fn a_cameo_background_image_is_a_reference() {
+        use deckcraft_model::{Cameo, CameraBackground};
+        let mut s = Shape {
+            cameo: Some(Cameo { background: Some(CameraBackground { image: Some(MediaId(9100)), ..Default::default() }), ..Default::default() }),
+            ..Default::default()
+        };
+        assert_eq!(shapes_media(std::slice::from_ref(&s)), vec![MediaId(9100)]);
+        visit_mut::shapes(std::slice::from_mut(&mut s), &mut |id: &mut MediaId| id.0 += 1);
+        assert_eq!(shapes_media(std::slice::from_ref(&s)), vec![MediaId(9101)]);
     }
 
     #[test]
