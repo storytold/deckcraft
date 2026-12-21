@@ -18,7 +18,10 @@ pub(crate) enum FilePurpose {
 /// the browser is still reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FilePlace {
-    Slide(SlideId),
+    Slide {
+        id: SlideId,
+        instance: u64,
+    },
     Master(MasterId),
     Layout {
         master: MasterId,

@@ -1936,10 +1936,11 @@ fn a_background_insert_restores_the_saved_slide_by_identity() {
     let ids: Vec<deckcraft_model::SlideId> = st.doc.slides.iter().map(|sl| sl.id).collect();
     let saved = ids[2];
     let place = ids[0];
+    let place_instance = st.doc.slides.iter().find(|sl| sl.id == place).expect("place slide").instance_id();
     s.execute("file.new", &json!({})).unwrap();
     let other_uid = s.active().unwrap().uid;
     let mut app = crate::test_harness::test_app(s, Services::default());
-    let target = crate::FileTarget::Document { doc: doc_uid, place: crate::state::FilePlace::Slide(place) };
+    let target = crate::FileTarget::Document { doc: doc_uid, place: crate::state::FilePlace::Slide { id: place, instance: place_instance } };
     app.execute_on_target(&target, "Duplicate", "slide.duplicate", &json!({})).expect("duplicate slide");
     let restored = app.session.documents().iter().find(|d| d.uid == doc_uid).expect("target document");
     let now = restored.doc.slide_index(saved).expect("saved slide still exists");

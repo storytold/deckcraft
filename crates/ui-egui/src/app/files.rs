@@ -639,7 +639,7 @@ impl SlideApp {
         };
         let place = match d.selection.target {
             Target::Slides => match d.current_slide() {
-                Some(s) => FilePlace::Slide(s.id),
+                Some(s) => FilePlace::Slide { id: s.id, instance: s.instance_id() },
                 None => FilePlace::Unspecified,
             },
             Target::Master { master } => match d.doc.masters.get(master) {
@@ -670,7 +670,9 @@ impl SlideApp {
             return false;
         }
         match place {
-            FilePlace::Slide(id) => d.selection.target == Target::Slides && d.current_slide().is_some_and(|s| s.id == *id),
+            FilePlace::Slide { id, instance } => {
+                d.selection.target == Target::Slides && d.current_slide().is_some_and(|s| s.id == *id && s.instance_id() == *instance)
+            }
             FilePlace::Master(id) => {
                 matches!(d.selection.target, Target::Master { master } if d.doc.masters.get(master).is_some_and(|m| m.id == *id))
             }
@@ -819,8 +821,12 @@ impl SlideApp {
     fn locate_place(&self, place: &FilePlace) -> Result<LocatedPlace, String> {
         let d = self.session.doc().map_err(|e| e.to_string())?;
         match place {
-            FilePlace::Slide(id) => {
-                let slide = d.doc.slide_index(*id).ok_or_else(|| "the slide it was chosen for was deleted".to_string())?;
+            FilePlace::Slide { id, instance } => {
+                let slide = d
+                    .doc
+                    .slide_index(*id)
+                    .filter(|&i| d.doc.slides.get(i).is_some_and(|s| s.instance_id() == *instance))
+                    .ok_or_else(|| "the slide it was chosen for was deleted or replaced".to_string())?;
                 Ok(LocatedPlace { target: Target::Slides, slide: Some(slide) })
             }
             FilePlace::Master(id) => {

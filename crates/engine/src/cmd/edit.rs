@@ -873,12 +873,21 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
         }
+        if matches!(id, "edit.undo" | "edit.redo") {
+            failed.push(format!("{id}: a batch cannot undo or redo"));
+            continue;
+        }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
-            Ok(_) => ran += 1,
+            Ok(v) => {
+                ran += 1;
+                if let Some(inner) = v.get("failed").and_then(Value::as_array) {
+                    failed.extend(inner.iter().filter_map(|m| m.as_str().map(String::from)));
+                }
+            }
             // One bad clip must not discard the rest of the take: report it and carry on.
             Err(e) => {
                 if let (Some((uid, doc, sel)), Some(st)) = (before, s.active_mut())
