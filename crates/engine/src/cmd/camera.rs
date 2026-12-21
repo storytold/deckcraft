@@ -120,7 +120,8 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         None => Line::none(),
     });
     let fx = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-    sh.effects = (!fx.is_empty()).then_some(fx);
+    // An empty effect list is still explicit: it must suppress an inherited theme effect.
+    sh.effects = Some(fx);
     true
 }
 
@@ -132,7 +133,7 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
     // Explicit empty overrides suppress a theme style's frame/effects; an unstyled shape with no
     // explicit overrides is also No Style. Absent overrides plus a style reference are not.
     let explicit_neutral =
-        matches!(sh.line, Some(ref l) if matches!(l.fill, None | Some(Fill::None))) && matches!(sh.effects, Some(ref e) if *e == Effects::default());
+        matches!(sh.line, Some(ref l) if matches!(l.fill, Some(Fill::None))) && matches!(sh.effects, Some(ref e) if *e == Effects::default());
     if no_line && no_effects && (explicit_neutral || sh.style.is_none()) {
         return Some("none");
     }
@@ -388,6 +389,7 @@ pub fn has_cameo_or_preview(s: &Session) -> std::result::Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use deckcraft_model::style::{Effects, Fill};
     use serde_json::json;
 
     use crate::Session;
@@ -579,7 +581,8 @@ mod tests {
         s.execute("camera.style", &json!({"style": "none"})).expect("none");
         let sh = &cameo_shapes(&s)[0];
         assert_eq!(sh.geom.preset_name(), Some("diamond"), "No Style keeps the user's Camera Shape");
-        assert!(sh.line.is_none() && sh.effects.is_none());
+        assert!(matches!(sh.line.as_ref().and_then(|l| l.fill.clone()), Some(Fill::None)), "explicit neutral line");
+        assert_eq!(sh.effects, Some(Effects::default()), "explicit neutral effects");
         assert_eq!(super::style_of(sh), Some("none"));
     }
 

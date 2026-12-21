@@ -246,6 +246,9 @@ impl SlideApp {
             // A failed take lives only in the Show, not in the document snapshot. Keep the Show
             // alive while the prompt is open: Cancel restores it, Don't Save is an explicit
             // discard, and Save cannot silently drop it.
+            if self.quit_allowed() {
+                return embed::CloseDecision::Close;
+            }
             if !self.close_prompt_open() {
                 let mut dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
                 if let Some(uid) = self.session.active().map(|doc| doc.uid)
@@ -260,7 +263,7 @@ impl SlideApp {
                 self.show = held;
                 return embed::CloseDecision::Hold;
             }
-            return if self.quit_allowed() { embed::CloseDecision::Close } else { embed::CloseDecision::Hold };
+            return embed::CloseDecision::Hold;
         }
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
             return embed::CloseDecision::Hold;

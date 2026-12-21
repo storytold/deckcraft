@@ -291,10 +291,10 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
         if !deferred
             && let Some(cond) = cm.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")])
             && cond.attr_local("evt").is_none()
-            && cond.attr_local("delay").map(str::trim) != Some("indefinite")
+            && let Some(delay) = timing_ms(cond, "delay")
         {
             clip.autoplay = true;
-            clip.start_delay_ms = Some(timing_ms(cond, "delay").unwrap_or(0));
+            clip.start_delay_ms = Some(delay);
         }
     }
     let root_deferred = timing
