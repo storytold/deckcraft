@@ -390,6 +390,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc, app.session.active().map_or(0, |d| d.uid));
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
+        if !rec.mic_enabled() {
+            show.mic_off_at.get_or_insert(now);
+        }
         if show.mic_tried {
             rec.devices.mic = show.record_view.devices.mic.clone();
         }

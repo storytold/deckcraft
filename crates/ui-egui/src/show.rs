@@ -114,6 +114,8 @@ pub struct Show {
     pub(crate) mic_error: Option<String>,
     /// When the presenter switched the microphone Off, so the next On can pad the narration gap.
     mic_off_at: Option<f64>,
+    /// Muted lead-in waiting for the slide's first narration samples.
+    narration_lead_in: Option<(usize, f64)>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -335,6 +337,7 @@ impl Show {
             last_now: 0.0,
             mic_error: None,
             mic_off_at: None,
+            narration_lead_in: None,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -637,6 +640,7 @@ impl Show {
         self.mic_tried = false;
         self.mic_error = None;
         self.mic_off_at = None;
+        self.narration_lead_in = None;
         self.capturing = true;
         self.take_sealed = false;
         self.take_save_failed = false;
@@ -655,7 +659,15 @@ impl Show {
         if !secs.is_finite() || secs <= 0.0 {
             return;
         }
-        let Some((_, rate, samples)) = self.narration.iter_mut().find(|(index, _, _)| *index == slide) else { return };
+        let Some((_, rate, samples)) = self.narration.iter_mut().find(|(index, _, _)| *index == slide) else {
+            let pending = self.narration_lead_in.get_or_insert((slide, 0.0));
+            if pending.0 == slide {
+                pending.1 += secs;
+            } else {
+                *pending = (slide, secs);
+            }
+            return;
+        };
         let room = narration_room(*rate, samples.len());
         let n = ((*rate as f64 * secs) as usize).min(room);
         samples.extend(std::iter::repeat_n(0.0, n));
@@ -1321,9 +1333,20 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if mic.dropped() {
         show.narration_cut = true;
     }
-    let (rate, samples) = mic.take();
+    let (rate, mut samples) = mic.take();
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
+    }
+    if let Some((index, secs)) = show.narration_lead_in.take()
+        && index == slide
+    {
+        let n = ((rate as f64 * secs.max(0.0)) as usize).min(narration_sample_cap().saturating_sub(samples.len()));
+        if n > 0 {
+            let mut lead = Vec::with_capacity(n + samples.len());
+            lead.resize(n, 0.0);
+            lead.extend(samples);
+            samples = lead;
+        }
     }
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
