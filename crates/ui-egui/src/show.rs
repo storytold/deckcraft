@@ -586,6 +586,28 @@ impl Show {
     }
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
+    /// Open the microphone for a take started by the Record view. The switch may be off; the
+    /// caller only invokes this when it is on. Failures surface through `mic_error`.
+    pub(crate) fn start_mic_capture(&mut self, mic: &mut MicSlot) {
+        if self.mic_tried {
+            return;
+        }
+        self.mic_tried = true;
+        match mic.as_deref_mut() {
+            Some(mic) => match mic.start() {
+                Ok(()) => self.mic_ok = true,
+                Err(e) => {
+                    self.mic_ok = false;
+                    self.mic_error = Some(e);
+                }
+            },
+            None => {
+                self.mic_ok = false;
+                self.mic_error = Some("no microphone is available".into());
+            }
+        }
+    }
+
     pub(crate) fn begin_recording(&mut self, now: f64) {
         self.step_start = now;
         self.slide_start = now;

@@ -404,7 +404,21 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     for cameo in cameo_boxes(&slide.shapes) {
         let shape = cameo.shape;
         let (x, parent) = (cameo.xfrm, cameo.parent);
-        let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
+        let mut st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
+        let mut group_hidden = false;
+        if let (Some(state), Some((tl, t))) = (st.as_mut(), frame.as_ref()) {
+            for ancestor in &cameo.ancestors {
+                let group = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
+                if !group.visible || group.opacity <= 0.0 {
+                    group_hidden = true;
+                    break;
+                }
+                state.opacity *= group.opacity;
+            }
+        }
+        if group_hidden {
+            continue;
+        }
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
@@ -719,13 +733,23 @@ pub(crate) struct CameoBox<'a> {
     pub shape: &'a deckcraft_model::Shape,
     pub xfrm: deckcraft_geom::Xfrm,
     pub parent: deckcraft_geom::Affine,
+    /// Enclosing groups, outermost first: their animation visibility/opacity applies to the
+    /// live frame as it does to the rendered shape.
+    pub ancestors: Vec<ShapeId>,
 }
 
 /// Cameos on a slide, including Cameos inside groups, with the full affine chain down to the
 /// slide. Hidden Cameos and Cameos inside a hidden group are skipped, matching the renderer: a
 /// hidden Cameo must not paint its live frame in the editor or the show (see `placed::place`).
 pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>> {
-    fn walk<'a>(shapes: &'a [deckcraft_model::Shape], parent: deckcraft_geom::Affine, hidden: bool, depth: usize, out: &mut Vec<CameoBox<'a>>) {
+    fn walk<'a>(
+        shapes: &'a [deckcraft_model::Shape],
+        parent: deckcraft_geom::Affine,
+        hidden: bool,
+        depth: usize,
+        ancestors: &[ShapeId],
+        out: &mut Vec<CameoBox<'a>>,
+    ) {
         if depth > 32 {
             return;
         }
@@ -736,17 +760,19 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
                 deckcraft_model::ShapeKind::Group { children, child } if !hidden => {
                     let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
                     let gm = parent * deckcraft_geom::group_child_affine(&x, ch);
-                    walk(children, gm, hidden, depth + 1, out);
+                    let mut chain = ancestors.to_vec();
+                    chain.push(sh.id);
+                    walk(children, gm, hidden, depth + 1, &chain, out);
                 }
                 deckcraft_model::ShapeKind::Picture { .. } if !hidden && sh.is_cameo() => {
-                    out.push(CameoBox { shape: sh, xfrm: x, parent });
+                    out.push(CameoBox { shape: sh, xfrm: x, parent, ancestors: ancestors.to_vec() });
                 }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut out);
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &[], &mut out);
     out
 }
 
@@ -895,28 +921,27 @@ fn cameo_mesh(
     };
     let mut mesh = Mesh::with_texture(tex);
     for fill in fills {
-        let screen: Vec<Vec<Pos2>> = fill
+        let locals: Vec<Vec<Point>> = fill
             .contours
             .iter()
-            .map(|contour| {
-                let local = match reveal {
-                    Some(clip) => clip_contour(contour, x.w, x.h, clip),
-                    None => contour.clone(),
-                };
-                local.iter().map(|p| to_screen(*p)).collect()
+            .map(|contour| match reveal {
+                Some(clip) => clip_contour(contour, x.w, x.h, clip),
+                None => contour.clone(),
             })
             .collect();
+        let screen: Vec<Vec<Pos2>> = locals.iter().map(|local| local.iter().map(|p| to_screen(*p)).collect()).collect();
         // A triangle whose samples straddle a hole boundary is split until it is wholly inside or
         // outside the fill: an outer triangle covering a small opening is cut out instead of being
         // kept because its centre happens to lie in the ring.
         const DEPTH: u8 = 7;
-        for (ci, contour) in fill.contours.iter().enumerate() {
+        for (ci, _) in fill.contours.iter().enumerate() {
             let points = &screen[ci];
+            let local = &locals[ci];
             if points.len() < 3 {
                 continue;
             }
             for [a, b, c] in triangulate_polygon(points) {
-                let corner = |idx: u32| Corner { screen: points[idx as usize], local: contour[idx as usize] };
+                let corner = |idx: u32| Corner { screen: points[idx as usize], local: local[idx as usize] };
                 let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, &uv_at);
                 emit([corner(a), corner(b), corner(c)]);
             }

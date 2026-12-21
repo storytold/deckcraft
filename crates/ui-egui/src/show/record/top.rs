@@ -148,7 +148,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.camera_bubble = rec.devices.camera.is_on();
     }
     pause::ui(&mut right_ui, show, rec, now);
-    record::ui(&mut right_ui, show, rec, now);
+    record::ui(&mut right_ui, show, rec, now, &mut app.services.mic);
     reset::ui(&mut right_ui, rec, now);
 
     painter.text(
