@@ -144,9 +144,17 @@ pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
     let count_w = 108.0;
     let count = Rect::from_min_size(pos2(left + 2.0 * (NAV + GAP), y), vec2(count_w, ROW));
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
-    let swatches_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
-    let cluster_w = tools_w + 12.0 + swatches_w;
-    let cluster_left = (right - cluster_w).max(left + 2.0 * (NAV + GAP) + count_w + 8.0);
+    let mut swatches_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
+    let min_cluster_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
+    let mut cluster_w = tools_w + 12.0 + swatches_w;
+    let mut cluster_left = (right - cluster_w).max(min_cluster_left);
+    // On a strip too narrow for the swatches, drop them instead of pushing the cluster into
+    // the reserved right edge.
+    if cluster_left + cluster_w > right + 0.5 {
+        swatches_w = 0.0;
+        cluster_w = tools_w;
+        cluster_left = (right - cluster_w).max(min_cluster_left);
+    }
     let progress_left = count.max.x + 8.0;
     let progress_right = (cluster_left - 12.0).max(progress_left);
     // Below a readable width the bar would be a sliver: collapse it and keep the controls apart.

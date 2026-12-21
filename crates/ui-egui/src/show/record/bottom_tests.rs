@@ -135,6 +135,14 @@ fn a_narrow_window_drops_the_progress_bar_instead_of_overlapping() {
 }
 
 #[test]
+fn a_very_narrow_window_drops_the_swatches_before_the_reserved_edge() {
+    let bottom = Rect::from_min_size(pos2(0.0, 500.0), vec2(600.0, 96.0));
+    let r = rects(bottom, 200.0);
+    assert_eq!(r.swatches.width(), 0.0, "no room: swatches are dropped");
+    assert!(r.tools.max.x <= bottom.max.x - 200.0 + 0.5, "tools stay left of the reserved edge");
+}
+
+#[test]
 fn the_strip_stays_centred_when_the_strip_is_taller() {
     let bottom = Rect::from_min_size(pos2(10.0, 700.0), vec2(1200.0, 120.0));
     let r = rects(bottom, 220.0);

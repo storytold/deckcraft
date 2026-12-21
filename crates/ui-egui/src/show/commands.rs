@@ -180,7 +180,13 @@ pub(crate) fn run_command(
             let handled = cleared || show.back_out(presenter, zoom);
             if !handled && command == Cancel && show.record && !show.recording_preview && show.record_view.status != super::record::RecordStatus::Idle
             {
-                show.record_view.close_confirm = true;
+                // Escape over the confirmation means Keep, not a second close request that
+                // leaves the question up forever.
+                if show.record_view.close_confirm {
+                    show.record_view.close_confirm = false;
+                } else {
+                    show.record_view.close_confirm = true;
+                }
                 return true;
             }
             if !handled {

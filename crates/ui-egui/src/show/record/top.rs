@@ -77,6 +77,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // While the close confirmation is up the modal owns Escape.
     let mut close_requested = false;
     let mut record_pressed = false;
+    let mut pause_pressed = false;
     // A focused button must not swallow Ctrl+R / Ctrl+Shift+P / Ctrl+Z; only the notes editor
     // owns the keyboard.
     if reads_shortcuts(rec, ui.ctx()) {
@@ -101,11 +102,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                         rec.toggle_record(show, now);
                     }
                 }
-                Shortcut::Pause => match rec.status {
-                    RecordStatus::Recording => rec.pause(show, now),
-                    RecordStatus::Paused => rec.resume(show, now),
-                    RecordStatus::Idle => {}
-                },
+                Shortcut::Pause => {
+                    // Two Pause presses in one frame would pause and resume the take before the
+                    // shell can settle on either state; take the first.
+                    if !pause_pressed {
+                        pause_pressed = true;
+                        match rec.status {
+                            RecordStatus::Recording => rec.pause(show, now),
+                            RecordStatus::Paused => rec.resume(show, now),
+                            RecordStatus::Idle => {}
+                        }
+                    }
+                }
                 Shortcut::UndoReset => {
                     rec.undo(now);
                 }
