@@ -38,6 +38,10 @@ impl State {
     }
 
     /// The draft for `slide` in `doc`; a different document starts a fresh one.
+    pub(crate) fn doc_uid(&self) -> Option<u64> {
+        self.doc
+    }
+
     pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>) {
         self.doc = Some(doc);
         self.reset(slide);

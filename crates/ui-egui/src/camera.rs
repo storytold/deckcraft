@@ -54,7 +54,7 @@ pub struct CameraHost {
     #[allow(clippy::type_complexity)]
     over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
     /// Per-Cameo corrected frames, keyed by shape and camera frame sequence.
-    adjusted: std::cell::RefCell<Vec<(ShapeId, u64, TextureHandle)>>,
+    adjusted: std::cell::RefCell<Vec<(ShapeId, u64, deckcraft_model::style::PictureAdjust, TextureHandle)>>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -129,7 +129,7 @@ impl CameraHost {
         }
         let frame = self.frame.as_ref()?;
         let seq = frame.seq;
-        if let Some((_, _, tex)) = self.adjusted.borrow().iter().find(|(id, s, _)| *id == shape.id && *s == seq) {
+        if let Some((_, _, _, tex)) = self.adjusted.borrow().iter().find(|(id, s, adjust, _)| *id == shape.id && *s == seq && *adjust == p.adjust) {
             return Some(tex.clone());
         }
         let rgba = deckcraft_render::adjust_rgba(frame.width, frame.height, &frame.rgba, &p.adjust);
@@ -137,8 +137,8 @@ impl CameraHost {
         let image = ColorImage::new([frame.width as usize, frame.height as usize], pixels);
         let tex = crate::textures::upload_editor(ctx, "cameo-adjusted", image);
         let mut cache = self.adjusted.borrow_mut();
-        cache.retain(|(id, s, _)| *id != shape.id || *s == seq);
-        cache.push((shape.id, seq, tex.clone()));
+        cache.retain(|(id, s, adjust, _)| *id != shape.id || (*s == seq && *adjust == p.adjust));
+        cache.push((shape.id, seq, p.adjust.clone(), tex.clone()));
         Some(tex)
     }
 

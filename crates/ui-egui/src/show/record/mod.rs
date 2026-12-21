@@ -177,6 +177,11 @@ impl RecordView {
         self.close_confirm = false;
     }
 
+    /// The document the focused notes draft belongs to.
+    pub(crate) fn notes_doc_uid(&self) -> Option<u64> {
+        self.notes_edit.doc_uid()
+    }
+
     /// Save a focused notes draft before a close check sees the document as clean.
     pub(crate) fn flush_notes(&mut self, app: &mut crate::SlideApp, doc: &std::sync::Arc<deckcraft_model::Presentation>, slide: usize) {
         notes::edit::flush(app, self, doc, slide);

@@ -404,7 +404,7 @@ impl SlideApp {
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
-        if let Some(error) = self.take_blocks_slide_change("insert.reuseSlides", &Value::Null) {
+        if let Some(error) = self.take_blocks_slide_change("slide.reuse", &Value::Null) {
             return Err(error);
         }
         let mut args = if source.is_object() { source.clone() } else { json!({}) };
@@ -861,7 +861,7 @@ impl SlideApp {
         };
         // A focused Record notes field may hold the only copy of an edit: flush it before the
         // snapshot, but only for the document whose Record view is open.
-        if self.show.as_ref().and_then(|show| show.take_owner_uid()) == Some(uid)
+        if self.show.as_ref().is_some_and(|show| show.record_view.notes_doc_uid() == Some(uid))
             && let Some(mut show) = self.show.take()
         {
             let doc = d.doc.clone();

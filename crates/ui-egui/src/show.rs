@@ -1395,13 +1395,18 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if let Some((index, secs)) = show.narration_lead_in.take()
         && index == slide
     {
-        let n = ((rate as f64 * secs.max(0.0)) as usize).min(narration_sample_cap().saturating_sub(samples.len()));
+        let n = ((rate as f64 * secs.max(0.0)) as usize).min(narration_room(rate, samples.len()));
         if n > 0 {
             let mut lead = Vec::with_capacity(n + samples.len());
             lead.resize(n, 0.0);
             lead.extend(samples);
             samples = lead;
         }
+    }
+    let room = narration_room(rate, 0);
+    if samples.len() > room {
+        show.narration_cut = true;
+        samples.truncate(room);
     }
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
@@ -1412,16 +1417,13 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             kept.extend(samples.into_iter().take(room));
         }
         Some(entry) => {
-            if !entry.2.is_empty() || samples.len() > narration_sample_cap() {
+            if !entry.2.is_empty() {
                 show.narration_cut = true;
             }
-            *entry = (slide, rate, samples.into_iter().take(narration_sample_cap()).collect());
+            *entry = (slide, rate, samples);
         }
         None => {
-            if samples.len() > narration_sample_cap() {
-                show.narration_cut = true;
-            }
-            show.narration.push((slide, rate, samples.into_iter().take(narration_sample_cap()).collect()));
+            show.narration.push((slide, rate, samples));
         }
     }
 }
