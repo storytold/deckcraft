@@ -41,6 +41,32 @@ fn click(h: &mut Harness<'_, SlideApp>, p: Pos2) {
 }
 
 #[test]
+fn a_show_on_one_deck_does_not_block_a_queued_media_play_on_the_active_editor_deck() {
+    let mut s = Session::with_new();
+    let a = s.active().unwrap().uid;
+    let shape_a = s.execute("insert.audio", &json!({"name": "a.wav", "data": deckcraft_engine::cmd::base64_encode(&wav(1.0))})).unwrap();
+    let id_a = ShapeId(shape_a["id"].as_u64().unwrap() as u32);
+    let doc_a = s.active().unwrap().doc.clone();
+    s.execute("file.new", &json!({})).unwrap();
+    let b = s.active().unwrap().uid;
+    let shape_b = s.execute("insert.audio", &json!({"name": "b.wav", "data": deckcraft_engine::cmd::base64_encode(&wav(1.0))})).unwrap();
+    let id_b = ShapeId(shape_b["id"].as_u64().unwrap() as u32);
+    assert_eq!(id_a, id_b, "both decks reuse the shape id");
+    let mut app = test_harness::test_app(s, Services::default());
+    let clip_a = crate::media::find_clip(&doc_a, id_a, Some(0)).expect("show clip");
+    let mut show = crate::show::Show::new(&doc_a, 0, false, false);
+    show.doc_uid = a;
+    app.show = Some(show);
+    app.media.play(a, &doc_a, id_a, &clip_a, None, crate::media::Owner::Show);
+    app.media.mark_voice_slide_in(a, id_a, doc_a.slides[0].id);
+    app.run("media.play", json!({"id": id_b.0})).expect("queued media play on the active editor deck");
+    assert!(app.media.is_playing_in(a, id_a), "the show's own voice keeps playing");
+    assert_eq!(app.media.owner_in(a, id_a), Some(crate::media::Owner::Show));
+    assert!(app.media.is_playing_in(b, id_b), "the active editor deck starts its own queued clip");
+    assert_eq!(app.media.owner_in(b, id_b), Some(crate::media::Owner::Editor));
+}
+
+#[test]
 fn play_on_the_editor_media_bar_plays_the_selected_clip() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();

@@ -23,7 +23,7 @@ fn screen_rect(space: &CanvasSpace, x: &Xfrm) -> Rect {
 /// frames the base slide already draws the same shapes, and each region of the overlay is painted
 /// once by the topmost live frame covering it.
 pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) {
-    let Some((doc, slide, target)) = app.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.selection.target)) else { return };
+    let Some((uid, doc, slide, target)) = app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.selection.target)) else { return };
     if target != Target::Slides {
         return;
     }
@@ -33,7 +33,7 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect)> = Vec::new();
     if app.media.any_active() {
         for (id, x, clip) in crate::media::slide_media(&doc, slide) {
-            if clip.video && app.media.texture(id).is_some() {
+            if clip.video && app.media.texture_in(uid, id).is_some() {
                 videos.push((id, x, clip, screen_rect(space, &x)));
             }
         }
@@ -65,7 +65,7 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
         } else {
             let (id, x, clip, rect) = &videos[*i];
             let mut frame = Vec::new();
-            if crate::media::paint_clip(&mut frame, &app.media, &doc, slide, *id, (*x, *rect), clip) {
+            if crate::media::paint_clip(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect), clip) {
                 if let Some(mask) = crate::media::cameo_clip_mask(&doc, slide, *id, *x, *rect, clip.crop) {
                     meshes.push(mask);
                 } else {
@@ -103,7 +103,7 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     let pick = media.iter().find(|(id, _, _)| d.selection.shapes.len() == 1 && d.selection.shapes[0] == *id).or_else(|| {
         media.iter().find(|(id, x, _)| {
             let r = screen_rect(space, x);
-            app.media.status(*id).is_some() || pointer.is_some_and(|p| r.expand2(vec2(0.0, 40.0)).contains(p))
+            app.media.status_in(d.uid, *id).is_some() || pointer.is_some_and(|p| r.expand2(vec2(0.0, 40.0)).contains(p))
         })
     });
     let Some((id, x, clip)) = pick.cloned() else { return };
@@ -114,7 +114,7 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     let width = r.width().max(230.0);
     let top = r.max.y + 6.0;
     let room = Rect::from_min_size(pos2(r.center().x - width / 2.0, top), vec2(width, (space.view.rect.max.y - top).max(0.0)));
-    let status = app.media.status(id);
+    let status = app.media.status_in(uid, id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
     let playing = status.as_ref().is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading));
@@ -138,19 +138,19 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     if toggle {
         app.media.toggle(uid, &doc, id, &clip, crate::media::Owner::Editor);
         if let Some(slide_id) = slide_id {
-            app.media.mark_voice_slide(id, slide_id);
+            app.media.mark_voice_slide_in(uid, id, slide_id);
         }
     }
     if let Some(dt) = nudge {
         app.media.seek(uid, &doc, id, &clip, (position + dt).max(0.0), crate::media::Owner::Editor);
         if let Some(slide_id) = slide_id {
-            app.media.mark_voice_slide(id, slide_id);
+            app.media.mark_voice_slide_in(uid, id, slide_id);
         }
     }
     if let Some(t) = seek {
         app.media.seek(uid, &doc, id, &clip, t, crate::media::Owner::Editor);
         if let Some(slide_id) = slide_id {
-            app.media.mark_voice_slide(id, slide_id);
+            app.media.mark_voice_slide_in(uid, id, slide_id);
         }
     }
 }

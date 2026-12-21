@@ -68,31 +68,37 @@ impl SlideApp {
     /// decks, stops them. The editor's media also stops when its slide is left. This runs from
     /// `logic` on every call so a minimized window keeps playing; texture upload stays in `ui`.
     pub(super) fn tick_media_clock(&mut self, ctx: &egui::Context) {
-        let uid = self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| self.session.active().map(|d| d.uid));
-        self.media.set_document(uid);
+        let active_uid = self.session.active().map(|d| d.uid);
+        let show_uid = self.show.as_ref().and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid)).or(active_uid);
+        let mut docs = Vec::new();
+        if let Some(uid) = show_uid {
+            docs.push(uid);
+        }
+        if let Some(uid) = active_uid
+            && !docs.contains(&uid)
+        {
+            docs.push(uid);
+        }
+        self.media.retain_documents(&docs);
         if !self.media.any_active() {
             self.session.media_status.clear();
             return;
         }
-        if self.show.is_none()
-            && let Some(d) = self.session.active()
-        {
-            let here: Vec<deckcraft_model::ShapeId> = if d.selection.target == deckcraft_engine::Target::Slides {
-                media::slide_media(&d.doc, d.selection.slide).into_iter().map(|m| m.0).collect()
-            } else {
-                vec![]
-            };
-            let current_slide = d.doc.slides.get(d.selection.slide).map(|s| s.id);
+        if let Some((active_uid, doc, slide, target)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.selection.target)) {
+            let here: Vec<deckcraft_model::ShapeId> =
+                if target == deckcraft_engine::Target::Slides { media::slide_media(&doc, slide).into_iter().map(|m| m.0).collect() } else { vec![] };
+            let current_slide = doc.slides.get(slide).map(|s| s.id);
             let gone: Vec<_> = self
                 .media
-                .ids()
+                .ids_in(active_uid)
                 .into_iter()
                 .filter(|id| {
-                    self.media.owner(*id) == Some(media::Owner::Editor) && (!here.contains(id) || !self.media.voice_on_slide(*id, current_slide))
+                    self.media.owner_in(active_uid, *id) == Some(media::Owner::Editor)
+                        && (!here.contains(id) || !self.media.voice_on_slide_in(active_uid, *id, current_slide))
                 })
                 .collect();
             for id in gone {
-                self.media.stop(id);
+                self.media.stop_in(active_uid, id);
             }
         }
         let playing = self.media.tick_clock(self.clock.now(), &mut self.session);

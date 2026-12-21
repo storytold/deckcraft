@@ -410,7 +410,9 @@ pub(crate) fn prepare(
     let clips = crate::media::slide_media(doc, slide);
     let hidden: Vec<_> = clips
         .iter()
-        .filter(|(id, _, clip)| clip.hidden_during_show(media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)))
+        .filter(|(id, _, clip)| {
+            clip.hidden_during_show(media.status_in(show.doc_uid, *id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended))
+        })
         .map(|clip| clip.0)
         .collect();
     let animating = show.state.playing || show.state.trigger_playing();
@@ -455,9 +457,13 @@ pub(crate) fn prepare(
         show.remote_preview = show.frames.current_source(ctx).and_then(|source| crate::presenter::Preview::from_image(&source.image));
     }
     show.next_preview = show.frames.next.as_ref().and_then(|_| show.frames.wanted.as_ref().map(|wanted| (wanted.doc.clone(), wanted.slide)));
-    let framed: Vec<_> =
-        clips.iter().filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture(*id).is_some()).map(|clip| clip.0).collect();
-    let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing(*id));
+    let media_uid = show.doc_uid;
+    let framed: Vec<_> = clips
+        .iter()
+        .filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture_in(media_uid, *id).is_some())
+        .map(|clip| clip.0)
+        .collect();
+    let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing_in(media_uid, *id));
     // Cameos paint their live frame like a playing video: they are live shapes for the overlay
     // skip list, and the editor paints the same frames (see `crate::camera`).
     // Only a painted camera frame is a live layer: without one the slide texture already shows
@@ -524,7 +530,7 @@ pub(crate) fn prepare(
             }
         }
     }
-    if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing(*id)) { Some(0.0) } else { wake }
+    if animating || show.trans.is_some() || clips.iter().any(|(id, _, _)| media.is_playing_in(show.doc_uid, *id)) { Some(0.0) } else { wake }
 }
 
 fn prepare_transition(
@@ -614,7 +620,7 @@ fn prepare_transition(
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
-pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, cx: &ContentPainterCx<'_>, view: CanvasView) {
+pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &Presentation, cx: &ContentPainterCx<'_>, view: CanvasView) {
     let (Some(store), Some(frame)) = (&frames.store, &frames.prepared) else { return };
     let ctx = cx.painter.ctx();
     let texture = |key: &FrameKey| store.state(ctx, key, key.revision()).shown();
@@ -635,10 +641,10 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     let order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
     let mut videos: Vec<(usize, ShapeId, deckcraft_geom::Xfrm, Rect, deckcraft_model::MediaClip)> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
-        if !clip.video || frame.hidden.contains(&id) || media.texture(id).is_none() {
+        if !clip.video || frame.hidden.contains(&id) || media.texture_in(doc_uid, id).is_none() {
             continue;
         }
-        let rect = if clip.full_screen && media.is_playing(id) {
+        let rect = if clip.full_screen && media.is_playing_in(doc_uid, id) {
             view.rect
         } else {
             Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
@@ -686,7 +692,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             // frame is added at its own position in the merged order.
             let (_, id, x, rect, clip) = &videos[*i];
             let mut video_shapes = Vec::new();
-            if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (*x, *rect), clip) {
+            if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect), clip) {
                 if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect, clip.crop) {
                     meshes.push(mask);
                 } else {

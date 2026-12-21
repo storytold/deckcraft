@@ -563,7 +563,7 @@ fn media_frames(app: &SlideApp) -> Value {
         crate::media::slide_media(&document.doc, document.selection.slide)
             .into_iter()
             .filter(|(_, _, clip)| clip.video)
-            .map(|(id, _, _)| json!({"id": id.0, "frame": app.media.texture(id).is_some()}))
+            .map(|(id, _, _)| json!({"id": id.0, "frame": app.media.texture_in(document.uid, id).is_some()}))
             .collect::<Vec<_>>()
     )
 }

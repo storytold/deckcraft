@@ -30,23 +30,23 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             .media
             .ids()
             .into_iter()
-            .filter(|id| app.media.clip(*id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
+            .filter(|id| app.media.clip_in(doc_uid, *id).is_some_and(|c| crate::media::carries_over(c, doc, *id, i)))
             // A transition sound plays to its end, as in PowerPoint, unless the new slide has its own.
-            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| app.media.is_playing(*id)))
+            .chain((sound.is_none() && !stop_previous).then_some(TRANSITION_SOUND).filter(|id| app.media.is_playing_in(doc_uid, *id)))
             .collect(),
         None => vec![],
     };
     if let Some(i) = cur {
         let slide_id = doc.slides[i].id;
         for id in &keep {
-            if crate::media::clip_on(doc, i, *id).is_some_and(|c| app.media.clip(*id).is_some_and(|live| live.media == c.media)) {
-                app.media.mark_voice_slide(*id, slide_id);
+            if crate::media::clip_on(doc, i, *id).is_some_and(|c| app.media.clip_in(doc_uid, *id).is_some_and(|live| live.media == c.media)) {
+                app.media.mark_voice_slide_in(doc_uid, *id, slide_id);
             }
         }
     }
-    for id in app.media.ids() {
+    for id in app.media.ids_in(doc_uid) {
         if !keep.contains(&id) {
-            app.media.stop(id);
+            app.media.stop_in(doc_uid, id);
         }
     }
     if let Some(media) = sound {
@@ -65,7 +65,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id, clip.media)),
                 _ => {
                     app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show);
-                    app.media.mark_voice_slide(id, doc.slides[i].id);
+                    app.media.mark_voice_slide_in(doc_uid, id, doc.slides[i].id);
                 }
             }
         }
@@ -96,7 +96,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         }
         show.media_origin.insert(*id, *scheduled_slide);
         app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
-        app.media.mark_voice_slide(*id, *scheduled_slide);
+        app.media.mark_voice_slide_in(doc_uid, *id, *scheduled_slide);
         false
     });
 }
@@ -117,13 +117,13 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
                 cancel_pending_media(show, id, slide_id);
             }
             if show.media_origin.get(&id) == Some(&cue_slide) || slide_id == Some(cue_slide) {
-                app.media.stop(id);
+                app.media.stop_in(doc_uid, id);
                 show.media_origin.remove(&id);
             }
             continue;
         }
         if effect == "pause" && slide_id != Some(cue_slide) && show.media_origin.get(&id) == Some(&cue_slide) {
-            app.media.pause(id);
+            app.media.pause_in(doc_uid, id);
             continue;
         }
         if slide_id != Some(cue_slide) {
@@ -136,10 +136,10 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
         match effect.as_str() {
             "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
             // Already playing (it also starts automatically): leave it running.
-            _ if app.media.is_playing(id) => {}
+            _ if app.media.is_playing_in(doc_uid, id) => {}
             _ => {
                 app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
-                app.media.mark_voice_slide(id, cue_slide);
+                app.media.mark_voice_slide_in(doc_uid, id, cue_slide);
             }
         }
     }
@@ -484,7 +484,7 @@ mod tests {
         assert!(show.pending_media.is_empty(), "the manual take owns the clip now");
         // Past the deadline the automatic start must not fire the clip back up.
         run_pending_media(&mut app, &mut show, uid, &doc, 13.0);
-        assert!(!app.media.is_playing(id), "manual pause holds past the deadline");
+        assert!(!app.media.is_playing_in(uid, id), "manual pause holds past the deadline");
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
         moved.slides.push(std::sync::Arc::new(first));
         run_pending_media(&mut app, &mut show, uid, &moved, 13.0);
         assert!(show.pending_media.is_empty(), "the stale entry is dropped");
-        assert!(!app.media.ids().contains(&id), "the other slide's same-id clip must not start");
+        assert!(!app.media.ids_in(uid).contains(&id), "the other slide's same-id clip must not start");
     }
 
     fn clip_of(doc: &Presentation, id: deckcraft_model::ShapeId) -> MediaClip {

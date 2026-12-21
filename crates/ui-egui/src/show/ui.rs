@@ -227,7 +227,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     with_canvas_space(ui, space, |ui| {
                         let frames = &show.frames;
                         let media = &app.media;
-                        let picture = AppPaint::new(|cx, view| frames::paint(frames, media, p.doc, cx, view));
+                        let picture = AppPaint::new(|cx, view| frames::paint(frames, media, p.doc_uid, p.doc, cx, view));
                         RasterDisplay::painted(
                             Word::plain("Slide"),
                             PixelSize::new(p.zoom.size.width.max(1.0).ceil() as u32, p.zoom.size.height.max(1.0).ceil() as u32),
@@ -473,7 +473,7 @@ fn media_bar(
     placed: (&Presentation, u64, deckcraft_model::ShapeId, &deckcraft_model::MediaClip, Rect),
 ) {
     let (doc, doc_uid, id, clip, rect) = placed;
-    let status = app.media.status(id);
+    let status = app.media.status_in(doc_uid, id);
     let position = status.as_ref().map_or(clip.trim_start_ms as f64 / 1000.0, |s| s.position);
     let duration = status.as_ref().map(|s| s.duration).filter(|d| *d > 0.0).unwrap_or(clip.duration_ms as f64 / 1000.0);
     let playing = status.as_ref().is_some_and(|s| matches!(s.state, deckcraft_media::PlayState::Playing | deckcraft_media::PlayState::Loading));
@@ -492,14 +492,14 @@ fn media_bar(
         let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
         super::media::cancel_pending_media(show, id, slide_id);
     }
-    let existing_same = app.media.clip(id).is_some_and(|c| c.media == clip.media);
+    let existing_same = app.media.clip_in(doc_uid, id).is_some_and(|c| c.media == clip.media);
     if result.toggle {
         if !existing_same && let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
             show.media_origin.insert(id, slide_id);
         }
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
         if let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
-            app.media.mark_voice_slide(id, slide_id);
+            app.media.mark_voice_slide_in(doc_uid, id, slide_id);
         }
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
@@ -508,7 +508,7 @@ fn media_bar(
         }
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
         if let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
-            app.media.mark_voice_slide(id, slide_id);
+            app.media.mark_voice_slide_in(doc_uid, id, slide_id);
         }
     }
 }

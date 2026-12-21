@@ -616,23 +616,15 @@ impl SlideApp {
                         self.queued_start_error = Some(message.into());
                         continue;
                     };
-                    let show_conflict = self.show.as_ref().is_some_and(|show| show.doc_uid != 0 && show.doc_uid != uid);
-                    if show_conflict {
-                        let message = "A slide show is running for another presentation";
-                        self.set_status(message);
-                        self.queued_start_error = Some(message.into());
-                        continue;
-                    }
-                    let live_uid =
-                        self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| self.session.active().map(|d| d.uid));
-                    if live_uid != Some(uid) {
+                    let active_uid = self.session.active().map(|d| d.uid);
+                    let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 && active_uid == Some(uid) || show.doc_uid == uid);
+                    if active_uid != Some(uid) && !show_owns {
                         let message = "The presentation for the media command is no longer active";
                         self.set_status(message);
                         self.queued_start_error = Some(message.into());
                         continue;
                     }
-                    self.media.set_document(Some(uid));
-                    let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
+                    let owner = if show_owns { media::Owner::Show } else { media::Owner::Editor };
                     let target = crate::media::media_shape_clip_on(&doc, index, shape);
                     if target.as_ref().is_none_or(|t| t.media != media) {
                         let message = "The media shape changed before its queued action could run";
@@ -640,9 +632,8 @@ impl SlideApp {
                         self.queued_start_error = Some(message.into());
                         continue;
                     }
-                    let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
+                    let existing_same = self.media.clip_in(uid, shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
                     if self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
-                        let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || show.doc_uid == uid);
                         if show_owns && let Some(show) = self.show.as_mut() {
                             show.cancel_pending_media(shape, Some(slide));
                             if !matches!(action.as_str(), "pause" | "stop") && !existing_same {

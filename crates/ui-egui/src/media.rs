@@ -45,18 +45,19 @@ struct Probed {
     duration: f64,
 }
 
+type VoiceKey = (u64, ShapeId);
+
 pub struct MediaHost {
     serials: Serials,
     player: Player,
-    /// Presentation the voices and GIF clocks belong to. `None` before the first document is
-    /// bound, and after the last one closes.
+    /// Primary presentation used by legacy lookups; runtime callers pass their document uid.
     doc: Option<u64>,
-    owners: HashMap<ShapeId, Owned>,
-    videos: HashMap<ShapeId, Video>,
+    owners: HashMap<VoiceKey, Owned>,
+    videos: HashMap<VoiceKey, Video>,
     /// Probed durations keyed by the source allocation (media imported without a length).
     durations: HashMap<usize, Probed>,
-    /// Animated GIF clocks for `doc`: when each started and, while paused, the time it holds.
-    gifs: HashMap<ShapeId, (f64, Option<f64>)>,
+    /// Animated GIF clocks per document: when each started and, while paused, the time it holds.
+    gifs: HashMap<VoiceKey, (f64, Option<f64>)>,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -106,8 +107,8 @@ impl Default for MediaHost {
     }
 }
 
-fn key(id: ShapeId) -> u64 {
-    id.0 as u64
+fn key(doc_uid: u64, id: ShapeId) -> u64 {
+    ((doc_uid & 0xffff_ffff) << 32) | id.0 as u64
 }
 
 impl MediaHost {
@@ -127,18 +128,32 @@ impl MediaHost {
     /// to a different document stops the previous one's voices and GIF clocks, so a shape id that
     /// exists in both decks cannot keep the old clip.
     pub fn set_document(&mut self, uid: Option<u64>) {
-        if self.doc == uid {
+        let Some(uid) = uid else {
+            self.retain_documents(&[]);
+            self.doc = None;
+            return;
+        };
+        if self.doc == Some(uid) {
             return;
         }
-        if uid.is_none() || self.doc.is_some() {
-            self.stop_voices();
-            self.gifs.clear();
-        }
-        self.doc = uid;
+        self.retain_documents(&[uid]);
+        self.doc = Some(uid);
     }
 
-    fn ensure_doc(&mut self, uid: u64) {
-        self.set_document(Some(uid));
+    /// Keep voices, videos and GIF clocks only for the listed open documents.
+    pub fn retain_documents(&mut self, docs: &[u64]) {
+        let gone: Vec<VoiceKey> = self
+            .owners
+            .keys()
+            .filter(|(doc, _)| !docs.contains(doc))
+            .copied()
+            .chain(self.videos.keys().filter(|(doc, _)| !docs.contains(doc)).copied())
+            .collect();
+        for (doc, id) in gone {
+            self.stop_for(doc, id);
+        }
+        self.videos.retain(|(doc, _), _| docs.contains(doc));
+        self.gifs.retain(|(doc, _), _| docs.contains(doc));
     }
 
     fn stop_voices(&mut self) {
@@ -174,7 +189,6 @@ impl MediaHost {
     /// first shown; a paused one holds its time and resumes from it. Clocks belong to `doc_uid`
     /// and are dropped when the open presentation changes.
     pub fn gifs(&mut self, doc_uid: u64, doc: &Presentation, index: usize, now: f64, paused: &HashSet<ShapeId>) -> Vec<Gif> {
-        self.ensure_doc(doc_uid);
         let Some(slide) = doc.slides.get(index) else { return vec![] };
         let mut pictures = vec![];
         collect_pictures(&slide.shapes, None, false, 0, &mut pictures);
@@ -183,7 +197,7 @@ impl MediaHost {
             let ShapeKind::Picture { fill } = &sh.kind else { continue };
             let Some(item) = doc.media(fill.media).filter(|m| m.data.starts_with(b"GIF8")) else { continue };
             let p = paused.contains(&sh.id);
-            let c = self.gifs.entry(sh.id).or_insert((now, None));
+            let c = self.gifs.entry((doc_uid, sh.id)).or_insert((now, None));
             if p && c.1.is_none() {
                 c.1 = Some(now - c.0);
             } else if !p && let Some(held) = c.1.take() {
@@ -203,8 +217,19 @@ impl MediaHost {
         self.player = Player::new(out);
     }
 
+    fn primary_key(&self, id: ShapeId) -> Option<VoiceKey> {
+        self.doc
+            .filter(|doc| self.owners.contains_key(&(*doc, id)) || self.videos.contains_key(&(*doc, id)))
+            .map(|doc| (doc, id))
+            .or_else(|| self.owners.keys().chain(self.videos.keys()).find(|(_, sid)| *sid == id).copied())
+    }
+
     pub fn status(&self, id: ShapeId) -> Option<VoiceStatus> {
-        self.player.status(key(id))
+        self.primary_key(id).and_then(|(doc, _)| self.status_in(doc, id))
+    }
+
+    pub fn status_in(&self, doc_uid: u64, id: ShapeId) -> Option<VoiceStatus> {
+        self.player.status(key(doc_uid, id))
     }
 
     /// Playing or loading (not paused / ended).
@@ -212,18 +237,37 @@ impl MediaHost {
         self.status(id).is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading))
     }
 
+    pub fn is_playing_in(&self, doc_uid: u64, id: ShapeId) -> bool {
+        self.status_in(doc_uid, id).is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading))
+    }
+
     pub fn owner(&self, id: ShapeId) -> Option<Owner> {
-        self.owners.get(&id).map(|o| o.owner)
+        self.primary_key(id).and_then(|(doc, _)| self.owner_in(doc, id))
+    }
+
+    pub fn owner_in(&self, doc_uid: u64, id: ShapeId) -> Option<Owner> {
+        self.owners.get(&(doc_uid, id)).map(|o| o.owner)
     }
 
     /// The clip voice `id` was started with.
     pub fn clip(&self, id: ShapeId) -> Option<&MediaClip> {
-        self.owners.get(&id).map(|o| &o.clip)
+        self.primary_key(id).and_then(|(doc, _)| self.clip_in(doc, id))
+    }
+
+    pub fn clip_in(&self, doc_uid: u64, id: ShapeId) -> Option<&MediaClip> {
+        self.owners.get(&(doc_uid, id)).map(|o| &o.clip)
     }
 
     /// Shapes with a voice (playing, paused or ended).
     pub fn ids(&self) -> Vec<ShapeId> {
-        self.owners.keys().copied().collect()
+        let mut ids: Vec<ShapeId> = self.owners.keys().map(|(_, id)| *id).collect();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        ids
+    }
+
+    pub fn ids_in(&self, doc_uid: u64) -> Vec<ShapeId> {
+        self.owners.keys().filter(|(doc, _)| *doc == doc_uid).map(|(_, id)| *id).collect()
     }
 
     pub fn any_active(&self) -> bool {
@@ -232,7 +276,7 @@ impl MediaHost {
 
     /// Start (or resume) shape `id` of presentation `doc_uid` from `from` seconds.
     pub fn play(&mut self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip, from: Option<f64>, owner: Owner) {
-        self.ensure_doc(doc_uid);
+        let vk = (doc_uid, id);
         let Some(item) = doc.media(clip.media) else { return };
         let bytes = item.data.clone();
         let media_key = Arc::as_ptr(&bytes) as usize;
@@ -243,29 +287,30 @@ impl MediaHost {
             duration,
             audio: clip.volume > 0.0,
         };
-        let source_changed = self.owners.get(&id).is_some_and(|o| o.source != media_key);
+        let source_changed = self.owners.get(&vk).is_some_and(|o| o.source != media_key);
         // A shape whose feed could not be had (the cap, a decode error) tries again on each play.
-        let feedless = self.videos.get(&id).is_some_and(|v| v.feed.is_none());
-        if clip.video && (source_changed || feedless || !self.videos.contains_key(&id)) {
-            let feed = self.new_feed(id, &bytes);
-            self.videos.insert(id, Video { feed, frame: None, tex: None });
+        let feedless = self.videos.get(&vk).is_some_and(|v| v.feed.is_none());
+        if clip.video && (source_changed || feedless || !self.videos.contains_key(&vk)) {
+            let feed = self.new_feed(doc_uid, id, &bytes);
+            self.videos.insert(vk, Video { feed, frame: None, tex: None });
         } else if !clip.video {
-            self.videos.remove(&id);
+            self.videos.remove(&vk);
         }
-        self.player.play(key(id), media_key as u64, &bytes, spec, from);
-        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key, slide: None });
+        self.player.play(key(doc_uid, id), media_key as u64, &bytes, spec, from);
+        self.owners.insert(vk, Owned { owner, clip: clip.clone(), source: media_key, slide: None });
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
     /// when the video cannot be decoded (the shape then plays its sound only).
-    fn new_feed(&mut self, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
+    fn new_feed(&mut self, doc_uid: u64, id: ShapeId, bytes: &Arc<Vec<u8>>) -> Option<VideoFeed> {
+        let vk = (doc_uid, id);
         // One decoder and frame queue per video shape: past the cap a shape plays its sound only.
-        let mut live = self.videos.iter().filter(|(vid, v)| **vid != id && v.feed.is_some()).count();
+        let mut live = self.videos.iter().filter(|(vid, v)| **vid != vk && v.feed.is_some()).count();
         if live >= MAX_VIDEO_FEEDS {
             // Videos that have ended no longer need their decoder: free it and keep the last
             // picture (a replay makes a new feed).
             for (vid, v) in self.videos.iter_mut() {
-                if *vid != id && v.feed.is_some() && self.player.status(key(*vid)).is_some_and(|s| s.state == PlayState::Ended) {
+                if *vid != vk && v.feed.is_some() && self.player.status(key(vid.0, vid.1)).is_some_and(|s| s.state == PlayState::Ended) {
                     v.feed = None;
                     live -= 1;
                 }
@@ -286,69 +331,102 @@ impl MediaHost {
     }
 
     pub fn pause(&mut self, id: ShapeId) {
-        self.player.pause(key(id));
+        if let Some((doc, _)) = self.primary_key(id) {
+            self.pause_in(doc, id);
+        }
+    }
+
+    pub fn pause_in(&mut self, doc_uid: u64, id: ShapeId) {
+        self.player.pause(key(doc_uid, id));
     }
 
     /// Record which slide a running voice belongs to.
     pub fn mark_voice_slide(&mut self, id: ShapeId, slide: SlideId) {
-        if let Some(owned) = self.owners.get_mut(&id) {
+        for ((_, sid), owned) in &mut self.owners {
+            if *sid == id {
+                owned.slide = Some(slide);
+            }
+        }
+    }
+
+    pub fn mark_voice_slide_in(&mut self, doc_uid: u64, id: ShapeId, slide: SlideId) {
+        if let Some(owned) = self.owners.get_mut(&(doc_uid, id)) {
             owned.slide = Some(slide);
         }
     }
 
     /// Whether a running voice belongs to `slide` (unknown origins remain compatible).
     pub fn voice_on_slide(&self, id: ShapeId, slide: Option<SlideId>) -> bool {
-        self.owners.get(&id).is_none_or(|owned| owned.slide.is_none() || owned.slide == slide)
+        self.primary_key(id).is_none_or(|(doc, _)| self.voice_on_slide_in(doc, id, slide))
     }
 
-    fn same_source(&self, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
-        doc.media(clip.media).is_some_and(|item| self.owners.get(&id).is_some_and(|o| o.source == Arc::as_ptr(&item.data) as usize))
+    pub fn voice_on_slide_in(&self, doc_uid: u64, id: ShapeId, slide: Option<SlideId>) -> bool {
+        self.owners.get(&(doc_uid, id)).is_none_or(|owned| owned.slide.is_none() || owned.slide == slide)
+    }
+
+    fn same_source(&self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
+        doc.media(clip.media).is_some_and(|item| self.owners.get(&(doc_uid, id)).is_some_and(|o| o.source == Arc::as_ptr(&item.data) as usize))
     }
 
     pub fn toggle(&mut self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip, owner: Owner) {
-        self.ensure_doc(doc_uid);
-        if self.is_playing(id) && self.same_source(doc, id, clip) {
-            self.pause(id);
+        if self.is_playing_in(doc_uid, id) && self.same_source(doc_uid, doc, id, clip) {
+            self.pause_in(doc_uid, id);
         } else {
             self.play(doc_uid, doc, id, clip, None, owner);
         }
     }
 
     pub fn stop(&mut self, id: ShapeId) {
-        self.player.stop(key(id));
-        self.owners.remove(&id);
-        self.videos.remove(&id);
+        let keys: Vec<VoiceKey> = self.owners.keys().copied().chain(self.videos.keys().copied()).filter(|(_, sid)| *sid == id).collect();
+        for (doc, sid) in keys {
+            self.stop_for(doc, sid);
+        }
+    }
+
+    pub fn stop_in(&mut self, doc_uid: u64, id: ShapeId) {
+        self.stop_for(doc_uid, id);
+    }
+
+    fn stop_for(&mut self, doc_uid: u64, id: ShapeId) {
+        let vk = (doc_uid, id);
+        self.player.stop(key(doc_uid, id));
+        self.owners.remove(&vk);
+        self.videos.remove(&vk);
     }
 
     pub fn stop_owned(&mut self, owner: Owner) {
-        let ids: Vec<ShapeId> = self.owners.iter().filter(|(_, o)| o.owner == owner).map(|(id, _)| *id).collect();
-        for id in ids {
-            self.stop(id);
+        let keys: Vec<VoiceKey> = self.owners.iter().filter(|(_, o)| o.owner == owner).map(|(key, _)| *key).collect();
+        for (doc, id) in keys {
+            self.stop_for(doc, id);
         }
     }
 
     /// Move to `t` seconds; a shape that isn't playing, or whose clip changed, is cued there, paused.
     pub fn seek(&mut self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip, t: f64, owner: Owner) {
-        self.ensure_doc(doc_uid);
-        if self.status(id).is_none() || !self.same_source(doc, id, clip) {
+        let vk = (doc_uid, id);
+        if self.status_in(doc_uid, id).is_none() || !self.same_source(doc_uid, doc, id, clip) {
             self.play(doc_uid, doc, id, clip, Some(t), owner);
-            self.pause(id);
+            self.pause_in(doc_uid, id);
         }
         // A video whose decoder was reclaimed (or refused at the cap) tries for one again, so its picture follows the seek.
-        if clip.video && self.videos.get(&id).is_some_and(|v| v.feed.is_none()) {
+        if clip.video && self.videos.get(&vk).is_some_and(|v| v.feed.is_none()) {
             let bytes = doc.media(clip.media).map(|m| m.data.clone());
-            if let Some(feed) = bytes.and_then(|b| self.new_feed(id, &b))
-                && let Some(v) = self.videos.get_mut(&id)
+            if let Some(feed) = bytes.and_then(|b| self.new_feed(doc_uid, id, &b))
+                && let Some(v) = self.videos.get_mut(&vk)
             {
                 v.feed = Some(feed);
             }
         }
-        self.player.seek(key(id), t);
+        self.player.seek(key(doc_uid, id), t);
     }
 
     /// The current video frame of shape `id`, once one has decoded.
     pub fn texture(&self, id: ShapeId) -> Option<CachedTexture> {
-        self.videos.get(&id).and_then(|v| v.tex)
+        self.primary_key(id).and_then(|(doc, _)| self.texture_in(doc, id))
+    }
+
+    pub fn texture_in(&self, doc_uid: u64, id: ShapeId) -> Option<CachedTexture> {
+        self.videos.get(&(doc_uid, id)).and_then(|v| v.tex)
     }
 
     /// Run the media clocks, apply loop/rewind and report state to the engine. Called from
@@ -357,26 +435,27 @@ impl MediaHost {
     pub fn tick_clock(&mut self, now: f64, session: &mut Session) -> bool {
         self.player.tick(now);
         let mut ended = vec![];
-        for (id, owned) in &self.owners {
-            if let Some(st) = self.player.status(key(*id))
+        for (vk, owned) in &self.owners {
+            if let Some(st) = self.player.status(key(vk.0, vk.1))
                 && st.state == PlayState::Ended
                 && owned.clip.rewind
             {
-                ended.push(*id);
+                ended.push(*vk);
             }
         }
         // Rewind after playing: back to the poster.
-        for id in ended {
-            self.stop(id);
+        for (doc, id) in ended {
+            self.stop_for(doc, id);
         }
-        let same_document = session.active().map(|d| d.uid) == self.doc;
+        let active_uid = session.active().map(|d| d.uid);
         let active_slide = session.active().and_then(|d| d.doc.slides.get(d.selection.slide).map(|s| s.id));
-        session.media_status = if same_document {
+        session.media_status = if let Some(active_uid) = active_uid {
             self.owners
                 .iter()
+                .filter(|((doc, _), _)| *doc == active_uid)
                 .filter(|(_, owned)| owned.slide.is_none_or(|s| Some(s) == active_slide))
-                .filter_map(|(id, owned)| {
-                    self.player.status(key(*id)).map(|s| {
+                .filter_map(|((doc, id), owned)| {
+                    self.player.status(key(*doc, *id)).map(|s| {
                         (
                             *id,
                             MediaStatus {
@@ -393,46 +472,39 @@ impl MediaHost {
         } else {
             std::collections::HashMap::new()
         };
-        self.owners.keys().any(|id| self.is_playing(*id))
+        self.owners.keys().any(|(doc, id)| self.is_playing_in(*doc, *id))
     }
 
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
     /// UI phase: a hidden window accumulates no texture uploads and catches up when it appears.
     pub fn sync_video_textures(&mut self, ctx: &egui::Context) {
         let store = TextureStore::<u64>::in_context(ctx, "deckcraft.media-frames", TextureStoreOptions::frames());
-        for (id, v) in &mut self.videos {
-            let Some(st) = self.player.status(key(*id)) else { continue };
+        for ((doc, id), v) in &mut self.videos {
+            let Some(st) = self.player.status(key(*doc, *id)) else { continue };
             let Some(feed) = v.feed.as_mut() else { continue };
             let f = feed.frame_at(st.position);
             if let Some(f) = f
                 && v.frame.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &f))
             {
                 let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
-                v.tex = Some(store.put(ctx, key(*id), Revision::new(self.serials.mint()), img));
+                v.tex = Some(store.put(ctx, key(*doc, *id), Revision::new(self.serials.mint()), img));
                 v.frame = Some(f);
             }
         }
-        store.retain(ctx, |id| self.videos.contains_key(&ShapeId(*id as u32)));
+        let live: HashSet<u64> = self.videos.keys().map(|(doc, id)| key(*doc, *id)).collect();
+        store.retain(ctx, |id| live.contains(id));
     }
 
     /// Carry out a `media.*` request from the engine for presentation `doc_uid`.
     /// `slide` is the slide the request comes from: shape ids are only unique per slide.
     pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) -> bool {
-        if self.owners.values().any(|owned| owned.owner == Owner::Show) && self.doc.is_some_and(|doc| doc != doc_uid) {
-            return false;
-        }
-        if self.doc.is_some_and(|doc| doc != doc_uid) && self.owners.values().any(|owned| owned.owner == Owner::Editor) {
-            // A queued request from a document that is no longer active must not stop the
-            // finishing document's own editor playback by rebinding the shared host.
-            return false;
-        }
-        self.ensure_doc(doc_uid);
         let Some(clip) = clip_on(doc, slide, id) else { return false };
         let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return false };
-        let live = self.owners.get(&id);
+        let vk = (doc_uid, id);
+        let live = self.owners.get(&vk);
         let live_matches = live.is_some_and(|owned| owned.clip.media == clip.media);
         if let Some(owned) = live
-            && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id))
+            && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id) || owned.owner == Owner::Show && owner == Owner::Editor)
         {
             return false;
         }
@@ -440,23 +512,23 @@ impl MediaHost {
         match action {
             "play" => {
                 self.play(doc_uid, doc, id, &clip, t, owner);
-                self.mark_voice_slide(id, slide_id);
+                self.mark_voice_slide_in(doc_uid, id, slide_id);
                 true
             }
             "pause" => {
                 if live_matches {
-                    self.pause(id);
+                    self.pause_in(doc_uid, id);
                 }
                 true
             }
             "toggle" => {
                 self.toggle(doc_uid, doc, id, &clip, owner);
-                self.mark_voice_slide(id, slide_id);
+                self.mark_voice_slide_in(doc_uid, id, slide_id);
                 true
             }
             "stop" => {
                 if live_matches {
-                    self.stop(id);
+                    self.stop_in(doc_uid, id);
                 }
                 true
             }
@@ -464,7 +536,7 @@ impl MediaHost {
                 let new_voice = !live_matches;
                 self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner);
                 if new_voice {
-                    self.mark_voice_slide(id, slide_id);
+                    self.mark_voice_slide_in(doc_uid, id, slide_id);
                 }
                 true
             }
@@ -611,8 +683,8 @@ fn crop_uv(crop: [f64; 4]) -> Rect {
 
 /// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
 /// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
-    let Some(tex) = host.texture(id) else { return false };
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, doc_uid: u64, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+    let Some(tex) = host.texture_in(doc_uid, id) else { return false };
     shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, Color32::BLACK));
     if crop.iter().any(|v| *v > 0.0) {
         let uv = tex.uv();
@@ -639,13 +711,13 @@ pub fn paint_clip(
     doc: &Presentation,
     slide: usize,
     id: ShapeId,
-    placed: (Xfrm, Rect),
+    placed: (u64, Xfrm, Rect),
     clip: &MediaClip,
 ) -> bool {
-    let (placement, rect) = placed;
+    let (doc_uid, placement, rect) = placed;
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some_and(|c| c.media == clip.media));
-    let Some(shape) = shape else { return paint_frame(shapes, host, id, rect, clip.crop) };
-    let Some(tex) = host.texture(id) else { return false };
+    let Some(shape) = shape else { return paint_frame(shapes, host, doc_uid, id, rect, clip.crop) };
+    let Some(tex) = host.texture_in(doc_uid, id) else { return false };
     let mesh = recorded_clip_mesh(shape, placement, rect, tex.id, tex.uv(), clip.crop);
     shapes.push(egui::Shape::mesh(mesh));
     true
@@ -927,24 +999,25 @@ mod tests {
     }
 
     /// First mixed sample of shape `id`, after its audio has decoded.
-    fn level(host: &MediaHost, id: ShapeId) -> f32 {
-        assert!(host.player.wait_loaded(key(id), std::time::Duration::from_secs(5)), "decode");
+    fn level(host: &MediaHost, doc_uid: u64, id: ShapeId) -> f32 {
+        assert!(host.player.wait_loaded(key(doc_uid, id), std::time::Duration::from_secs(5)), "decode");
         let mut buf = vec![0.0f32; 4];
         host.player.render(&mut buf, 1, 8_000);
         buf[0]
     }
 
     #[test]
-    fn an_inactive_documents_request_does_not_stop_the_active_documents_voice() {
+    fn another_documents_voice_does_not_replace_the_active_documents_voice() {
         let (origin, id, _) = deck(4000, wav_level(0.05, 0.5));
         let (active, _, active_clip) = deck(4000, wav_level(0.10, 0.25));
         let mut host = MediaHost::new(None);
         host.play(2, &active, id, &active_clip, None, Owner::Editor);
-        assert!(host.is_playing(id), "the active document has its own editor voice");
-        assert!(!host.request(1, &origin, 0, "play", (id, None), Owner::Editor), "the inactive document's request is refused");
-        assert!(host.is_playing(id), "the finishing document's voice keeps playing");
-        assert_eq!(host.doc, Some(2), "the host stays bound to the active document");
-        assert_eq!(host.clip(id).map(|clip| clip.media), Some(active_clip.media), "the voice is still the active document's clip");
+        assert!(host.is_playing_in(2, id), "the active document has its own editor voice");
+        assert!(host.request(1, &origin, 0, "play", (id, None), Owner::Editor), "the other document's clip gets its own voice");
+        assert!(host.is_playing_in(2, id), "the active document's voice keeps playing");
+        assert_eq!(host.owner_in(2, id), Some(Owner::Editor));
+        assert_eq!(host.clip_in(2, id).map(|clip| clip.media), Some(active_clip.media), "the active document's voice keeps its clip");
+        assert!(host.is_playing_in(1, id), "the origin document's voice runs independently");
     }
 
     #[test]
@@ -954,7 +1027,7 @@ mod tests {
         let mut host = MediaHost::new(None);
 
         host.play(1, &loud_doc, id, &loud, None, Owner::Editor);
-        let sample = level(&host, id);
+        let sample = level(&host, 1, id);
         assert!((sample - 0.5).abs() < 0.02, "loud sample {sample}");
         let dur = host.status(id).map(|s| s.duration).unwrap_or(-1.0);
         assert!((dur - 0.05).abs() < 0.01, "loud duration {dur}");
@@ -964,17 +1037,17 @@ mod tests {
 
         // Replacing the clip on the same shape plays the new bytes, not the voice already running.
         host.play(1, &quiet_doc, id, &quiet, None, Owner::Editor);
-        let sample = level(&host, id);
+        let sample = level(&host, 1, id);
         assert!((sample - 0.25).abs() < 0.02, "replaced sample {sample}");
         let dur = host.status(id).map(|s| s.duration).unwrap_or(-1.0);
         assert!((dur - 0.10).abs() < 0.01, "replaced duration {dur}");
-        assert_eq!(host.player.keys(), vec![key(id)]);
+        assert_eq!(host.player.keys(), vec![key(1, id)]);
 
         // A second deck reuses the shape id. Leaving the first deck stops its voice.
         host.set_document(Some(2));
         assert!(host.status(id).is_none(), "the previous document's voice is gone");
         host.play(2, &loud_doc, id, &loud, None, Owner::Editor);
-        let sample = level(&host, id);
+        let sample = level(&host, 2, id);
         assert!((sample - 0.5).abs() < 0.02, "second document sample {sample}");
         let dur = host.status(id).map(|s| s.duration).unwrap_or(-1.0);
         assert!((dur - 0.05).abs() < 0.01, "second document duration {dur}");
@@ -1004,11 +1077,11 @@ mod tests {
         let mut host = MediaHost::new(None);
         let none = HashSet::new();
         host.gifs(1, &a, 0, 10.0, &none);
-        assert_eq!(host.gifs.get(&id).map(|c| c.0), Some(10.0));
+        assert_eq!(host.gifs.get(&(1, id)).map(|c| c.0), Some(10.0));
         host.gifs(1, &a, 0, 12.0, &none);
-        assert_eq!(host.gifs.get(&id).map(|c| c.0), Some(10.0), "the same document keeps its clock");
+        assert_eq!(host.gifs.get(&(1, id)).map(|c| c.0), Some(10.0), "the same document keeps its clock");
         host.gifs(2, &b, 0, 50.0, &none);
-        assert_eq!(host.gifs.get(&id).map(|c| c.0), Some(50.0), "a new document starts its own clock");
+        assert_eq!(host.gifs.get(&(2, id)).map(|c| c.0), Some(50.0), "a new document starts its own clock");
         host.set_document(None);
         assert!(host.gifs.is_empty());
     }
@@ -1081,14 +1154,14 @@ mod tests {
         let clip = find_clip(&doc, id, Some(0)).expect("clip");
         let mut host = MediaHost::new(None);
         host.play(uid, &doc, id, &clip, None, Owner::Show);
-        assert!(host.player.wait_loaded(key(id), std::time::Duration::from_secs(5)), "decode");
+        assert!(host.player.wait_loaded(key(uid, id), std::time::Duration::from_secs(5)), "decode");
         assert!(host.status(id).is_some_and(|s| s.error.is_none()), "Vorbis decodes");
         let mut buf = vec![0.0f32; 22_050];
         host.player.render(&mut buf, 1, 44_100);
         // The fixture's sine is −21 dB, so a peak near 0.09 means it is sounding.
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.04, "the audio track sounds: peak {peak}");
-        assert!(host.videos.get(&id).is_some_and(|v| v.feed.is_none()), "VP8 opens no video feed");
+        assert!(host.videos.get(&(uid, id)).is_some_and(|v| v.feed.is_none()), "VP8 opens no video feed");
         host.tick_clock(0.1, &mut s);
         host.sync_video_textures(&egui::Context::default());
         assert!(host.texture(id).is_none(), "no VP8 frame exists to show");
@@ -1359,10 +1432,10 @@ mod tests {
         }
         assert_eq!(live(&host), MAX_VIDEO_FEEDS);
         let extra = ShapeId(5000 + MAX_VIDEO_FEEDS as u32);
-        assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_none()), "the shape past the cap has no picture");
+        assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_none()), "the shape past the cap has no picture");
         host.stop(ShapeId(5000));
         host.play(1, &doc, extra, &clip, None, Owner::Editor);
-        assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_some()), "a freed decoder is taken on the next play");
+        assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_some()), "a freed decoder is taken on the next play");
         assert_eq!(live(&host), MAX_VIDEO_FEEDS);
     }
 
@@ -1378,13 +1451,13 @@ mod tests {
             host.play(1, &doc, ShapeId(7000 + n), &clip, None, Owner::Editor);
         }
         let extra = ShapeId(7000 + MAX_VIDEO_FEEDS as u32);
-        assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_none()));
+        assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_none()));
         // Still at the cap: a seek does not exceed it.
         host.seek(1, &doc, extra, &clip, 0.0, Owner::Editor);
-        assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_none()));
+        assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_none()));
         host.stop(ShapeId(7000));
         host.seek(1, &doc, extra, &clip, 0.0, Owner::Editor);
-        assert!(host.videos.get(&extra).is_some_and(|v| v.feed.is_some()), "the seek got a decoder");
+        assert!(host.videos.get(&(1, extra)).is_some_and(|v| v.feed.is_some()), "the seek got a decoder");
         assert_eq!(host.videos.values().filter(|v| v.feed.is_some()).count(), MAX_VIDEO_FEEDS);
     }
 }
