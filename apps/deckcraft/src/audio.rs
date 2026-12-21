@@ -192,11 +192,15 @@ fn open_capture_into(
         }
         keep_stream_error(&slot, &e);
     };
-    // The rate must be visible before `build_input_stream` can start callbacks.
-    if !current_attempt(&live, generation) {
-        return Err("microphone attempt was cancelled".to_string());
+    // The rate must be visible before `build_input_stream` can start callbacks, and the
+    // generation check and publication must be atomic against `start` clearing the rate.
+    {
+        let mut g = rate_slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if !current_attempt(&live, generation) {
+            return Err("microphone attempt was cancelled".to_string());
+        }
+        g.rate = rate;
     }
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
@@ -363,6 +367,11 @@ impl MicIn for CpalIn {
                         }
                         let error = this.error.clone();
                         this.dead.store(true, Ordering::Relaxed);
+                        let mut g = this.buf.lock().unwrap_or_else(PoisonError::into_inner);
+                        if this.is_current() {
+                            g.rate = 0;
+                        }
+                        drop(g);
                         keep_stream_error(&error, &e);
                         let _ = tx.send(Err(e));
                     }
@@ -448,11 +457,6 @@ impl AudioOut for CpalOut {
             }
             keep_stream_error(&slot, &e);
         };
-        // The rate must be visible before `build_input_stream` can start callbacks.
-        if !current_attempt(&live, generation) {
-            return Err("microphone attempt was cancelled".to_string());
-        }
-        rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => dev.build_output_stream(&config, move |buf: &mut [f32], _| fill(buf, channels, rate), err, None),
             cpal::SampleFormat::I16 => {
