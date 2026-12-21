@@ -321,8 +321,8 @@ impl SlideApp {
         if self.show_if_open(path) {
             return Ok(());
         }
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
-            let error = "finish or cancel the recorded take before opening another presentation".to_string();
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.has_pending_notes()) {
+            let error = "finish the recorded take or notes edit before opening another presentation".to_string();
             self.set_status(error.clone());
             return Err(error);
         }

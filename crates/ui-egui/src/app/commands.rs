@@ -338,6 +338,9 @@ impl SlideApp {
                 }
             }
             "show.end" => {
+                if self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+                    return Err("finish the notes edit before ending the show".into());
+                }
                 if let Some(mut show) = self.show.take() {
                     let now = show.last_now;
                     let saved = if let Some(doc) = self.session.active().map(|d| d.doc.clone()) {
