@@ -923,7 +923,9 @@ impl Show {
                     // visit's laser trace and narration so a final visit without new samples does
                     // not retain the old one. Stopped/paused navigation keeps the staged take.
                     self.laser_saved.retain(|(s, _)| *s != i);
-                    self.narration.retain(|(s, _, _)| *s != i);
+                    if departing != i {
+                        self.narration.retain(|(s, _, _)| *s != i);
+                    }
                     self.timings.push((departing, now - self.slide_start));
                     if !already_drained {
                         self.pending_departure.get_or_insert(departing);

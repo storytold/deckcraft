@@ -596,6 +596,9 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
+    if id == "show.end" && app.remote_show_end_refused() {
+        return err("a recording take is open; save or discard it locally before ending the show");
+    }
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
@@ -785,11 +788,14 @@ fn command_write_error(id: &str, params: &Value, slides: usize, fallback_path: O
                 }
             }
         }
-    } else if matches!(id, "file.save" | "file.saveAs")
-        && let Some(path) = params.get("path").and_then(Value::as_str).or_else(|| (id == "file.save").then_some(fallback_path).flatten())
-        && let Err(error) = deckcraft_engine::file_access::check_write(path)
-    {
-        return Some(error);
+    } else if matches!(id, "file.save" | "file.saveAs") {
+        let path = params.get("path").and_then(Value::as_str).or_else(|| (id == "file.save").then_some(fallback_path).flatten())?;
+        if let Err(error) = deckcraft_engine::file_access::check_write(path) {
+            return Some(error);
+        }
+        if let Err(error) = deckcraft_engine::cmd::file::check_save_target(path, params.get("format").and_then(Value::as_str)) {
+            return Some(error);
+        }
     }
     None
 }
@@ -882,7 +888,7 @@ fn collect_serializing_targets(
         *active = next.min(uids.len() - 1);
         return;
     }
-    if matches!(id, "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last")
+    if matches!(id, "slide.go" | "slide.next" | "slide.previous" | "slide.first" | "slide.last")
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
         && !sim.ids.is_empty()
@@ -910,7 +916,7 @@ fn collect_serializing_targets(
                 sim.current = (sim.current + 1).min(last);
                 true
             }
-            "slide.prev" => {
+            "slide.previous" => {
                 sim.current = sim.current.saturating_sub(1);
                 true
             }
@@ -1896,6 +1902,39 @@ mod tests {
         let reply = call(&mut harness, &sender, "show.end", json!({}))?;
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "the staged take stays open");
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "show.end"}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "the command alias also keeps the staged take open");
+        Ok(())
+    }
+
+    #[test]
+    fn refused_save_format_does_not_settle_a_staged_take() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let uid = harness.state().session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let path = std::env::temp_dir().join(format!("deckcraft-refused-save-{}.pptx", std::process::id()));
+        let reply = call(
+            &mut harness,
+            &sender,
+            "engine.execute",
+            json!({"command": "file.save", "params": {"path": path.to_string_lossy(), "format": "deckcraft"}}),
+        )?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "a refused save leaves the take staged");
+        assert!(!path.exists(), "no file was written");
         Ok(())
     }
 

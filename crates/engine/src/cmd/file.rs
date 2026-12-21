@@ -505,6 +505,17 @@ pub fn writable_format_for_path(path: &str) -> Option<&'static str> {
     WRITABLE_EXTENSIONS.contains(&ext.as_str()).then(|| format_for_path(path))
 }
 
+/// Validate a save path and requested format without writing the file, so callers can refuse
+/// before committing a staged recording take.
+pub fn check_save_target(path: &str, format: Option<&str>) -> std::result::Result<(), String> {
+    let path_format = writable_format(path).map_err(|e| e.to_string())?;
+    let format = format.unwrap_or(path_format);
+    if !same_save_format(path, path_format, format) {
+        return Err(format!("{path}: format `{format}` does not match the file type; save as {path_format} or choose a matching extension"));
+    }
+    Ok(())
+}
+
 /// The format a save path names, or an error listing the file types DeckCraft writes.
 fn writable_format(path: &str) -> Result<&'static str> {
     writable_format_for_path(path).ok_or_else(|| {

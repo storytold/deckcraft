@@ -147,6 +147,19 @@ fn close_holds_when_a_staged_take_is_discarded() {
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
 }
 
+/// Navigating to the same slide during a take keeps the narration sealed for that visit.
+#[test]
+fn same_slide_navigation_keeps_the_takes_narration() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.rehearse = true;
+    show.current_slide = 0;
+    show.narration = vec![(0, 8_000, vec![0.1, 0.2])];
+    assert!(show.apply(ShowAction::Slide(0), &doc, 1.0));
+    assert!(show.narration.iter().any(|(slide, _, samples)| *slide == 0 && samples.len() == 2), "the visit's narration stays");
+}
+
 #[test]
 fn a_take_with_changed_slides_is_discarded_not_saved() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
