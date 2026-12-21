@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, TextureStoreOptions};
 use deckcraft_engine::{MediaStatus, Session};
-use deckcraft_geom::Xfrm;
+use deckcraft_geom::{Affine, Point, Xfrm, group_child_affine};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
-use egui::{Color32, CornerRadius, Rect, pos2, vec2};
+use egui::{Color32, Pos2, Rect, pos2, vec2};
 
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
@@ -486,29 +486,83 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, depth: usize, ou
     }
 }
 
+/// Video paint placements, preserving the same nested group affines as the poster renderer.
+/// Controls keep using `slide_media`'s editable boxes; a flattened `Xfrm` cannot represent the
+/// shear of a rotated child in a non-uniformly scaled group.
+pub(crate) fn slide_media_quads(
+    doc: &Presentation,
+    index: usize,
+    view: craft::behavior::CanvasView,
+) -> Vec<(ShapeId, [Pos2; 4], &MediaClip)> {
+    let mut out = Vec::new();
+    if let Some(slide) = doc.slides.get(index) {
+        collect_media_quads(&slide.shapes, view.affine(), 0, &mut out);
+    }
+    out
+}
+
+fn collect_media_quads<'a>(shapes: &'a [Shape], parent: Affine, depth: usize, out: &mut Vec<(ShapeId, [Pos2; 4], &'a MediaClip)>) {
+    if depth > 32 {
+        return;
+    }
+    for sh in shapes {
+        let Some(x) = sh.xfrm else { continue };
+        match &sh.kind {
+            ShapeKind::Media(clip) if clip.video => {
+                let m = parent * x.affine();
+                let quad = [(0.0, 0.0), (x.w, 0.0), (x.w, x.h), (0.0, x.h)].map(|(x, y)| {
+                    let p = m * Point::new(x, y);
+                    pos2(p.x as f32, p.y as f32)
+                });
+                out.push((sh.id, quad, clip));
+            }
+            ShapeKind::Group { children, child } => {
+                let bounds = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                collect_media_quads(children, parent * group_child_affine(&x, bounds), depth + 1, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
 fn crop_uv(crop: [f64; 4]) -> Rect {
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     Rect::from_min_max(pos2(l, t), pos2((1.0 - r).max(l + 0.01), (1.0 - b).max(t + 0.01)))
 }
 
-/// Draw the playing video frame of `id` into `rect`: letterboxed to the frame's aspect, or, when
-/// the video is cropped, the cropped part stretched over the whole box as PowerPoint shows it.
-pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, rect: Rect, crop: [f64; 4]) -> bool {
+/// Draw the current (including retained) video frame of `id` into the shape's screen corners:
+/// letterboxed to the frame's aspect, or cropped and stretched over the whole box.
+pub fn paint_frame(shapes: &mut Vec<egui::Shape>, host: &MediaHost, id: ShapeId, quad: [Pos2; 4], crop: [f64; 4]) -> bool {
     let Some(tex) = host.texture(id) else { return false };
-    shapes.push(egui::Shape::rect_filled(rect, CornerRadius::ZERO, Color32::BLACK));
-    if crop.iter().any(|v| *v > 0.0) {
-        let uv = tex.uv();
-        let crop = crop_uv(crop);
-        let uv = Rect::from_min_max(uv.min + crop.min.to_vec2() * uv.size(), uv.min + crop.max.to_vec2() * uv.size());
-        shapes.push(egui::Shape::image(tex.id, rect, uv, Color32::WHITE));
-        return true;
+    if quad[0].y == quad[1].y && quad[0].x == quad[3].x {
+        shapes.push(egui::Shape::rect_filled(Rect::from_points(&quad), egui::CornerRadius::ZERO, Color32::BLACK));
+    } else {
+        shapes.push(egui::Shape::convex_polygon(quad.to_vec(), Color32::BLACK, egui::Stroke::NONE));
     }
-    let (w, h) = (tex.size.width, tex.size.height);
-    let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-    let k = (rect.width() / w).min(rect.height() / h);
-    let r = Rect::from_center_size(rect.center(), vec2(w * k, h * k));
-    shapes.push(egui::Shape::image(tex.id, r, tex.uv(), Color32::WHITE));
+    let mut rect = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    let mut uv = tex.uv();
+    if crop.iter().any(|v| *v > 0.0) {
+        let crop = crop_uv(crop);
+        uv = Rect::from_min_max(uv.min + crop.min.to_vec2() * uv.size(), uv.min + crop.max.to_vec2() * uv.size());
+    } else {
+        // Fit using the shape's edge lengths, not its axis-aligned bounds: turning the shape
+        // must not change which edge is letterboxed. This also preserves upright group scaling.
+        let (width, height) = (quad[0].distance(quad[1]), quad[0].distance(quad[3]));
+        if width > 0.0 && height > 0.0 {
+            let (w, h) = (tex.size.width.max(1) as f32, tex.size.height.max(1) as f32);
+            let k = (width / w).min(height / h);
+            rect = Rect::from_center_size(rect.center(), vec2(w * k / width, h * k / height));
+        }
+    }
+    // The same four vertices and two triangles as egui's image paint; map in place rather than
+    // allocating another set of corners or losing rotation/reflection/shear to a bounding rect.
+    let mut mesh = egui::Mesh::with_texture(tex.id);
+    mesh.add_rect_with_uv(rect, uv, Color32::WHITE);
+    for vertex in &mut mesh.vertices {
+        vertex.pos = quad[0] + (quad[1] - quad[0]) * vertex.pos.x + (quad[3] - quad[0]) * vertex.pos.y;
+    }
+    shapes.push(egui::Shape::mesh(mesh));
     true
 }
 
@@ -540,6 +594,103 @@ mod tests {
     use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
 
     use super::*;
+
+    fn frame_host(ctx: &egui::Context, id: ShapeId) -> MediaHost {
+        let store = TextureStore::<u64>::in_context(ctx, "rotation-test", TextureStoreOptions::pages());
+        let texture = store.put(ctx, key(id), Revision::new(1), egui::ColorImage::filled([4, 2], Color32::RED));
+        let mut host = MediaHost::default();
+        // A retained frame has no live decoder or playing voice; it must still paint.
+        host.videos.insert(id, Video { feed: None, frame: None, tex: Some(texture) });
+        host
+    }
+
+    fn assert_position(actual: Pos2, expected: Pos2) {
+        assert!(actual.distance(expected) < 0.001, "frame corner {actual:?}, expected {expected:?}");
+    }
+
+    #[test]
+    fn video_frame_orientation_and_letterboxing_follow_the_shape() {
+        let ctx = egui::Context::default();
+        let id = ShapeId(9000);
+        let host = frame_host(&ctx, id);
+        let texture_uv = host.texture(id).expect("frame").uv();
+        let view = craft::behavior::CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(640.0, 480.0)), Point::new(100.0, 100.0), 1.5);
+        let mut doc = Presentation::default();
+        for (rotation, flip_h, flip_v) in [(0.0_f64, false, false), (90.0, false, false), (37.0, true, false), (-24.0, false, true)] {
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id,
+                xfrm: Some(Xfrm { rot: rotation, flip_h, flip_v, ..Xfrm::new(20.0, 30.0, 160.0, 100.0) }),
+                kind: ShapeKind::Media(MediaClip { video: true, ..Default::default() }),
+                ..Default::default()
+            }];
+            let placements = slide_media_quads(&doc, 0, view);
+            let [(placed_id, quad, clip)] = placements.as_slice() else { panic!("one video placement") };
+            let mut shapes = vec![];
+            assert!(paint_frame(&mut shapes, &host, *placed_id, *quad, clip.crop));
+            let [background, egui::Shape::Mesh(image)] = shapes.as_slice() else { panic!("frame and letterbox") };
+            let background = match background {
+                egui::Shape::Path(path) => [path.points[0], path.points[1], path.points[2], path.points[3]],
+                egui::Shape::Rect(rect) => [rect.rect.left_top(), rect.rect.right_top(), rect.rect.right_bottom(), rect.rect.left_bottom()],
+                _ => panic!("letterbox quad"),
+            };
+            assert_eq!(image.texture_id, host.texture(id).expect("frame").id);
+            let expected = |x: f32, y: f32| {
+                let (x, y) = (f64::from(x) - 80.0, f64::from(y) - 50.0);
+                let (x, y) = (if flip_h { -x } else { x }, if flip_v { -y } else { y });
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                view.to_screen(Point::new(100.0 + cos * x - sin * y, 80.0 + sin * x + cos * y))
+            };
+            for (point, (x, y)) in background.into_iter().zip([(0.0, 0.0), (160.0, 0.0), (160.0, 100.0), (0.0, 100.0)]) {
+                assert_position(point, expected(x, y));
+            }
+            for vertex in &image.vertices {
+                let uv = (vertex.uv - texture_uv.min) / texture_uv.size();
+                // A 2:1 frame in a 160×100 shape has equal 10-point bars, before rotation.
+                assert_position(vertex.pos, expected(160.0 * uv.x, 10.0 + 80.0 * uv.y));
+            }
+        }
+    }
+
+    #[test]
+    fn cropped_video_frame_follows_nested_group_affines_without_flattening() {
+        let ctx = egui::Context::default();
+        let id = ShapeId(9001);
+        let host = frame_host(&ctx, id);
+        let x = Xfrm { rot: 31.0, flip_v: true, ..Xfrm::new(15.0, 25.0, 80.0, 40.0) };
+        let inner = Xfrm { rot: -19.0, flip_h: true, ..Xfrm::new(30.0, 20.0, 160.0, 60.0) };
+        let outer = Xfrm { rot: 43.0, ..Xfrm::new(100.0, 80.0, 300.0, 120.0) };
+        let child = Xfrm::new(10.0, 5.0, 100.0, 80.0);
+        let video = Shape {
+            id,
+            xfrm: Some(x),
+            kind: ShapeKind::Media(MediaClip { video: true, crop: [0.25, 0.125, 0.125, 0.25], ..Default::default() }),
+            ..Default::default()
+        };
+        let group = |id, xfrm, children| Shape { id: ShapeId(id), xfrm: Some(xfrm), kind: ShapeKind::Group { children, child }, ..Default::default() };
+        let mut doc = Presentation::default();
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![group(9003, outer, vec![group(9002, inner, vec![video])])];
+        let view = craft::behavior::CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), Point::new(240.0, 160.0), 1.25);
+        let placements = slide_media_quads(&doc, 0, view);
+        let [(placed_id, quad, clip)] = placements.as_slice() else { panic!("one grouped video") };
+        let mut shapes = vec![];
+        assert!(paint_frame(&mut shapes, &host, *placed_id, *quad, clip.crop));
+        let [_, egui::Shape::Mesh(image)] = shapes.as_slice() else { panic!("cropped frame") };
+        let bounds = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+        // The poster renderer composes each group's child-space map before the child's affine.
+        let poster = view.affine() * group_child_affine(&outer, bounds) * group_child_affine(&inner, bounds) * x.affine();
+        let texture_uv = host.texture(id).expect("frame").uv();
+        let cropped = Rect::from_min_max(pos2(0.25, 0.125), pos2(0.875, 0.75));
+        let mut covered = Rect::NOTHING;
+        for vertex in &image.vertices {
+            let uv = (vertex.uv - texture_uv.min) / texture_uv.size();
+            covered.extend_with(uv.to_pos2());
+            let local = (uv - cropped.min.to_vec2()) / cropped.size();
+            let p = poster * Point::new(f64::from(local.x) * x.w, f64::from(local.y) * x.h);
+            assert_position(vertex.pos, pos2(p.x as f32, p.y as f32));
+        }
+        assert_position(covered.min, cropped.min);
+        assert_position(covered.max, cropped.max);
+    }
 
     /// 16-bit mono WAV of a constant level, `secs` long at 8 kHz.
     fn wav_level(secs: f64, amp: f32) -> Vec<u8> {

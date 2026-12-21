@@ -25,10 +25,8 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
         return;
     }
     let mut shapes = Vec::new();
-    for (id, x, clip) in crate::media::slide_media(&d.doc, d.selection.slide) {
-        if clip.video {
-            crate::media::paint_frame(&mut shapes, &app.media, id, screen_rect(space, &x), clip.crop);
-        }
+    for (id, quad, clip) in crate::media::slide_media_quads(&d.doc, d.selection.slide, space.view) {
+        crate::media::paint_frame(&mut shapes, &app.media, id, quad, clip.crop);
     }
     space.paint_picture(ui.ctx(), shapes);
 }

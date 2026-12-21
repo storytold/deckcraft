@@ -587,16 +587,16 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         image(texture);
     }
     let mut shapes = vec![];
-    for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
-        if !clip.video || frame.hidden.contains(&id) {
+    for (id, quad, clip) in crate::media::slide_media_quads(doc, frame.key.slide, view) {
+        if frame.hidden.contains(&id) {
             continue;
         }
-        let rect = if clip.full_screen && media.is_playing(id) {
-            view.rect
+        let quad = if clip.full_screen && media.is_playing(id) {
+            [view.rect.left_top(), view.rect.right_top(), view.rect.right_bottom(), view.rect.left_bottom()]
         } else {
-            Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
+            quad
         };
-        crate::media::paint_frame(&mut shapes, media, id, rect, clip.crop);
+        crate::media::paint_frame(&mut shapes, media, id, quad, clip.crop);
     }
     cx.painter.extend(shapes);
     if let Some(texture) = frame.overlay.as_ref().and_then(texture) {
