@@ -417,10 +417,8 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                         // Renderer order: `parent * translate(offset) * shape * around`. The
                         // offset is in slide space, so it must be transformed by the parent
                         // (a doubled group doubles the move) but not by the Cameo's own flip.
-                        let mut q = parent * (shape_affine * animated(p, centre, &s) + s.offset);
-                        if let Some(turn) = turn {
-                            q = turn * q;
-                        }
+                        let p = turn.map_or(p, |turn| turn * p);
+                        let q = parent * (shape_affine * animated(p, centre, &s) + s.offset);
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -430,15 +428,20 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 // No animation: the shape's own box (translation, rotation, flips) still maps the
                 // shape-local mesh into slide space, exactly once, then the canvas view.
                 Box::new(move |p: Point| {
-                    let mut q = base * p;
-                    if let Some(turn) = turn {
-                        q = turn * q;
-                    }
+                    let p = turn.map_or(p, |turn| turn * p);
+                    let q = base * p;
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity, opaque, clip, &to_screen)));
+        let picture_alpha = match shape.fill.as_ref() {
+            Some(deckcraft_model::style::Fill::Picture(p)) => p.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+            _ => 1.0,
+        };
+        if picture_alpha <= 0.0 {
+            continue;
+        }
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen)));
     }
     layers
 }

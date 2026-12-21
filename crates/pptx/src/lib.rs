@@ -757,11 +757,14 @@ fn read_slide_narration(bytes: &[u8]) -> Option<Vec<u32>> {
             }
         }
     }
+    ids.sort_unstable();
+    ids.dedup();
     Some(ids)
 }
 
 fn apply_narration(shapes: &mut [deckcraft_model::Shape], ids: &[u32]) {
-    fn walk(shapes: &mut [deckcraft_model::Shape], ids: &[u32], ordinal: &mut u32) {
+    let ids: std::collections::HashSet<u32> = ids.iter().copied().collect();
+    fn walk(shapes: &mut [deckcraft_model::Shape], ids: &std::collections::HashSet<u32>, ordinal: &mut u32) {
         for shape in shapes {
             match &mut shape.kind {
                 deckcraft_model::ShapeKind::Media(clip) => {
@@ -776,7 +779,7 @@ fn apply_narration(shapes: &mut [deckcraft_model::Shape], ids: &[u32]) {
         }
     }
     let mut ordinal = 0;
-    walk(shapes, ids, &mut ordinal);
+    walk(shapes, &ids, &mut ordinal);
 }
 
 fn patch_slide_ink_times(bytes: &[u8], times: &[Option<u32>]) -> Vec<u8> {

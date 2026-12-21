@@ -523,6 +523,9 @@ pub(crate) fn prepare(
                         state.opacity *= parent.opacity;
                         state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
                     }
+                    if let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() {
+                        state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+                    }
                     crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, parent, affine, state, turn))
                 })
                 .collect()
@@ -747,10 +750,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let shape_affine = x.affine();
             let to_screen = |p: deckcraft_geom::Point| {
-                let mut q = *parent * (shape_affine * crate::camera::animated(p, centre, st) + st.offset);
-                if let Some(turn) = turn {
-                    q = *turn * q;
-                }
+                let p = turn.map_or(p, |turn| turn * p);
+                let q = *parent * (shape_affine * crate::camera::animated(p, centre, st) + st.offset);
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
             if let Some(mask) = crate::camera::cameo_mask(shape, *x, st.clip, &to_screen) {
