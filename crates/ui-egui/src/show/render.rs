@@ -115,6 +115,7 @@ pub(crate) fn render_overlay(
 /// The shapes of slide `idx` to leave out when drawing what is stacked above the lowest of the
 /// playing `videos` (that video, everything below it and the other videos). Empty when nothing
 /// is above a video: the video frame is then painted last.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[ShapeId]) -> Vec<ShapeId> {
     below_live(doc, idx, videos)
 }

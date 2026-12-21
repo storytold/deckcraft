@@ -127,6 +127,16 @@ fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
     )
 }
 
+fn harness_at(app: SlideApp, size: egui::Vec2) -> Harness<'static, SlideApp> {
+    Harness::builder().with_size(size).with_step_dt(0.05).build_ui_state(
+        |ui, app: &mut SlideApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    )
+}
+
 fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
     h.state_mut().start_show(slide, false);
     h.state_mut().show.as_mut().unwrap().record = true;
@@ -160,6 +170,35 @@ fn pause_and_resume_are_buttons_on_the_top_bar() {
     h.get_by_label("Resume").click();
     h.run_steps(3);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
+}
+
+/// The rendered controls at 1280 points: every top-bar control stays inside the bar and to the
+/// right of the clock's centre, with the unavailable-device labels in place.
+#[test]
+fn the_top_controls_fit_beside_the_clock_at_1280() {
+    let mut h = harness_at(app_with(1), vec2(1280.0, 800.0));
+    open_record(&mut h, 0);
+    let full = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 800.0));
+    let top = {
+        let st = h.state();
+        let doc = &st.session.active().unwrap().doc;
+        let rec = &st.show.as_ref().unwrap().record_view;
+        super::layout(full, doc, rec).top
+    };
+    let labels = ["Reset", "Record", "Pause", "Camera preview", "Microphone"];
+    let mut xs = Vec::new();
+    for label in labels {
+        let Some(node) = h.query_by_label(label) else { continue };
+        let r = node.rect();
+        assert!(top.contains_rect(r), "{label} stays inside the top bar: {r:?} vs {top:?}");
+        assert!(r.min.x >= top.center().x + 20.0, "{label} clears the clock: {r:?} vs {top:?}");
+        xs.push((r.min.x, label));
+    }
+    assert!(xs.len() >= 3, "the top-bar controls are rendered");
+    xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in xs.windows(2) {
+        assert!(pair[0].0 < pair[1].0, "controls keep distinct horizontal positions: {pair:?}");
+    }
 }
 
 #[test]

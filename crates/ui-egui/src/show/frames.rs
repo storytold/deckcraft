@@ -1,6 +1,5 @@
 use super::render::{
-    below_playing_video, hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay,
-    render_threads,
+    hidden_on_entry, part_textures, prefetch_job, preview_job, quad_mesh, render_backdrop, render_frame, render_overlay, render_threads,
 };
 use super::{BackKey, Key, Layer, Presentation, RenderOpts, ShapeId, ShapeState, Show, ShowState, Source, state_for};
 use crate::media::MediaHost;
@@ -494,31 +493,36 @@ pub(crate) fn prepare(
     };
     live_order.sort_by_key(|id| top_order(*id));
     let mut overlays = Vec::with_capacity(live_order.len() + 1);
-    // Content between two live frames is one band, painted once at that stack position. Without
-    // this, the cumulative overlay that clears the lowest live shape repaints every band over
-    // each later frame (a shape between Cameo A and Cameo B would cover B).
-    let mut painted_bands: Vec<ShapeId> = Vec::new();
-    for k in 0..=live_order.len() {
-        let skip = if full_screen || k == 0 { vec![] } else { overlay_skip(doc, slide, &live_order[..k], &painted_bands) };
-        if skip.is_empty() {
-            overlays.push(None);
-            continue;
-        }
-        if let Some(slide_doc) = doc.slides.get(slide) {
+    overlays.push(None);
+    // Content between two live frames is one band, rendered once and painted at that stack
+    // position. The overlay therefore contains only that band: cumulative overlays repaint an
+    // intermediate shape over a later frame.
+    if !full_screen {
+        for k in 1..=live_order.len() {
+            let lower = live_order[k - 1];
+            let upper = live_order.get(k).copied();
+            let band = band_ids(doc, slide, lower, upper);
+            if band.is_empty() {
+                overlays.push(None);
+                continue;
+            }
+            let Some(slide_doc) = doc.slides.get(slide) else {
+                overlays.push(None);
+                continue;
+            };
             let mut all = Vec::new();
             deckcraft_model::walk(&slide_doc.shapes, &mut |sh, _| all.push(sh.id));
-            for id in all {
-                if !skip.contains(&id) && !live_order.contains(&id) && !painted_bands.contains(&id) {
-                    painted_bands.push(id);
-                }
+            let skip: Vec<ShapeId> = all.into_iter().filter(|id| !band.contains(id)).collect();
+            let overlay = FrameKey::Overlay(key.clone(), skip.clone());
+            if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
+                let image =
+                    render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+                put_picture(&store, ctx, overlay.clone(), doc, image);
             }
+            overlays.push(Some(overlay));
         }
-        let overlay = FrameKey::Overlay(key.clone(), skip.clone());
-        if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
-            put_picture(&store, ctx, overlay.clone(), doc, image);
-        }
-        overlays.push(Some(overlay));
+    } else {
+        overlays.resize(live_order.len() + 1, None);
     }
     let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, cameos });
     let mut prepared =
@@ -747,12 +751,19 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     }
 }
 
-/// The skip list for the overlay painted after `live.len()` live frames, including bands already
-/// painted between earlier frames.
-pub(super) fn overlay_skip(doc: &Presentation, slide: usize, live: &[ShapeId], painted: &[ShapeId]) -> Vec<ShapeId> {
-    let mut skip = below_playing_video(doc, slide, live);
-    skip.extend(painted.iter().copied());
-    skip
+/// Shape ids stacked strictly between `lower` and `upper` (exclusive), in paint order. `upper`
+/// `None` means everything above `lower`. Used to render one inter-frame overlay band.
+pub(super) fn band_ids(doc: &Presentation, slide: usize, lower: ShapeId, upper: Option<ShapeId>) -> Vec<ShapeId> {
+    let Some(s) = doc.slides.get(slide) else { return vec![] };
+    let mut all = Vec::new();
+    deckcraft_model::walk(&s.shapes, &mut |sh, _| all.push(sh.id));
+    let lo = all.iter().position(|id| *id == lower);
+    let hi = upper.and_then(|u| all.iter().position(|id| *id == u));
+    match (lo, hi) {
+        (Some(lo), Some(hi)) => all[lo + 1..hi].to_vec(),
+        (Some(lo), None) => all[lo + 1..].to_vec(),
+        _ => vec![],
+    }
 }
 
 /// Transition layers at `p`; going back exchanges sources while running the departed slide's transition backwards.

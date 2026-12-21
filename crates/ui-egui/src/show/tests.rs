@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::frames::overlay_skip;
+use super::frames::band_ids;
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
@@ -490,11 +490,11 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room, false);
     show.frames.run_inline(16);
     let enter = show.state.goto(&doc, 1);
     assert!(show.apply(enter, &doc, 1.0));
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room, false);
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
@@ -576,7 +576,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room, false);
     let old = *show.frames.current_texture().expect("the slide left is shown");
     let enter = show.state.goto(&doc, 1);
     assert_eq!(enter, ShowAction::Slide(1));
@@ -585,7 +585,7 @@ fn a_transition_keeps_the_old_slide_in_its_own_texture() {
     assert_eq!(tr.from, Some(0));
     assert_eq!(show.frames.current_texture(), Some(&old), "the transition keeps the frame left on screen");
     assert_eq!(show.frames.shown_slide(), Some(0));
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.1, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.1, &[], room, false);
     let new = show.frames.current_texture().expect("the new slide has a frame");
     // Store pages share texture ids; a picture is its page and its place on it.
     assert_ne!(*new, old, "the new slide cannot overwrite the transition's old picture");
@@ -693,14 +693,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
     let mut show = Show::new(&doc, 0, false, false);
     initialize_inline_frames(&mut show, ctx, &h.state().host);
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.0, &[], room, false);
     let a = show.state.next(&doc);
     assert_eq!(a, ShowAction::Slide(1));
     assert!(show.apply(a, &doc, 0.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 1.0, &[], room, false);
     let a = show.state.prev(&doc);
     assert_eq!(a, ShowAction::Slide(0));
     assert!(show.apply(a, &doc, 1.0));
@@ -708,14 +708,14 @@ fn going_back_plays_the_left_slides_transition_reversed() {
     assert_eq!((tr.kind.as_str(), tr.reverse, tr.from), ("push", true, Some(1)), "B's push, reversed, not A's fade");
 
     // Forward again: B's own transition, forward.
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 2.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 2.0, &[], room, false);
     let a = show.state.next(&doc);
     assert!(show.apply(a, &doc, 2.0));
     let tr = show.trans.as_ref().expect("B's push plays");
     assert_eq!((tr.kind.as_str(), tr.reverse), ("push", false));
 
     // A jump to an earlier slide is not Back: the slide's own transition plays.
-    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 3.0, &[], room);
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 3.0, &[], room, false);
     let a = show.state.goto(&doc, 0);
     assert!(show.apply(a, &doc, 3.0));
     let tr = show.trans.as_ref().expect("A's fade plays");
@@ -1738,10 +1738,9 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
 }
 
-/// A shape between two live frames is one band: after Cameo A it is overlay content, but once
-/// painted it must not be repainted over Cameo B by the later overlay.
+/// A shape between two live frames is one band: strictly after A and before B.
 #[test]
-fn overlay_skip_keeps_intermediate_shapes_out_of_later_frames() {
+fn a_band_holds_the_shapes_between_two_live_frames() {
     use serde_json::json;
     let mut s = deckcraft_engine::Session::with_new();
     s.execute("insert.cameo", &json!({})).expect("cameo A");
@@ -1751,9 +1750,41 @@ fn overlay_skip_keeps_intermediate_shapes_out_of_later_frames() {
     s.execute("insert.cameo", &json!({})).expect("cameo B");
     let b = s.active().expect("doc").selected_shapes().first().expect("B selected").id;
     let doc = s.active().expect("doc").doc.clone();
-    let first = overlay_skip(&doc, 0, &[a], &[]);
-    assert!(!first.contains(&t), "the band between A and B is overlay content after A: {first:?}");
-    let (a, b, t) = (a, b, t);
-    let after_band = overlay_skip(&doc, 0, &[a, b], &[t]);
-    assert!(after_band.contains(&t), "an already painted band is skipped by the next overlay: {after_band:?}");
+    let band = band_ids(&doc, 0, a, Some(b));
+    assert!(band.contains(&t), "T is between A and B: {band:?}");
+    assert!(!band.contains(&a) && !band.contains(&b), "the live frames are not band content: {band:?}");
+    assert!(band_ids(&doc, 0, b, None).is_empty(), "nothing is above B: {:?}", band_ids(&doc, 0, b, None));
+}
+
+/// A producer can move `state.slide` before `advance` sees its action. Narration must still be
+/// stored under the slide that was displayed when the take was made.
+#[test]
+fn narration_uses_the_departing_slide() {
+    use deckcraft_media::MicIn;
+    struct TestMic;
+    impl MicIn for TestMic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            (48_000, vec![0.25; 480])
+        }
+    }
+    use serde_json::json;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).expect("slide 2");
+    s.execute("slide.new", &json!({})).expect("slide 3");
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 1, false, false);
+    show.mic_ok = true;
+    show.narration_slide = 1;
+    show.state.slide = 2;
+    let mut mic: MicSlot = Some(Box::new(TestMic));
+    super::before_slide_change_with(&mut mic, &mut show, &ShowAction::Slide(2));
+    assert!(
+        show.narration.iter().any(|(i, _, _)| *i == 1),
+        "the take belongs to the departing slide: {:?}",
+        show.narration.iter().map(|n| n.0).collect::<Vec<_>>()
+    );
+    assert!(!show.narration.iter().any(|(i, _, _)| *i == 2), "not the destination slide");
 }

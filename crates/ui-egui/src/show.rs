@@ -180,6 +180,9 @@ pub struct Show {
     media_cues: Vec<(ShapeId, String)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time).
     pub(crate) pending_media: Vec<(ShapeId, f64)>,
+    /// The slide narration still belongs to. Producers move `state.slide` before `advance` sees
+    /// their action, so this lags one change and the departing slide receives its take.
+    pub(crate) narration_slide: usize,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -347,6 +350,7 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             pending_media: vec![],
+            narration_slide: from,
             hidden_anchor: None,
         }
     }
@@ -1115,9 +1119,14 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 }
 
 /// The same navigation hook for a section that holds the microphone rather than the app.
+/// Advance delayed media without a paint pass (a hidden window still plays its show).
+pub(crate) fn run_pending_media_hidden(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    media::run_pending_media(app, show, doc_uid, doc, now);
+}
+
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        take_narration(mic.as_deref_mut(), show, show.state.slide);
+        take_narration(mic.as_deref_mut(), show, show.narration_slide);
     }
 }
 

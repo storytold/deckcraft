@@ -509,6 +509,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         if !show.apply(a, doc, now) {
             out.keep = false;
         }
+        show.narration_slide = show.state.slide;
     }
     if !show.queue_clock_actions(doc, now, &mut out.actions) {
         out.keep = false;
@@ -518,6 +519,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         if !show.apply(a, doc, now) {
             out.keep = false;
         }
+        show.narration_slide = show.state.slide;
     }
     if show.state.playing {
         let step = show.state.step;
