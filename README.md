@@ -80,6 +80,8 @@ Today it can:
   columns, autofit, vertical text, fields and hyperlinks.
 - **Add content**: pictures with crop and corrections, tables with styles, charts, SmartArt basics,
   audio and video (MP3, AAC, FLAC, ALAC, Ogg, Opus, WAV, AIFF; H.264, HEVC, VP9, AV1).
+  Video frames, including the last frame kept after playback, follow shape rotation and flips
+  in the editor and slide show.
 - **Present**: transitions (including Morph), entrance/emphasis/exit and motion-path animations,
   by-paragraph builds, full-screen slide show, presenter view, pen, rehearse timings, media playback.
 - **Exchange files**: open and save .pptx presentations, open PowerPoint 97–2003 .ppt/.pot/.pps files (import only: Save asks for a new name), export PDF (slides, notes pages, handouts

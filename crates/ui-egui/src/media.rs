@@ -489,11 +489,7 @@ fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, depth: usize, ou
 /// Video paint placements, preserving the same nested group affines as the poster renderer.
 /// Controls keep using `slide_media`'s editable boxes; a flattened `Xfrm` cannot represent the
 /// shear of a rotated child in a non-uniformly scaled group.
-pub(crate) fn slide_media_quads(
-    doc: &Presentation,
-    index: usize,
-    view: craft::behavior::CanvasView,
-) -> Vec<(ShapeId, [Pos2; 4], &MediaClip)> {
+pub(crate) fn slide_media_quads(doc: &Presentation, index: usize, view: craft::behavior::CanvasView) -> Vec<(ShapeId, [Pos2; 4], &MediaClip)> {
     let mut out = Vec::new();
     if let Some(slide) = doc.slides.get(index) {
         collect_media_quads(&slide.shapes, view.affine(), 0, &mut out);
@@ -666,7 +662,8 @@ mod tests {
             kind: ShapeKind::Media(MediaClip { video: true, crop: [0.25, 0.125, 0.125, 0.25], ..Default::default() }),
             ..Default::default()
         };
-        let group = |id, xfrm, children| Shape { id: ShapeId(id), xfrm: Some(xfrm), kind: ShapeKind::Group { children, child }, ..Default::default() };
+        let group =
+            |id, xfrm, children| Shape { id: ShapeId(id), xfrm: Some(xfrm), kind: ShapeKind::Group { children, child }, ..Default::default() };
         let mut doc = Presentation::default();
         Arc::make_mut(&mut doc.slides[0]).shapes = vec![group(9003, outer, vec![group(9002, inner, vec![video])])];
         let view = craft::behavior::CanvasView::new(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), Point::new(240.0, 160.0), 1.25);
