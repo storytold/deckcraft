@@ -65,7 +65,7 @@ fn draw_top_controls(app: &mut SlideApp, ui: &mut Ui) {
 
     ui.horizontal_wrapped(|ui| {
         let auto_selected = app.assistant.config.active_connection_id.is_none();
-        if ui.selectable_label(auto_selected, tl!("Auto Mode (Use priority order + device tools)")).clicked()
+        if ui.selectable_label(auto_selected, tl!("Auto Mode (Use saved connections in priority order)")).clicked()
             && let Err(err) = app.assistant.update_and_save(|cfg| cfg.active_connection_id = None)
         {
             app.assistant.config_error = Some(err.clone());
@@ -106,7 +106,7 @@ fn draw_saved_connections(app: &mut SlideApp, ui: &mut Ui) {
                 ui.add(
                     Label::new(
                         RichText::new(tl!(
-                            "Priority Order & Auto-Failover: DeckCraft uses your selected ('Use First') or top-most enabled API first. Use ▲ / ▼ to set fallback order. When Auto-failover is enabled and an API hits a rate limit, quota, or connection error, DeckCraft automatically switches to the next saved API and logs the switch in chat."
+                            "Priority Order & Auto-Failover: DeckCraft uses your selected ('Use First') or top-most enabled saved API first. Use ▲ / ▼ to set fallback order. When Auto-failover is enabled and an API hits a rate limit, quota, or connection error, DeckCraft switches only to the next enabled saved API and logs the switch in chat. Discovered local services and environment keys are never used unless you add and save them."
                         ))
                         .small(),
                     )
@@ -283,7 +283,9 @@ fn draw_detected_devices(app: &mut SlideApp, ui: &mut Ui) {
                     draft.env_var = env_name.clone();
                 }
                 app.assistant.replace_draft(draft);
-                app.assistant.fetch_draft_models(ui.ctx());
+                if ep.kind != ProviderKind::OpenCodeCli {
+                    app.assistant.fetch_draft_models(ui.ctx());
+                }
             }
             ui.add(Label::new(RichText::new(&ep.label).small()).wrap()).on_hover_text(&ep.detail);
         });
@@ -405,6 +407,35 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
             app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
             app.assistant.test_result = None;
             app.assistant.invalidate_draft_fetch();
+        }
+        let amber = Color32::from_rgb(218, 145, 25);
+        Frame::NONE
+            .fill(amber.gamma_multiply(0.12))
+            .stroke(Stroke::new(1.0, amber.gamma_multiply(0.45)))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    Label::new(
+                        RichText::new(tl!(
+                            "OpenCode runs as a local process under your desktop account. DeckCraft's command allowlist, approval gate, and automation file-access roots do not confine what OpenCode can access."
+                        ))
+                        .small()
+                        .color(amber),
+                    )
+                    .wrap(),
+                );
+            });
+        let prev_auth = app.assistant.draft.opencode_authorized;
+        ui.checkbox(&mut app.assistant.draft.opencode_authorized, tl!("Authorize DeckCraft to run the local OpenCode process"));
+        if app.assistant.draft.opencode_authorized != prev_auth {
+            app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
+            app.assistant.test_result = None;
+            app.assistant.invalidate_draft_fetch();
+            if app.assistant.draft.opencode_authorized {
+                app.assistant.models_error = None;
+            }
         }
     }
 }

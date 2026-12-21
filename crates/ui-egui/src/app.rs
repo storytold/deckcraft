@@ -544,8 +544,10 @@ impl SlideApp {
         }
         self.drain_requests();
         dialogs::pump(self, &ctx);
-        crate::panels::assistant_modal::show(self, &ctx);
-        crate::panels::assistant::show_history_window(self, &ctx);
+        if self.show.is_none() {
+            crate::panels::assistant_modal::show(self, &ctx);
+            crate::panels::assistant::show_history_window(self, &ctx);
+        }
         self.sync_settings();
         let now = web_time::Instant::now();
         let saved = self.store.tick(now);

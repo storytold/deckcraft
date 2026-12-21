@@ -313,6 +313,12 @@ impl SlideApp {
                     if matches!(self.ui.view, ViewMode::Sorter | ViewMode::NotesPage) {
                         self.ui.view = ViewMode::Normal;
                     }
+                } else if self.backstage_open() {
+                    self.close_backstage();
+                    let _ = self.run_ui("view.pane", &json!({"pane": "assistant", "toggle": false}));
+                    if matches!(self.ui.view, ViewMode::Sorter | ViewMode::NotesPage) {
+                        self.ui.view = ViewMode::Normal;
+                    }
                 } else {
                     let _ = self.run_ui("view.pane", &json!({"pane": "assistant", "toggle": true}));
                 }

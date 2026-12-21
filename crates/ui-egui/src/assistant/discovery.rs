@@ -153,6 +153,9 @@ pub struct ApiConnection {
     /// Optional specific environment variable to read when `api_key` is blank (e.g. `GOOGLE_API_KEY`).
     #[serde(default)]
     pub env_var: String,
+    /// Explicit user authorization to run the local OpenCode CLI under the desktop account.
+    #[serde(default)]
+    pub opencode_authorized: bool,
     pub enabled: bool,
 }
 
@@ -167,6 +170,7 @@ impl Default for ApiConnection {
             model: String::new(),
             custom_cli_path: String::new(),
             env_var: String::new(),
+            opencode_authorized: false,
             enabled: true,
         }
     }
@@ -207,7 +211,7 @@ impl ApiConnection {
 #[serde(default, rename_all = "camelCase")]
 pub struct AssistantConfig {
     pub connections: Vec<ApiConnection>,
-    /// `None` means Auto mode (uses highest-priority enabled connection, then local auto-detected fallbacks).
+    /// `None` means Auto mode (uses enabled saved connections in priority order).
     pub active_connection_id: Option<u64>,
     pub auto_failover: bool,
     pub next_id: u64,
@@ -257,6 +261,7 @@ impl AssistantConfig {
                 model: std::mem::take(&mut self.model),
                 custom_cli_path: std::mem::take(&mut self.custom_opencode_path),
                 env_var: String::new(),
+                opencode_authorized: false,
                 enabled: true,
             });
             self.active_connection_id = Some(id);
@@ -436,6 +441,12 @@ pub fn resolve_connection(conn: &ApiConnection, detected: &[DetectedEndpoint], c
     match conn.provider {
         ProviderKind::Auto => Err(tl!("Select a concrete service provider for this connection.").to_owned()),
         ProviderKind::OpenCodeCli => {
+            if !conn.opencode_authorized {
+                return Err(tl!(
+                    "OpenCode runs as a local process outside DeckCraft's command allowlist. Check the authorization box before using it."
+                )
+                .to_owned());
+            }
             let oc = detected.iter().find(|d| d.kind == ProviderKind::OpenCodeCli);
             let exe = find_opencode_executable(&conn.custom_cli_path)
                 .or_else(|| oc.map(|d| PathBuf::from(&d.detail)))
@@ -541,59 +552,9 @@ pub fn resolve_candidate_chain(
         }
     }
 
-    // 3. Auto-detected local servers (Ollama / LM Studio), OpenCode CLI, and environment keys as fallbacks.
-    if config.active_connection_id.is_none() || config.auto_failover {
-        for ep in detected {
-            if !config.auto_failover && !out.is_empty() {
-                break;
-            }
-            let conn = match ep.kind {
-                ProviderKind::Ollama | ProviderKind::CustomOpenAi => ApiConnection {
-                    id: 0,
-                    name: ep.label.clone(),
-                    provider: ep.kind,
-                    api_key: String::new(),
-                    base_url: ep.detail.clone(),
-                    model: String::new(),
-                    custom_cli_path: String::new(),
-                    env_var: String::new(),
-                    enabled: true,
-                },
-                ProviderKind::OpenCodeCli => ApiConnection {
-                    id: 0,
-                    name: "OpenCode".to_owned(),
-                    provider: ProviderKind::OpenCodeCli,
-                    api_key: String::new(),
-                    base_url: String::new(),
-                    model: String::new(),
-                    custom_cli_path: ep.detail.clone(),
-                    env_var: String::new(),
-                    enabled: true,
-                },
-                kind => {
-                    let Some(var_name) = ep.env_var.as_deref() else {
-                        continue;
-                    };
-                    if std::env::var(var_name).ok().is_none_or(|v| v.trim().is_empty()) {
-                        continue;
-                    }
-                    ApiConnection {
-                        id: 0,
-                        name: ep.label.clone(),
-                        provider: kind,
-                        api_key: String::new(),
-                        base_url: String::new(),
-                        model: String::new(),
-                        custom_cli_path: String::new(),
-                        env_var: var_name.to_owned(),
-                        enabled: true,
-                    }
-                }
-            };
-            push_candidate(&conn, config, detected, model_cache, &mut seen_targets, &mut out);
-        }
-    }
-
+    // Only explicitly saved and enabled user connections are authorized recipients.
+    // Discovered local services, OpenCode CLI, and environment-variable cloud keys are
+    // never added silently as primary or failover destinations.
     out
 }
 
@@ -1182,21 +1143,14 @@ fn env_key_for(kind: ProviderKind) -> Option<String> {
 #[cfg(not(target_arch = "wasm32"))]
 fn detect_opencode_cli(custom: &str) -> Option<DetectedEndpoint> {
     let exe = find_opencode_executable(custom)?;
-    let models = query_opencode_models(&exe, None).unwrap_or_default();
-    let entries: Vec<ModelEntry> = models.iter().map(ModelEntry::simple).collect();
-    let recommended = pick_best_model(ProviderKind::OpenCodeCli, &entries).unwrap_or_else(|| ProviderKind::OpenCodeCli.default_model().to_owned());
-    let label = if models.is_empty() {
-        tl!("OpenCode CLI (Installed)").to_owned()
-    } else {
-        fmt(tl!("OpenCode ({count} models)"), &[("count", &models.len().to_string())])
-    };
+    // Passive discovery only: do not execute a local process just because the assistant pane opened.
     Some(DetectedEndpoint {
-        label,
+        label: tl!("OpenCode CLI (Installed)").to_owned(),
         kind: ProviderKind::OpenCodeCli,
         detail: exe.display().to_string(),
         env_var: None,
-        models,
-        recommended_model: recommended,
+        models: Vec::new(),
+        recommended_model: ProviderKind::OpenCodeCli.default_model().to_owned(),
     })
 }
 
@@ -1411,6 +1365,7 @@ pub(crate) fn run_command_bounded(
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 stdout_done = true;
                 stderr_done = true;
+                std::thread::sleep(wait_step);
             }
         }
     }

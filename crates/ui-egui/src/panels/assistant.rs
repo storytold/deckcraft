@@ -333,11 +333,15 @@ fn draw_pending_approvals(app: &mut SlideApp, ui: &mut Ui) {
     if app.assistant.pending_approvals.is_empty() {
         return;
     }
-    let (approval_id, command_id, target_path, params_summary, sanitized_pretty, mut expanded) = {
+    let (approval_id, command_id, target_path, target_slide_num, params_summary, sanitized_pretty, mut expanded) = {
         let approval = &app.assistant.pending_approvals[0];
         let target_path = approval_target_path(&approval.params).map(str::to_owned);
+        #[cfg(not(target_arch = "wasm32"))]
+        let target_slide_num = approval.target_slide.map(|(_, idx)| idx + 1);
+        #[cfg(target_arch = "wasm32")]
+        let target_slide_num: Option<usize> = None;
         let pretty = serde_json::to_string_pretty(&sanitize_params_for_display(&approval.params)).unwrap_or_else(|_| approval.params_summary.clone());
-        (approval.id, approval.command_id.clone(), target_path, approval.params_summary.clone(), pretty, approval.params_expanded)
+        (approval.id, approval.command_id.clone(), target_path, target_slide_num, approval.params_summary.clone(), pretty, approval.params_expanded)
     };
     let amber = Color32::from_rgb(218, 145, 25);
     let mut action_choice: Option<bool> = None;
@@ -355,6 +359,10 @@ fn draw_pending_approvals(app: &mut SlideApp, ui: &mut Ui) {
                 ui.add(Label::new(RichText::new(target_line).small()).wrap().selectable(true));
             } else {
                 ui.add(Label::new(RichText::new(&params_summary).small().weak()).wrap().selectable(true));
+            }
+            if let Some(slide_num) = target_slide_num {
+                let slide_line = fmt(tl!("Slide: {num}"), &[("num", &slide_num.to_string())]);
+                ui.add(Label::new(RichText::new(slide_line).small().weak()).wrap().selectable(true));
             }
             let toggle_label = if expanded { tl!("Hide parameters") } else { tl!("View parameters") };
             if ui.small_button(toggle_label).clicked() {

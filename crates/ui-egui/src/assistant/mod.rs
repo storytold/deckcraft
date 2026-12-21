@@ -112,6 +112,8 @@ pub struct PendingApproval {
     pub params_summary: String,
     pub params_expanded: bool,
     #[cfg(not(target_arch = "wasm32"))]
+    pub target_slide: Option<(SlideId, usize)>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub agent_scope: Option<Arc<AutomationRoots>>,
 }
 
@@ -136,6 +138,7 @@ pub struct ProviderDraftFields {
     pub model: String,
     pub custom_cli_path: String,
     pub env_var: String,
+    pub opencode_authorized: bool,
 }
 
 /// Draft editor state inside the "AI Connections & Models" modal window.
@@ -151,6 +154,7 @@ pub struct ConnectionDraft {
     pub model: String,
     pub custom_cli_path: String,
     pub env_var: String,
+    pub opencode_authorized: bool,
     pub show_key: bool,
     pub custom_model_mode: bool,
     pub model_filter: String,
@@ -170,6 +174,7 @@ impl Default for ConnectionDraft {
             model: String::new(),
             custom_cli_path: String::new(),
             env_var: String::new(),
+            opencode_authorized: false,
             show_key: false,
             custom_model_mode: false,
             model_filter: String::new(),
@@ -192,6 +197,7 @@ impl ConnectionDraft {
             model: c.model.clone(),
             custom_cli_path: c.custom_cli_path.clone(),
             env_var: c.env_var.clone(),
+            opencode_authorized: c.opencode_authorized,
             show_key: false,
             custom_model_mode: false,
             model_filter: String::new(),
@@ -208,6 +214,7 @@ impl ConnectionDraft {
             model: self.model.clone(),
             custom_cli_path: self.custom_cli_path.clone(),
             env_var: self.env_var.clone(),
+            opencode_authorized: self.opencode_authorized,
         };
         if let Some(slot) = self.provider_slots.iter_mut().find(|(k, _)| *k == self.provider) {
             slot.1 = fields;
@@ -230,6 +237,7 @@ impl ConnectionDraft {
         self.model = restored.model;
         self.custom_cli_path = restored.custom_cli_path;
         self.env_var = restored.env_var;
+        self.opencode_authorized = restored.opencode_authorized;
         self.model_filter.clear();
         self.custom_model_mode = false;
         if self.name.trim().is_empty() || self.name.trim() == prev.short_name() {
@@ -250,6 +258,7 @@ impl ConnectionDraft {
             model: self.model.trim().to_owned(),
             custom_cli_path: self.custom_cli_path.trim().to_owned(),
             env_var: self.env_var.trim().to_owned(),
+            opencode_authorized: self.opencode_authorized,
             enabled,
         }
     }
@@ -276,7 +285,7 @@ enum WorkerEvent {
     LlmReply {
         run_id: u64,
         step: usize,
-        candidate_idx: usize,
+        connection_id: Option<u64>,
         resolved_target: ResolvedTarget,
         failovers: Vec<String>,
         result: Result<PlannerTurn, String>,
@@ -321,6 +330,7 @@ struct ActiveRun {
     step: usize,
     target: TargetSnapshot,
     provider_scope: String,
+    in_flight_scope: Arc<std::sync::Mutex<Option<String>>>,
     user_msg_idx: Option<usize>,
     user_msg_display: String,
     permitted_candidates: Vec<CandidateTarget>,
@@ -705,6 +715,12 @@ impl AssistantState {
         let auto_first = next_cfg.active_connection_id.is_none() && next_cfg.connections.is_empty();
         let enabled = if activate || auto_first { true } else { was_enabled };
         let conn = self.draft.to_connection(id, enabled);
+        if activate && conn.provider == ProviderKind::OpenCodeCli && !conn.opencode_authorized {
+            return Err(tl!(
+                "OpenCode runs as a local process outside DeckCraft's command allowlist. Check the authorization box before activating it."
+            )
+            .to_owned());
+        }
         if let Some(slot) = next_cfg.connections.iter_mut().find(|c| c.id == id) {
             *slot = conn;
         } else {
@@ -825,12 +841,21 @@ impl AssistantState {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(active) = self.active_run.take() {
             active.cancel.store(true, Ordering::Release);
+            let actual_scope = active.in_flight_scope.lock().ok().and_then(|s| s.clone());
+            if let Some(scope) = actual_scope.as_deref()
+                && let Some(user_idx) = active.user_msg_idx
+                && let Some(user_msg) = self.messages.get_mut(user_idx)
+                && user_msg.role == ChatRole::User
+                && user_msg.text == active.user_msg_display
+            {
+                user_msg.provider_scope = Some(scope.to_owned());
+            }
             if !active.actions.is_empty() {
                 self.messages.push(ChatMessage {
                     role: ChatRole::Assistant,
                     text: tl!("Stopped (earlier edits in this turn remain applied).").to_owned(),
                     doc_uid: Some(active.target.doc_uid),
-                    provider_scope: Some(active.provider_scope),
+                    provider_scope: actual_scope,
                     attachment_names: Vec::new(),
                     actions: active.actions,
                     actions_expanded: false,
@@ -1058,6 +1083,7 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         app.assistant.next_run_id = app.assistant.next_run_id.wrapping_add(1).max(1);
         let run_id = app.assistant.next_run_id;
         let cancel = Arc::new(AtomicBool::new(false));
+        let in_flight_scope = Arc::new(std::sync::Mutex::new(None));
         app.assistant.busy = true;
         app.assistant.status_text = fmt(tl!("Thinking with {target}…"), &[("target", &first.target.badge())]);
         let model_cache = app.assistant.model_cache.clone();
@@ -1066,6 +1092,7 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
             step: 0,
             target: target_snapshot,
             provider_scope: provider_scope.clone(),
+            in_flight_scope: in_flight_scope.clone(),
             user_msg_idx: Some(user_msg_idx),
             user_msg_display: display_prompt,
             permitted_candidates: candidates.clone(),
@@ -1082,7 +1109,7 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         if let Err(err) = dispatch_llm_step(
             &app.assistant.tx,
             ctx,
-            LlmDispatchArgs { run_id, step: 0, candidates, model_cache, prior_history, turn_messages, cancel },
+            LlmDispatchArgs { run_id, step: 0, candidates, model_cache, prior_history, turn_messages, cancel, in_flight_scope },
         ) {
             app.assistant.busy = false;
             app.assistant.active_run = None;
@@ -1091,7 +1118,7 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
                 role: ChatRole::Assistant,
                 text: fmt(tl!("AI Error: {error}"), &[("error", &err)]),
                 doc_uid,
-                provider_scope: Some(provider_scope),
+                provider_scope: None,
                 attachment_names: Vec::new(),
                 actions: Vec::new(),
                 actions_expanded: false,
@@ -1172,7 +1199,7 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
                     }
                 }
             }
-            WorkerEvent::LlmReply { run_id, step, candidate_idx, resolved_target, failovers, result } => {
+            WorkerEvent::LlmReply { run_id, step, connection_id, resolved_target, failovers, result } => {
                 let is_current = app.assistant.active_run.as_ref().is_some_and(|a| a.run_id == run_id && a.step == step);
                 if !is_current {
                     continue;
@@ -1180,7 +1207,7 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
                 for notice in failovers {
                     app.assistant.push_notice(notice);
                 }
-                handle_llm_reply(app, ctx, run_id, step, candidate_idx, resolved_target, result);
+                handle_llm_reply(app, ctx, run_id, step, connection_id, resolved_target, result);
             }
         }
     }
@@ -1209,10 +1236,30 @@ pub(crate) fn run_pending_approval(app: &mut SlideApp, approval_id: u64, approve
         app.assistant.push_notice(msg);
         return;
     }
+    #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
+    let mut params = approval.params;
     #[cfg(not(target_arch = "wasm32"))]
-    let res = file_access::confine(approval.agent_scope.as_ref(), || app.run(&approval.command_id, approval.params));
+    if let Some((expected_slide_id, _)) = approval.target_slide {
+        let Some(st) = app.session.active() else {
+            let msg = tl!("Skipped approved export because no presentation is open.").to_owned();
+            app.set_status(msg.clone());
+            app.assistant.push_notice(msg);
+            return;
+        };
+        let Some(resolved_idx) = st.doc.slides.iter().position(|s| s.id == expected_slide_id) else {
+            let msg = tl!("Skipped approved export because the target slide was removed.").to_owned();
+            app.set_status(msg.clone());
+            app.assistant.push_notice(msg);
+            return;
+        };
+        if let Some(obj) = params.as_object_mut() {
+            obj.insert("slide".to_owned(), json!(resolved_idx));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let res = file_access::confine(approval.agent_scope.as_ref(), || app.run(&approval.command_id, params));
     #[cfg(target_arch = "wasm32")]
-    let res = app.run(&approval.command_id, approval.params);
+    let res = app.run(&approval.command_id, params);
     match res {
         Ok(_) => {
             app.assistant.push_notice(fmt(tl!("Executed approved command `{cmd}`."), &[("cmd", &approval.command_id)]));
@@ -1296,12 +1343,23 @@ fn validate_run_target(app: &SlideApp, expected: &TargetSnapshot, commands: &[Pl
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn set_user_msg_provider_scope(app: &mut SlideApp, active: &ActiveRun, scope: &str) {
+    if let Some(user_idx) = active.user_msg_idx
+        && let Some(user_msg) = app.assistant.messages.get_mut(user_idx)
+        && user_msg.role == ChatRole::User
+        && user_msg.text == active.user_msg_display
+    {
+        user_msg.provider_scope = Some(scope.to_owned());
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn handle_llm_reply(
     app: &mut SlideApp,
     ctx: &egui::Context,
     run_id: u64,
     step: usize,
-    candidate_idx: usize,
+    last_ok_connection_id: Option<u64>,
     resolved_target: ResolvedTarget,
     result: Result<PlannerTurn, String>,
 ) {
@@ -1319,6 +1377,8 @@ fn handle_llm_reply(
 
     match result {
         Err(err) => {
+            active.provider_scope = actual_scope.clone();
+            set_user_msg_provider_scope(app, &active, &actual_scope);
             app.assistant.busy = false;
             app.assistant.status_text.clear();
             app.assistant.messages.push(ChatMessage {
@@ -1334,13 +1394,7 @@ fn handle_llm_reply(
         }
         Ok(turn) => {
             active.provider_scope = actual_scope.clone();
-            if let Some(user_idx) = active.user_msg_idx
-                && let Some(user_msg) = app.assistant.messages.get_mut(user_idx)
-                && user_msg.role == ChatRole::User
-                && user_msg.text == active.user_msg_display
-            {
-                user_msg.provider_scope = Some(actual_scope.clone());
-            }
+            set_user_msg_provider_scope(app, &active, &actual_scope);
 
             if let Err(mismatch_err) = validate_run_target(app, &active.target, &turn.commands) {
                 app.assistant.busy = false;
@@ -1388,18 +1442,51 @@ fn handle_llm_reply(
                     content: format!("EXECUTION RESULTS:\n{summary_json}\n\nFinish or issue follow-up commands."),
                     attachments: Vec::new(),
                 });
-                let candidates = build_followup_candidates(candidate_idx, &resolved_target, &active.permitted_candidates, &app.assistant.model_cache);
+                let candidates = build_authorized_followup_candidates(
+                    last_ok_connection_id,
+                    &resolved_target,
+                    &active.permitted_candidates,
+                    &app.assistant.config,
+                    &app.assistant.detected,
+                    &app.assistant.model_cache,
+                );
+                if candidates.is_empty() {
+                    app.assistant.busy = false;
+                    app.assistant.status_text.clear();
+                    app.assistant.messages.push(ChatMessage {
+                        role: ChatRole::Assistant,
+                        text: tl!("Follow-up stopped because the authorized AI connection was disabled or removed.").to_owned(),
+                        doc_uid,
+                        provider_scope,
+                        attachment_names: Vec::new(),
+                        actions: active.actions,
+                        actions_expanded: false,
+                        undo_turn: active.undo_turn,
+                    });
+                    return;
+                }
+                let next_badge = candidates[0].target.badge();
                 let prior_history = active.prior_history.clone();
                 let turn_messages = active.turn_messages.clone();
                 let cache = app.assistant.model_cache.clone();
                 let cancel = active.cancel.clone();
+                let in_flight_scope = active.in_flight_scope.clone();
                 app.assistant.status_text =
-                    fmt(tl!("Running step {step} with {target}…"), &[("step", &(next_step + 1).to_string()), ("target", &resolved_target.badge())]);
+                    fmt(tl!("Running step {step} with {target}…"), &[("step", &(next_step + 1).to_string()), ("target", &next_badge)]);
                 app.assistant.active_run = Some(active);
                 if let Err(err) = dispatch_llm_step(
                     &app.assistant.tx,
                     ctx,
-                    LlmDispatchArgs { run_id, step: next_step, candidates, model_cache: cache, prior_history, turn_messages, cancel },
+                    LlmDispatchArgs {
+                        run_id,
+                        step: next_step,
+                        candidates,
+                        model_cache: cache,
+                        prior_history,
+                        turn_messages,
+                        cancel,
+                        in_flight_scope,
+                    },
                 ) {
                     app.assistant.busy = false;
                     app.assistant.status_text.clear();
@@ -1465,17 +1552,62 @@ fn resolve_candidate_with_cache(cand: &CandidateTarget, model_cache: &[(String, 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn candidate_still_authorized(cand: &CandidateTarget, config: &AssistantConfig, detected: &[DetectedEndpoint]) -> bool {
+    let Some(conn_id) = cand.connection_id else {
+        return false;
+    };
+    let Some(conn) = config.connections.iter().find(|c| c.id == conn_id) else {
+        return false;
+    };
+    if !conn.enabled {
+        return false;
+    }
+    if conn.provider == ProviderKind::OpenCodeCli && !conn.opencode_authorized {
+        return false;
+    }
+    resolve_connection(conn, detected, &[]).is_ok_and(|current| current.cache_key() == cand.target.cache_key())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_authorized_followup_candidates(
+    last_ok_connection_id: Option<u64>,
+    last_ok: &ResolvedTarget,
+    permitted: &[CandidateTarget],
+    config: &AssistantConfig,
+    detected: &[DetectedEndpoint],
+    model_cache: &[(String, Vec<ModelEntry>)],
+) -> Vec<CandidateTarget> {
+    let still_permitted: Vec<CandidateTarget> = permitted.iter().filter(|c| candidate_still_authorized(c, config, detected)).cloned().collect();
+    if still_permitted.is_empty() {
+        return Vec::new();
+    }
+    let mut out = build_followup_candidates(last_ok_connection_id, last_ok, &still_permitted, model_cache);
+    if !config.auto_failover {
+        out.truncate(1);
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn build_followup_candidates(
-    last_ok_idx: usize,
+    last_ok_connection_id: Option<u64>,
     last_ok: &ResolvedTarget,
     permitted: &[CandidateTarget],
     model_cache: &[(String, Vec<ModelEntry>)],
 ) -> Vec<CandidateTarget> {
-    let conn_id = permitted.get(last_ok_idx).and_then(|c| c.connection_id);
-    let mut out = vec![CandidateTarget { connection_id: conn_id, target: last_ok.clone(), auto_select_best_model: false }];
-    let mut seen = vec![last_ok.request_dedup_key()];
-    for (idx, cand) in permitted.iter().enumerate() {
-        if idx == last_ok_idx {
+    let last_ok_key = last_ok.cache_key();
+    let matched = last_ok_connection_id
+        .and_then(|id| permitted.iter().find(|c| c.connection_id == Some(id)))
+        .or_else(|| permitted.iter().find(|c| c.target.cache_key() == last_ok_key));
+
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    if let Some(m) = matched {
+        seen.push(last_ok.request_dedup_key());
+        out.push(CandidateTarget { connection_id: m.connection_id, target: last_ok.clone(), auto_select_best_model: false });
+    }
+    for cand in permitted {
+        if matched.is_some_and(|m| m.connection_id == cand.connection_id && m.target.cache_key() == cand.target.cache_key()) {
             continue;
         }
         let resolved = resolve_candidate_with_cache(cand, model_cache);
@@ -1538,6 +1670,7 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                 results.push(json!({"id": cmd.id, "ok": false, "error": err}));
             }
             Ok((CommandPolicy::RequiresApproval, params)) => {
+                let target_slide = capture_export_target_slide(app, &cmd.id, &params);
                 let summary = summarize_params(&params);
                 app.assistant.next_approval_id = app.assistant.next_approval_id.wrapping_add(1).max(1);
                 app.assistant.pending_approvals.push(PendingApproval {
@@ -1547,6 +1680,7 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                     params,
                     params_summary: summary.clone(),
                     params_expanded: false,
+                    target_slide,
                     agent_scope: scope.clone(),
                 });
                 let detail = tl!("Requires explicit user approval before running.").to_owned();
@@ -1601,6 +1735,28 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
         }
     }
     ExecReport { results, had_error }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn capture_export_target_slide(app: &SlideApp, command_id: &str, params: &Value) -> Option<(SlideId, usize)> {
+    if command_id != "file.export" {
+        return None;
+    }
+    if params.get("all").and_then(Value::as_bool).unwrap_or(false) {
+        return None;
+    }
+    let fmt_str = params
+        .get("format")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .or_else(|| approval_target_path(params).and_then(|p| Path::new(p).extension()).and_then(|e| e.to_str()).map(str::to_ascii_lowercase));
+    if !matches!(fmt_str.as_deref(), Some("png" | "jpeg" | "jpg")) {
+        return None;
+    }
+    let st = app.session.active()?;
+    let idx = params.get("slide").and_then(Value::as_u64).map(|i| i as usize).unwrap_or(st.selection.slide);
+    let slide = st.doc.slides.get(idx)?;
+    Some((slide.id, idx))
 }
 
 pub(crate) fn sanitize_params_for_display(v: &Value) -> Value {
@@ -1683,6 +1839,7 @@ struct LlmDispatchArgs {
     prior_history: Vec<ScopedHistoryEntry>,
     turn_messages: Vec<PromptMessage>,
     cancel: Arc<AtomicBool>,
+    in_flight_scope: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1701,10 +1858,10 @@ fn run_llm_dispatch(
     args: LlmDispatchArgs,
     mut complete_fn: impl FnMut(&ResolvedTarget, &str, &[PromptMessage], Option<&AtomicBool>) -> Result<String, client::ClientError>,
 ) {
-    let LlmDispatchArgs { run_id, step, candidates, model_cache, prior_history, turn_messages, cancel } = args;
+    let LlmDispatchArgs { run_id, step, candidates, model_cache, prior_history, turn_messages, cancel, in_flight_scope } = args;
     let mut failovers = Vec::new();
     let mut last_err = tl!("No available AI providers.").to_owned();
-    let mut chosen_idx = 0usize;
+    let mut chosen_conn_id = None;
     let mut chosen_target = candidates.first().map(|c| c.target.clone()).unwrap_or(ResolvedTarget::OpenAiCompatible {
         display_name: "AI".to_owned(),
         kind: ProviderKind::CustomOpenAi,
@@ -1735,8 +1892,11 @@ fn run_llm_dispatch(
                 &[("from", &from_badge), ("error", &err_preview), ("to", &effective.badge())],
             ));
         }
-        chosen_idx = idx;
+        chosen_conn_id = cand.connection_id;
         chosen_target = effective.clone();
+        if let Ok(mut slot) = in_flight_scope.lock() {
+            *slot = Some(effective.cache_key());
+        }
 
         let mut attempt_conv = build_history_from_entries(&prior_history, &effective.cache_key());
         attempt_conv.extend(turn_messages.iter().cloned());
@@ -1744,8 +1904,14 @@ fn run_llm_dispatch(
         match complete_fn(&effective, system_prompt(), &attempt_conv, Some(&cancel)) {
             Ok(raw) => match parse_planner_turn(&raw) {
                 Ok(turn) => {
-                    let _ =
-                        tx.send(WorkerEvent::LlmReply { run_id, step, candidate_idx: idx, resolved_target: effective, failovers, result: Ok(turn) });
+                    let _ = tx.send(WorkerEvent::LlmReply {
+                        run_id,
+                        step,
+                        connection_id: cand.connection_id,
+                        resolved_target: effective,
+                        failovers,
+                        result: Ok(turn),
+                    });
                     wake.request_repaint();
                     return;
                 }
@@ -1776,7 +1942,7 @@ fn run_llm_dispatch(
         let _ = tx.send(WorkerEvent::LlmReply {
             run_id,
             step,
-            candidate_idx: chosen_idx,
+            connection_id: chosen_conn_id,
             resolved_target: chosen_target,
             failovers,
             result: Err(last_err),
@@ -1983,10 +2149,32 @@ mod tests {
             recommended_model: "opencode/deepseek-v4.1-flash-free".into(),
         }];
         let chain = resolve_candidate_chain(&cfg, &detected, &[]);
-        assert_eq!(chain.len(), 3);
+        assert_eq!(chain.len(), 2);
         assert!(chain[0].target.badge().contains("Gemini"));
         assert!(chain[1].target.badge().contains("Groq"));
-        assert!(chain[2].target.badge().contains("OpenCode"));
+
+        // Explicitly saved OpenCode requires opencode_authorized = true.
+        let mut with_unauth_oc = cfg.clone();
+        with_unauth_oc.connections.push(ApiConnection {
+            id: 3,
+            name: "OpenCode".into(),
+            provider: ProviderKind::OpenCodeCli,
+            custom_cli_path: "C:\\opencode-cli.exe".into(),
+            opencode_authorized: false,
+            enabled: true,
+            ..Default::default()
+        });
+        assert_eq!(resolve_candidate_chain(&with_unauth_oc, &detected, &[]).len(), 2);
+        with_unauth_oc.connections[2].opencode_authorized = true;
+        // Even with opencode_authorized = true, resolution requires a real executable on disk;
+        // verify resolve_connection gives the authorization error when unauthorized.
+        let unauth_err = resolve_connection(
+            &ApiConnection { id: 3, provider: ProviderKind::OpenCodeCli, opencode_authorized: false, ..Default::default() },
+            &detected,
+            &[],
+        )
+        .unwrap_err();
+        assert!(unauth_err.contains("allowlist") || unauth_err.contains("authorization"));
     }
 
     #[test]
@@ -2263,6 +2451,7 @@ mod tests {
             step: 0,
             target: snap.clone(),
             provider_scope: target_ok.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: None,
             user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
@@ -2286,6 +2475,7 @@ mod tests {
             step: 0,
             target: snap.clone(),
             provider_scope: target_ok.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: None,
             user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
@@ -2303,7 +2493,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 10,
             step: 0,
-            candidate_idx: 0,
+            connection_id: Some(1),
             resolved_target: target_ok.clone(),
             failovers: vec!["stale notice".into()],
             result: Ok(PlannerTurn {
@@ -2323,7 +2513,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 11,
             step: 0,
-            candidate_idx: 0,
+            connection_id: Some(1),
             resolved_target: target_ok.clone(),
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2347,6 +2537,7 @@ mod tests {
             step: 0,
             target: snap2,
             provider_scope: target_ok.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: None,
             user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
@@ -2362,7 +2553,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 12,
             step: 0,
-            candidate_idx: 0,
+            connection_id: Some(1),
             resolved_target: target_ok,
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2472,6 +2663,7 @@ mod tests {
             step: 0,
             target: snap,
             provider_scope: target_ok.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: None,
             user_msg_display: String::new(),
             permitted_candidates: Vec::new(),
@@ -2489,7 +2681,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 20,
             step: 0,
-            candidate_idx: 0,
+            connection_id: Some(1),
             resolved_target: target_ok,
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2618,7 +2810,7 @@ mod tests {
             CandidateTarget { connection_id: Some(1), target: primary.clone(), auto_select_best_model: false },
             CandidateTarget { connection_id: Some(2), target: backup.clone(), auto_select_best_model: false },
         ];
-        let followup = super::build_followup_candidates(1, &backup, &permitted, &[]);
+        let followup = super::build_followup_candidates(Some(2), &backup, &permitted, &[]);
         assert_eq!(followup.len(), 2);
         assert_eq!(followup[0].target.model_name(), "llama-3.3-70b-versatile");
         assert_eq!(followup[1].target.model_name(), "gemini-3.8-flash");
@@ -2942,6 +3134,7 @@ mod tests {
             step: 0,
             target: snap_ok.clone(),
             provider_scope: target_a.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: Some(user_idx),
             user_msg_display: "Failover prompt".into(),
             permitted_candidates: app.assistant.candidates(),
@@ -2957,7 +3150,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 30,
             step: 0,
-            candidate_idx: 1,
+            connection_id: Some(2),
             resolved_target: target_b.clone(),
             failovers: Vec::new(),
             result: Ok(PlannerTurn { message: "Answered by B".into(), inspect_slides: Vec::new(), commands: Vec::new(), done: true }),
@@ -2979,7 +3172,7 @@ mod tests {
         let resolved_live = single_auto.clone().with_model("gpt-4o".into());
         let permitted = vec![CandidateTarget { connection_id: Some(9), target: single_auto, auto_select_best_model: true }];
         let cache = vec![(resolved_live.cache_key(), vec![ModelEntry::simple("gpt-4o")])];
-        let followup = build_followup_candidates(0, &resolved_live, &permitted, &cache);
+        let followup = build_followup_candidates(Some(9), &resolved_live, &permitted, &cache);
         assert_eq!(followup.len(), 1);
         assert_eq!(followup[0].target.model_name(), "gpt-4o");
 
@@ -2990,6 +3183,7 @@ mod tests {
             step: 0,
             target: snap_ok,
             provider_scope: target_b.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(None)),
             user_msg_idx: None,
             user_msg_display: String::new(),
             permitted_candidates: Vec::new(),
@@ -3047,6 +3241,7 @@ mod tests {
             params: approval_params,
             params_summary: summarize_params(&json!({"path": long_path})),
             params_expanded: false,
+            target_slide: None,
             agent_scope: None,
         });
         h.run();
@@ -3091,10 +3286,20 @@ mod tests {
 
         let mut seen_a: Vec<String> = Vec::new();
         let mut seen_b: Vec<String> = Vec::new();
+        let in_flight_scope = Arc::new(std::sync::Mutex::new(None));
         run_llm_dispatch(
             &tx,
             &h.ctx,
-            LlmDispatchArgs { run_id: 1, step: 0, candidates, model_cache, prior_history, turn_messages, cancel: Arc::new(AtomicBool::new(false)) },
+            LlmDispatchArgs {
+                run_id: 1,
+                step: 0,
+                candidates,
+                model_cache,
+                prior_history,
+                turn_messages,
+                cancel: Arc::new(AtomicBool::new(false)),
+                in_flight_scope: in_flight_scope.clone(),
+            },
             |target, _system, conv, _cancel| {
                 let contents: Vec<String> = conv.iter().map(|m| m.content.clone()).collect();
                 if target.cache_key() == target_a.cache_key() {
@@ -3110,13 +3315,243 @@ mod tests {
         let ev = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
         assert_eq!(seen_a, vec!["SECRET_A_ONLY".to_owned(), "CURRENT_REQ".to_owned()]);
         assert_eq!(seen_b, vec!["HISTORY_B_OK".to_owned(), "CURRENT_REQ".to_owned()]);
+        assert_eq!(in_flight_scope.lock().unwrap().as_deref(), Some(target_b.cache_key().as_str()));
         match ev {
-            WorkerEvent::LlmReply { candidate_idx, resolved_target, result: Ok(turn), .. } => {
-                assert_eq!(candidate_idx, 1);
+            WorkerEvent::LlmReply { connection_id, resolved_target, result: Ok(turn), .. } => {
+                assert_eq!(connection_id, Some(2));
                 assert_eq!(resolved_target.cache_key(), target_b.cache_key());
                 assert_eq!(turn.message, "From B");
             }
             _ => panic!("expected successful failover LlmReply from B"),
         }
+    }
+
+    #[test]
+    fn mid_turn_connection_withdrawal_blocks_followup_and_stable_id_preserves_backup() {
+        let target_a = ResolvedTarget::OpenAiCompatible {
+            display_name: "A".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://a.example.com/v1".into(),
+            api_key: Some("sk-a".into()),
+            model: "m-a".into(),
+        };
+        let target_b = ResolvedTarget::OpenAiCompatible {
+            display_name: "B".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://b.example.com/v1".into(),
+            api_key: Some("sk-b".into()),
+            model: "m-b".into(),
+        };
+        let permitted = vec![
+            CandidateTarget { connection_id: Some(1), target: target_a.clone(), auto_select_best_model: false },
+            CandidateTarget { connection_id: Some(2), target: target_b.clone(), auto_select_best_model: false },
+        ];
+
+        // Stable identity keeps A when B succeeded at step 1 (even if B was at index 0 in the reordered slice).
+        let reordered_followup = build_followup_candidates(Some(2), &target_b, &permitted, &[]);
+        assert_eq!(reordered_followup.len(), 2);
+        assert_eq!(reordered_followup[0].connection_id, Some(2));
+        assert_eq!(reordered_followup[1].connection_id, Some(1));
+
+        // Disabling connection 1 removes it from authorized follow-up candidates.
+        let mut cfg = AssistantConfig {
+            connections: vec![
+                ApiConnection {
+                    id: 1,
+                    name: "A".into(),
+                    provider: ProviderKind::CustomOpenAi,
+                    base_url: "https://a.example.com/v1".into(),
+                    api_key: "sk-a".into(),
+                    model: "m-a".into(),
+                    enabled: false,
+                    ..Default::default()
+                },
+                ApiConnection {
+                    id: 2,
+                    name: "B".into(),
+                    provider: ProviderKind::CustomOpenAi,
+                    base_url: "https://b.example.com/v1".into(),
+                    api_key: "sk-b".into(),
+                    model: "m-b".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            auto_failover: true,
+            ..Default::default()
+        };
+        let after_disable_a = build_authorized_followup_candidates(Some(1), &target_a, &permitted, &cfg, &[], &[]);
+        assert_eq!(after_disable_a.len(), 1);
+        assert_eq!(after_disable_a[0].connection_id, Some(2));
+
+        // Removing B too leaves zero authorized candidates (no follow-up sent).
+        cfg.connections.retain(|c| c.id != 2);
+        assert!(build_authorized_followup_candidates(Some(1), &target_a, &permitted, &cfg, &[], &[]).is_empty());
+    }
+
+    #[test]
+    fn queued_single_slide_export_binds_to_original_slide_and_refuses_removed_slide() {
+        let dir = test_temp_dir("export-slide-bind");
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |_| {},
+        );
+        let app = h.state_mut();
+        app.run("slide.new", json!({"title": "Slide Two"})).unwrap();
+        // Select slide 0 before requesting export approval.
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        let slide0_id = app.session.active().unwrap().doc.slides[0].id;
+        let out_png = dir.join("slide0.png");
+        let captured = capture_export_target_slide(app, "file.export", &json!({"path": out_png.to_string_lossy(), "format": "png"}));
+        assert_eq!(captured, Some((slide0_id, 0)));
+
+        // Navigate to slide 1 while approval is pending.
+        app.run("slide.go", json!({"index": 1})).unwrap();
+        app.assistant.pending_approvals.push(PendingApproval {
+            id: 50,
+            doc_uid: app.session.active().unwrap().uid,
+            command_id: "file.export".into(),
+            params: json!({"path": out_png.to_string_lossy(), "format": "png"}),
+            params_summary: "slide0.png".into(),
+            params_expanded: false,
+            target_slide: captured,
+            agent_scope: None,
+        });
+        // Execute approval and verify the bound slide is exported without error.
+        run_pending_approval(app, 50, true);
+        assert!(out_png.exists());
+
+        // Delete slide 0 and verify a pending approval bound to it is refused.
+        let out_png2 = dir.join("removed.png");
+        app.run("slide.delete", json!({"index": 0})).unwrap();
+        app.assistant.pending_approvals.push(PendingApproval {
+            id: 51,
+            doc_uid: app.session.active().unwrap().uid,
+            command_id: "file.export".into(),
+            params: json!({"path": out_png2.to_string_lossy(), "format": "png"}),
+            params_summary: "removed.png".into(),
+            params_expanded: false,
+            target_slide: Some((slide0_id, 0)),
+            agent_scope: None,
+        });
+        run_pending_approval(app, 51, true);
+        assert!(!out_png2.exists());
+        assert!(app.assistant.messages.last().is_some_and(|m| m.text.contains("removed")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn first_step_error_and_stop_record_actual_in_flight_provider_scope() {
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)),
+            |_| {},
+        );
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        let doc_uid = app.session.active().unwrap().uid;
+        let target_a = ResolvedTarget::OpenAiCompatible {
+            display_name: "A".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://a.example.com/v1".into(),
+            api_key: Some("sk-a".into()),
+            model: "m-a".into(),
+        };
+        let target_b = ResolvedTarget::OpenAiCompatible {
+            display_name: "B".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://b.example.com/v1".into(),
+            api_key: Some("sk-b".into()),
+            model: "m-b".into(),
+        };
+        let snap = capture_target_snapshot(app, false).unwrap();
+
+        // 1. First-step error scopes the user message to the answering provider.
+        let user_idx = app.assistant.messages.len();
+        app.assistant.messages.push(ChatMessage {
+            role: ChatRole::User,
+            text: "First err prompt".into(),
+            doc_uid: Some(doc_uid),
+            provider_scope: None,
+            attachment_names: Vec::new(),
+            actions: Vec::new(),
+            actions_expanded: false,
+            undo_turn: None,
+        });
+        app.assistant.active_run = Some(ActiveRun {
+            run_id: 70,
+            step: 0,
+            target: snap.clone(),
+            provider_scope: target_a.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(Some(target_b.cache_key()))),
+            user_msg_idx: Some(user_idx),
+            user_msg_display: "First err prompt".into(),
+            permitted_candidates: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            agent_scope: None,
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
+            attachments: Vec::new(),
+            actions: Vec::new(),
+            undo_turn: None,
+            started_at: Instant::now(),
+        });
+        app.assistant.busy = true;
+        handle_llm_reply(app, &ctx, 70, 0, Some(2), target_b.clone(), Err("quota exceeded".into()));
+        assert_eq!(app.assistant.messages[user_idx].provider_scope.as_deref(), Some(target_b.cache_key().as_str()));
+
+        // 2. Stop scopes the user message to the actual in-flight candidate (B), not the primary (A).
+        let stop_idx = app.assistant.messages.len();
+        app.assistant.messages.push(ChatMessage {
+            role: ChatRole::User,
+            text: "Stop prompt".into(),
+            doc_uid: Some(doc_uid),
+            provider_scope: None,
+            attachment_names: Vec::new(),
+            actions: Vec::new(),
+            actions_expanded: false,
+            undo_turn: None,
+        });
+        app.assistant.active_run = Some(ActiveRun {
+            run_id: 71,
+            step: 0,
+            target: snap,
+            provider_scope: target_a.cache_key(),
+            in_flight_scope: Arc::new(std::sync::Mutex::new(Some(target_b.cache_key()))),
+            user_msg_idx: Some(stop_idx),
+            user_msg_display: "Stop prompt".into(),
+            permitted_candidates: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            agent_scope: None,
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
+            attachments: Vec::new(),
+            actions: Vec::new(),
+            undo_turn: None,
+            started_at: Instant::now(),
+        });
+        app.assistant.stop_run();
+        assert_eq!(app.assistant.messages[stop_idx].provider_scope.as_deref(), Some(target_b.cache_key().as_str()));
+    }
+
+    #[test]
+    fn file_page_ai_assistant_closes_backstage_and_reveals_pane() {
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 800.0)),
+            |_| {},
+        );
+        let app = h.state_mut();
+        app.ui.pane = Some("assistant".into());
+        app.run("app.backstage", json!({"page": "home"})).unwrap();
+        assert!(app.backstage_open());
+
+        app.run("app.aiAssistant", json!({})).unwrap();
+        assert!(!app.backstage_open());
+        assert_eq!(app.ui.pane.as_deref(), Some("assistant"));
     }
 }
