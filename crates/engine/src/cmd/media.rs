@@ -2,7 +2,7 @@
 //! requests the UI host carries out with its player ([`crate::UiRequest::Media`]); the host reports
 //! back through [`Session::media_status`], which `media.info` returns with the probe.
 
-use deckcraft_model::{MediaClip, ShapeId, ShapeKind};
+use deckcraft_model::{MediaClip, ShapeId, ShapeKind, SlideId};
 use serde_json::{Value, json};
 
 use super::{CommandSpec, NO_ID_SPACE, bad, bool_param, cmd, edit_shapes, has_doc, targets};
@@ -59,7 +59,8 @@ fn target(s: &Session, p: &Value, cmd: &str) -> Result<(ShapeId, MediaClip)> {
 
 fn request(s: &mut Session, p: &Value, cmd: &str, action: &str, ms: Option<u64>) -> Result<Value> {
     let (shape, _) = target(s, p, cmd)?;
-    let slide = s.doc()?.selection.slide;
+    let st = s.doc()?;
+    let slide = st.doc.slides.get(st.selection.slide).map(|s| s.id).unwrap_or(SlideId(0));
     s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms, slide });
     Ok(json!({"id": shape}))
 }
@@ -184,7 +185,7 @@ fn gif_play(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use deckcraft_model::{ShapeId, ShapeKind};
+    use deckcraft_model::{ShapeId, ShapeKind, SlideId};
     use serde_json::json;
 
     use crate::cmd::{base64_decode, base64_encode};
@@ -225,7 +226,7 @@ mod tests {
         s.ui_requests.clear();
         s.execute("media.play", &json!({"from": 100})).expect("play");
         assert!(
-            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), slide: 0 }] if action == "play" && *shape == ShapeId(id as u32))
+            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), slide }] if action == "play" && *shape == ShapeId(id as u32) && *slide == SlideId(0))
         );
         s.execute("media.seek", &json!({"id": id, "ms": 250})).expect("seek");
         assert!(s.execute("media.seek", &json!({"id": id})).is_err());

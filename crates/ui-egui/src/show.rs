@@ -809,7 +809,6 @@ impl Show {
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
     fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
-        self.bind_take_slide(doc, slide);
         let strokes = std::mem::take(&mut self.ink_strokes);
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !keep || !(w > 0.0 && h > 0.0) {
@@ -911,8 +910,10 @@ impl Show {
                 let departing = self.current_slide;
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
-                if self.keeps_recording() {
+                if self.keeps_recording() || self.record_paused_at.is_some() {
                     self.bind_take_slide(doc, i);
+                }
+                if self.keeps_recording() {
                     // Entering a slide while recording starts a new visit: drop any earlier
                     // visit's laser trace and narration so a final visit without new samples does
                     // not retain the old one. Stopped/paused navigation keeps the staged take.
@@ -1447,7 +1448,6 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         return TakeSave::Discarded;
     }
     if !show.take_sealed {
-        show.bind_take_slide(&doc, show.state.slide);
         show.drain_pending_narration(app.services.mic.as_deref_mut());
         let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
         if show.mic_tried

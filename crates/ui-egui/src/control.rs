@@ -577,13 +577,15 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let starts_show = show_start_command(id, &params);
     let direct_show = id == "show.start" || id == "view.reading";
     let previous_instance = app.show_instance;
+    let previous_revision = app.session.active().map(|d| d.revision);
     // app.run drains queued StartShow requests, so queued-show provenance must be set first.
     app.next_show_from_control = starts_show && !direct_show;
     let result = app.run(id, params);
     app.next_show_from_control = false;
-    let created_or_running = if starts_show && direct_show { app.show_instance != previous_instance } else { app.show.is_some() };
+    let created = starts_show && direct_show && app.show_instance != previous_instance;
+    let edited = app.session.active().map(|d| d.revision) != previous_revision;
     if result.is_ok()
-        && created_or_running
+        && (created || edited)
         && let Some(show) = app.show.as_mut()
     {
         show.agent_started = true;

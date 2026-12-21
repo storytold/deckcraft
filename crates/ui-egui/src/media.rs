@@ -398,13 +398,14 @@ impl MediaHost {
     /// `slide` is the slide the request comes from: shape ids are only unique per slide.
     pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) {
         self.ensure_doc(doc_uid);
-        let Some(clip) = find_clip(doc, id, Some(slide)) else { return };
+        let Some(clip) = media_shape_clip_on(doc, slide, id) else { return };
+        let live_matches = self.clip(id).is_some_and(|live| live.media == clip.media);
         let t = ms.map(|v| v as f64 / 1000.0);
         match action {
             "play" => self.play(doc_uid, doc, id, &clip, t, owner),
-            "pause" => self.pause(id),
+            "pause" if live_matches => self.pause(id),
             "toggle" => self.toggle(doc_uid, doc, id, &clip, owner),
-            "stop" => self.stop(id),
+            "stop" if live_matches => self.stop(id),
             "seek" => self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner),
             _ => {}
         }
@@ -420,6 +421,14 @@ pub fn find_clip(doc: &Presentation, id: ShapeId, near: Option<usize>) -> Option
 /// The clip `id` on slide `index` only (inside groups too).
 pub fn clip_on(doc: &Presentation, index: usize, id: ShapeId) -> Option<MediaClip> {
     doc.slides.get(index).and_then(|s| walk_clip(&s.shapes, id))
+}
+
+/// The ordinary media clip (never a recorded Cameo) of shape `id` on slide `index`.
+pub fn media_shape_clip_on(doc: &Presentation, index: usize, id: ShapeId) -> Option<MediaClip> {
+    doc.slides.get(index).and_then(|s| s.shape(id)).and_then(|sh| match &sh.kind {
+        ShapeKind::Media(m) => Some(m.clone()),
+        _ => None,
+    })
 }
 
 fn walk_clip(shapes: &[deckcraft_model::Shape], id: ShapeId) -> Option<MediaClip> {
