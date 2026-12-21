@@ -386,6 +386,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
             rec.devices.mic = show.record_view.devices.mic.clone();
         }
     } else if was_status == RecordStatus::Paused && rec.status == RecordStatus::Recording {
+        // A mute can start or end while the take is paused; close or open that interval here.
+        if rec.mic_enabled() {
+            if !show.take_save_failed
+                && let Some(at) = show.mic_off_at.take()
+            {
+                show.pad_narration_gap(show.state.slide, now - at);
+            }
+        } else if show.mic_off_at.is_none() {
+            show.mic_off_at = Some(now);
+        }
         // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
         if show.mic_tried {
