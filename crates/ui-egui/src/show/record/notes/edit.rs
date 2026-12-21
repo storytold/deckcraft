@@ -72,6 +72,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     if rec.notes_edit.slide != slide_id || changed_elsewhere {
         rec.notes_edit.slide = slide_id;
         rec.notes_edit.draft = Draft::new(&notes);
+        // The field's egui undo history belongs to the old draft; restoring it with Ctrl+Z
+        // would save the previous slide's text here.
+        ui.ctx().memory_mut(|m| {
+            m.data.remove::<egui::text_edit::TextEditState>(editor_id());
+        });
     }
     // Escape leaves the field; it must not leave the Record view or stop the take.
     if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {

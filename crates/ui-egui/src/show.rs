@@ -1375,6 +1375,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     // The take belongs to the presentation it was captured in, not merely to a slide-id sequence:
     // an authorized client can open another deck with the same ids while the show stays up.
     if !take_belongs_to_session(app, show, doc) {
+        // Stop clears the microphone buffer; drain the current slide's narration first.
+        if show.record {
+            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+        }
         if show.mic_tried {
             app.stop_mic();
         }
