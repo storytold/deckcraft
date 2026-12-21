@@ -2044,12 +2044,48 @@ fn narration_padding_does_not_hide_captured_speech() {
     assert!(super::narration_wav(&silent).is_none(), "pure silence is skipped");
 }
 
+/// A stopped take cannot be committed into the deck by synthetic input or automation; the shared
+/// commit boundary refuses before finalizing buffers or touching the document.
+#[test]
+fn save_take_requires_window_authority_before_committing_a_stopped_take() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, Services::default());
+    let uid = app.session.active().unwrap().uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let slide = doc.slides[0].id;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(0.0);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.slide_id = Some(slide);
+    show.record_view.captured = true;
+    show.record_view.status = super::record::RecordStatus::Idle;
+    show.timings.push((slide, 1.5));
+    let before = app.session.active().unwrap().doc.clone();
+    let problem = match super::save_take(&mut app, &mut show, 2.0) {
+        super::SaveOutcome::Retry(problem) => problem,
+        _ => panic!("synthetic input cannot commit a stopped take"),
+    };
+    assert!(problem.contains("DeckCraft window"), "{problem}");
+    assert!(!show.capture_finalized, "the refusal happens before finalizing the take");
+    assert!(Arc::ptr_eq(&before, &app.session.active().unwrap().doc), "the deck is unchanged");
+    assert!(show.record_view.captured, "the take remains available for the window");
+    app.session.set_ui_caller(true);
+    assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
+    assert_eq!(
+        app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1500),
+        "the window saves the take after the refused synthetic exit"
+    );
+}
+
 /// A rejected take stays in the show so ending it again can save it; a successful retry consumes
 /// it and reports the microphone failure history that a retry had cleared from the device error.
 #[test]
 fn a_rejected_take_is_kept_for_a_retry() {
     let session = deckcraft_engine::Session::with_new();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;
@@ -2110,6 +2146,7 @@ fn a_take_targets_the_slide_it_recorded_after_a_slide_move() {
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let recorded = doc.slides[0].id;
@@ -2139,6 +2176,7 @@ fn a_closed_destination_stops_the_microphone() {
     let session = deckcraft_engine::Session::with_new();
     let (mic, stopped) = TestMic::new(8_000, vec![0.25; 100]);
     let mut app = crate::test_harness::test_app(session, Services { mic: Some(Box::new(mic)), ..Default::default() });
+    app.session.set_ui_caller(true);
     let doc = app.session.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 0, false, false);
     show.doc_uid = Some(999_999);
@@ -2158,6 +2196,7 @@ fn a_deleted_slide_is_reported_before_the_take_is_consumed() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let gone = doc.slides[1].id;
@@ -2188,6 +2227,7 @@ fn a_retried_rehearsal_keeps_its_frozen_timings() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let second = doc.slides[1].id;
@@ -2212,6 +2252,7 @@ fn a_retried_rehearsal_keeps_its_frozen_timings() {
 fn an_invalid_show_start_keeps_the_recording_take_running() {
     let session = deckcraft_engine::Session::with_new();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     app.start_show(0, false);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
@@ -2241,6 +2282,7 @@ fn an_invalid_show_start_keeps_the_recording_take_running() {
 #[test]
 fn a_replacement_start_does_not_finalize_an_open_take() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    app.session.set_ui_caller(true);
     app.start_show(0, false);
     let doc = app.session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;
@@ -2312,6 +2354,7 @@ fn a_pen_drag_is_recorded_and_saved() {
     assert_eq!(show.ink_strokes.len(), 1, "the completed stroke enters the save buffer");
     assert!(show.ink_strokes[0].in_take && show.ink_strokes[0].mode == super::InkMode::Pen);
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     show.doc_uid = Some(app.session.active().unwrap().uid);
     show.record_view.captured = true;
     show.record_view.status = super::record::RecordStatus::Recording;
@@ -2353,6 +2396,7 @@ fn morph_ink_filter_walks_group_children() {
 #[test]
 fn a_close_decision_saves_the_open_take_before_the_quit_guard() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    app.session.set_ui_caller(true);
     app.start_show(0, false);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
@@ -2377,6 +2421,7 @@ fn a_close_decision_saves_the_open_take_before_the_quit_guard() {
 #[test]
 fn a_rejected_close_save_keeps_the_show_for_a_retry() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    app.session.set_ui_caller(true);
     app.start_show(0, false);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
@@ -2413,6 +2458,7 @@ fn a_rejected_close_save_keeps_the_show_for_a_retry() {
 fn starting_another_show_never_finalizes_an_open_take() {
     let session = deckcraft_engine::Session::with_new();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     app.start_show(0, false);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
@@ -2487,6 +2533,7 @@ fn a_new_visit_without_samples_supersedes_the_earlier_pending_narration() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let first = doc.slides[0].id;
@@ -2708,6 +2755,53 @@ fn transition_clocks_rebase_with_held_progress_across_pause_resume_and_stop() {
     assert!((trans.progress(20.0) - 0.7).abs() < 1e-9, "the delayed render clock preserves 70% progress");
 }
 
+/// Visible transition progress updates the delayed entry animation when the render clock starts,
+/// clears the transition once rendered duration completes, and Next uses the same clock.
+#[test]
+fn visible_transition_progress_syncs_animation_and_uses_the_render_clock() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
+    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let enter = |show: &mut Show, now: f64| {
+        let action = show.state.next(&doc);
+        assert_eq!(action, ShowAction::Slide(1));
+        assert!(show.apply(action, &doc, now));
+    };
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    enter(&mut show, 10.0);
+    assert!((show.step_start - 15.0).abs() < 1e-9);
+    assert_eq!(show.advance_transition_frame(10.0), Some(0.0), "first visible frame primes the transition");
+    assert_eq!(show.advance_transition_frame(12.0), Some(0.0), "slow render starts the clock at 12");
+    assert!((show.step_start - 17.0).abs() < 1e-9, "entry animation starts at the rendered transition end");
+    assert!(show.transition_active(15.5), "rendered clock keeps the transition active past start + dur");
+    assert!(show.finish_transition(15.5), "Next uses the rendered clock activity check");
+    assert!(show.trans.is_none());
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    enter(&mut show, 10.0);
+    assert_eq!(show.advance_transition_frame(10.0), Some(0.0));
+    assert_eq!(show.advance_transition_frame(12.0), Some(0.0));
+    assert_eq!(show.advance_transition_frame(17.0), None, "rendered duration completed");
+    assert!(show.trans.is_none(), "the completed transition is not retained");
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.started = true;
+    assert!(show.apply(ShowAction::Slide(1), &doc, 10.0));
+    let trans = show.trans.as_mut().expect("transition");
+    assert_eq!(trans.progress(10.0), 0.0);
+    assert_eq!(trans.progress(12.0), 0.0, "the render clock is 12");
+    let mut mic: super::MicSlot = None;
+    assert!(show.advance_hidden(&doc, 15.5, &mut mic));
+    assert!(show.trans.is_some(), "hidden logic keeps a transition active until its rendered clock ends");
+    show.advance_hidden(&doc, 17.0, &mut mic);
+    assert!(show.trans.is_none(), "hidden logic expires a transition on its rendered clock");
+}
+
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide
 /// before live ink is cleared.
 #[test]
@@ -2754,6 +2848,7 @@ fn saving_before_release_keeps_the_active_stroke_once() {
         recorded: 0,
     });
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     show.doc_uid = Some(app.session.active().unwrap().uid);
     show.record_view.status = super::record::RecordStatus::Recording;
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
@@ -2853,6 +2948,7 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
     show.end_recording();
     show.record_view.status = super::record::RecordStatus::Idle;
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     show.doc_uid = Some(app.session.active().unwrap().uid);
     assert!(matches!(super::save_take(&mut app, &mut show, 2.0), super::SaveOutcome::Saved));
     let saved = app.session.active().unwrap().doc.slides[0].shapes.iter().any(deckcraft_engine::cmd::is_recorded_ink);
@@ -2865,6 +2961,7 @@ fn ink_captured_before_pause_is_saved_when_released_while_paused() {
 fn saved_narration_is_not_kept_in_the_command_journal() {
     let session = deckcraft_engine::Session::with_new();
     let mut app = crate::test_harness::test_app(session, Services::default());
+    app.session.set_ui_caller(true);
     let uid = app.session.active().unwrap().uid;
     let doc = app.session.active().unwrap().doc.clone();
     let slide = doc.slides[0].id;

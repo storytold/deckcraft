@@ -577,11 +577,8 @@ fn prepare_transition(
     store: &TextureStore<FrameKey>,
     frame: &mut PaintFrame,
 ) {
+    let Some(p) = show.advance_transition_frame(now) else { return };
     let Some(tr) = &mut show.trans else { return };
-    let p = tr.progress(now);
-    if p >= 1.0 {
-        return;
-    }
     let (slide, size) = (frame.key.slide, frame.key.size);
     // The arriving slide's cutoff comes from the prepared frame; the departing slide's cutoff
     // was captured when the transition began, so it keeps that slide's last visible reveal state.

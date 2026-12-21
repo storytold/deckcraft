@@ -492,7 +492,7 @@ impl Show {
         let playback = self.playback_time(now);
         self.tick_triggers(doc, playback);
         self.expire_goto(now);
-        if self.trans.as_ref().is_some_and(|trans| playback - trans.start >= trans.dur.max(0.01)) {
+        if self.trans.is_some() && !self.transition_active(playback) {
             self.trans = None;
         }
         let mut actions = Vec::new();
@@ -554,7 +554,7 @@ impl Show {
     /// shows in full and the next animation waits for another input. Returns whether a transition
     /// was cut short.
     pub(crate) fn finish_transition(&mut self, now: f64) -> bool {
-        let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
+        let playing = self.transition_active(now);
         if playing {
             self.trans = None;
             self.trans_cut = Some(now);
@@ -772,17 +772,42 @@ impl Show {
         }
     }
 
+    /// Whether the transition is still active at `at`, using its rendered clock once initialized.
+    fn transition_active(&self, at: f64) -> bool {
+        self.trans.as_ref().is_some_and(|trans| at < trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01))
+    }
+
     /// The transition's elapsed time at `playback`, or `None` when it no longer needs time.
     fn transition_elapsed(&self, playback: f64) -> Option<f64> {
-        let trans = self.trans.as_ref()?;
-        let dur = trans.dur.max(0.01);
-        // A slow first render can start the visible transition clock after its scheduling
-        // origin; the rendered transition stays unfinished until that clock has run its duration.
-        let origin = trans.clock.unwrap_or(trans.start);
-        if playback >= origin + dur {
+        if !self.transition_active(playback) {
             return None;
         }
+        let trans = self.trans.as_ref()?;
+        let dur = trans.dur.max(0.01);
         Some(trans.clock.map_or(0.0, |clock| (playback - clock).clamp(0.0, dur)))
+    }
+
+    /// If the entry animation was waiting for the transition's scheduled end, move it to the
+    /// rendered clock's end once the first visible frame has started that clock.
+    fn sync_entry_after_transition(&mut self, previous_end: Option<f64>) {
+        let Some(previous_end) = previous_end else { return };
+        let Some(new_end) = self.trans.as_ref().and_then(|trans| trans.clock.map(|clock| clock + trans.dur)) else { return };
+        if (self.step_start - previous_end).abs() < 1e-9 && (self.step_start - new_end).abs() > 1e-9 {
+            self.step_start = new_end;
+        }
+    }
+
+    /// Advance a visible transition frame: sync the entry animation when the render clock starts,
+    /// and clear the retained transition once its rendered duration is complete.
+    fn advance_transition_frame(&mut self, now: f64) -> Option<f64> {
+        let previous_end = self.trans.as_ref().map(|trans| trans.start + trans.dur);
+        let p = self.trans.as_mut()?.progress(now);
+        if p >= 1.0 {
+            self.trans = None;
+            return None;
+        }
+        self.sync_entry_after_transition(previous_end);
+        Some(p)
     }
 
     /// Shift the transition's scheduling origin and initialized rendering clock together.
@@ -1302,7 +1327,7 @@ impl Show {
         if let Some(k) = started {
             // The slide's transition plays first; its animations start when it has finished, as
             // in PowerPoint (#2089).
-            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.start + t.dur));
+            self.step_start = self.trans.as_ref().map_or(now, |t| now.max(t.clock.unwrap_or(t.start) + t.dur));
             self.media_clock = Some((k, f64::NEG_INFINITY));
         }
     }
@@ -1772,8 +1797,17 @@ fn failed_save_message(ran: usize, failed: &[String], mic_error: Option<&str>, r
 /// A take belongs to the document the show started on: a closed document rejects it instead of
 /// writing into whichever presentation is active now.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> SaveOutcome {
-    if !(show.rehearse || (show.record && show.record_view.captured)) {
+    let has_take = show.rehearse || (show.record && show.record_view.captured);
+    if !has_take {
         return SaveOutcome::Saved;
+    }
+    // A synthetic-input or automation caller cannot turn a stopped take into deck content;
+    // only the window that owns the take may commit it. Check here before finalizing buffers or
+    // modifying the owning document, so every visual and command exit shares the boundary.
+    if !app.session.ui_caller() {
+        let message = "End the show from the DeckCraft window to save its recording".to_string();
+        app.set_status(message.clone());
+        return SaveOutcome::Retry(message);
     }
     app.session.clear_staged_media();
     let owner = show.doc_uid.or_else(|| app.session.active().map(|d| d.uid));
