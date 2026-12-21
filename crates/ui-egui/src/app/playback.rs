@@ -174,12 +174,22 @@ impl SlideApp {
             self.show = None;
             return;
         }
-        // A delayed clip must start while hidden too; otherwise it waits for a visible frame.
-        crate::show::run_pending_media_hidden(self, &mut show, doc_uid, &doc, show_time);
-        if let Some(deadline) = show.next_wake(&doc, show_time) {
+        // A delayed clip must start while hidden too; otherwise it waits for a visible frame. The
+        // hold applies to media as it does on screen, so pass the held show clock, not raw time.
+        let clock_time = show.clock(show_time);
+        crate::show::run_pending_media_hidden(self, &mut show, doc_uid, &doc, clock_time);
+        // A pending clip's deadline is a logic deadline too: without it a manual-advance slide
+        // would never wake at the clip's start while the window is hidden.
+        let next = show.next_wake(&doc, show_time);
+        let pending = show.pending_media.iter().map(|(_, due)| *due).reduce(f64::min);
+        let deadline = match (next, pending) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(deadline) = deadline {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
-            frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
+            frame::request_repaint_after(ctx, (deadline - clock_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
         self.show = Some(show);
     }

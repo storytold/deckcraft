@@ -127,7 +127,6 @@ fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
     )
 }
 
-
 fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
     h.state_mut().start_show(slide, false);
     h.state_mut().show.as_mut().unwrap().record = true;

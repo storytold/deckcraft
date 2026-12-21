@@ -1,8 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::frames::band_ids;
 use super::frames::{ShowFrameOptions, prepare};
+use super::frames::{band_ids, band_skip};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{below_playing_video, render_frame};
@@ -1790,4 +1790,48 @@ fn narration_uses_the_departing_slide() {
         show.narration.iter().map(|n| n.0).collect::<Vec<_>>()
     );
     assert!(!show.narration.iter().any(|(i, _, _)| *i == 2), "not the destination slide");
+}
+
+/// A band member inside a group must keep that group traversable: a skipped group would make the
+/// renderer return before the band child (crates/render/src/renderer.rs:415).
+#[test]
+fn a_band_keeps_its_ancestor_groups() {
+    use deckcraft_model::{Cameo, Geom, Shape, ShapeId, ShapeKind, style::PictureFill};
+    let cameo = Shape {
+        id: ShapeId(1),
+        name: "Camera".into(),
+        xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 50.0, 50.0)),
+        kind: ShapeKind::Picture { fill: PictureFill::default() },
+        geom: Geom::preset("ellipse"),
+        cameo: Some(Cameo::live()),
+        ..Shape::default()
+    };
+    let rect = Shape {
+        id: ShapeId(2),
+        name: "above".into(),
+        xfrm: Some(deckcraft_geom::Xfrm::new(50.0, 0.0, 50.0, 50.0)),
+        kind: ShapeKind::Picture { fill: PictureFill::default() },
+        geom: Geom::preset("rect"),
+        ..Shape::default()
+    };
+    let group = Shape {
+        id: ShapeId(3),
+        name: "group".into(),
+        xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+        kind: ShapeKind::Group { children: vec![cameo, rect], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+        geom: Geom::preset("rect"),
+        ..Shape::default()
+    };
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).expect("slide");
+    let doc = s.active().unwrap().doc.clone();
+    let mut slide = (*doc.slides[0]).clone();
+    slide.shapes = vec![group];
+    let mut pres = (*doc).clone();
+    pres.slides[0] = std::sync::Arc::new(slide);
+    let band = band_ids(&pres, 0, ShapeId(1), None);
+    assert_eq!(band, vec![ShapeId(2)], "only the rectangle is in the band: {band:?}");
+    let skip = band_skip(&pres, 0, &band);
+    assert!(!skip.contains(&ShapeId(3)), "the ancestor group stays traversable: {skip:?}");
+    assert!(skip.contains(&ShapeId(1)), "the live frame itself is skipped: {skip:?}");
 }

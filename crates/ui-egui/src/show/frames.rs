@@ -506,13 +506,7 @@ pub(crate) fn prepare(
                 overlays.push(None);
                 continue;
             }
-            let Some(slide_doc) = doc.slides.get(slide) else {
-                overlays.push(None);
-                continue;
-            };
-            let mut all = Vec::new();
-            deckcraft_model::walk(&slide_doc.shapes, &mut |sh, _| all.push(sh.id));
-            let skip: Vec<ShapeId> = all.into_iter().filter(|id| !band.contains(id)).collect();
+            let skip = band_skip(doc, slide, &band);
             let overlay = FrameKey::Overlay(key.clone(), skip.clone());
             if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
                 let image =
@@ -749,6 +743,31 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             cx.painter.add(egui::Shape::mesh(quad_mesh(picture.map(|texture| texture.id), rect, layer, color)));
         }
     }
+}
+
+/// The skip list for a band overlay: everything outside the band, except the ancestors of band
+/// members. A skipped group would make the renderer return before its band child is reached.
+pub(super) fn band_skip(doc: &Presentation, slide: usize, band: &[ShapeId]) -> Vec<ShapeId> {
+    fn keep_band(shapes: &[deckcraft_model::Shape], band: &[ShapeId], keep: &mut Vec<ShapeId>) -> bool {
+        let mut holds = false;
+        for shape in shapes {
+            let child_holds = match &shape.kind {
+                deckcraft_model::ShapeKind::Group { children, .. } => keep_band(children, band, keep),
+                _ => false,
+            };
+            if child_holds || band.contains(&shape.id) {
+                keep.push(shape.id);
+                holds = true;
+            }
+        }
+        holds
+    }
+    let Some(slide_doc) = doc.slides.get(slide) else { return vec![] };
+    let mut keep = Vec::new();
+    keep_band(&slide_doc.shapes, band, &mut keep);
+    let mut all = Vec::new();
+    deckcraft_model::walk(&slide_doc.shapes, &mut |sh, _| all.push(sh.id));
+    all.into_iter().filter(|id| !keep.contains(id)).collect()
 }
 
 /// Shape ids stacked strictly between `lower` and `upper` (exclusive), in paint order. `upper`
