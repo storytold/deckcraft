@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkMode, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -36,6 +36,21 @@ pub(crate) struct ShowTool<'a> {
     pub under: Option<Under>,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
+}
+
+/// Whether a stroke passes within `radius` slide points of `at`.
+fn stroke_near(points: &[Point], at: Point, radius: f64) -> bool {
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 <= f64::EPSILON { 0.0 } else { (((at.x - a.x) * dx + (at.y - a.y) * dy) / len2).clamp(0.0, 1.0) };
+        let (px, py) = (a.x + t * dx, a.y + t * dy);
+        if (at.x - px).hypot(at.y - py) <= radius {
+            return true;
+        }
+    }
+    points.len() == 1 && (at.x - points[0].x).hypot(at.y - points[0].y) <= radius
 }
 
 /// Actions and the keep-show decision produced by one audience pass.
@@ -192,6 +207,17 @@ impl CanvasTool for ShowTool<'_> {
                 self.show.strokes.pop();
             }
             return;
+        }
+        // The eraser removes whole strokes near the click and consumes that gesture instead of
+        // letting it fall through to slide navigation.
+        if self.show.ink_mode() == InkMode::Eraser && self.on_slide() {
+            let at = self.show.view.to_doc(pointer.pos);
+            let before = self.show.strokes.len();
+            self.show.strokes.retain(|stroke| !stroke_near(stroke, at, 8.0));
+            if self.show.strokes.len() != before {
+                cx.request_repaint();
+                return;
+            }
         }
         // PLAN: plan error: ToolContext needs the release-click verdict from ToolHost::phase's PressPhase::Release to suppress actions after a drag (canvas-w4).
         let now = self.time(cx);
