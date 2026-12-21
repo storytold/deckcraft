@@ -2707,3 +2707,22 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. No `.github`, no crate pins
   (`83724dbd`/`c87184c6`), no `Cargo.lock` touched.
+
+## 2026-12-21 — craft-agents sync to canon d3336b6
+
+- **Canon.** `AGENTS.md` craft-agents block on truth `collab/integration` synced to
+  `standards/app-agents.md` at `storytold/craft-contrib`
+  `d3336b610e279ba2caabd5b81fc78d7cfad5609a` (RFC-0090: rule 18 covers connected agent
+  entry points, wording cleanups); marker `source=d3336b610e279ba2caabd5b81fc78d7cfad5609a`
+  `sha256=4ba08a7ca5b8b5deb6a1cab5f8ea9b2c6d1ff62da722e494b973009b1cc0f001`, body
+  byte-equal to the canonical file. The project `## This repository` section is untouched.
+- **Check.** `scripts/craft-rules.sh check deckcraft` still reads `origin/main` (there
+  `AGENTS.md` is still the old block) and reports `agents=stale(src 5b1a2b19, канон новее:
+  d3336b6)`; on the branch the block body equals canon at `d3336b6` and marker/sha256 match
+  the canonical sha256. `craft-rules.sh diff deckcraft agents` shows no differences once
+  the checked file is this branch's `AGENTS.md`.
+- **Gate.** Not run: `AGENTS.md` docs-only change over code head `ef3cd2a9` (gated 8/8 on
+  `agents`, 2830 passed, 2 skipped).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to this head and kept `MERGEABLE`. No `.github`, no crate pins
+  (`83724dbd`/`c87184c6`), no `Cargo.lock` touched.
