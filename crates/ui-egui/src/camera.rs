@@ -692,6 +692,42 @@ fn paint_cameo(
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
+/// Alpha factor for a soft edge: 1 inside `radius - soft`, ramping to 0 at `radius`.
+fn soft_edge_factor(distance: f32, radius: f32, soft: f32) -> f32 {
+    if radius <= 0.0 || soft <= 0.0 || !radius.is_finite() || !soft.is_finite() {
+        return 1.0;
+    }
+    ((radius - distance) / soft).clamp(0.0, 1.0)
+}
+
+/// Add a centre vertex per triangle so the edge's alpha can ramp to the interior instead of
+/// interpolating only between boundary vertices.
+fn soften_mesh(mesh: &Mesh, centre: Pos2, radius: f32, soft: f32) -> Mesh {
+    if radius <= 0.0 || soft <= 0.0 {
+        return mesh.clone();
+    }
+    let mut out = Mesh::with_texture(mesh.texture_id);
+    for tri in mesh.indices.chunks_exact(3) {
+        let v = [mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]];
+        let centre_pos = Pos2::new((v[0].pos.x + v[1].pos.x + v[2].pos.x) / 3.0, (v[0].pos.y + v[1].pos.y + v[2].pos.y) / 3.0);
+        let centre_uv = Pos2::new((v[0].uv.x + v[1].uv.x + v[2].uv.x) / 3.0, (v[0].uv.y + v[1].uv.y + v[2].uv.y) / 3.0);
+        let mut corners = v;
+        for corner in &mut corners {
+            let f = soft_edge_factor((corner.pos - centre).length(), radius, soft);
+            corner.color = corner.color.gamma_multiply(f);
+        }
+        let c = egui::epaint::Vertex {
+            pos: centre_pos,
+            uv: centre_uv,
+            color: v[0].color.gamma_multiply(soft_edge_factor((centre_pos - centre).length(), radius, soft)),
+        };
+        let base = out.vertices.len() as u32;
+        out.vertices.extend_from_slice(&[corners[0], corners[1], c, corners[1], corners[2], c, corners[2], corners[0], c]);
+        out.indices.extend_from_slice(&[base, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6, base + 7, base + 8]);
+    }
+    out
+}
+
 fn cameo_shapes(
     texture: &TextureHandle,
     shape: &Shape,
@@ -714,6 +750,14 @@ fn cameo_shapes(
     if mesh.is_empty() {
         return vec![];
     }
+    let mesh = match shape.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0) {
+        Some(soft) => {
+            let centre = to_screen(Point::new(x.w / 2.0, x.h / 2.0));
+            let edge = to_screen(Point::new(x.w / 2.0 + soft, x.h / 2.0));
+            soften_mesh(&mesh, centre, (edge - centre).length(), (edge - centre).length())
+        }
+        None => mesh,
+    };
     if opaque {
         return vec![egui::Shape::mesh(mesh)];
     }
@@ -1213,6 +1257,14 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_preview(true);
         host
+    }
+
+    #[test]
+    fn soft_edge_alpha_fades_at_the_outline() {
+        assert_eq!(soft_edge_factor(0.0, 100.0, 10.0), 1.0);
+        assert_eq!(soft_edge_factor(95.0, 100.0, 10.0), 0.5);
+        assert_eq!(soft_edge_factor(100.0, 100.0, 10.0), 0.0);
+        assert_eq!(soft_edge_factor(120.0, 100.0, 10.0), 0.0);
     }
 
     #[test]
