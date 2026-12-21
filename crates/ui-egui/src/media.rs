@@ -369,10 +369,12 @@ impl MediaHost {
         for id in ended {
             self.stop(id);
         }
+        let active_slide = session.active().and_then(|d| d.doc.slides.get(d.selection.slide).map(|s| s.id));
         session.media_status = self
             .owners
-            .keys()
-            .filter_map(|id| {
+            .iter()
+            .filter(|(_, owned)| owned.slide.is_none_or(|s| Some(s) == active_slide))
+            .filter_map(|(id, _)| {
                 self.player.status(key(*id)).map(|s| {
                     (
                         *id,
@@ -410,40 +412,46 @@ impl MediaHost {
 
     /// Carry out a `media.*` request from the engine for presentation `doc_uid`.
     /// `slide` is the slide the request comes from: shape ids are only unique per slide.
-    pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) {
+    pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) -> bool {
         self.ensure_doc(doc_uid);
-        let Some(clip) = clip_on(doc, slide, id) else { return };
-        let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return };
+        let Some(clip) = clip_on(doc, slide, id) else { return false };
+        let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return false };
         let live = self.owners.get(&id);
         let live_matches = live.is_some_and(|owned| owned.clip.media == clip.media);
         if let Some(owned) = live
             && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id))
         {
-            return;
+            return false;
         }
         let t = ms.map(|v| v as f64 / 1000.0);
         match action {
             "play" => {
                 self.play(doc_uid, doc, id, &clip, t, owner);
                 self.mark_voice_slide(id, slide_id);
+                true
             }
-            "pause" if live_matches => self.pause(id),
+            "pause" if live_matches => {
+                self.pause(id);
+                true
+            }
             "toggle" => {
-                let was_same = live_matches;
                 self.toggle(doc_uid, doc, id, &clip, owner);
-                if !was_same {
-                    self.mark_voice_slide(id, slide_id);
-                }
+                self.mark_voice_slide(id, slide_id);
+                true
             }
-            "stop" if live_matches => self.stop(id),
+            "stop" if live_matches => {
+                self.stop(id);
+                true
+            }
             "seek" => {
                 let new_voice = !live_matches;
                 self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner);
                 if new_voice {
                     self.mark_voice_slide(id, slide_id);
                 }
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 }

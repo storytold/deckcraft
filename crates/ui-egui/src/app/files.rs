@@ -590,7 +590,9 @@ impl SlideApp {
                                 show.media_origin.insert(shape, slide);
                             }
                         }
-                        self.media.request(uid, &doc, index, &action, (shape, ms), owner);
+                        if !self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
+                            self.set_status("Media is already playing on another slide with the same shape id");
+                        }
                     }
                 }
             }

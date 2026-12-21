@@ -568,8 +568,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         if (show.rehearse || (show.record && show.record_view.captured))
             && crate::show::save_take(app, &mut show, now) == crate::show::TakeSave::Failed
         {
-            // Keep the Record view and the staged take open so the failed save can be retried.
+            // Keep the Record view and the staged take open for retry, with capture stopped.
             show.record_view.captured = true;
+            show.stop_take_capture(now);
             app.show = Some(show);
             return;
         }

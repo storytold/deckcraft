@@ -1330,6 +1330,11 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
+/// Drain delayed automatic clips during hidden show playback.
+pub(crate) fn run_pending_media_hidden(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    media::run_pending_media(app, show, doc_uid, doc, now);
+}
+
 /// Whether every slide the staged take writes to still holds the identity it was recorded on.
 fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
     if show.take_slide_mismatch {

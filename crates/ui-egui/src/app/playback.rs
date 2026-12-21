@@ -159,8 +159,8 @@ impl SlideApp {
         {
             self.session.set_active(i);
         }
-        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else { return };
-        let Some(show) = self.show.as_mut() else { return };
+        let Some((doc_uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
+        let Some(mut show) = self.show.take() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
             show.presenter_grid = false;
@@ -170,9 +170,11 @@ impl SlideApp {
             // Anchoring that stale time to `now` would move the hidden clock backwards if the
             // window hides before the next full pass. The show page body calls
             // `observe_visible_frame` on every visible full pass with the current pass time.
+            self.show = Some(show);
             return;
         }
         if !show.hidden_started() {
+            self.show = Some(show);
             return;
         }
         let input_time = frame::clock(ctx);
@@ -185,11 +187,13 @@ impl SlideApp {
             self.show = None;
             return;
         }
+        crate::show::run_pending_media_hidden(self, &mut show, doc_uid, &doc, show_time);
         if let Some(deadline) = show.next_wake(&doc, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
+        self.show = Some(show);
     }
 }
 
