@@ -66,7 +66,7 @@ impl SlideApp {
     /// decks, stops them. The editor's media also stops when its slide is left. This runs from
     /// `logic` on every call so a minimized window keeps playing; texture upload stays in `ui`.
     pub(super) fn tick_media_clock(&mut self, ctx: &egui::Context) {
-        let uid = self.session.active().map(|d| d.uid);
+        let uid = self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| self.session.active().map(|d| d.uid));
         self.media.set_document(uid);
         if !self.media.any_active() {
             self.session.media_status.clear();

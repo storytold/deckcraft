@@ -150,36 +150,29 @@ impl SlideApp {
     /// and advances from there. A forced hidden paint draws the current state but does not
     /// advance it a second time, and no paused-show product policy is invented.
     pub(crate) fn tick_hidden_show(&mut self, ctx: &egui::Context, now: web_time::Instant) {
-        let previous_active = self.session.active_index();
         let visible = WindowHost::of(ctx).visible();
-        // Hidden playback must read the show's own deck, never whichever presentation became
-        // active while the window was hidden.
-        if let Some(uid) = self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0)
-            && self.session.active().is_some_and(|d| d.uid != uid)
-            && let Some(i) = self.session.documents().iter().position(|d| d.uid == uid)
-        {
-            self.session.set_active(i);
-        }
-        let owner_missing =
-            self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).is_some_and(|uid| self.session.active().is_none_or(|d| d.uid != uid));
-        if owner_missing {
-            if let Some(show) = self.show.take()
-                && show.mic_tried
-            {
-                self.stop_mic();
-            }
-            self.media.stop_owned(crate::media::Owner::Show);
-            self.restore_active(previous_active);
-            return;
-        }
-        let Some((doc_uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
-            self.restore_active(previous_active);
-            return;
+        // Hidden playback reads the show's own deck directly, without switching the active
+        // document (which would bump the active generation and stop bound media).
+        let owner_uid = self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0);
+        let (doc_uid, doc) = match owner_uid {
+            Some(uid) => match self.session.documents().iter().find(|d| d.uid == uid).map(|d| (d.uid, d.doc.clone())) {
+                Some(pair) => pair,
+                None => {
+                    if let Some(show) = self.show.take()
+                        && show.mic_tried
+                    {
+                        self.stop_mic();
+                    }
+                    self.media.stop_owned(crate::media::Owner::Show);
+                    return;
+                }
+            },
+            None => match self.session.active().map(|d| (d.uid, d.doc.clone())) {
+                Some(pair) => pair,
+                None => return,
+            },
         };
-        let Some(mut show) = self.show.take() else {
-            self.restore_active(previous_active);
-            return;
-        };
+        let Some(mut show) = self.show.take() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {
             // A web popup closed with its grid open must not hold auto-advance while this tab is hidden (#1866).
             show.presenter_grid = false;
@@ -190,12 +183,10 @@ impl SlideApp {
             // window hides before the next full pass. The show page body calls
             // `observe_visible_frame` on every visible full pass with the current pass time.
             self.show = Some(show);
-            self.restore_active(previous_active);
             return;
         }
         if !show.hidden_started() {
             self.show = Some(show);
-            self.restore_active(previous_active);
             return;
         }
         let input_time = frame::clock(ctx);
@@ -207,7 +198,6 @@ impl SlideApp {
             }
             show.pending_media.clear();
             self.show = None;
-            self.restore_active(previous_active);
             return;
         }
         let held_time = show.clock(show_time);
@@ -218,13 +208,6 @@ impl SlideApp {
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
         }
         self.show = Some(show);
-        self.restore_active(previous_active);
-    }
-
-    fn restore_active(&mut self, previous: Option<usize>) {
-        if let Some(i) = previous.filter(|i| *i < self.session.documents().len()) {
-            self.session.set_active(i);
-        }
     }
 }
 
