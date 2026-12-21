@@ -548,6 +548,9 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
                 crate::show::save_take(app, &mut show, &doc, now);
             }
         } else {
+            // Never leave the app-owned microphone capturing after the show closes, even when the
+            // take cannot be written into the (now different) active deck.
+            app.stop_mic();
             app.set_status("The recording was not saved: its presentation is no longer active.");
         }
         if let Some(host) = app.services.presenter.as_mut() {

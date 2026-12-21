@@ -141,8 +141,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // A refused microphone that the user asks for again gets a new start attempt. Read the
     // failure first: the click clears it.
     let mic_failed = rec.devices.mic.failed;
-    if devices::mic_button(&mut right_ui, rec, now) && mic_failed {
-        show.mic_tried = false;
+    if devices::mic_button(&mut right_ui, rec, now) {
+        if mic_failed {
+            show.mic_tried = false;
+        }
+        // Turning the microphone off during a take stops capture: narration recorded after the
+        // switch must not be kept.
+        if !rec.devices.mic.is_on() && rec.status != RecordStatus::Idle {
+            app.stop_mic();
+            show.mic_ok = false;
+            show.mic_tried = false;
+        }
     }
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();

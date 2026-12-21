@@ -32,10 +32,13 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, m
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
-        if rec.status == RecordStatus::Idle && rec.devices.mic.is_on() {
+        let starting = rec.status == RecordStatus::Idle;
+        rec.toggle_record(show, now);
+        // Start capture after `begin_recording` resets the take's microphone bookkeeping, so a
+        // start failure is kept for the banner and the saved status.
+        if starting && rec.devices.mic.is_on() {
             show.start_mic_capture(mic);
         }
-        rec.toggle_record(show, now);
         return true;
     }
     false

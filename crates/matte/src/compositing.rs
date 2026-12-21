@@ -190,7 +190,9 @@ fn blur_frame(frame: &RgbaFrame, radius: u32) -> Result<RgbaFrame, MatteError> {
         }
     }
     let mut scratch = vec![0u8; w as usize * h as usize];
-    for plane in &mut planes[..3] {
+    // Alpha is filtered with the colour: the unpremultiply below must use the filtered coverage,
+    // or a transparent pixel's zero colour would be given full weight in the average.
+    for plane in &mut planes[..4] {
         for _ in 0..2 {
             box_blur(plane, &mut scratch, w, h, radius, true);
             box_blur(&scratch, plane, w, h, radius, false);
