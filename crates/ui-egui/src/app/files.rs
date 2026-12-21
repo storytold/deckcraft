@@ -468,6 +468,9 @@ impl SlideApp {
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            return self.file_failure("Finish or discard the recording before Save As".into());
+        }
         if let Err(message) = self.commit_take_before_save(Some(uid)) {
             return self.file_failure(message);
         }
@@ -598,27 +601,43 @@ impl SlideApp {
                     }
                 }
                 UiRequest::Media { action, shape, ms, uid: request_uid, slide } => {
+                    // The command resolved `shape` on its recorded document and slide; use that
+                    // document even if a later batch entry switched the active window.
+                    let document = self.session.documents().iter().find(|d| d.uid == request_uid).map(|d| (d.uid, d.doc.clone()));
+                    let Some((uid, doc)) = document else {
+                        let message = "The presentation for the media command is closed";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    };
+                    let Some(index) = doc.slides.iter().position(|s| s.id == slide) else {
+                        let message = "The media slide is no longer present";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    };
+                    let show_conflict = self.show.as_ref().is_some_and(|show| show.doc_uid != 0 && show.doc_uid != uid);
+                    if show_conflict {
+                        let message = "A slide show is running for another presentation";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    }
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on its recorded document and slide.
-                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone()))
-                        && uid == request_uid
-                        && let Some(index) = doc.slides.iter().position(|s| s.id == slide)
-                    {
-                        let target = crate::media::media_shape_clip_on(&doc, index, shape);
-                        let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
-                        if self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
-                            let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || show.doc_uid == uid);
-                            if show_owns && let Some(show) = self.show.as_mut() {
-                                show.cancel_pending_media(shape, Some(slide));
-                                if !matches!(action.as_str(), "pause" | "stop") && !existing_same {
-                                    show.media_origin.insert(shape, slide);
-                                }
+                    let target = crate::media::media_shape_clip_on(&doc, index, shape);
+                    let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
+                    if self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
+                        let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || show.doc_uid == uid);
+                        if show_owns && let Some(show) = self.show.as_mut() {
+                            show.cancel_pending_media(shape, Some(slide));
+                            if !matches!(action.as_str(), "pause" | "stop") && !existing_same {
+                                show.media_origin.insert(shape, slide);
                             }
-                        } else {
-                            let message = "Media is already playing on another slide with the same shape id";
-                            self.set_status(message);
-                            self.queued_start_error = Some(message.into());
                         }
+                    } else {
+                        let message = "Media is already playing on another slide with the same shape id";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
                     }
                 }
             }

@@ -591,6 +591,8 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
+    let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
+    let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
@@ -602,12 +604,13 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             serializing_command(cid, &cparams)
         })
         && split > 0
-        && commands[..split].iter().any(|command| command.get("id").and_then(Value::as_str) == Some("edit.undo"))
+        && commands[..split].iter().any(command_has_undo)
     {
         match app.run("edit.batch", json!({"commands": &commands[..split]})) {
             Ok(value) => undo_prefix = Some(value),
             Err(error) => return err(error.to_string()),
         }
+        apply_show_provenance(app, false, owner_uid, previous_revision);
         params["commands"] = json!(commands[split..]);
     }
     if serializing_command(id, &params) {
@@ -615,11 +618,13 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
                 if !top_batch {
+                    apply_show_provenance(app, false, owner_uid, previous_revision);
                     return err(message);
                 }
                 continue;
             }
             if let Err(message) = app.commit_take_before_save(target.uid) {
+                apply_show_provenance(app, false, owner_uid, previous_revision);
                 return err(message);
             }
         }
@@ -627,8 +632,6 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let starts_show = show_start_command(id, &params);
     let direct_show = id == "show.start" || id == "view.reading";
     let previous_instance = app.show_instance;
-    let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
-    let previous_revision = session_revision(app, owner_uid);
     // app.run drains queued StartShow requests, so queued-show provenance must be set first.
     app.next_show_from_control = starts_show && !direct_show;
     app.queued_start_error = None;
@@ -659,12 +662,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     };
     app.next_show_from_control = false;
     let created = starts_show && direct_show && app.show_instance != previous_instance;
-    let edited = session_revision(app, owner_uid) != previous_revision;
-    if (created || edited)
-        && let Some(show) = app.show.as_mut()
-    {
-        show.agent_started = true;
-    }
+    apply_show_provenance(app, created, owner_uid, previous_revision);
     if let Some(message) = app.queued_start_error.take() {
         let detail = match &result {
             Ok(value) => value.to_string(),
@@ -675,11 +673,28 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     wrap(result)
 }
 
+fn apply_show_provenance(app: &mut SlideApp, created: bool, owner_uid: Option<u64>, previous_revision: Option<u64>) {
+    let edited = session_revision(app, owner_uid) != previous_revision;
+    if (created || edited)
+        && let Some(show) = app.show.as_mut()
+    {
+        show.agent_started = true;
+    }
+}
+
+fn command_has_undo(command: &Value) -> bool {
+    match command.get("id").and_then(Value::as_str) {
+        Some("edit.undo") => true,
+        Some("edit.batch") => command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(command_has_undo)),
+        _ => false,
+    }
+}
+
 fn preview_command_changes_capture(params: &Value) -> bool {
     params.get("on").and_then(Value::as_bool) != Some(false) || params.get("device").is_some_and(|device| !device.is_null())
 }
 
-fn export_write_paths(app: &SlideApp, params: &Value, path: &str) -> Vec<String> {
+fn export_write_paths(params: &Value, path: &str, slides: usize) -> Vec<String> {
     let pth = std::path::Path::new(path);
     let ext = pth.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let format = params.get("format").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| ext.clone());
@@ -689,7 +704,6 @@ fn export_write_paths(app: &SlideApp, params: &Value, path: &str) -> Vec<String>
     if !image || !all || slide.is_some() {
         return vec![path.to_string()];
     }
-    let slides = app.session.active().map(|d| d.doc.slides.len()).unwrap_or(1);
     if slides <= 1 {
         return vec![path.to_string()];
     }
@@ -698,10 +712,10 @@ fn export_write_paths(app: &SlideApp, params: &Value, path: &str) -> Vec<String>
     (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
 }
 
-fn command_write_error(app: &SlideApp, id: &str, params: &Value) -> Option<String> {
+fn command_write_error(id: &str, params: &Value, slides: usize) -> Option<String> {
     if id == "file.export" {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
-            for out in export_write_paths(app, params, path) {
+            for out in export_write_paths(params, path, slides) {
                 if let Err(error) = deckcraft_engine::file_access::check_write(&out) {
                     return Some(error);
                 }
@@ -717,7 +731,8 @@ fn command_write_error(app: &SlideApp, id: &str, params: &Value) -> Option<Strin
 }
 
 fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
-    if let Some(error) = command_write_error(app, id, params) {
+    let slides = app.session.active().map(|d| d.doc.slides.len()).unwrap_or(1);
+    if let Some(error) = command_write_error(id, params, slides) {
         return Err(error);
     }
     if id == "edit.batch"
@@ -759,17 +774,19 @@ fn valid_batch_commands(commands: &[Value]) -> bool {
 /// writes or closes them; `window.next` entries advance the simulated active document.
 fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<PreflightTarget> {
     let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
+    let slide_counts: std::collections::HashMap<u64, usize> = app.session.documents().iter().map(|d| (d.uid, d.doc.slides.len())).collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
-    collect_serializing_targets(app, id, params, &uids, &mut active, &mut out, false);
+    collect_serializing_targets(id, params, &uids, &mut slide_counts.clone(), &mut active, &mut out, false);
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_serializing_targets(
-    app: &SlideApp,
     id: &str,
     params: &Value,
     uids: &[u64],
+    slide_counts: &mut std::collections::HashMap<u64, usize>,
     active: &mut usize,
     out: &mut Vec<PreflightTarget>,
     in_batch: bool,
@@ -782,8 +799,24 @@ fn collect_serializing_targets(
         *active = next.min(uids.len() - 1);
         return;
     }
+    if id == "slide.new"
+        && let Some(uid) = uids.get(*active)
+    {
+        *slide_counts.entry(*uid).or_insert(0) += 1;
+        return;
+    }
+    if id == "slide.delete"
+        && let Some(uid) = uids.get(*active)
+    {
+        let removed = params.get("ids").and_then(Value::as_array).map(|ids| ids.len()).unwrap_or(1);
+        let count = slide_counts.entry(*uid).or_insert(0);
+        *count = count.saturating_sub(removed);
+        return;
+    }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") && !(in_batch && id == "file.close") {
-        out.push(PreflightTarget { uid: uids.get(*active).copied(), write_error: command_write_error(app, id, params) });
+        let uid = uids.get(*active).copied();
+        let slides = uid.and_then(|uid| slide_counts.get(&uid).copied()).unwrap_or(1);
+        out.push(PreflightTarget { uid, write_error: command_write_error(id, params, slides) });
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
@@ -792,7 +825,7 @@ fn collect_serializing_targets(
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            collect_serializing_targets(app, id, &params, uids, active, out, true);
+            collect_serializing_targets(id, &params, uids, slide_counts, active, out, true);
         }
     }
 }
