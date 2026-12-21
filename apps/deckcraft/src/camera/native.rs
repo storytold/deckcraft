@@ -483,6 +483,18 @@ fn map_error(error: cameras::Error) -> CameraError {
 mod tests {
     use super::*;
 
+    /// A header's declared size is what the decoder would allocate; it must be readable before
+    /// the frame reaches `to_rgba8`.
+    #[test]
+    fn jpeg_header_dimensions_are_read_before_decode() {
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];
+        jpeg.extend_from_slice(&[0x20, 0x00]); // height 8192
+        jpeg.extend_from_slice(&[0x20, 0x01]); // width 8193
+        jpeg.extend_from_slice(&[0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(jpeg_dimensions(&jpeg), Some((8193, 8192)));
+        assert!(frame_pixels(8193, 8192).is_none(), "the header size is rejected before decoding");
+    }
+
     #[test]
     fn a_terminal_failure_survives_a_full_channel() {
         let (tx, rx) = mpsc::sync_channel(EVENT_CAPACITY);

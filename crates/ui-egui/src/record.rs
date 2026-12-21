@@ -332,3 +332,16 @@ pub(crate) fn bar(app: &mut SlideApp, ctx: &egui::Context) {
 fn target_gone(e: &str) -> bool {
     e.contains("the presentation it was chosen for is closed") || e.contains("was not applied:")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rounding before the split keeps the minute boundary from producing `0:60.0`.
+    #[test]
+    fn elapsed_text_rounds_at_the_minute_boundary() {
+        assert_eq!(elapsed_text(59.99), "1:00.0");
+        assert_eq!(elapsed_text(59.94), "0:59.9");
+        assert_eq!(elapsed_text(0.0), "0:00.0");
+    }
+}
