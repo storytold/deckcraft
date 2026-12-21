@@ -89,7 +89,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// Drop a clip's pending automatic start: the presenter took it over by hand, so the deadline
 /// must not fire the clip back up (or resume a manual pause) later.
 pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId, slide_id: Option<SlideId>) {
-    show.pending_media.retain(|(pending, _, scheduled)| *pending != id || slide_id != Some(*scheduled));
+    show.cancel_pending_media(id, slide_id);
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless

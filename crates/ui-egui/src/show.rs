@@ -114,8 +114,6 @@ pub struct Show {
     take_sealed: bool,
     /// The last save of this take failed; a close request holds instead of retrying every pass.
     take_save_failed: bool,
-    /// The slide order changed at any point during capture, even if it was restored before save.
-    take_slides_changed: bool,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
@@ -307,6 +305,7 @@ impl Show {
     /// slide starts an ended show.
     pub fn new(doc: &Presentation, from: usize, reading: bool, presenter: bool) -> Self {
         let state = ShowState::start_at(doc, from);
+        let state_slide = state.slide;
         Show {
             view: craft::behavior::CanvasView::new(egui::Rect::NOTHING, Point::ORIGIN, 1.0),
             zoomed: false,
@@ -335,7 +334,6 @@ impl Show {
             take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
             take_sealed: false,
             take_save_failed: false,
-            take_slides_changed: false,
             record_paused_at: None,
             pause_slide: None,
             pause_entered: false,
@@ -386,7 +384,7 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             media_origin: std::collections::HashMap::new(),
-            camera_slide: 0,
+            camera_slide: state_slide,
             pending_media: vec![],
             agent_started: false,
             hidden_anchor: None,
@@ -463,7 +461,6 @@ impl Show {
     /// separate concern, so a minimized show keeps playing instead of inventing a pause policy.
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64, mic: Option<&mut (dyn MicIn + 'static)>) -> bool {
-        self.note_slide_order(doc);
         let now = self.clock(now);
         self.last_now = self.last_now.max(now);
         self.tick_triggers(doc, now);
@@ -630,14 +627,11 @@ impl Show {
         self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
         self.take_sealed = false;
         self.take_save_failed = false;
-        self.take_slides_changed = false;
     }
 
-    /// Remember a slide structure change at any point during capture, even if later restored.
-    pub(crate) fn note_slide_order(&mut self, doc: &Presentation) {
-        if !self.take_slides_changed && doc.slides.iter().map(|slide| slide.id).collect::<Vec<_>>() != self.take_slides {
-            self.take_slides_changed = true;
-        }
+    /// Cancel a delayed automatic start for one shape on the given slide.
+    pub(crate) fn cancel_pending_media(&mut self, id: ShapeId, slide_id: Option<SlideId>) {
+        self.pending_media.retain(|(pending, _, scheduled)| *pending != id || slide_id != Some(*scheduled));
     }
 
     /// Open the microphone for a take. A failed start is remembered for the status line and
@@ -686,7 +680,6 @@ impl Show {
         self.current_slide = self.state.slide;
         self.pending_departure = None;
         self.drained_departure = None;
-        self.take_slides_changed = false;
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -1319,6 +1312,19 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
+/// Whether every slide the staged take writes to still holds the identity it was recorded on.
+fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
+    let recorded = show
+        .timings
+        .iter()
+        .map(|(i, _)| *i)
+        .chain(show.recorded.iter().map(|(i, ..)| *i))
+        .chain(show.narration.iter().map(|(i, ..)| *i))
+        .chain(show.laser_saved.iter().map(|(i, _)| *i))
+        .chain(std::iter::once(show.current_slide));
+    recorded.into_iter().all(|i| doc.slides.get(i).map(|s| s.id) == show.take_slides.get(i).copied())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TakeSave {
     Saved,
@@ -1400,7 +1406,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         return TakeSave::Failed;
     };
     let doc = app.session.documents()[owner_idx].doc.clone();
-    if show.take_slides_changed || doc.slides.iter().map(|s| s.id).collect::<Vec<_>>() != show.take_slides {
+    if !take_slides_match(show, &doc) {
         if show.mic_tried {
             app.stop_mic();
         }

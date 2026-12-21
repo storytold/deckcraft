@@ -579,11 +579,15 @@ impl SlideApp {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
                     // The command resolved `shape` on the editor's slide, also while a show runs.
                     if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
-                        if self.show.is_some()
+                        let target = crate::media::clip_on(&doc, slide, shape);
+                        let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
+                        if let Some(show) = self.show.as_mut()
                             && let Some(slide_id) = doc.slides.get(slide).map(|s| s.id)
-                            && let Some(show) = self.show.as_mut()
                         {
-                            show.media_origin.insert(shape, slide_id);
+                            show.cancel_pending_media(shape, Some(slide_id));
+                            if !matches!(action.as_str(), "pause" | "stop") && !existing_same {
+                                show.media_origin.insert(shape, slide_id);
+                            }
                         }
                         self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
                     }

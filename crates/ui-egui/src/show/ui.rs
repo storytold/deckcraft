@@ -66,7 +66,6 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
-    show.note_slide_order(&doc);
     show.drain_pending_narration(app.services.mic.as_deref_mut());
     if !show.started {
         show.presenter = match show.presenter_start {
@@ -493,14 +492,15 @@ fn media_bar(
         let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
         super::media::cancel_pending_media(show, id, slide_id);
     }
+    let existing_same = app.media.clip(id).is_some_and(|c| c.media == clip.media);
     if result.toggle {
-        if let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
+        if !existing_same && let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
             show.media_origin.insert(id, slide_id);
         }
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
-        if let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
+        if !existing_same && let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
             show.media_origin.insert(id, slide_id);
         }
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
