@@ -1351,6 +1351,9 @@ fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
     if show.take_slide_mismatch {
         return false;
     }
+    if show.take_slides.len() != doc.slides.len() || show.take_slides.iter().zip(&doc.slides).any(|(id, slide)| *id != slide.id) {
+        return false;
+    }
     if show.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {
         return false;
     }

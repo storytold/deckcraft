@@ -112,6 +112,23 @@ fn a_failed_take_save_keeps_the_take_open() {
 
 /// A slide structure change during a take discards it with a distinct outcome instead of
 /// reporting a normal save.
+/// Saving after a staged take's slides changed reports the discard instead of saving silently.
+#[test]
+fn saving_a_changed_take_refuses_and_reports_the_discard() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    app.show = Some(show);
+    assert!(app.commit_take_before_save(Some(uid)).is_err(), "a discarded take refuses the save");
+    assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
+}
+
 #[test]
 fn a_take_with_changed_slides_is_discarded_not_saved() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());

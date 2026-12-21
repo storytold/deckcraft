@@ -324,6 +324,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if let Err(message) = check_serializing_write_paths(app, command, p) {
                 return err(message);
             }
+            crate::panels::flush_alt_text(app);
             let uid = app.session.active().map(|d| d.uid);
             if let Err(message) = app.commit_take_before_save(uid) {
                 return err(message);
@@ -597,7 +598,8 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let mut undo_prefix: Option<Value> = None;
     let mut prefix_start_error: Option<String> = None;
     let mut split_undo: Option<SplitUndo> = None;
-    let split_snapshot = app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.undo.len()));
+    let split_snapshot =
+        app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.undo.len(), app.session.tool.vertex_kind.clone()));
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
@@ -617,15 +619,16 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
         prefix_start_error = app.queued_start_error.take();
-        if let Some((uid, before, selection, before_len)) = split_snapshot {
+        if let Some((uid, before, selection, before_len, vertex_kind)) = split_snapshot {
             let current = app.session.documents().iter().find(|d| d.uid == uid);
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
             let prefix_len = current.map(|d| d.history.undo.len()).unwrap_or(before_len);
-            split_undo = Some(SplitUndo { uid, before, selection, before_len, prefix_changed, prefix_len });
+            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, prefix_changed, prefix_len });
         }
         params["commands"] = json!(commands[split..]);
     }
     if serializing_command(id, &params) {
+        crate::panels::flush_alt_text(app);
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
@@ -695,6 +698,7 @@ struct SplitUndo {
     uid: u64,
     before: Arc<deckcraft_model::Presentation>,
     selection: Selection,
+    vertex_kind: Option<(deckcraft_model::ShapeId, usize, usize, String)>,
     before_len: usize,
     prefix_changed: bool,
     prefix_len: usize,
@@ -709,7 +713,7 @@ fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
     app.session.truncate_undo(state.uid, state.before_len);
     let changed = app.session.documents().iter().find(|d| d.uid == state.uid).is_some_and(|d| !Arc::ptr_eq(&state.before, &d.doc));
     if changed {
-        app.session.push_undo_state(state.uid, state.before, state.selection, "Batch Edit");
+        app.session.push_undo_state(state.uid, state.before, state.selection, state.vertex_kind, "Batch Edit");
     }
 }
 
@@ -882,6 +886,7 @@ fn collect_serializing_targets(
             "slide.last" => sim.current = last,
             _ => {}
         }
+        sim.selected = vec![sim.ids[sim.current]];
         return;
     }
     if id == "slide.new"
@@ -901,9 +906,15 @@ fn collect_serializing_targets(
         });
         if layout_ok && let Some(sim) = sims.get_mut(uid) {
             let next_id = sim.ids.iter().copied().max().map_or(0, |id| id.saturating_add(1));
-            sim.ids.push(next_id);
-            sim.current = sim.ids.len() - 1;
-            sim.selected.clear();
+            let at = params
+                .get("at")
+                .and_then(Value::as_u64)
+                .map(|v| v as usize)
+                .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
+                .min(sim.ids.len());
+            sim.ids.insert(at, next_id);
+            sim.current = at;
+            sim.selected = vec![next_id];
         }
         return;
     }

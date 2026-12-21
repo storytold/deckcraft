@@ -946,10 +946,20 @@ impl SlideApp {
             self.set_status(message);
             return Err(message.into());
         }
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
-            let message = "Recording not saved; the presentation was not saved";
-            self.set_status(message);
-            return Err(message.into());
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            match self.commit_open_take() {
+                crate::show::TakeSave::Saved => {}
+                crate::show::TakeSave::Discarded => {
+                    let message = "Recording discarded: the slides changed during the take; the presentation was not saved";
+                    self.set_status(message);
+                    return Err(message.into());
+                }
+                crate::show::TakeSave::Failed => {
+                    let message = "Recording not saved; the presentation was not saved";
+                    self.set_status(message);
+                    return Err(message.into());
+                }
+            }
         }
         Ok(())
     }
