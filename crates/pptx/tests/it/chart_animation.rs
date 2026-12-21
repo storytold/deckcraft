@@ -324,6 +324,42 @@ fn painter_does_not_reuse_chart_selectors_for_another_documents_matching_shape_i
 }
 
 #[test]
+fn painter_does_not_reuse_chart_selectors_on_another_slide_with_the_same_shape_id() {
+    let mut p = deckcraft_pptx::import(&fixture(true, false)).expect("import source");
+    let mut destination = p.slides[0].as_ref().clone();
+    destination.id = SlideId(p.alloc_id().expect("slide id"));
+    destination.animations.clear();
+    let ShapeKind::Chart(chart) = &mut destination.shapes[0].kind else { panic!("expected chart") };
+    chart.series.truncate(1);
+    p.slides.push(Arc::new(destination));
+
+    let bytes = deckcraft_pptx::export(&p).expect("export two slides");
+    let p = deckcraft_pptx::import(&bytes).expect("import two slides");
+    let shape = p.slides[0].shapes[0].id;
+    assert_eq!(p.slides[1].shapes[0].id, shape, "shape IDs can be reused on separate slides");
+    assert_ne!(p.slides[0].id, p.slides[1].id);
+    let expected = p.slides[0].animations.clone();
+    assert!(expected.iter().all(|a| a.chart_target.is_some() && a.chart_build.is_some()));
+
+    let mut session = deckcraft_engine::Session::new();
+    session.add_document(deckcraft_engine::DocState::new(p, None, "Painter slide identity probe".into()));
+    session.execute("animation.painter", &serde_json::json!({"id": shape.0, "sticky": true})).expect("pick source chart");
+    session.select(|_, sel| sel.slide = 1).expect("select destination slide");
+    session.execute("animation.painterApply", &serde_json::json!({"ids": [shape.0]})).expect("paint destination chart");
+
+    let doc = &session.doc().expect("doc").doc;
+    let mut ordinary_effects = expected.clone();
+    for animation in &mut ordinary_effects {
+        animation.chart_target = None;
+        animation.chart_build = None;
+    }
+    assert_eq!(doc.slides[1].animations, ordinary_effects);
+    session.select(|_, sel| sel.slide = 0).expect("return to source slide");
+    session.execute("animation.painterApply", &serde_json::json!({"ids": [shape.0]})).expect("paint source chart");
+    assert_eq!(session.doc().expect("doc").doc.slides[0].animations, expected);
+}
+
+#[test]
 fn painter_drops_chart_selectors_after_undo_reuses_the_source_shape_id() {
     let mut p = deckcraft_pptx::import(&fixture(true, false)).expect("import");
     let mut other = p.slides[0].as_ref().clone();
