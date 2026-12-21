@@ -446,8 +446,9 @@ pub(crate) fn prepare(
         size,
         doc: Arc::as_ptr(doc) as usize,
         master: master_ptr(doc, slide),
-        ink_until_ms: ((show.preview_only || show.recording_preview) && show.recorded.iter().any(|(index, ..)| *index == slide))
-            .then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
+        ink_until_ms: ((show.preview_only || show.recording_preview)
+            && (show.recorded.iter().any(|(index, ..)| *index == slide) || slide_has_timed_ink(doc, slide)))
+        .then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
@@ -685,6 +686,18 @@ fn prepare_transition(
         frame.layers = transition_layers(&tr.kind, &tr.option, tr.reverse, p, doc.slide_size.width / doc.slide_size.height.max(1.0));
     }
     ctx.request_repaint();
+}
+
+/// Whether the slide carries recorded ink whose visible set changes with the playback cutoff.
+fn slide_has_timed_ink(doc: &Presentation, slide: usize) -> bool {
+    let Some(slide) = doc.slides.get(slide) else { return false };
+    let mut timed = false;
+    deckcraft_model::walk(&slide.shapes, &mut |shape, _| {
+        if let deckcraft_model::ShapeKind::Ink { strokes } = &shape.kind {
+            timed |= strokes.iter().any(|stroke| stroke.at_ms.is_some());
+        }
+    });
+    timed
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.
