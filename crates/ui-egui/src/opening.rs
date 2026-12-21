@@ -103,6 +103,10 @@ impl SlideApp {
             let Some(o) = self.opening.take() else { continue };
             match finished.result {
                 Ok(f) => {
+                    if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.has_pending_notes()) {
+                        self.notify("finish the recorded take or notes edit before opening another presentation");
+                        continue;
+                    }
                     // Adoption belongs to the command path so it remains journaled and guarded.
                     let token = self.session.stage_loaded(f);
                     match self.session.execute("file.adopt", &serde_json::json!({"path": o.path, "token": token})) {
