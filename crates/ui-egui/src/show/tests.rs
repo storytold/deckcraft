@@ -2577,6 +2577,25 @@ fn stopping_after_a_paused_slide_change_rebases_the_new_slide_to_stop() {
     show.stop_recording_at(20.0);
     assert!((show.step_start - 18.0).abs() < 1e-9, "an unchanged visit keeps the full-pause shift");
     assert!((show.pending_media[0].1 - 22.0).abs() < 1e-9, "its delayed media shifts by the pause");
+
+    // A slide entered during the pause with a five-second transition has its animation clock
+    // delayed by that transition; Stop keeps the delay while rebasing the slide origin.
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
+    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    show.pause_recording(10.0);
+    let action = show.state.next(&doc);
+    assert_eq!(action, ShowAction::Slide(1));
+    assert!(show.apply(action, &doc, 12.0));
+    assert!((show.step_start - 17.0).abs() < 1e-9, "the entry animation waits for the five-second transition");
+    show.stop_recording_at(14.0);
+    assert!((show.slide_start - 14.0).abs() < 1e-9, "the slide origin rebases to Stop");
+    assert!((show.step_start - 19.0).abs() < 1e-9, "the animation clock keeps its five-second delay after rebasing: {}", show.step_start);
 }
 
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide

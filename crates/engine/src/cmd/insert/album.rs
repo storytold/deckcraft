@@ -370,45 +370,75 @@ fn image_px(bytes: &[u8], svg: bool) -> (f64, f64) {
         .unwrap_or((4.0, 3.0))
 }
 
-/// The root `<svg>` dimensions in pixels, from `width`/`height` or the `viewBox`. The sniffer
-/// only reads the first bytes, so scan the whole file for the tag (comments can be long).
+/// The root `<svg>` dimensions in pixels, from complete `width`/`height` lengths or the
+/// `viewBox`. The XML reader finds the actual document root, so long comments or processing
+/// instructions before it cannot supply fake attributes.
 fn svg_px(bytes: &[u8]) -> Option<(f64, f64)> {
-    let at = bytes.windows(4).position(|w| w.eq_ignore_ascii_case(b"<svg"))?;
-    let end = bytes[at..].iter().position(|&b| b == b'>')? + at;
-    let tag = std::str::from_utf8(&bytes[at..=end]).ok()?;
-    let attr = |name: &str| -> Option<&str> {
-        let mut rest = tag;
-        while let Some(idx) = rest.find(name) {
-            let before = rest[..idx].chars().next_back();
-            let after = rest[idx + name.len()..].chars().next();
-            if (before.is_some_and(char::is_whitespace) || before == Some('<')) && after == Some('=') {
-                let value = rest[idx + name.len() + 1..].trim_start();
-                let quote = value.chars().next().filter(|c| *c == '"' || *c == '\'')?;
-                let value = &value[1..];
-                return value.find(quote).map(|end| &value[..end]);
-            }
-            rest = &rest[idx + name.len()..];
-        }
-        None
-    };
-    let len = |s: &str| -> Option<f64> {
-        let s = s.trim();
-        if s.ends_with('%') {
-            return None;
-        }
-        let end = s.chars().position(|c| !c.is_ascii_digit() && c != '.' && c != '-' && c != '+').unwrap_or(s.len());
-        let v: f64 = s[..end].parse().ok()?;
-        (v.is_finite() && v > 0.0).then_some(v)
-    };
-    if let (Some(w), Some(h)) = (attr("width").and_then(len), attr("height").and_then(len)) {
+    let root = craft_xml::Options::local().parse(bytes).ok()?;
+    if !root.local().eq_ignore_ascii_case("svg") {
+        return None;
+    }
+    let len = |name: &str| -> Option<f64> { root.attr_local(name).and_then(svg_length) };
+    if let (Some(w), Some(h)) = (len("width"), len("height")) {
         return Some((w, h));
     }
-    let view = attr("viewBox")?;
-    let nums: Vec<f64> = view.split([' ', '\t', '\n', '\r', ',']).filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
+    let view = root.attr_local("viewBox")?;
+    let nums: Vec<f64> = view.split(|c: char| c.is_ascii_whitespace() || c == ',').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect();
     if nums.len() == 4 && nums[2].is_finite() && nums[3].is_finite() && nums[2] > 0.0 && nums[3] > 0.0 {
         return Some((nums[2], nums[3]));
     }
     None
+}
+
+/// A complete SVG length in CSS pixels: the number (including exponent notation) and unit must
+/// both parse, so `3e2` is 300 while an unsupported unit or a numeric prefix falls back.
+fn svg_length(value: &str) -> Option<f64> {
+    let s = value.trim();
+    let bytes = s.as_bytes();
+    let mut at = 0;
+    if bytes.get(at).is_some_and(|b| matches!(b, b'+' | b'-')) {
+        at += 1;
+    }
+    let mut digits = 0;
+    while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+        at += 1;
+        digits += 1;
+    }
+    if bytes.get(at) == Some(&b'.') {
+        at += 1;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+            digits += 1;
+        }
+    }
+    if digits == 0 {
+        return None;
+    }
+    if bytes.get(at).is_some_and(|b| matches!(b, b'e' | b'E')) {
+        at += 1;
+        if bytes.get(at).is_some_and(|b| matches!(b, b'+' | b'-')) {
+            at += 1;
+        }
+        let exp = at;
+        while bytes.get(at).is_some_and(u8::is_ascii_digit) {
+            at += 1;
+        }
+        if at == exp {
+            return None;
+        }
+    }
+    let number: f64 = s[..at].parse().ok()?;
+    let factor = match s[at..].to_ascii_lowercase().as_str() {
+        "" | "px" => 1.0,
+        "in" => 96.0,
+        "cm" => 96.0 / 2.54,
+        "mm" => 96.0 / 25.4,
+        "pt" => 96.0 / 72.0,
+        "pc" => 16.0,
+        _ => return None,
+    };
+    let px = number * factor;
+    (px.is_finite() && px > 0.0).then_some(px)
 }
 
 fn file_stem(name: &str) -> String {
@@ -927,6 +957,27 @@ mod tests {
         assert_eq!(image_px(long.as_bytes(), true), (200.0, 100.0));
         assert_eq!(image_px(b"<svg width=\"72px\" height=\"36px\"></svg>", true), (72.0, 36.0));
         assert_eq!(image_px(b"<svg width=\"50%\" height=\"50%\" viewBox=\"0 0 40 30\"></svg>", true), (40.0, 30.0));
+        assert_eq!(
+            image_px(b"<!-- <svg width=\"10\" height=\"10\"/> --><svg width=\"400\" height=\"300\"></svg>", true),
+            (400.0, 300.0),
+            "a commented example is not the document root"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"3e2\" viewBox=\"0 0 10 10\"></svg>", true),
+            (400.0, 300.0),
+            "the complete exponent length is parsed"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"3e2px\" viewBox=\"0 0 10 10\"></svg>", true),
+            (400.0, 300.0),
+            "an exponent with a supported pixel unit is parsed"
+        );
+        assert_eq!(
+            image_px(b"<svg width=\"400\" height=\"300parsec\" viewBox=\"0 0 400 300\"></svg>", true),
+            (400.0, 300.0),
+            "an unsupported unit falls back to the viewBox instead of taking the numeric prefix"
+        );
+        assert_eq!(image_px(b"<svg width=\"1in\" height=\"2in\"></svg>", true), (96.0, 192.0), "absolute units convert to CSS pixels");
     }
 }
 

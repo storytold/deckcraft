@@ -2473,6 +2473,7 @@ dependencies = [
  "chrono",
  "craft-metafile",
  "craft-mime",
+ "craft-xml",
  "deckcraft-anim",
  "deckcraft-color",
  "deckcraft-fonts",

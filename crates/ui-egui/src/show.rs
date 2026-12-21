@@ -819,9 +819,11 @@ impl Show {
             let moved_visit = self.pause_visit.take().is_some_and(|visit| visit != self.slide_visit);
             if moved_slide || moved_visit {
                 // A slide entered during the pause already has its origins on the new slide:
-                // reset them to the Stop instant and rebuild its delayed media instead of
-                // shifting them by the whole pause as well.
-                self.step_start = now;
+                // rebase them to the Stop instant and rebuild its delayed media instead of
+                // shifting them by the whole pause as well. Shift `step_start` by the same
+                // elapsed time so an entry animation keeps waiting for its transition delay.
+                let elapsed = (now - self.slide_start).max(0.0);
+                self.step_start += elapsed;
                 self.slide_start = now;
                 self.step_end = now;
                 self.media_slide = None;

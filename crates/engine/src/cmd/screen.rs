@@ -314,7 +314,6 @@ pub(crate) fn insert_take(
 fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::path::Path) -> crate::Result<Value> {
     let saved = s.active().map(|st| st.selection.clone());
     let saved_text = s.text_edit_session.clone();
-    let undo_before = s.active().map(|st| st.history.undo.len()).unwrap_or(0);
     let target_slide = slide.or_else(|| saved.as_ref().map(|sel| sel.slide));
     if let Some(slide) = slide
         && let Some(st) = s.active_mut()
@@ -329,6 +328,8 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
     // A failed insert keeps the take; the caller's message names the kept file (see
     // `Session::screen_tick`), not a second message here that would replace that path.
     let inserted = crate::file_access::unconfined(|| s.execute("insert.video", &json!({"path": path, "name": "Screen Recording.mp4"})));
+    let inserted_entry =
+        inserted.as_ref().ok().and_then(|_| s.active().and_then(|st| st.history.undo.last()).map(|e| (e.label.clone(), e.vertex_kind.clone())));
     if let Some(saved) = saved.clone()
         && let Some(st) = s.active_mut()
     {
@@ -369,15 +370,28 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
             }
             let mut rebased = (*boundary.before).clone();
             rebased.doc = std::sync::Arc::new(new_doc);
+            if let Some((label, vertex_kind)) = inserted_entry.clone() {
+                // Cancel Text restores this history as well as the document: keep the pre-edit
+                // steps, then an independent undo entry whose document is the canceled text
+                // without the take, so Undo removes only the recording.
+                let mut temp = (*boundary.before).clone();
+                temp.doc = rebased.doc.clone();
+                crate::push_undo(
+                    &mut temp,
+                    crate::HistoryEntry { label, doc: boundary.before.doc.clone(), selection: boundary.before.selection.clone(), vertex_kind },
+                );
+                rebased.history = temp.history;
+            }
             boundary.before = std::sync::Arc::new(rebased);
             boundary.latest = st.doc.clone();
         }
         s.text_edit_session = Some(boundary);
     }
     // The insertion's undo entry must restore the editor's original selection, not the
-    // temporary destination selection this background insert used.
-    if let Some(st) = s.active_mut()
-        && st.history.undo.len() > undo_before
+    // temporary destination selection this background insert used. It is the newest entry
+    // whether or not the history was at its entry or byte limit and trimmed older steps.
+    if inserted_entry.is_some()
+        && let Some(st) = s.active_mut()
         && let Some(entry) = st.history.undo.last_mut()
         && let Some(saved) = saved.clone()
     {
@@ -894,6 +908,9 @@ mod tests {
         s.execute("text.edit", &json!({"id": shape})).unwrap();
         s.execute("text.selectAll", &json!({})).unwrap();
         s.execute("text.insert", &json!({"text": "changed"})).unwrap();
+        // Keep history at one entry: the insertion must still find and update its own entry
+        // even though push_undo trims the oldest step and the length does not grow.
+        s.active_mut().unwrap().history.limit = 1;
         let saved = s.active().unwrap().selection.clone();
         let path = std::env::temp_dir().join(format!("deckcraft-same-doc-take-{}.mp4", std::process::id()));
         let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
@@ -912,6 +929,24 @@ mod tests {
         assert!(
             s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
             "Cancel Text keeps the inserted take on its destination slide"
+        );
+        // Cancel Text must leave the recording as its own undo step: Undo removes only the take
+        // and keeps the reverted text and the unrelated rectangle.
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(text(&s), "orig", "Undo after Cancel Text keeps the reverted text");
+        assert!(
+            !s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
+            "Undo after Cancel Text removes the recording"
+        );
+        assert!(
+            s.doc()
+                .unwrap()
+                .doc
+                .slides
+                .iter()
+                .flat_map(|slide| slide.shapes.iter())
+                .any(|sh| sh.id == deckcraft_model::ShapeId(u32::try_from(shape).unwrap())),
+            "Undo after Cancel Text leaves unrelated content intact"
         );
     }
 }

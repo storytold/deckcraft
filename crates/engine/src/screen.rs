@@ -631,11 +631,17 @@ impl ScreenState {
     pub fn pause(&mut self) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
         active.paused = true;
+        if let Some(host) = self.host.as_mut() {
+            host.pause();
+        }
         Ok(())
     }
 
     pub fn resume(&mut self) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
+        if let Some(host) = self.host.as_mut() {
+            host.resume();
+        }
         active.paused = false;
         active.awaiting_resume = true;
         active.due = true;
@@ -661,8 +667,11 @@ impl ScreenState {
         if let Some(host) = self.host.as_mut() {
             host.stop();
             // A frame published between the last tick and Stop is still readable by contract;
-            // preserve it as the newest pending picture so draining encodes it.
-            if let Ok(Some(frame)) = host.frame() {
+            // preserve it as the newest pending picture so draining encodes it, unless the take
+            // is paused: pixels acquired during the hold are not part of the take.
+            if let Ok(Some(frame)) = host.frame()
+                && !active.paused
+            {
                 active.pending = Some(frame);
             }
         }
@@ -866,7 +875,9 @@ impl ScreenState {
         let Some(active) = self.active.as_mut() else { return why.to_string() };
         if let Some(host) = self.host.as_mut() {
             host.stop();
-            if let Ok(Some(frame)) = host.frame() {
+            if let Ok(Some(frame)) = host.frame()
+                && !active.paused
+            {
                 active.pending = Some(frame);
             }
         }
@@ -1150,6 +1161,25 @@ mod tests {
         let stopped = pump(&mut s);
         assert_eq!(stopped.frames, 1, "the picture exposed only while paused is not encoded: {stopped:?}");
         assert!(stopped.duration_ms < 200, "the ten paused seconds are not recorded: {} ms", stopped.duration_ms);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    #[test]
+    fn a_stop_during_a_pause_discards_a_host_frame_retained_after_the_last_tick() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        assert_eq!(s.frames(), 1);
+        s.pause().expect("pause");
+        // A picture acquired during the hold is still sitting in the host when Stop is pressed;
+        // it must be discarded rather than replacing the take's pending picture.
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        s.stop().expect("stop");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 1, "a frame acquired during pause is not encoded at Stop: {stopped:?}");
+        assert!(stopped.duration_ms < 200, "the hold does not add duration: {} ms", stopped.duration_ms);
         let _ = std::fs::remove_file(&stopped.path);
     }
 

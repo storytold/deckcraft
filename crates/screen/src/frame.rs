@@ -186,6 +186,16 @@ pub trait ScreenIn: Send {
     /// The next captured frame since the last call, if one arrived.
     fn frame(&mut self) -> Result<Option<ScreenFrame>, ScreenError>;
 
+    /// Hold capture while the take is paused. A host that keeps running a worker must
+    /// discard any frame acquired while paused, including one already in flight, and must not
+    /// publish it after [`resume`](Self::resume). Hosts without an independent worker may leave
+    /// this to the recorder's paused-poll discard.
+    fn pause(&mut self) {}
+
+    /// Resume capture after [`pause`](Self::pause). The first frame delivered afterwards must
+    /// have been acquired after this call.
+    fn resume(&mut self) {}
+
     /// Stop capturing and release the device. Already-delivered frames stay readable.
     fn stop(&mut self);
 

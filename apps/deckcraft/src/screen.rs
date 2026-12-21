@@ -78,6 +78,11 @@ struct Shared {
     /// Bumped on every start and stop: a worker whose generation is no longer current has been
     /// replaced (or cancelled) and may not publish its frames, errors or status into the state.
     generation: u64,
+    /// The take is paused: the worker holds capture and drops in-flight captures.
+    paused: bool,
+    /// Bumped whenever the take pauses or resumes, so a capture started before the change cannot
+    /// publish after it.
+    epoch: u64,
     /// The newest frame the worker produced.
     frame: Option<ScreenFrame>,
     /// The monitors the last capture saw, with the ids the picker uses.
@@ -100,6 +105,8 @@ impl Default for Shared {
         Shared {
             running: false,
             generation: 0,
+            paused: false,
+            epoch: 0,
             frame: None,
             targets: Vec::new(),
             target_keys: Vec::new(),
@@ -248,6 +255,8 @@ impl ScreenIn for PlatformScreen {
             let mut state = shared.lock().map_err(|_| ScreenError::Failed("the capture state is poisoned".into()))?;
             state.running = true;
             state.generation = state.generation.wrapping_add(1);
+            state.paused = false;
+            state.epoch = state.epoch.wrapping_add(1);
             state.frame = None;
             state.error = None;
             state.generation
@@ -266,12 +275,42 @@ impl ScreenIn for PlatformScreen {
         Ok(state.frame.take())
     }
 
+    fn pause(&mut self) {
+        if let Ok(mut state) = self.shared.lock() {
+            state.pause();
+        }
+    }
+
+    fn resume(&mut self) {
+        if let Ok(mut state) = self.shared.lock() {
+            state.resume();
+        }
+    }
+
     fn stop(&mut self) {
         if let Ok(mut state) = self.shared.lock() {
             state.running = false;
             state.generation = state.generation.wrapping_add(1);
             // Already-published frames stay readable after stop (ScreenIn::stop contract).
         }
+    }
+}
+
+impl Shared {
+    fn pause(&mut self) {
+        self.paused = true;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.frame = None;
+    }
+
+    fn resume(&mut self) {
+        self.paused = false;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.frame = None;
+    }
+
+    fn accepts_capture(&self, generation: u64, epoch: u64) -> bool {
+        self.running && self.generation == generation && !self.paused && self.epoch == epoch
     }
 }
 
@@ -348,6 +387,15 @@ fn capture_loop(wake: Wake, options: CaptureOptions, chosen: Chosen, shared: Arc
         if !wait_until(next_at, &running) {
             return;
         }
+        let epoch = match shared.lock() {
+            Ok(state) if !state.running || state.generation != generation => return,
+            Ok(state) if state.paused => {
+                next_at = std::time::Instant::now() + interval.min(std::time::Duration::from_millis(10));
+                continue;
+            }
+            Ok(state) => state.epoch,
+            Err(_) => return,
+        };
         next_at = std::time::Instant::now() + interval;
         let handle = craft::platform::screen::capture(1.0, wake.clone());
         // A capture that never answers ends the take instead of spinning the worker forever.
@@ -380,8 +428,8 @@ fn capture_loop(wake: Wake, options: CaptureOptions, chosen: Chosen, shared: Arc
             return;
         };
         if let Ok(mut state) = shared.lock() {
-            if !state.running || state.generation != generation {
-                return;
+            if !state.accepts_capture(generation, epoch) {
+                continue;
             }
             state.status = status;
             state.frame = Some(frame);
@@ -424,6 +472,18 @@ fn bgra(image: &craft::platform::screen::ScreenImage, region: Option<deckcraft_s
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_paused_capture_epoch_drops_in_flight_frames() {
+        use super::Shared;
+        let mut state = Shared { running: true, generation: 7, epoch: 3, ..Default::default() };
+        assert!(state.accepts_capture(7, 3), "a live capture is publishable");
+        state.pause();
+        assert!(!state.accepts_capture(7, 3), "a capture acquired before the pause is stale");
+        state.resume();
+        assert!(!state.accepts_capture(7, 3), "resuming does not revive a pre-pause capture");
+        assert!(state.accepts_capture(7, state.epoch), "a capture started after resume is fresh");
+    }
+
     #[test]
     fn the_capture_interval_follows_the_requested_frame_rate() {
         assert!((super::capture_interval(30).as_secs_f64() - 1.0 / 30.0).abs() < 1e-9);
