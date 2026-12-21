@@ -1,5 +1,5 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
-use super::{Presentation, Show, ShowZoomInputs, Ui};
+use super::{Key, Presentation, Show, ShowZoomInputs, Ui};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
 use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
 use craft::behavior::kurbo::{Point, Rect, Size};
@@ -200,6 +200,13 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
     true
 }
 
+/// Hidden logic has no frame-aging boundary: retain only two CPU images, never GPU entries.
+#[derive(Default)]
+pub(super) struct HiddenPictures {
+    current: Option<(Arc<Presentation>, Key, Preview)>,
+    next: Option<(Arc<Presentation>, usize, Preview)>,
+}
+
 fn remote_commands(show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, link: &mut dyn WindowLink) -> bool {
     for payload in link.take() {
         if let Some(command) = Command::from_payload(&payload)
@@ -214,14 +221,32 @@ fn remote_commands(show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &Sh
     true
 }
 
-fn remote_snapshot(ctx: &egui::Context, show: &mut Show, doc: &Arc<Presentation>, now: f64, link: &mut dyn WindowLink) -> Result<(), LinkError> {
+fn remote_snapshot(
+    ctx: &egui::Context,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    link: &mut dyn WindowLink,
+    hidden: bool,
+) -> Result<(), LinkError> {
     let next = show.state.peek_next(doc);
-    show.frames.request_preview(ctx, Arc::clone(doc), next);
+    if !hidden {
+        show.remote_hidden = HiddenPictures::default();
+        show.frames.request_preview(ctx, Arc::clone(doc), next);
+    }
     if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
         update_remote_grid(show, doc);
-        let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
-        let current = preview(show.frames.current_source(ctx)).filter(|_| !show.presenter_grid);
-        let next_preview = preview(show.frames.next_source(ctx)).filter(|_| next.is_some() && !show.presenter_grid);
+        let (current, next_preview) = if hidden {
+            (
+                show.remote_hidden.current.as_ref().map(|(_, _, preview)| preview.clone()),
+                show.remote_hidden.next.as_ref().map(|(_, _, preview)| preview.clone()),
+            )
+        } else {
+            let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
+            (preview(show.frames.current_source(ctx)), preview(show.frames.next_source(ctx)))
+        };
+        let current = current.filter(|_| !show.presenter_grid);
+        let next_preview = next_preview.filter(|_| next.is_some() && !show.presenter_grid);
         let snapshot = Snapshot {
             aspect: slide_aspect((doc.slide_size.width / doc.slide_size.height) as f32),
             slide: show.state.slide,
@@ -277,7 +302,7 @@ fn remote_pass(
             message = Some(link_message(Env::of(ui), error));
         }
     }
-    if let Err(error) = remote_snapshot(ui.ctx(), show, doc, now, link) {
+    if let Err(error) = remote_snapshot(ui.ctx(), show, doc, now, link, false) {
         message = Some(link_message(Env::of(ui), error));
     }
     (true, message)
@@ -297,7 +322,7 @@ impl Show {
         remote_commands(self, doc, now, &zoom, link)
     }
 
-    /// Reuse the actual show renderer, at presenter-preview resolution, without a UI pass.
+    /// Render current playback and the fully-built next slide into bounded CPU-only slots.
     pub(crate) fn prepare_hidden_presenter(
         &mut self,
         ctx: &egui::Context,
@@ -306,15 +331,57 @@ impl Show {
         gifs: &[crate::media::Gif],
         now: f64,
     ) {
-        self.frames.request_preview(ctx, Arc::clone(doc), self.state.peek_next(doc));
+        if now - self.remote_sent < 0.2 {
+            return;
+        }
+        if self.presenter_grid || self.state.slide >= doc.slides.len() {
+            self.remote_hidden = HiddenPictures::default();
+            return;
+        }
         let aspect = slide_aspect((doc.slide_size.width / doc.slide_size.height) as f32);
-        let side = crate::presenter::MAX_PREVIEW_SIDE as f32;
-        let room = if aspect >= 1.0 { egui::vec2(side, side / aspect) } else { egui::vec2(side * aspect, side) };
-        let _ = super::frames::prepare(self, doc, media, ctx, now, gifs, room);
+        let side = (crate::presenter::MAX_PREVIEW_SIDE as u32).min(craft::ui::primitives::texture_side(ctx)) as f32;
+        let (width, height) = if aspect >= 1.0 { (side, side / aspect) } else { (side * aspect, side) };
+        let size = (width.round().max(1.0) as u32, height.round().max(1.0) as u32);
+        let super::render::FrameInputs { key, animating, t, plays, stamps, times, .. } =
+            super::render::frame_inputs(self, doc, media, now, gifs, size);
+        if animating || self.remote_hidden.current.as_ref().is_none_or(|(source, previous, _)| !Arc::ptr_eq(source, doc) || previous != &key) {
+            let timeline = self.timeline(doc).clone();
+            let image = super::render::render_frame(
+                doc,
+                key.slide,
+                timeline,
+                key.step,
+                t,
+                key.size,
+                key.hidden.clone(),
+                &times,
+                super::render::render_threads(),
+                &plays,
+                &stamps,
+                None,
+            );
+            self.remote_hidden.current = Preview::from_image(&image).map(|preview| (Arc::clone(doc), key, preview));
+        }
+        if let Some(next) = self.state.peek_next(doc) {
+            if self.remote_hidden.next.as_ref().is_none_or(|(source, slide, preview)| {
+                !Arc::ptr_eq(source, doc) || *slide != next || (preview.width, preview.height) != (size.0 as usize, size.1 as usize)
+            }) {
+                let image = super::render::render_preview(doc, next, size);
+                self.remote_hidden.next = Preview::from_image(&image).map(|preview| (Arc::clone(doc), next, preview));
+            }
+        } else {
+            self.remote_hidden.next = None;
+        }
     }
 
-    pub(crate) fn hidden_presenter_snapshot(&mut self, ctx: &egui::Context, doc: &Arc<Presentation>, now: f64, link: &mut dyn WindowLink) -> Option<String> {
-        remote_snapshot(ctx, self, doc, now, link).err().map(|error| link_message(Env::of_root(ctx), error))
+    pub(crate) fn hidden_presenter_snapshot(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Arc<Presentation>,
+        now: f64,
+        link: &mut dyn WindowLink,
+    ) -> Option<String> {
+        remote_snapshot(ctx, self, doc, now, link, true).err().map(|error| link_message(Env::of_root(ctx), error))
     }
 }
 

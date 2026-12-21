@@ -2033,6 +2033,10 @@ fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() 
     let visible_time = ctx.input(|input| input.time);
     h.state_mut().show.as_mut().unwrap().observe_visible_frame(visible_time, anchor);
     let frame = ctx.cumulative_frame_nr();
+    let textures = || {
+        ctx.tex_manager().read().allocated().map(|(id, meta)| (*id, meta.clone())).collect::<std::collections::HashMap<_, _>>()
+    };
+    let visible_textures = textures();
     let mut raw = egui::RawInput::default();
     raw.viewports.insert(
         egui::ViewportId::ROOT,
@@ -2041,6 +2045,9 @@ fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() 
     let run = |command: ShowCommands| Command::Run { command: command.id().into() };
     let tick = |app: &mut SlideApp, seconds| {
         let _ = ctx.run_logic(&raw, |ctx| app.tick_hidden_show(ctx, anchor + std::time::Duration::from_secs(seconds)));
+        if app.show.is_some() {
+            assert_eq!(textures(), visible_textures, "hidden presenter rendering must neither allocate nor update GPU texture metadata");
+        }
     };
 
     bridge.borrow_mut().commands.push(run(ShowCommands::Next));
@@ -2048,7 +2055,6 @@ fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() 
     let advanced = bridge.borrow().last.clone().unwrap();
     assert_eq!(advanced.slide, 1, "the response reflects the applied navigation, not a heartbeat");
     assert!(advanced.elapsed > before.elapsed);
-    assert_eq!(h.state().show.as_ref().unwrap().frames.shown_slide(), Some(advanced.slide));
     assert!(advanced.current.is_some() && advanced.current != before.current, "the actual new slide was rendered while hidden");
 
     bridge.borrow_mut().commands.push(run(ShowCommands::Timer));
@@ -2062,11 +2068,22 @@ fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() 
     let reset = bridge.borrow().last.clone().unwrap();
     assert!(reset.paused && reset.elapsed < paused.elapsed, "reset applies without resuming the timer");
 
+    bridge.borrow_mut().commands.push(run(ShowCommands::Previous));
+    tick(h.state_mut(), 404);
+    let previous = bridge.borrow().last.clone().unwrap();
+    assert_eq!(previous.slide, 0);
+    assert!(previous.current.is_some() && previous.next.is_some(), "both hidden CPU preview slots contain actual pictures");
+    bridge.borrow_mut().commands.push(run(ShowCommands::Next));
+    tick(h.state_mut(), 405);
+    let last = bridge.borrow().last.clone().unwrap();
+    assert_eq!(last.slide, 1);
+    assert!(last.current.is_some() && last.next.is_none(), "leaving the next slide releases its CPU preview slot");
+
     assert_eq!(ctx.cumulative_frame_nr(), frame, "none of these requests needed a UI frame");
     bridge.borrow_mut().commands.push(run(ShowCommands::End));
-    tick(h.state_mut(), 404);
+    tick(h.state_mut(), 406);
     assert!(h.state().show.is_none());
-    // Let the harness consume texture deltas prepared by logic-only rendering.
+    // Resume normal visible processing after the hidden show has ended.
     h.run_steps(1);
 }
 
