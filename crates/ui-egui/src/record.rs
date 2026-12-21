@@ -302,6 +302,7 @@ impl SlideApp {
         self.session.documents().iter().any(|d| d.is_dirty())
             || self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take)
             || self.audio_recording()
+            || self.ui.alt_text_draft.as_ref().is_some_and(|draft| draft.text != draft.base)
             || self.session.documents().iter().any(|d| crate::show::has_unsaved_notes(self.show.as_ref(), active, d.uid))
     }
 
@@ -367,6 +368,12 @@ impl SlideApp {
                 // before the failure into an audio clip instead of discarding them with the device.
                 match self.stop_audio_recording() {
                     Ok(()) => format!("The microphone stopped: {e}. The take was kept."),
+                    // `finish_captured` restored the take because it is unusable: clear it rather
+                    // than leave a dead device behind a recording state.
+                    Err(_) if self.record.is_recording() => {
+                        self.cancel_audio_recording();
+                        format!("The microphone stopped: {e}. The take was cancelled.")
+                    }
                     Err(err) => format!("The microphone stopped: {e}. {err}"),
                 }
             };
