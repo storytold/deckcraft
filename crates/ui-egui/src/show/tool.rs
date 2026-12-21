@@ -162,7 +162,9 @@ impl CanvasTool for ShowTool<'_> {
             if !self.slide_point(at) {
                 return ToolAction::Ignored;
             }
+            let mode = self.show.ink_mode();
             self.show.strokes.push(vec![at]);
+            self.show.stroke_styles.push((mode, self.show.ink_color(), INK_WIDTH as f64 * mode.width_scale()));
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -200,6 +202,7 @@ impl CanvasTool for ShowTool<'_> {
             // A press without movement leaves no ink geometry behind.
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
+                self.show.stroke_styles.pop();
                 return;
             }
             // Keep the stroke for live drawing and, during a take, also hand it to the recording
@@ -345,11 +348,12 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        let ink = DataColor::new(data_color(self.doc.show.pen_color));
-        for stroke in &self.show.strokes {
+        for (i, stroke) in self.show.strokes.iter().enumerate() {
             if stroke.len() > 1 {
+                let (_, color, width) =
+                    self.show.stroke_styles.get(i).copied().unwrap_or((super::InkMode::Pen, self.doc.show.pen_color, INK_WIDTH as f64));
                 let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(width as f32)), DataColor::new(data_color(color)));
             }
         }
         if self.show.laser

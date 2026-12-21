@@ -142,6 +142,8 @@ pub struct Show {
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
     strokes: Vec<Vec<Point>>,
+    /// Style of each live stroke, parallel to `strokes`.
+    stroke_styles: Vec<(InkMode, Rgba, f64)>,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -355,6 +357,7 @@ impl Show {
             pen: false,
             laser: false,
             strokes: vec![],
+            stroke_styles: vec![],
             ink_mode: InkMode::Arrow,
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
             ink_width: 2.25,
@@ -977,6 +980,7 @@ impl Show {
                 self.step_end = now;
                 self.media_clock = None;
                 self.strokes.clear();
+                self.stroke_styles.clear();
                 if self.preview_only {
                     return false;
                 }

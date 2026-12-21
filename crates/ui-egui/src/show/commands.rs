@@ -214,6 +214,7 @@ pub(crate) fn run_command(
         }
         EraseInk => {
             show.strokes.clear();
+            show.stroke_styles.clear();
             // Erase removes the take's pending copies too, or erased ink returns in the saved deck.
             show.ink_strokes.clear();
             let slide = show.state.slide;
