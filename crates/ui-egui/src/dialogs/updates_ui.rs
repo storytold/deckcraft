@@ -11,28 +11,35 @@ use crate::SlideApp;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// What Help > Check for Updates… answers in Nightly, which ArtCraft Launcher updates.
-pub(crate) const NIGHTLY_UPDATES: &str = "DeckCraft Nightly is updated by ArtCraft Launcher";
+const NIGHTLY_UPDATES: &str = "DeckCraft Nightly is updated by ArtCraft Launcher";
+const FLATPAK_UPDATES: &str = "Update DeckCraft using your software manager or run flatpak update outside the sandbox.";
 
 pub(crate) struct Runtime {
-    updater: Updater,
+    /// Managed installs keep only their notice, without even the constructor's version-override
+    /// lookup. No check, install worker or restart helper can be created for them.
+    updater: Result<Updater, &'static str>,
     /// The desktop host turns the check at start on; tests and the web build leave it off.
     enabled: bool,
     check_requested: bool,
-    /// The stable self-updater (its feed, cache and records under Stable's folders) is a stable
-    /// service only. The launch identity is read once, when the UI state is built, so every entry
-    /// point below agrees and no test can reselect the process-wide identity.
-    stable_services: bool,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self {
-            updater: Updater::new(&crate::UPDATE_APP, VERSION),
-            enabled: false,
-            check_requested: false,
-            stable_services: crate::os_window::stable_services_allowed(),
-        }
+        Self::new(crate::os_window::stable_services_allowed(), craft::update::process::in_sandbox())
+    }
+}
+
+impl Runtime {
+    /// Sample the install policy once, before constructing any self-update services.
+    fn new(stable_services: bool, flatpak: bool) -> Self {
+        let updater = if flatpak {
+            Err(FLATPAK_UPDATES)
+        } else if !stable_services {
+            Err(NIGHTLY_UPDATES)
+        } else {
+            Ok(Updater::new(&crate::UPDATE_APP, VERSION))
+        };
+        Self { updater, enabled: false, check_requested: false }
     }
 }
 
@@ -40,67 +47,61 @@ pub(crate) fn enable(app: &mut SlideApp) {
     app.updates_rt.enabled = true;
 }
 
-/// Help > Check for Updates…: runs a check and reports the outcome either way. Nightly has no
-/// update check of its own (the Launcher owns the install) and never touches Stable's updater.
+/// Help > Check for Updates…: checks native Stable, or explains how a managed install is updated.
 pub(crate) fn request_check(app: &mut SlideApp) -> Result<(), String> {
-    if !app.updates_rt.stable_services {
-        return Err(NIGHTLY_UPDATES.into());
-    }
-    if !matches!(app.updates_rt.updater.status(), Status::Checking) {
+    let updater = app.updates_rt.updater.as_ref().map_err(|notice| tl!(notice).to_owned())?;
+    if !matches!(updater.status(), Status::Checking) {
         app.updates_rt.check_requested = true;
     }
     Ok(())
 }
 
 /// Starts the helper of an update that is ready, so that it installs once the process has exited.
-/// Later calls do nothing; Nightly has no ready stable update to start.
+/// Later calls do nothing; managed installs have no self-update helper.
 pub(crate) fn start_pending_update(app: &mut SlideApp) {
-    if app.updates_rt.stable_services {
-        app.updates_rt.updater.start_pending_update();
+    if let Ok(updater) = &mut app.updates_rt.updater {
+        updater.start_pending_update();
     }
 }
 
 pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
     let rt = &mut app.updates_rt;
-    if !rt.stable_services {
-        return;
-    }
+    let Ok(updater) = &mut rt.updater else { return };
     if std::mem::take(&mut rt.check_requested) {
-        rt.updater.check_now();
+        updater.check_now();
     } else if rt.enabled {
-        rt.updater.check_at_start();
+        updater.check_at_start();
     }
-    rt.updater.tick(ctx);
+    updater.tick(ctx);
 }
 
 /// Advances the update dialogs using the pump's already-locked host.
 pub(crate) fn run(app: &mut SlideApp, ctx: &egui::Context, host: &mut DialogHost) {
-    if !app.updates_rt.stable_services {
-        return;
-    }
+    let Ok(updater) = &mut app.updates_rt.updater else { return };
     // Installation and closing wait until every document is saved.
     let clean = !app.session.documents().iter().any(|document| document.is_dirty());
-    let action = app.updates_rt.updater.run(host, clean);
+    let action = updater.run(host, clean);
     apply_action(app, ctx, action);
+    let Ok(updater) = &mut app.updates_rt.updater else { return };
 
     // Answered before the dialog is kept open below, so a dismissed result does not open again.
     match host.take::<UpdateCheckDialog>() {
         Some(DialogResult::Ok(CheckChoice::CheckNow | CheckChoice::CheckAgain)) => app.updates_rt.check_requested = true,
-        Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => app.updates_rt.updater.restart_to_update(),
+        Some(DialogResult::Ok(CheckChoice::RestartToUpdate)) => updater.restart_to_update(),
         Some(DialogResult::Ok(CheckChoice::Update)) => {
-            app.updates_rt.updater.request_install(clean);
+            updater.request_install(clean);
         }
         Some(DialogResult::Ok(CheckChoice::Download)) => {
-            if let Some(release) = app.updates_rt.updater.available() {
+            if let Some(release) = updater.available() {
                 let action = updater::download_action(&crate::UPDATE_APP, release);
                 apply_action(app, ctx, action);
             }
         }
         // OK, Esc, the close box and a release prompt that took its place dismiss the outcome it showed.
-        Some(_) => app.updates_rt.updater.dismiss_status(),
+        Some(_) => updater.dismiss_status(),
         None => {}
     }
-    let updater = &app.updates_rt.updater;
+    let Ok(updater) = &app.updates_rt.updater else { return };
     let reports = !matches!(updater.status(), Status::Idle);
     let open = host.is_open::<UpdateCheckDialog>();
     if reports && !open {
@@ -126,14 +127,12 @@ fn apply_action(app: &mut SlideApp, ctx: &egui::Context, action: Action) {
     }
 }
 
-/// Offers an update or returns the Nightly update notice.
+/// Offers a native Stable update or returns the managed install's update instruction.
 pub(crate) fn offer(app: &mut SlideApp, tag: &str) -> Result<(), String> {
-    if !app.updates_rt.stable_services {
-        return Err(NIGHTLY_UPDATES.into());
-    }
+    let updater = app.updates_rt.updater.as_mut().map_err(|notice| tl!(notice).to_owned())?;
     // The release's page is the app's release on GitHub, which the prompt's What's new link opens.
     let html_url = format!("https://github.com/{}/releases/tag/{tag}", crate::UPDATE_APP.repo);
-    app.updates_rt.updater.offer(craft::update::Release { tag: tag.into(), html_url, ..Default::default() });
+    updater.offer(craft::update::Release { tag: tag.into(), html_url, ..Default::default() });
     Ok(())
 }
 
@@ -141,32 +140,28 @@ pub(crate) fn offer(app: &mut SlideApp, tag: &str) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Nightly's launcher owns updates, so stable services stay idle through every entry point.
+    /// Neither launch identity may self-update in Flatpak; native Nightly stays launcher-managed.
     #[test]
-    fn a_nightly_launch_never_starts_the_stable_updater() {
+    fn managed_installs_never_start_the_self_updater() {
         let mut h = crate::test_harness::harness(deckcraft_engine::Session::new(), crate::Services::default());
         let ctx = h.ctx.clone();
         let app = h.state_mut();
-        assert!(app.updates_rt.stable_services, "the test binary is a stable launch");
-        app.updates_rt.stable_services = false;
-        assert_eq!(request_check(app), Err(NIGHTLY_UPDATES.to_string()));
-        assert!(!app.updates_rt.check_requested, "a refused check must not be queued");
-        assert_eq!(offer(app, "v99.0.0"), Err(NIGHTLY_UPDATES.to_string()));
-        start_pending_update(app);
-        let mut host = DialogHost::new();
-        ctx.run_ui(egui::RawInput::default(), |ui| {
-            tick(app, ui.ctx());
-            run(app, ui.ctx(), &mut host);
-        })
-        .textures_delta
-        .clear();
-        assert_eq!(app.updates_rt.updater.status(), &Status::Idle, "Nightly never drives the updater");
-    }
-
-    /// The identity is sampled when the UI state is built, so the answer cannot drift later.
-    #[test]
-    fn the_updater_reads_the_launch_identity_once() {
-        assert_eq!(Runtime::default().stable_services, crate::os_window::stable_services_allowed());
-        assert_eq!(crate::os_window::identity(), crate::os_window::LaunchIdentity::Stable);
+        for (stable_services, flatpak) in [(true, true), (false, true), (false, false)] {
+            app.updates_rt = Runtime::new(stable_services, flatpak);
+            enable(app);
+            assert!(app.run("app.checkUpdates", serde_json::json!({})).is_err());
+            assert!(!app.updates_rt.check_requested, "a refused check must not be queued");
+            assert!(offer(app, "v99.0.0").is_err());
+            start_pending_update(app);
+            let mut host = DialogHost::new();
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                tick(app, ui.ctx());
+                run(app, ui.ctx(), &mut host);
+            })
+            .textures_delta
+            .clear();
+            assert!(app.updates_rt.updater.is_err(), "managed installs have no self-updater");
+            assert!(!host.is_open::<UpdateCheckDialog>());
+        }
     }
 }

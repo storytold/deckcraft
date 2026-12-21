@@ -285,7 +285,7 @@ impl SlideApp {
             }
             "app.about" => self.open_dialog("about", p.clone()),
             "app.checkUpdates" => {
-                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
+                // Managed installs explain their external update path instead of checking.
                 #[cfg(not(target_arch = "wasm32"))]
                 updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
