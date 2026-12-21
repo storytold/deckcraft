@@ -422,6 +422,12 @@ fn commands(bcx: &mut BodyCx<'_>, app: &mut SlideApp, show: &mut Show, doc: &Arc
 }
 
 fn prepare(app: &mut SlideApp, show: &mut Show, doc: &Arc<Presentation>, doc_uid: u64, ctx: &egui::Context, now: f64, room: Rect) -> Option<f64> {
+    if show.scheduled_uid != Some(doc_uid) {
+        // A queued delayed clip belongs to its old deck; resolving the old shape id in a new
+        // deck could play the wrong clip.
+        show.pending_media.clear();
+        show.scheduled_uid = Some(doc_uid);
+    }
     let gifs = app.media.gifs(doc_uid, doc, show.state.slide, now, &app.session.gif_paused);
     #[cfg(target_arch = "wasm32")]
     show.frames.run_inline(1);

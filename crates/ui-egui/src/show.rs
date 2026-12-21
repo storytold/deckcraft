@@ -207,6 +207,8 @@ pub struct Show {
     media_cues: Vec<(ShapeId, String)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time).
     pub(crate) pending_media: Vec<(ShapeId, f64)>,
+    /// The presentation whose media schedule `pending_media` belongs to.
+    scheduled_uid: Option<u64>,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -391,6 +393,7 @@ impl Show {
             media_clock: None,
             media_cues: vec![],
             pending_media: vec![],
+            scheduled_uid: None,
             hidden_anchor: None,
         }
     }

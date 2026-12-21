@@ -40,6 +40,7 @@ pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&dec
         | "file.save"
         | "app.closePresentation"
         | "app.open"
+        | "window.next"
         | "edit.undo"
         | "edit.redo" => true,
         "edit.delete" | "edit.cut" => {
