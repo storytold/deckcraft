@@ -353,8 +353,10 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         let mut nb = TextBody::from_text(&text);
         for (i, para) in nb.paragraphs.iter_mut().enumerate() {
             // Leading tabs set the outline level.
+            // A paragraph past the old ones continues the last one, as a new line typed there
+            // would (an empty inserted shape's single centred paragraph keeps every line centred).
             if !apply_leading_tabs(para)
-                && let Some((lv, pp)) = levels.get(i)
+                && let Some((lv, pp)) = levels.get(i).or(levels.last())
             {
                 para.level = *lv;
                 para.props = pp.clone();

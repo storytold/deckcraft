@@ -536,11 +536,14 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
         sl.animations.retain(|a| !ids.contains(&a.shape));
         let mut added = 0;
         for id in &ids {
-            let paras = deckcraft_model::find_shape(&sl.shapes, *id).and_then(|sh| sh.text.as_ref()).map_or(0, |t| t.paragraphs.len());
+            // An empty paragraph (a new shape's only one) has nothing to animate, so it counts as absent.
+            let filled: Vec<bool> = deckcraft_model::find_shape(&sl.shapes, *id)
+                .and_then(|sh| sh.text.as_ref())
+                .map_or_else(Vec::new, |t| t.paragraphs.iter().map(|p| !p.text().is_empty()).collect());
             for a in &painted {
                 let mut cloned = a.clone();
                 cloned.shape = *id;
-                if cloned.paragraph.is_some_and(|i| i as usize >= paras) {
+                if cloned.paragraph.is_some_and(|i| !filled.get(i as usize).copied().unwrap_or(false)) {
                     cloned.paragraph = None;
                 }
                 sl.animations.push(cloned);
@@ -727,6 +730,29 @@ mod tests {
         // Apply to shape 3 - painter still armed
         s.execute("animation.painterApply", &json!({"ids": [id3]})).unwrap();
         assert!(s.anim_painter.is_some());
+    }
+
+    /// A paragraph effect painted onto a shape whose only paragraph is empty (a shape inserted
+    /// without text) animates the whole shape, as it does for a shape with no paragraph at all.
+    #[test]
+    fn painting_a_paragraph_effect_onto_an_empty_shape_animates_the_whole_shape() {
+        let mut s = Session::with_new();
+        let src = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 100.0, 100.0], "text": "Lorem"})).unwrap();
+        let src = src.get("id").unwrap().as_u64().unwrap();
+        let dst = s.execute("shape.insert", &json!({"preset": "rect", "rect": [150.0, 10.0, 100.0, 100.0]})).unwrap();
+        let dst = dst.get("id").unwrap().as_u64().unwrap();
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [src]})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).unwrap());
+            sl.animations[0].paragraph = Some(0);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("animation.painter", &json!({"id": src})).unwrap();
+        s.execute("animation.painterApply", &json!({"ids": [dst]})).unwrap();
+        let st = s.doc().unwrap();
+        let painted = st.doc.slides[0].animations.iter().find(|a| u64::from(a.shape.0) == dst).unwrap();
+        assert_eq!(painted.paragraph, None);
     }
 
     fn setup_triggers() -> (Session, [u64; 4]) {

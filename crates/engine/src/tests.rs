@@ -300,6 +300,18 @@ fn text_typed_into_a_shape_inserted_without_text_is_aligned_like_inserted_text()
     assert!(typed.iter().all(|a| *a == inserted), "typed paragraphs {typed:?} should match inserted text {inserted:?}");
 }
 
+/// Lines set with text.set on a shape inserted without text all keep its centring, not only the
+/// first one.
+#[test]
+fn text_set_on_a_shape_inserted_without_text_centres_every_line() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 30, 200, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.set", &json!({"id": id, "text": "Lorem\nIpsum"})).unwrap();
+    let shape = s.doc().unwrap().shape(deckcraft_model::ShapeId(id as u32)).unwrap().clone();
+    let aligns: Vec<_> = shape.text.unwrap().paragraphs.iter().map(|p| p.props.align).collect();
+    assert_eq!(aligns, vec![Some(deckcraft_model::text::Align::Center); 2]);
+}
+
 #[test]
 fn text_editing_flow() {
     let mut s = session();
