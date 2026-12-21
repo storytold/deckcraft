@@ -229,14 +229,24 @@ fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
     let mut depth = 0usize;
     let mut fonttbl_depth: Option<usize> = None;
     let mut entry = Entry::default();
+    // The depth of the entry being read: the table's own (an ungrouped entry) or one deeper (a
+    // grouped one). Groups nested inside an entry, such as `{\*\panose ...}` or `{\*\falt ...;}`,
+    // neither close it nor add to it, so a later `\cpg` still belongs to it.
+    let mut entry_depth: Option<usize> = None;
     for token in craft_rtf::Tokens::new(rtf.as_bytes()) {
-        // An ungrouped entry sits in the table's own group, a grouped one a level deeper.
-        let in_entry = |depth: usize| fonttbl_depth.is_some_and(|fd| depth == fd || depth == fd + 1);
+        // A control word at `depth` belongs to the open entry, or starts an ungrouped one.
+        let in_entry = |depth: usize| entry_depth.map_or(fonttbl_depth == Some(depth), |ed| ed == depth);
         match token {
-            craft_rtf::Token::Open => depth += 1,
+            craft_rtf::Token::Open => {
+                depth += 1;
+                if entry_depth.is_none() && fonttbl_depth.is_some_and(|fd| depth == fd + 1) {
+                    entry_depth = Some(depth);
+                }
+            }
             craft_rtf::Token::Close => {
-                if fonttbl_depth.is_some_and(|fd| depth == fd + 1) {
+                if entry_depth == Some(depth) {
                     finish(&mut entry, &mut out);
+                    entry_depth = None;
                 }
                 depth = depth.saturating_sub(1);
                 if fonttbl_depth.is_some_and(|fd| depth < fd) {
@@ -244,8 +254,12 @@ fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
                 }
             }
             craft_rtf::Token::Word { name: "fonttbl", .. } if fonttbl_depth.is_none() && depth > 0 => fonttbl_depth = Some(depth),
-            craft_rtf::Token::Word { name: "f", param: Some(n) } if in_entry(depth) => entry.font = Some(n),
+            craft_rtf::Token::Word { name: "f", param: Some(n) } if in_entry(depth) => {
+                entry_depth = Some(depth);
+                entry.font = Some(n);
+            }
             craft_rtf::Token::Word { name: "fcharset", param: Some(n) } if in_entry(depth) => {
+                entry_depth = Some(depth);
                 // Charset 0 is Windows' ANSI_CHARSET, Western (Windows-1252) whatever the
                 // document's page; the shared helper leaves it to the document page.
                 let cp = if n == 0 { Some(1252) } else { craft_rtf::codepage::charset_code_page(n) };
@@ -253,9 +267,14 @@ fn font_code_pages(rtf: &str) -> HashMap<i32, u16> {
                 entry.symbol = n == 2;
             }
             craft_rtf::Token::Word { name: "cpg", param: Some(n) } if in_entry(depth) => {
+                entry_depth = Some(depth);
                 entry.cpg = u16::try_from(n).ok().filter(|&cp| readable_code_page(cp));
             }
-            craft_rtf::Token::Text(t) if in_entry(depth) && t.contains(&b';') => finish(&mut entry, &mut out),
+            craft_rtf::Token::Text(t) if entry_depth == Some(depth) && t.contains(&b';') => {
+                finish(&mut entry, &mut out);
+                // A grouped entry's group stays open until its `}`; nothing more is read from it.
+                entry_depth = None;
+            }
             _ => {}
         }
     }
@@ -784,6 +803,14 @@ mod tests {
         // Entries without their own braces count too.
         let bare = r"{\rtf1\ansi\ansicpg932\deff0{\fonttbl\f0\fnil\fcharset0 Times;\f1\fcharset128 MS Mincho;}\f0 Caf\'e9 {\f1 \'8c\'ea}\par}";
         assert_eq!(rtf_to_outline(bare), "Café 語\n");
+        // A group nested in an entry (`\panose`, `\falt`) doesn't end it, so a later \cpg still
+        // counts, ungrouped or grouped.
+        let nested = r"{\rtf1\ansi\ansicpg1251{\fonttbl\f0\fnil\fcharset0{\*\panose 02020603050405020304}\cpg1251 Times;}\f0 \'cf\'f0\'e8\par}";
+        assert_eq!(rtf_to_outline(nested), "При\n");
+        let falt = r"{\rtf1\ansi\ansicpg932{\fonttbl\f0\fcharset0{\*\falt Times;}\cpg1251 Odd;\f1\fcharset128 MS Mincho;}{\f0 \'cf\'f0\'e8}{\f1 \'8c\'ea}\par}";
+        assert_eq!(rtf_to_outline(falt), "При語\n");
+        let grouped = r"{\rtf1\ansi\ansicpg932{\fonttbl{\f0\fcharset0{\*\panose 0202}{\*\falt X;}\cpg1251 Odd;}} {\f0 \'cf\'f0\'e8}\par}";
+        assert_eq!(rtf_to_outline(grouped), "При\n");
         // A symbol font keeps the document's page, even with a \cpg.
         let symbol = r"{\rtf1\ansi\ansicpg1252{\fonttbl{\f0\fcharset2\cpg1251 Symbol;}} {\f0 Caf\'e9}\par}";
         assert_eq!(rtf_to_outline(symbol), "Café\n");
