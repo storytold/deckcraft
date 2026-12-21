@@ -227,6 +227,12 @@ fn run_command_inner(
             show.strokes.clear();
             show.ink_strokes.clear();
             show.ink_active = None;
+            let slide = show.state.slide;
+            let before = show.recorded.len();
+            show.recorded.retain(|(recorded, ..)| *recorded != slide);
+            if show.recorded.len() != before {
+                show.capture_changed();
+            }
             None
         }
         Grid => {

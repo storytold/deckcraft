@@ -37,6 +37,8 @@ pub(crate) struct ShowTool<'a> {
     pub under: Option<Under>,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
+    /// Previous eraser point, so a fast drag erases the swept segment too.
+    pub(super) last_erase: Option<Point>,
 }
 
 /// Actions and the keep-show decision produced by one audience pass.
@@ -90,6 +92,25 @@ impl ShowTool<'_> {
         let from = self.show.state.slide;
         let action = self.show.state.prev(self.doc);
         self.out.actions.push(QueuedAction { action, from: Some(from) });
+    }
+}
+
+impl ShowTool<'_> {
+    /// Erase from the previous drag point to `at`, so a fast drag does not skip a stroke.
+    fn erase_to(&mut self, at: Point) {
+        let radius = ERASER_RADIUS;
+        if let Some(from) = self.last_erase {
+            let dx = at.x - from.x;
+            let dy = at.y - from.y;
+            let steps = (dx.hypot(dy) / (radius * 0.5)).ceil() as usize;
+            for step in 1..=steps.max(1) {
+                let t = step as f64 / steps.max(1) as f64;
+                self.show.erase_ink_at(self.doc, Point::new(from.x + dx * t, from.y + dy * t), radius);
+            }
+        } else {
+            self.show.erase_ink_at(self.doc, at, radius);
+        }
+        self.last_erase = Some(at);
     }
 }
 
@@ -173,7 +194,7 @@ impl CanvasTool for ShowTool<'_> {
             if !self.slide_point(at) {
                 return ToolAction::Ignored;
             }
-            self.show.erase_ink_at(self.doc, at, ERASER_RADIUS);
+            self.erase_to(at);
             cx.request_repaint();
             return ToolAction::Claimed;
         }
@@ -219,7 +240,7 @@ impl CanvasTool for ShowTool<'_> {
         let at = self.show.view.to_doc(pointer.pos);
         if self.show.ink_mode == InkMode::Eraser {
             if self.slide_point(at) {
-                self.show.erase_ink_at(self.doc, at, ERASER_RADIUS);
+                self.erase_to(at);
                 cx.request_repaint();
             }
             return;
@@ -252,6 +273,7 @@ impl CanvasTool for ShowTool<'_> {
             return;
         }
         if self.show.ink_mode == InkMode::Eraser {
+            self.last_erase = None;
             return;
         }
         if pointer.button == PointerButton::Secondary {
@@ -341,6 +363,7 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
+        self.last_erase = None;
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
             if let Some(index) = self.show.ink_active.take()

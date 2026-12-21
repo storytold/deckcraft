@@ -175,8 +175,10 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
-    let over_canvas = ctx.pointer_hover_pos().is_some_and(|pos| room.contains(pos));
-    if !show.pen && !show.zoomed && over_canvas {
+    // A wheel over the notes pane belongs to that pane; with no pointer over the page (tests,
+    // keyboard-only frames) the line wheel still pages.
+    let over_other_pane = ctx.pointer_hover_pos().is_some_and(|pos| !room.contains(pos));
+    if !show.pen && !show.zoomed && !over_other_pane {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
@@ -417,7 +419,11 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out, last_erase: None },
+        )
     });
     if let Some(view) = reply.view {
         show.view = view;

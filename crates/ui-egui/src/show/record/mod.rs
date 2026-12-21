@@ -385,14 +385,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
-    bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
-    canvas::bubble(ui, &rec, layout);
-    views::ui(ui, &mut rec, layout);
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
-    // narration, its ink, its laser trace and its time — moves into the take now, and nothing
-    // gathered afterwards may join it. Resume starts a fresh microphone buffer.
+    // narration, its ink, its laser trace and its time — moves into the take before bottom-bar
+    // navigation can leave the slide. Resume starts a fresh microphone buffer.
     if was_recording && rec.status != RecordStatus::Recording {
-        // A microphone this take never started cannot have failed for it.
         if show.mic_tried
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
         {
@@ -405,6 +401,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.stash_laser(show.state.slide, true, now);
         show.end_take_timing(now);
     }
+    bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
+    canvas::bubble(ui, &rec, layout);
+    views::ui(ui, &mut rec, layout);
     if keep {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
     }
