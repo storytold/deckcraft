@@ -568,6 +568,7 @@ fn feed_has_rel_refs(el: &craft_xml::El) -> bool {
 /// declaration its prefixes need from the ancestors of the feed element: the kept fragment is
 /// written back into a different `a:ext` on export, so a declaration on the slide root, wrapper
 /// or `p:cNvPicPr` must travel with it or the output uses an unbound prefix.
+#[allow(clippy::only_used_in_recursion)]
 fn scan_cameo_feeds(
     el: &craft_xml::El,
     scope: &mut Vec<Vec<(String, String)>>,
