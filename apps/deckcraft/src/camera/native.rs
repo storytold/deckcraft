@@ -337,7 +337,14 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
 
 /// Send unless the UI is gone. A disconnected receiver means the session was abandoned.
 fn send(events: &SyncSender<CameraEvent>, event: CameraEvent) -> bool {
-    !matches!(events.try_send(event), Err(TrySendError::Disconnected(_)))
+    match events.try_send(event) {
+        Ok(()) => true,
+        Err(TrySendError::Disconnected(_)) => false,
+        // Frames are replaceable in meaning but not in transport: block the capture worker until
+        // the UI drains rather than silently discarding the newest frame. Dropping the session
+        // unblocks with `Disconnected`.
+        Err(TrySendError::Full(event)) => events.send(event).is_ok(),
+    }
 }
 
 /// Deliver the last event of a session. The channel holds two events, so a `Failed` sent into a
