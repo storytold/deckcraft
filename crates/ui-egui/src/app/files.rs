@@ -197,6 +197,10 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        if self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+            self.set_status("Finish the notes edit before closing the presentation");
+            return;
+        }
         match self.session.active() {
             None => {}
             Some(d) if d.is_dirty() && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) => {
@@ -316,6 +320,11 @@ impl SlideApp {
     pub fn open_path(&mut self, path: &str) -> Result<(), String> {
         if self.show_if_open(path) {
             return Ok(());
+        }
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            let error = "finish or cancel the recorded take before opening another presentation".to_string();
+            self.set_status(error.clone());
+            return Err(error);
         }
         let files = self.host.files();
         let loaded = deckcraft_engine::cmd::file::read_presentation_file_with(

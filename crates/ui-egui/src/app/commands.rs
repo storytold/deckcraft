@@ -35,6 +35,7 @@ pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&dec
         | "section.move"
         | "file.new"
         | "file.open"
+        | "file.openBytes"
         | "file.revert"
         | "file.close"
         | "file.save"
@@ -95,6 +96,11 @@ impl SlideApp {
         if id == "file.save" && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
             // Saving a document snapshot does not persist the staged Show take.
             let error = "finish the recorded take before saving the presentation".to_string();
+            self.set_status(error.clone());
+            return Err(error);
+        }
+        if matches!(id, "show.record" | "show.preview") && self.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+            let error = "finish the notes edit before starting a show".to_string();
             self.set_status(error.clone());
             return Err(error);
         }
