@@ -139,6 +139,16 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                         // presentation open and its script must still be there.
                         closing.answered.push(Answered { uid, doc, discard: true, take, audio, notes });
                     }
+                    // Don't Save for a live show take must not keep collecting speech while
+                    // Quit waits on the other presentations. Pause the capture; a later Cancel
+                    // resumes it only if this same take is still current.
+                    if let Some(version) = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid))
+                        && let Some(show) = app.show.as_mut()
+                        && show.capturing
+                    {
+                        show.pause_recording(ctx.input(|input| input.time));
+                        closing.paused_capture = Some((uid, version));
+                    }
                     closing.guard.discarded()
                 } else if let Err(reason) = close_document(app, uid) {
                     app.set_status(reason);
@@ -184,7 +194,17 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 closing.asked = true;
                 break;
             }
-            GuardStep::Cancelled => return,
+            GuardStep::Cancelled => {
+                if let Some((uid, version)) = closing.paused_capture.take() {
+                    let now = ctx.input(|input| input.time);
+                    if let Some(show) = app.show.as_mut()
+                        && show.unsaved_take_version_for(uid) == Some(version)
+                    {
+                        show.resume_recording(now);
+                    }
+                }
+                return;
+            }
             GuardStep::Finished => {
                 if closing.scope != CloseScope::Quit {
                     return;
@@ -268,6 +288,8 @@ pub(crate) struct Closing {
     stale_pending: bool,
     /// The orphaned recording was answered Don't Save; it is cancelled when Quit is confirmed.
     orphan_discarded: bool,
+    /// A live show take answered Don't Save was paused for the wait: (owner uid, take version).
+    paused_capture: Option<(u64, u64)>,
     /// A completed save: the document, the snapshot it actually wrote (when it serialized one), and
     /// the outcome. The saved snapshot decides whether the result covers what the guard asked for.
     completion: Option<(u64, Option<Arc<Presentation>>, SaveOutcome)>,
@@ -307,6 +329,7 @@ impl SlideApp {
             pending_snapshot: None,
             stale_pending: false,
             orphan_discarded: false,
+            paused_capture: None,
             completion: None,
             reason: None,
             answered: Vec::new(),
@@ -707,6 +730,30 @@ mod tests {
         answer(&h, None);
         h.run_steps(4);
         assert!(crate::show::has_unsaved_notes(h.state().show.as_ref(), Some(first), first), "cancelling the Quit restores the open deck's draft");
+    }
+
+    /// Don't Save pauses a live show take while the Quit waits; Cancel resumes that same take.
+    #[test]
+    fn a_cancelled_quit_resumes_the_paused_show_capture() {
+        let (mut session, uids) = two_unsaved();
+        session.set_active(0);
+        let mut h = harness(session, Services::default());
+        h.run_steps(2);
+        h.state_mut().start_show(0, false);
+        {
+            let show = h.state_mut().show.as_mut().unwrap();
+            show.record = true;
+            show.record_view.captured = true;
+            show.begin_recording(10.0);
+        }
+        h.state_mut().start_closing(CloseScope::Quit, uids.clone());
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(!h.state().show.as_ref().unwrap().capturing, "the answered take stops collecting while Quit waits");
+        answer(&h, None);
+        h.run_steps(4);
+        assert!(h.state().show.as_ref().unwrap().capturing, "cancelling the Quit resumes the same take");
     }
 
     /// An earlier, already-pending save must not acknowledge a recording finalized after it: the
