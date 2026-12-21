@@ -166,6 +166,10 @@ struct BatchResolution {
     clipboard_plain: String,
     comparing: bool,
     unsettled: bool,
+    /// A layout-dependent vertical move left the selection uncertain across text exit.
+    text_vertical: bool,
+    /// Explicit-ID Cut began with a shape selected (the engine copies that shape first).
+    cut_had_shape: bool,
 }
 
 /// Flatten a `(paragraph, char)` text position to a character offset.
@@ -207,6 +211,8 @@ impl BatchResolution {
             clipboard_plain: session.clipboard.plain.clone(),
             comparing: d.compare.is_some(),
             unsettled: false,
+            text_vertical: false,
+            cut_had_shape: false,
         }
     }
 
@@ -218,6 +224,10 @@ impl BatchResolution {
 /// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard as
 /// the batch's state resolves it.
 fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, state: &BatchResolution) -> bool {
+    if state.text_vertical {
+        // A layout-dependent vertical move can still leave slides on the clipboard.
+        return matches!(id, "edit.paste" | "edit.pasteSpecial");
+    }
     if !state.clipboard_slides {
         return false;
     }
@@ -498,15 +508,14 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     // The engine rejects an unknown direction; skip only this transition and keep
                     // classifying later children.
                     if known {
-                        if matches!(to, "up" | "down" | "paraUp" | "paraDown") {
+                        if matches!(to, "up" | "down") {
                             // Line layout decides whether a vertical move produces a range. In text
                             // editing the scope stays text; otherwise an uncertain selection can let a
                             // later paste insert slides, so mark the batch unsettled.
                             if state.text_editing {
                                 state.text_range = true;
-                            } else {
-                                state.unsettled = true;
                             }
+                            state.text_vertical = true;
                         }
                         let body = text_body_for_state(&app.session, state);
                         let caret = match to {
@@ -514,7 +523,9 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                             "lineEnd" | "paraEnd" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
                             "start" => 0,
                             "lineStart" | "paraStart" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
-                            "left" | "wordLeft" | "paraUp" | "up" => state.text_caret.saturating_sub(1),
+                            "paraUp" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
+                            "paraDown" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
+                            "left" | "wordLeft" | "up" => state.text_caret.saturating_sub(1),
                             _ => state.text_caret.saturating_add(1).min(state.text_len),
                         };
                         let extend = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
@@ -529,9 +540,8 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "edit.copy" | "edit.cut" => {
                 let explicit_shapes = id == "edit.cut" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
                 if explicit_shapes {
-                    // Copy precedence follows the selection: a slide selection is copied as slides
-                    // even when explicit IDs restrict what the Cut deletes.
-                    if state.slide_scope() {
+                    // Copy precedence follows the selection as it was before Cut deleted the shapes.
+                    if state.slide_scope() && !state.cut_had_shape {
                         state.clipboard_slides = true;
                         state.clipboard_text = false;
                         state.clipboard_shapes = false;
@@ -621,6 +631,8 @@ fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, stat
         if id == "edit.cut" {
             // The engine copies the selected shapes before removing them; a slide-scope check
             // after removal must not turn that shape clipboard into a slide clipboard.
+            state.cut_had_shape =
+                state.shapes.iter().any(|shape| ids.iter().filter_map(Value::as_u64).any(|id| u32::try_from(id).ok() == Some(shape.0)));
             state.clipboard_slides = false;
             state.clipboard_text = false;
             state.clipboard_shapes = !state.shapes.is_empty();
