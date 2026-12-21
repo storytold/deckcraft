@@ -215,9 +215,7 @@ fn apply_conn_action(app: &mut SlideApp, ctx: &egui::Context, action: Option<Con
             if let Some(c) = app.assistant.config.connections.get(idx).cloned() {
                 let next_nonce = app.assistant.draft.edit_nonce.wrapping_add(1);
                 let next_rev = app.assistant.draft.revision.wrapping_add(1);
-                app.assistant.draft = ConnectionDraft::from_connection(&c, next_nonce, next_rev);
-                app.assistant.test_result = None;
-                app.assistant.models_error = None;
+                app.assistant.replace_draft(ConnectionDraft::from_connection(&c, next_nonce, next_rev));
                 app.assistant.fetch_draft_models(ctx);
             }
             Ok(())
@@ -284,9 +282,7 @@ fn draw_detected_devices(app: &mut SlideApp, ui: &mut Ui) {
                 if let Some(env_name) = &ep.env_var {
                     draft.env_var = env_name.clone();
                 }
-                app.assistant.draft = draft;
-                app.assistant.test_result = None;
-                app.assistant.models_error = None;
+                app.assistant.replace_draft(draft);
                 app.assistant.fetch_draft_models(ui.ctx());
             }
             ui.add(Label::new(RichText::new(&ep.label).small()).wrap()).on_hover_text(&ep.detail);
@@ -325,9 +321,7 @@ fn draw_editor_provider_and_name(app: &mut SlideApp, ui: &mut Ui) {
     egui::ComboBox::from_id_salt(("ai_modal_provider_combo", salt)).width(ui.available_width()).selected_text(current.label()).show_ui(ui, |ui| {
         for &kind in ProviderKind::CONNECTABLE {
             if ui.selectable_value(&mut chosen, kind, kind.label()).clicked() && kind != current {
-                app.assistant.draft.switch_provider(kind);
-                app.assistant.test_result = None;
-                app.assistant.models_error = None;
+                app.assistant.switch_draft_provider(kind);
                 let has_key =
                     !kind.uses_api_key() || !app.assistant.draft.api_key.trim().is_empty() || !app.assistant.draft.env_var.trim().is_empty();
                 if has_key {
@@ -366,6 +360,9 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
         if app.assistant.draft.api_key != prev_key || out.events.iter().next().is_some() {
             app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
             app.assistant.test_result = None;
+            if app.assistant.draft.api_key != prev_key {
+                app.assistant.invalidate_draft_fetch();
+            }
         }
         if !app.assistant.draft.env_var.trim().is_empty() && app.assistant.draft.api_key.trim().is_empty() {
             let env_hint = fmt(tl!("Using environment variable: {var}"), &[("var", app.assistant.draft.env_var.trim())]);
@@ -390,6 +387,7 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
         if app.assistant.draft.base_url != prev_url {
             app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
             app.assistant.test_result = None;
+            app.assistant.invalidate_draft_fetch();
         }
     }
 
@@ -406,6 +404,7 @@ fn draw_editor_credentials(app: &mut SlideApp, ui: &mut Ui) {
         if app.assistant.draft.custom_cli_path != prev_cli {
             app.assistant.draft.revision = app.assistant.draft.revision.wrapping_add(1);
             app.assistant.test_result = None;
+            app.assistant.invalidate_draft_fetch();
         }
     }
 }

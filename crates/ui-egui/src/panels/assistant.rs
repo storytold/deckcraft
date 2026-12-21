@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::SlideApp;
 use crate::assistant::context::describe_selection;
-use crate::assistant::{ChatMessage, ChatRole, run_pending_approval, submit_prompt};
+use crate::assistant::{ChatMessage, ChatRole, approval_target_path, run_pending_approval, sanitize_params_for_display, submit_prompt};
 use crate::i18n::{fmt, tn};
 
 /// Renders the docked AI Assistant side pane with zero spacer gap above the composer.
@@ -333,8 +333,14 @@ fn draw_pending_approvals(app: &mut SlideApp, ui: &mut Ui) {
     if app.assistant.pending_approvals.is_empty() {
         return;
     }
-    let approval = app.assistant.pending_approvals[0].clone();
+    let (approval_id, command_id, target_path, params_summary, sanitized_pretty, mut expanded) = {
+        let approval = &app.assistant.pending_approvals[0];
+        let target_path = approval_target_path(&approval.params).map(str::to_owned);
+        let pretty = serde_json::to_string_pretty(&sanitize_params_for_display(&approval.params)).unwrap_or_else(|_| approval.params_summary.clone());
+        (approval.id, approval.command_id.clone(), target_path, approval.params_summary.clone(), pretty, approval.params_expanded)
+    };
     let amber = Color32::from_rgb(218, 145, 25);
+    let mut action_choice: Option<bool> = None;
     Frame::NONE
         .fill(amber.gamma_multiply(0.14))
         .stroke(Stroke::new(1.0, amber.gamma_multiply(0.55)))
@@ -342,18 +348,38 @@ fn draw_pending_approvals(app: &mut SlideApp, ui: &mut Ui) {
         .inner_margin(Margin::same(8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let title = fmt(tl!("Approval required: `{cmd}`"), &[("cmd", &approval.command_id)]);
+            let title = fmt(tl!("Approval required: `{cmd}`"), &[("cmd", &command_id)]);
             ui.add(Label::new(RichText::new(title).small().strong().color(amber)).wrap());
-            ui.add(Label::new(RichText::new(&approval.params_summary).small().weak()).wrap());
+            if let Some(path) = &target_path {
+                let target_line = fmt(tl!("Target: {path}"), &[("path", path)]);
+                ui.add(Label::new(RichText::new(target_line).small()).wrap().selectable(true));
+            } else {
+                ui.add(Label::new(RichText::new(&params_summary).small().weak()).wrap().selectable(true));
+            }
+            let toggle_label = if expanded { tl!("Hide parameters") } else { tl!("View parameters") };
+            if ui.small_button(toggle_label).clicked() {
+                expanded = !expanded;
+            }
+            if expanded {
+                ui.add(Label::new(RichText::new(&sanitized_pretty).small().monospace().weak()).wrap().selectable(true));
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.small_button(tl!("Approve & Run")).clicked() {
-                    run_pending_approval(app, approval.id, true);
+                    action_choice = Some(true);
                 }
                 if ui.small_button(tl!("Decline")).clicked() {
-                    run_pending_approval(app, approval.id, false);
+                    action_choice = Some(false);
                 }
             });
         });
+    if let Some(first) = app.assistant.pending_approvals.first_mut()
+        && first.id == approval_id
+    {
+        first.params_expanded = expanded;
+    }
+    if let Some(approve) = action_choice {
+        run_pending_approval(app, approval_id, approve);
+    }
 }
 
 fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
@@ -389,6 +415,13 @@ fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
         }
     }
 
+    if app.assistant.pending_attachment_loads > 0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.spinner();
+            ui.add(Label::new(RichText::new(tl!("Loading attachment…")).small().weak()).wrap());
+        });
+    }
+
     if app.assistant.busy {
         let secs = app.assistant.elapsed_secs().unwrap_or(0.0);
         ui.horizontal_wrapped(|ui| {
@@ -415,7 +448,8 @@ fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
         .sizing(Sizing::FillWidth)
         .show(ui);
 
-    let submit_via_enter = out.submitted && !out.submit_mods.shift && !app.assistant.busy;
+    let loading_attachments = app.assistant.pending_attachment_loads > 0;
+    let submit_via_enter = out.submitted && !out.submit_mods.shift && !app.assistant.busy && !loading_attachments;
     let mut should_send = submit_via_enter;
 
     ui.horizontal(|ui| {
@@ -430,7 +464,7 @@ fn draw_composer(app: &mut SlideApp, ui: &mut Ui) {
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let has_content = !app.assistant.input.trim().is_empty() || !app.assistant.attachments.is_empty();
-            let can_send = !app.assistant.busy && has_content;
+            let can_send = !app.assistant.busy && !loading_attachments && has_content;
             if ui.add_enabled(can_send, egui::Button::new(tl!("Send")).min_size(egui::vec2(64.0, 26.0))).clicked() {
                 should_send = true;
             }

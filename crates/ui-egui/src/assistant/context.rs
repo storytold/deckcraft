@@ -231,17 +231,28 @@ pub fn parse_planner_turn(raw: &str) -> Result<PlannerTurn, String> {
         return Ok(turn);
     }
     if let Some((fenced, is_fence)) = extract_json_object(trimmed) {
-        match serde_json::from_str::<PlannerTurn>(fenced) {
-            Ok(turn) => return Ok(turn),
-            Err(err) if is_fence || trimmed.starts_with('{') || looks_like_planner_json(fenced) => {
-                return Err(format!("Malformed AI assistant JSON plan: {err}"));
+        let allow_turn = is_fence || trimmed.starts_with('{') || has_recognized_planner_field(fenced);
+        if allow_turn {
+            match serde_json::from_str::<PlannerTurn>(fenced) {
+                Ok(turn) => return Ok(turn),
+                Err(err) => return Err(format!("Malformed AI assistant JSON plan: {err}")),
             }
-            Err(_) => {}
+        } else if looks_like_planner_json(fenced)
+            && let Err(err) = serde_json::from_str::<PlannerTurn>(fenced)
+        {
+            return Err(format!("Malformed AI assistant JSON plan: {err}"));
         }
     } else if trimmed.starts_with('{') || trimmed.contains("```json") {
         return Err("Malformed or incomplete AI assistant JSON plan.".to_owned());
     }
     Ok(PlannerTurn { message: trimmed.to_owned(), inspect_slides: Vec::new(), commands: Vec::new(), done: true })
+}
+
+fn has_recognized_planner_field(raw_json: &str) -> bool {
+    let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(raw_json) else {
+        return false;
+    };
+    ["message", "commands", "inspect_slides", "done"].iter().any(|k| obj.contains_key(*k))
 }
 
 fn looks_like_planner_json(s: &str) -> bool {
@@ -258,5 +269,5 @@ fn extract_json_object(text: &str) -> Option<(&str, bool)> {
     }
     let first = text.find('{')?;
     let last = text.rfind('}')?;
-    (last > first).then_some((&text[first..=last], false))
+    if last > first { Some((&text[first..=last], false)) } else { None }
 }

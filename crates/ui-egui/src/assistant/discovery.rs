@@ -486,21 +486,28 @@ fn push_candidate(
         return;
     }
     if let Ok(mut target) = resolve_connection(conn, detected, &[]) {
+        let auto_select_best_model = conn.model.trim().is_empty();
         let ck = target.cache_key();
-        if let Some((_, cached)) = model_cache.iter().find(|(k, _)| k == &ck)
-            && conn.model.trim().is_empty()
-            && let Some(best) = pick_best_model(conn.provider, cached)
+        let mut resolved_from_cache = false;
+        if auto_select_best_model
+            && let Some((_, cached)) = model_cache.iter().find(|(k, _)| k == &ck)
+            && !cached.is_empty()
         {
-            target = target.with_model(best);
+            resolved_from_cache = true;
+            if let Some(best) = pick_best_model(conn.provider, cached) {
+                target = target.with_model(best);
+            }
         }
-        let dedup = target.request_dedup_key();
+        let has_live_models_in_detected =
+            conn.provider == ProviderKind::OpenCodeCli && detected.iter().any(|d| d.kind == ProviderKind::OpenCodeCli && !d.models.is_empty());
+        let dedup = if auto_select_best_model && !resolved_from_cache && !has_live_models_in_detected {
+            format!("{ck}|auto")
+        } else {
+            target.request_dedup_key()
+        };
         if !seen_targets.contains(&dedup) {
             seen_targets.push(dedup);
-            out.push(CandidateTarget {
-                connection_id: (conn.id > 0).then_some(conn.id),
-                target,
-                auto_select_best_model: conn.model.trim().is_empty(),
-            });
+            out.push(CandidateTarget { connection_id: (conn.id > 0).then_some(conn.id), target, auto_select_best_model });
         }
     }
 }
@@ -593,14 +600,21 @@ pub fn resolve_candidate_chain(
 /// Fetches ALL live accessible chat models from the resolved provider's API or CLI (with pagination).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn fetch_live_models(target: &ResolvedTarget) -> Result<ModelListResult, String> {
+    fetch_live_models_cancellable(target, None)
+}
+
+/// Fetches ALL live accessible chat models with cancellation checks between pages and subprocess probes.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fetch_live_models_cancellable(target: &ResolvedTarget, cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<ModelListResult, String> {
+    if is_cancelled(cancel) {
+        return Err("Cancelled.".to_owned());
+    }
     let mut listing = match target {
         ResolvedTarget::OpenCodeCli { executable, .. } => {
-            ModelListResult { models: query_opencode_models(executable)?.into_iter().map(ModelEntry::simple).collect(), truncated: false }
+            ModelListResult { models: query_opencode_models(executable, cancel)?.into_iter().map(ModelEntry::simple).collect(), truncated: false }
         }
-        ResolvedTarget::Gemini { base_url, api_key, .. } => fetch_gemini_models(base_url, api_key)?,
-        ResolvedTarget::Anthropic { base_url, api_key, .. } => {
-            ModelListResult { models: fetch_anthropic_models(base_url, api_key)?, truncated: false }
-        }
+        ResolvedTarget::Gemini { base_url, api_key, .. } => fetch_gemini_models(base_url, api_key, cancel)?,
+        ResolvedTarget::Anthropic { base_url, api_key, .. } => fetch_anthropic_models(base_url, api_key, cancel)?,
         ResolvedTarget::OpenAiCompatible { display_name, kind, base_url, api_key, .. } => {
             if *kind == ProviderKind::Ollama {
                 ModelListResult { models: fetch_ollama_models(base_url)?, truncated: false }
@@ -614,6 +628,26 @@ pub fn fetch_live_models(target: &ResolvedTarget) -> Result<ModelListResult, Str
     Ok(listing)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn is_cancelled(cancel: Option<&std::sync::atomic::AtomicBool>) -> bool {
+    cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Acquire))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn percent_encode_query_component(raw: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn fetch_live_models(_target: &ResolvedTarget) -> Result<ModelListResult, String> {
     Ok(ModelListResult::default())
@@ -625,21 +659,36 @@ fn api_probe_agent() -> ureq::Agent {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_gemini_models(base_url: &str, api_key: &str) -> Result<ModelListResult, String> {
+fn fetch_gemini_models(base_url: &str, api_key: &str, cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<ModelListResult, String> {
     let agent = api_probe_agent();
+    fetch_gemini_models_with(base_url, cancel, |url| {
+        let resp = agent.get(url).header("x-goog-api-key", api_key).call().map_err(|e| format!("Failed listing Gemini models: {e}"))?;
+        let status = resp.status().as_u16();
+        let text = resp.into_body().read_to_string().map_err(|e| format!("Failed reading Gemini models: {e}"))?;
+        Ok((status, text))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_gemini_models_with(
+    base_url: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut get_page: impl FnMut(&str) -> Result<(u16, String), String>,
+) -> Result<ModelListResult, String> {
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
     let mut truncated = false;
 
     for page_idx in 0..10 {
+        if is_cancelled(cancel) {
+            return Err("Cancelled.".to_owned());
+        }
         let mut url = format!("{}/models?pageSize=1000", base_url.trim_end_matches('/'));
         if let Some(tok) = &page_token {
             url.push_str("&pageToken=");
-            url.push_str(tok);
+            url.push_str(&percent_encode_query_component(tok));
         }
-        let resp = agent.get(&url).header("x-goog-api-key", api_key).call().map_err(|e| format!("Failed listing Gemini models: {e}"))?;
-        let status = resp.status().as_u16();
-        let text = resp.into_body().read_to_string().map_err(|e| format!("Failed reading Gemini models: {e}"))?;
+        let (status, text) = get_page(&url)?;
         if status >= 400 {
             let parsed = serde_json::from_str::<Value>(&text).ok();
             let msg = parsed.as_ref().and_then(|j| j["error"]["message"].as_str()).unwrap_or(&text);
@@ -708,29 +757,68 @@ fn fetch_openai_models(label: &str, base_url: &str, api_key: Option<&str>) -> Re
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch_anthropic_models(base_url: &str, api_key: &str) -> Result<Vec<ModelEntry>, String> {
-    let url = format!("{}/models?limit=100", base_url.trim_end_matches('/'));
-    let resp = api_probe_agent()
-        .get(&url)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", "2023-06-01")
-        .call()
-        .map_err(|e| format!("Failed listing Anthropic models: {e}"))?;
-    let status = resp.status().as_u16();
-    let text = resp.into_body().read_to_string().map_err(|e| format!("Failed reading Anthropic models: {e}"))?;
-    let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    if status >= 400 {
-        let msg = json["error"]["message"].as_str().unwrap_or(&text);
-        return Err(format!("Anthropic models HTTP {status}: {msg}"));
-    }
-    let arr = json["data"].as_array().ok_or_else(|| "Anthropic returned no data array".to_owned())?;
+fn fetch_anthropic_models(base_url: &str, api_key: &str, cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<ModelListResult, String> {
+    let agent = api_probe_agent();
+    fetch_anthropic_models_with(base_url, cancel, |url| {
+        let resp = agent
+            .get(url)
+            .header("x-api-key", api_key)
+            .header("anthropic-version", "2023-06-01")
+            .call()
+            .map_err(|e| format!("Failed listing Anthropic models: {e}"))?;
+        let status = resp.status().as_u16();
+        let text = resp.into_body().read_to_string().map_err(|e| format!("Failed reading Anthropic models: {e}"))?;
+        Ok((status, text))
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn fetch_anthropic_models_with(
+    base_url: &str,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+    mut get_page: impl FnMut(&str) -> Result<(u16, String), String>,
+) -> Result<ModelListResult, String> {
     let mut out = Vec::new();
-    for m in arr {
-        let Some(id) = m["id"].as_str() else { continue };
-        let display_name = m["display_name"].as_str().unwrap_or(id).to_owned();
-        out.push(ModelEntry { id: id.to_owned(), display_name, description: String::new() });
+    let mut after_id: Option<String> = None;
+    let mut truncated = false;
+
+    for page_idx in 0..10 {
+        if is_cancelled(cancel) {
+            return Err("Cancelled.".to_owned());
+        }
+        let mut url = format!("{}/models?limit=100", base_url.trim_end_matches('/'));
+        if let Some(cursor) = &after_id {
+            url.push_str("&after_id=");
+            url.push_str(&percent_encode_query_component(cursor));
+        }
+        let (status, text) = get_page(&url)?;
+        let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status >= 400 {
+            let msg = json["error"]["message"].as_str().unwrap_or(&text);
+            return Err(format!("Anthropic models HTTP {status}: {msg}"));
+        }
+        let arr = json["data"].as_array().ok_or_else(|| "Anthropic returned no data array".to_owned())?;
+        for m in arr {
+            let Some(id) = m["id"].as_str() else { continue };
+            if out.iter().any(|existing: &ModelEntry| existing.id == id) {
+                continue;
+            }
+            let display_name = m["display_name"].as_str().unwrap_or(id).to_owned();
+            out.push(ModelEntry { id: id.to_owned(), display_name, description: String::new() });
+        }
+        let has_more = json["has_more"].as_bool().unwrap_or(false);
+        if !has_more {
+            break;
+        }
+        let next_cursor =
+            json["last_id"].as_str().filter(|s| !s.is_empty()).or_else(|| arr.last().and_then(|m| m["id"].as_str()).filter(|s| !s.is_empty()));
+        if page_idx == 9 || next_cursor.is_none() || next_cursor == after_id.as_deref() {
+            truncated = true;
+            break;
+        }
+        after_id = next_cursor.map(str::to_owned);
     }
-    Ok(out)
+    Ok(ModelListResult { models: out, truncated })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -907,7 +995,23 @@ pub fn infer_provider_from_key(key: &str, base_url: &str) -> ProviderKind {
 }
 
 pub(crate) fn normalize_url(raw: &str) -> String {
-    raw.trim().trim_end_matches('/').to_ascii_lowercase()
+    let trimmed = raw.trim().trim_end_matches('/');
+    let Some(scheme_end) = trimmed.find("://") else {
+        return trimmed.to_owned();
+    };
+    let scheme = trimmed[..scheme_end].to_ascii_lowercase();
+    let rest = &trimmed[scheme_end + 3..];
+    let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..auth_end];
+    let suffix = &rest[auth_end..];
+    let norm_authority = if let Some(at_pos) = authority.rfind('@') {
+        let userinfo = &authority[..at_pos + 1];
+        let host = authority[at_pos + 1..].to_ascii_lowercase();
+        format!("{userinfo}{host}")
+    } else {
+        authority.to_ascii_lowercase()
+    };
+    format!("{scheme}://{norm_authority}{suffix}")
 }
 
 fn key_fingerprint(key: &str) -> String {
@@ -1078,7 +1182,7 @@ fn env_key_for(kind: ProviderKind) -> Option<String> {
 #[cfg(not(target_arch = "wasm32"))]
 fn detect_opencode_cli(custom: &str) -> Option<DetectedEndpoint> {
     let exe = find_opencode_executable(custom)?;
-    let models = query_opencode_models(&exe).unwrap_or_default();
+    let models = query_opencode_models(&exe, None).unwrap_or_default();
     let entries: Vec<ModelEntry> = models.iter().map(ModelEntry::simple).collect();
     let recommended = pick_best_model(ProviderKind::OpenCodeCli, &entries).unwrap_or_else(|| ProviderKind::OpenCodeCli.default_model().to_owned());
     let label = if models.is_empty() {
@@ -1173,11 +1277,11 @@ fn platform_opencode_candidates() -> Vec<PathBuf> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn query_opencode_models(exe: &Path) -> Result<Vec<String>, String> {
+fn query_opencode_models(exe: &Path, cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<Vec<String>, String> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("models").stdin(std::process::Stdio::null());
     hide_console_window(&mut cmd);
-    let output = run_command_bounded(cmd, Duration::from_secs(12), None).map_err(|e| format!("OpenCode models probe failed: {e}"))?;
+    let output = run_command_bounded(cmd, Duration::from_secs(12), cancel).map_err(|e| format!("OpenCode models probe failed: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1203,59 +1307,110 @@ pub(crate) fn run_command_bounded(
     timeout: Duration,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read as _;
     use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+
+    enum PipeEvent {
+        Stdout(Vec<u8>),
+        Stderr(Vec<u8>),
+        StdoutDone,
+        StderrDone,
+    }
+
+    fn spawn_pipe_reader(name: &str, pipe: Option<impl std::io::Read + Send + 'static>, tx: mpsc::Sender<PipeEvent>, is_stdout: bool) -> bool {
+        let Some(mut reader) = pipe else {
+            return false;
+        };
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let ev = if is_stdout { PipeEvent::Stdout(buf[..n].to_vec()) } else { PipeEvent::Stderr(buf[..n].to_vec()) };
+                            if tx.send(ev).is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = tx.send(if is_stdout { PipeEvent::StdoutDone } else { PipeEvent::StderrDone });
+            })
+            .is_ok()
+    }
 
     cmd.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("failed to start process: {e}"))?;
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-    let out_reader = std::thread::Builder::new()
-        .name("deckcraft-child-stdout".into())
-        .spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stdout_pipe {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-        .ok();
-    let err_reader = std::thread::Builder::new()
-        .name("deckcraft-child-stderr".into())
-        .spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut r) = stderr_pipe {
-                let _ = r.read_to_end(&mut buf);
-            }
-            buf
-        })
-        .ok();
+    let (tx, rx) = mpsc::channel();
+    let mut stdout_done = !spawn_pipe_reader("deckcraft-child-stdout", child.stdout.take(), tx.clone(), true);
+    let mut stderr_done = !spawn_pipe_reader("deckcraft-child-stderr", child.stderr.take(), tx.clone(), false);
+    drop(tx);
 
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let mut exit_status: Option<std::process::ExitStatus> = None;
     let start = std::time::Instant::now();
+
     loop {
         if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Cancelled.".to_owned());
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                return Ok(std::process::Output { status, stdout, stderr });
-            }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err("Timed out waiting for child process.".to_owned());
-                }
-                std::thread::sleep(Duration::from_millis(25));
-            }
-            Err(e) => {
+            if exit_status.is_none() {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Failed waiting for child process: {e}"));
+            }
+            return Err("Cancelled.".to_owned());
+        }
+
+        if exit_status.is_none() {
+            match child.try_wait() {
+                Ok(Some(status)) => exit_status = Some(status),
+                Ok(None) => {}
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Failed waiting for child process: {e}"));
+                }
+            }
+        }
+
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                PipeEvent::Stdout(chunk) => stdout.extend_from_slice(&chunk),
+                PipeEvent::Stderr(chunk) => stderr.extend_from_slice(&chunk),
+                PipeEvent::StdoutDone => stdout_done = true,
+                PipeEvent::StderrDone => stderr_done = true,
+            }
+        }
+
+        if let Some(status) = exit_status
+            && stdout_done
+            && stderr_done
+        {
+            return Ok(std::process::Output { status, stdout, stderr });
+        }
+
+        let elapsed = start.elapsed();
+        if elapsed >= timeout {
+            if exit_status.is_none() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            return Err("Timed out waiting for child process.".to_owned());
+        }
+
+        let wait_step = (timeout - elapsed).min(Duration::from_millis(25));
+        match rx.recv_timeout(wait_step) {
+            Ok(ev) => match ev {
+                PipeEvent::Stdout(chunk) => stdout.extend_from_slice(&chunk),
+                PipeEvent::Stderr(chunk) => stderr.extend_from_slice(&chunk),
+                PipeEvent::StdoutDone => stdout_done = true,
+                PipeEvent::StderrDone => stderr_done = true,
+            },
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                stdout_done = true;
+                stderr_done = true;
             }
         }
     }

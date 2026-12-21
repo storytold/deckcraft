@@ -172,7 +172,13 @@ fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMe
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    parse_opencode_result(&stdout, &stderr, output.status.success(), &output.status.to_string())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn parse_opencode_result(stdout: &str, stderr: &str, success: bool, status_desc: &str) -> Result<String, ClientError> {
     let mut text = String::new();
+    let mut saw_error = false;
     let mut error_msg: Option<String> = None;
 
     for line in stdout.lines() {
@@ -188,22 +194,28 @@ fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMe
                     }
                 }
                 Some("error") => {
-                    error_msg = ev["error"]["data"]["message"]
+                    saw_error = true;
+                    if let Some(msg) = ev["error"]["data"]["message"]
                         .as_str()
                         .or_else(|| ev["error"]["message"].as_str())
                         .or_else(|| ev["message"].as_str())
-                        .map(str::to_owned);
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        error_msg = Some(msg.to_owned());
+                    }
                 }
                 _ => {}
             }
         }
     }
-    if let Some(err) = error_msg {
+    if saw_error {
+        let err = error_msg.unwrap_or_else(|| "OpenCode reported an error.".to_owned());
         return Err(ClientError::failover(format!("OpenCode error: {err}")));
     }
-    if !output.status.success() {
+    if !success {
         let detail = if !stderr.trim().is_empty() { stderr.trim() } else { stdout.trim() };
-        return Err(ClientError::failover(format!("OpenCode exited with {}: {detail}", output.status)));
+        return Err(ClientError::failover(format!("OpenCode exited with {status_desc}: {detail}")));
     }
     if !text.trim().is_empty() {
         return Ok(text);

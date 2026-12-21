@@ -387,10 +387,15 @@ fn validate_common_params(id: &str, params: &Value) -> Result<(), String> {
     for idx_key in ["index", "at", "from", "to", "slide"] {
         if let Some(v) = obj.get(idx_key)
             && !v.is_null()
-            && !(id == "transition.sound" && idx_key == "index" && v.is_u64())
-            && v.as_u64().is_none()
         {
-            return Err(format!("`{id}.{idx_key}` must be a non-negative integer."));
+            if idx_key == "at" && matches!(id, "text.selectWord" | "text.selectParagraph" | "text.edit") {
+                let valid_pair = v.as_array().is_some_and(|arr| arr.len() == 2 && arr.iter().all(|n| n.as_u64().is_some()));
+                if !valid_pair {
+                    return Err(format!("`{id}.at` must be [paragraph, character] non-negative integers."));
+                }
+            } else if !(id == "transition.sound" && idx_key == "index" && v.is_u64()) && v.as_u64().is_none() {
+                return Err(format!("`{id}.{idx_key}` must be a non-negative integer."));
+            }
         }
     }
 

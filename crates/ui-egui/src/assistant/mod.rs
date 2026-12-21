@@ -34,7 +34,7 @@ use discovery::{
     resolve_candidate_chain, resolve_connection,
 };
 #[cfg(not(target_arch = "wasm32"))]
-use discovery::{ModelListResult, fetch_live_models, scan_device};
+use discovery::{ModelListResult, fetch_live_models_cancellable, scan_device};
 
 #[cfg(not(target_arch = "wasm32"))]
 use context::{PlannedCommand, PlannerTurn, build_snapshot, parse_planner_turn, system_prompt};
@@ -110,6 +110,7 @@ pub struct PendingApproval {
     pub command_id: String,
     pub params: Value,
     pub params_summary: String,
+    pub params_expanded: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub agent_scope: Option<Arc<AutomationRoots>>,
 }
@@ -257,10 +258,39 @@ impl ConnectionDraft {
 #[cfg(not(target_arch = "wasm32"))]
 enum WorkerEvent {
     DiscoveryDone(Vec<DetectedEndpoint>),
-    ModelsFetched { request_id: Option<u64>, cache_key: String, result: Result<ModelListResult, String> },
-    TestDone { request_id: u64, draft_revision: u64, result: Result<String, String> },
-    AttachmentsLoaded { loaded: Vec<AttachmentPayload>, errors: Vec<String> },
-    LlmReply { run_id: u64, step: usize, resolved_target: ResolvedTarget, failovers: Vec<String>, result: Result<PlannerTurn, String> },
+    ModelsFetched {
+        request_id: Option<u64>,
+        cache_key: String,
+        result: Result<ModelListResult, String>,
+    },
+    TestDone {
+        request_id: u64,
+        draft_revision: u64,
+        result: Result<String, String>,
+    },
+    AttachmentsLoaded {
+        draft_id: u64,
+        loaded: Vec<AttachmentPayload>,
+        errors: Vec<String>,
+    },
+    LlmReply {
+        run_id: u64,
+        step: usize,
+        candidate_idx: usize,
+        resolved_target: ResolvedTarget,
+        failovers: Vec<String>,
+        result: Result<PlannerTurn, String>,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TextSelectionSnapshot {
+    shape: ShapeId,
+    anchor: (usize, usize),
+    caret: (usize, usize),
+    cell: Option<(usize, usize)>,
+    notes: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -270,10 +300,19 @@ struct TargetSnapshot {
     target: deckcraft_engine::Target,
     slide_id: Option<SlideId>,
     slide_index: usize,
+    slide_ids: Vec<SlideId>,
     selected_slides: Vec<SlideId>,
     selected_shapes: Vec<ShapeId>,
-    selected_text_shape: Option<ShapeId>,
+    selected_text: Option<TextSelectionSnapshot>,
     focus_on_selection: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug)]
+struct ScopedHistoryEntry {
+    role: &'static str,
+    content: String,
+    provider_scope: Option<String>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -282,10 +321,13 @@ struct ActiveRun {
     step: usize,
     target: TargetSnapshot,
     provider_scope: String,
+    user_msg_idx: Option<usize>,
+    user_msg_display: String,
     permitted_candidates: Vec<CandidateTarget>,
     cancel: Arc<AtomicBool>,
     agent_scope: Option<Arc<AutomationRoots>>,
-    conversation: Vec<PromptMessage>,
+    prior_history: Vec<ScopedHistoryEntry>,
+    turn_messages: Vec<PromptMessage>,
     attachments: Vec<AttachmentPayload>,
     actions: Vec<ActionLog>,
     undo_turn: Option<UndoTurnState>,
@@ -310,6 +352,8 @@ pub struct AssistantState {
     pub test_result: Option<Result<String, String>>,
     pub input: String,
     pub attachments: Vec<AttachmentPayload>,
+    pub pending_attachment_loads: usize,
+    attachment_draft_id: u64,
     pub pending_approvals: Vec<PendingApproval>,
     pub focus_on_selection: bool,
     pub messages: Vec<ChatMessage>,
@@ -319,6 +363,10 @@ pub struct AssistantState {
     next_fetch_req_id: u64,
     #[cfg(not(target_arch = "wasm32"))]
     active_fetch_req_id: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    active_fetch_draft_revision: Option<u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    active_fetch_cancel: Option<Arc<AtomicBool>>,
     #[cfg(not(target_arch = "wasm32"))]
     next_test_req_id: u64,
     #[cfg(not(target_arch = "wasm32"))]
@@ -355,6 +403,8 @@ impl Default for AssistantState {
             test_result: None,
             input: String::new(),
             attachments: Vec::new(),
+            pending_attachment_loads: 0,
+            attachment_draft_id: 0,
             pending_approvals: Vec::new(),
             focus_on_selection: true,
             messages: Vec::new(),
@@ -364,6 +414,10 @@ impl Default for AssistantState {
             next_fetch_req_id: 0,
             #[cfg(not(target_arch = "wasm32"))]
             active_fetch_req_id: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            active_fetch_draft_revision: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            active_fetch_cancel: None,
             #[cfg(not(target_arch = "wasm32"))]
             next_test_req_id: 0,
             #[cfg(not(target_arch = "wasm32"))]
@@ -519,16 +573,52 @@ impl AssistantState {
         }
     }
 
+    /// Invalidates any in-flight editor model-fetch request so stale results cannot affect the current draft.
+    pub fn invalidate_draft_fetch(&mut self) {
+        self.fetching_models = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.active_fetch_req_id = None;
+            self.active_fetch_draft_revision = None;
+            if let Some(cancel) = self.active_fetch_cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// Replaces the connection editor draft and invalidates any previous editor model-fetch request.
+    pub fn replace_draft(&mut self, draft: ConnectionDraft) {
+        self.invalidate_draft_fetch();
+        self.draft = draft;
+        self.test_result = None;
+        self.models_error = None;
+    }
+
+    /// Switches the draft's provider cleanly and invalidates any previous editor model-fetch request.
+    pub fn switch_draft_provider(&mut self, next: ProviderKind) {
+        if self.draft.provider == next {
+            return;
+        }
+        self.invalidate_draft_fetch();
+        self.draft.switch_provider(next);
+        self.test_result = None;
+        self.models_error = None;
+    }
+
     /// Fetches all accessible models for the current draft inside the API & Models window.
     pub fn fetch_draft_models(&mut self, ctx: &egui::Context) {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ctx;
-            self.fetching_models = false;
+            self.invalidate_draft_fetch();
             self.models_error = Some(tl!("Live model fetching is available in the desktop app.").to_owned());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
+            if self.fetching_models && self.active_fetch_draft_revision == Some(self.draft.revision) {
+                return;
+            }
+            self.invalidate_draft_fetch();
             let conn = self.draft.to_connection(0, true);
             let target = match resolve_connection(&conn, &self.detected, &[]) {
                 Ok(t) => t,
@@ -537,24 +627,25 @@ impl AssistantState {
                     return;
                 }
             };
-            if self.fetching_models {
-                return;
-            }
             self.next_fetch_req_id = self.next_fetch_req_id.wrapping_add(1).max(1);
             let req_id = self.next_fetch_req_id;
+            let cancel = Arc::new(AtomicBool::new(false));
             self.active_fetch_req_id = Some(req_id);
+            self.active_fetch_draft_revision = Some(self.draft.revision);
+            self.active_fetch_cancel = Some(cancel.clone());
             self.fetching_models = true;
             self.models_error = None;
             let cache_key = target.cache_key();
             let tx = self.tx.clone();
             let wake = ctx.clone();
             if let Err(err) = spawn_job(move || {
-                let result = fetch_live_models(&target);
-                let _ = tx.send(WorkerEvent::ModelsFetched { request_id: Some(req_id), cache_key, result });
-                wake.request_repaint();
+                let result = fetch_live_models_cancellable(&target, Some(&cancel));
+                if !cancel.load(Ordering::Acquire) {
+                    let _ = tx.send(WorkerEvent::ModelsFetched { request_id: Some(req_id), cache_key, result });
+                    wake.request_repaint();
+                }
             }) {
-                self.fetching_models = false;
-                self.active_fetch_req_id = None;
+                self.invalidate_draft_fetch();
                 self.models_error = Some(err);
             }
         }
@@ -586,7 +677,7 @@ impl AssistantState {
             let tx = self.tx.clone();
             let wake = ctx.clone();
             if let Err(err) = spawn_job(move || {
-                let effective = resolve_live_target(target, use_auto_best, &cached, &tx);
+                let effective = resolve_live_target(target, use_auto_best, &cached, &tx, None);
                 let msgs = vec![PromptMessage {
                     role: "user",
                     content: "Reply with ONLY the JSON object: {\"ok\": true}".to_owned(),
@@ -628,9 +719,7 @@ impl AssistantState {
         self.config_error = None;
         let next_nonce = self.draft.edit_nonce.wrapping_add(1);
         let next_rev = self.draft.revision.wrapping_add(1);
-        self.draft = ConnectionDraft { edit_nonce: next_nonce, revision: next_rev, ..Default::default() };
-        self.test_result = None;
-        self.models_error = None;
+        self.replace_draft(ConnectionDraft { edit_nonce: next_nonce, revision: next_rev, ..Default::default() });
         Ok(id)
     }
 
@@ -648,9 +737,7 @@ impl AssistantState {
     pub fn reset_draft(&mut self) {
         let next_nonce = self.draft.edit_nonce.wrapping_add(1);
         let next_rev = self.draft.revision.wrapping_add(1);
-        self.draft = ConnectionDraft { edit_nonce: next_nonce, revision: next_rev, ..Default::default() };
-        self.test_result = None;
-        self.models_error = None;
+        self.replace_draft(ConnectionDraft { edit_nonce: next_nonce, revision: next_rev, ..Default::default() });
     }
 
     /// Path on this PC where the user's APIs are stored locally.
@@ -681,13 +768,36 @@ impl AssistantState {
         };
         let existing_count = self.attachments.len();
         let existing_bytes: usize = self.attachments.iter().map(|a| a.raw_bytes).sum();
+        let draft_id = self.attachment_draft_id;
+        self.pending_attachment_loads += 1;
         let tx = self.tx.clone();
         let wake = ctx.clone();
         if let Err(err) = spawn_job(move || {
+            struct LoadGuard {
+                tx: Sender<WorkerEvent>,
+                wake: egui::Context,
+                draft_id: u64,
+                sent: bool,
+            }
+            impl Drop for LoadGuard {
+                fn drop(&mut self) {
+                    if !self.sent {
+                        let _ = self.tx.send(WorkerEvent::AttachmentsLoaded {
+                            draft_id: self.draft_id,
+                            loaded: Vec::new(),
+                            errors: vec![tl!("Attachment loading failed unexpectedly.").to_owned()],
+                        });
+                        self.wake.request_repaint();
+                    }
+                }
+            }
+            let mut guard = LoadGuard { tx, wake, draft_id, sent: false };
             let (loaded, errors) = load_attachments_with_limits(&paths, existing_count, existing_bytes);
-            let _ = tx.send(WorkerEvent::AttachmentsLoaded { loaded, errors });
-            wake.request_repaint();
+            let _ = guard.tx.send(WorkerEvent::AttachmentsLoaded { draft_id, loaded, errors });
+            guard.sent = true;
+            guard.wake.request_repaint();
         }) {
+            self.pending_attachment_loads = self.pending_attachment_loads.saturating_sub(1);
             self.push_notice(err);
         }
     }
@@ -815,7 +925,16 @@ pub(crate) fn read_attachment_bounded(path: &Path) -> Result<AttachmentPayload, 
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn resolve_live_target(target: ResolvedTarget, use_auto_best: bool, cached_models: &[ModelEntry], tx: &Sender<WorkerEvent>) -> ResolvedTarget {
+fn resolve_live_target(
+    target: ResolvedTarget,
+    use_auto_best: bool,
+    cached_models: &[ModelEntry],
+    tx: &Sender<WorkerEvent>,
+    cancel: Option<&AtomicBool>,
+) -> ResolvedTarget {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return target;
+    }
     let cache_key = target.cache_key();
     if !cached_models.is_empty() {
         if use_auto_best && let Some(best) = pick_best_model(target.provider_kind(), cached_models) {
@@ -823,7 +942,7 @@ fn resolve_live_target(target: ResolvedTarget, use_auto_best: bool, cached_model
         }
         return target;
     }
-    if let Ok(listing) = fetch_live_models(&target) {
+    if let Ok(listing) = fetch_live_models_cancellable(&target, cancel) {
         let chosen = if use_auto_best { pick_best_model(target.provider_kind(), &listing.models) } else { None };
         let _ = tx.send(WorkerEvent::ModelsFetched { request_id: None, cache_key, result: Ok(listing) });
         if let Some(best) = chosen {
@@ -836,7 +955,7 @@ fn resolve_live_target(target: ResolvedTarget, use_auto_best: bool, cached_model
 /// Starts a user prompt against the active presentation, returning true when accepted and submitted.
 pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text: String) -> bool {
     let prompt = prompt_text.trim().to_owned();
-    if (prompt.is_empty() && app.assistant.attachments.is_empty()) || app.assistant.busy {
+    if (prompt.is_empty() && app.assistant.attachments.is_empty()) || app.assistant.busy || app.assistant.pending_attachment_loads > 0 {
         return false;
     }
 
@@ -848,6 +967,8 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         }
         let _ = ctx;
         let doc_uid = app.session.active().map(|d| d.uid);
+        app.assistant.attachment_draft_id = app.assistant.attachment_draft_id.wrapping_add(1);
+        app.assistant.pending_attachment_loads = 0;
         let attachments = std::mem::take(&mut app.assistant.attachments);
         let attachment_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
         let display_prompt = if prompt.is_empty() { fmt(tl!("Attached: {names}"), &[("names", &attachment_names.join(", "))]) } else { prompt };
@@ -907,17 +1028,20 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         let provider_scope = first.target.cache_key();
         let doc_uid = Some(target_snapshot.doc_uid);
 
+        app.assistant.attachment_draft_id = app.assistant.attachment_draft_id.wrapping_add(1);
+        app.assistant.pending_attachment_loads = 0;
         let attachments = std::mem::take(&mut app.assistant.attachments);
         let attachment_names: Vec<String> = attachments.iter().map(|a| a.name.clone()).collect();
         let display_prompt =
             if prompt.is_empty() { fmt(tl!("Attached: {names}"), &[("names", &attachment_names.join(", "))]) } else { prompt.clone() };
 
-        let mut conversation = build_history(&app.assistant.messages, doc_uid, &provider_scope);
+        let prior_history = snapshot_prior_history(&app.assistant.messages, doc_uid);
+        let user_msg_idx = app.assistant.messages.len();
         app.assistant.messages.push(ChatMessage {
             role: ChatRole::User,
-            text: display_prompt,
+            text: display_prompt.clone(),
             doc_uid,
-            provider_scope: Some(provider_scope.clone()),
+            provider_scope: None,
             attachment_names,
             actions: Vec::new(),
             actions_expanded: false,
@@ -925,11 +1049,11 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         });
 
         let snapshot = build_snapshot(&mut app.session, app.assistant.focus_on_selection, &attachments);
-        conversation.push(PromptMessage {
+        let turn_messages = vec![PromptMessage {
             role: "user",
             content: format!("USER REQUEST:\n{prompt}\n\nPRESENTATION STATE (JSON):\n{snapshot}"),
             attachments: attachments.clone(),
-        });
+        }];
 
         app.assistant.next_run_id = app.assistant.next_run_id.wrapping_add(1).max(1);
         let run_id = app.assistant.next_run_id;
@@ -942,19 +1066,24 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
             step: 0,
             target: target_snapshot,
             provider_scope: provider_scope.clone(),
+            user_msg_idx: Some(user_msg_idx),
+            user_msg_display: display_prompt,
             permitted_candidates: candidates.clone(),
             cancel: cancel.clone(),
             agent_scope,
-            conversation: conversation.clone(),
+            prior_history: prior_history.clone(),
+            turn_messages: turn_messages.clone(),
             attachments,
             actions: Vec::new(),
             undo_turn: None,
             started_at: Instant::now(),
         });
 
-        if let Err(err) =
-            dispatch_llm_step(&app.assistant.tx, ctx, LlmDispatchArgs { run_id, step: 0, candidates, model_cache, conversation, cancel })
-        {
+        if let Err(err) = dispatch_llm_step(
+            &app.assistant.tx,
+            ctx,
+            LlmDispatchArgs { run_id, step: 0, candidates, model_cache, prior_history, turn_messages, cancel },
+        ) {
             app.assistant.busy = false;
             app.assistant.active_run = None;
             app.assistant.status_text.clear();
@@ -987,6 +1116,8 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
                 if matches_editor {
                     app.assistant.fetching_models = false;
                     app.assistant.active_fetch_req_id = None;
+                    app.assistant.active_fetch_draft_revision = None;
+                    app.assistant.active_fetch_cancel = None;
                 }
                 match result {
                     Ok(listing) => {
@@ -1018,27 +1149,30 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
                     app.assistant.test_result = Some(result);
                 }
             }
-            WorkerEvent::AttachmentsLoaded { loaded, errors } => {
-                for att in loaded {
-                    let current_bytes: usize = app.assistant.attachments.iter().map(|a| a.raw_bytes).sum();
-                    if app.assistant.attachments.len() >= MAX_ATTACHMENTS {
-                        app.assistant.push_notice(fmt(
-                            tl!("Skipped {name}: maximum {count} attachments allowed."),
-                            &[("name", &att.name), ("count", &MAX_ATTACHMENTS.to_string())],
-                        ));
-                        continue;
+            WorkerEvent::AttachmentsLoaded { draft_id, loaded, errors } => {
+                if draft_id == app.assistant.attachment_draft_id {
+                    app.assistant.pending_attachment_loads = app.assistant.pending_attachment_loads.saturating_sub(1);
+                    for att in loaded {
+                        let current_bytes: usize = app.assistant.attachments.iter().map(|a| a.raw_bytes).sum();
+                        if app.assistant.attachments.len() >= MAX_ATTACHMENTS {
+                            app.assistant.push_notice(fmt(
+                                tl!("Skipped {name}: maximum {count} attachments allowed."),
+                                &[("name", &att.name), ("count", &MAX_ATTACHMENTS.to_string())],
+                            ));
+                            continue;
+                        }
+                        if current_bytes.saturating_add(att.raw_bytes) > MAX_TOTAL_ATTACHMENT_BYTES {
+                            app.assistant.push_notice(fmt(tl!("Skipped {name}: exceeds 24 MB total attachment limit."), &[("name", &att.name)]));
+                            continue;
+                        }
+                        app.assistant.attachments.push(att);
                     }
-                    if current_bytes.saturating_add(att.raw_bytes) > MAX_TOTAL_ATTACHMENT_BYTES {
-                        app.assistant.push_notice(fmt(tl!("Skipped {name}: exceeds 24 MB total attachment limit."), &[("name", &att.name)]));
-                        continue;
+                    for err in errors {
+                        app.assistant.push_notice(err);
                     }
-                    app.assistant.attachments.push(att);
-                }
-                for err in errors {
-                    app.assistant.push_notice(err);
                 }
             }
-            WorkerEvent::LlmReply { run_id, step, resolved_target, failovers, result } => {
+            WorkerEvent::LlmReply { run_id, step, candidate_idx, resolved_target, failovers, result } => {
                 let is_current = app.assistant.active_run.as_ref().is_some_and(|a| a.run_id == run_id && a.step == step);
                 if !is_current {
                     continue;
@@ -1046,7 +1180,7 @@ pub(crate) fn tick(app: &mut SlideApp, ctx: &egui::Context) {
                 for notice in failovers {
                     app.assistant.push_notice(notice);
                 }
-                handle_llm_reply(app, ctx, run_id, step, resolved_target, result);
+                handle_llm_reply(app, ctx, run_id, step, candidate_idx, resolved_target, result);
             }
         }
     }
@@ -1097,9 +1231,16 @@ fn capture_target_snapshot(app: &SlideApp, focus_on_selection: bool) -> Option<T
         target: st.selection.target,
         slide_id: st.current_slide().map(|s| s.id),
         slide_index: st.selection.slide,
+        slide_ids: st.doc.slides.iter().map(|s| s.id).collect(),
         selected_slides: st.selection.slides.clone(),
         selected_shapes: st.selection.shapes.clone(),
-        selected_text_shape: st.selection.text.as_ref().map(|t| t.shape),
+        selected_text: st.selection.text.as_ref().map(|t| TextSelectionSnapshot {
+            shape: t.shape,
+            anchor: t.anchor,
+            caret: t.caret,
+            cell: t.cell,
+            notes: t.notes,
+        }),
         focus_on_selection,
     })
 }
@@ -1107,7 +1248,10 @@ fn capture_target_snapshot(app: &SlideApp, focus_on_selection: bool) -> Option<T
 #[cfg(not(target_arch = "wasm32"))]
 fn commands_use_live_selection(commands: &[PlannedCommand]) -> bool {
     commands.iter().any(|cmd| {
-        !matches!(
+        matches!(
+            cmd.id.as_str(),
+            "text.insert" | "text.delete" | "text.move" | "text.select" | "text.selectAll" | "text.selectWord" | "text.selectParagraph" | "text.exit"
+        ) || (!matches!(
             cmd.id.as_str(),
             "file.new"
                 | "design.theme"
@@ -1118,7 +1262,7 @@ fn commands_use_live_selection(commands: &[PlannedCommand]) -> bool {
                 | "transition.applyAll"
                 | "slide.fromOutline"
         ) && cmd.params.get("id").is_none()
-            && cmd.params.get("ids").is_none()
+            && cmd.params.get("ids").is_none())
     })
 }
 
@@ -1136,10 +1280,13 @@ fn validate_run_target(app: &SlideApp, expected: &TargetSnapshot, commands: &[Pl
     if cur.target != expected.target || cur.slide_id != expected.slide_id || cur.slide_index != expected.slide_index {
         return Err(tl!("The active slide or view changed while waiting for the AI reply; pending edits were not applied. Please retry.").to_owned());
     }
+    if cur.slide_ids != expected.slide_ids {
+        return Err(tl!("The presentation slides changed while waiting for the AI reply; pending edits were not applied. Please retry.").to_owned());
+    }
     if (expected.focus_on_selection || commands_use_live_selection(commands))
         && (cur.selected_slides != expected.selected_slides
             || cur.selected_shapes != expected.selected_shapes
-            || cur.selected_text_shape != expected.selected_text_shape)
+            || cur.selected_text != expected.selected_text)
     {
         return Err(
             tl!("The slide or object selection changed while waiting for the AI reply; pending edits were not applied. Please retry.").to_owned()
@@ -1154,6 +1301,7 @@ fn handle_llm_reply(
     ctx: &egui::Context,
     run_id: u64,
     step: usize,
+    candidate_idx: usize,
     resolved_target: ResolvedTarget,
     result: Result<PlannerTurn, String>,
 ) {
@@ -1166,7 +1314,8 @@ fn handle_llm_reply(
     }
 
     let doc_uid = Some(active.target.doc_uid);
-    let provider_scope = Some(active.provider_scope.clone());
+    let actual_scope = resolved_target.cache_key();
+    let provider_scope = Some(actual_scope.clone());
 
     match result {
         Err(err) => {
@@ -1184,6 +1333,15 @@ fn handle_llm_reply(
             });
         }
         Ok(turn) => {
+            active.provider_scope = actual_scope.clone();
+            if let Some(user_idx) = active.user_msg_idx
+                && let Some(user_msg) = app.assistant.messages.get_mut(user_idx)
+                && user_msg.role == ChatRole::User
+                && user_msg.text == active.user_msg_display
+            {
+                user_msg.provider_scope = Some(actual_scope.clone());
+            }
+
             if let Err(mismatch_err) = validate_run_target(app, &active.target, &turn.commands) {
                 app.assistant.busy = false;
                 app.assistant.status_text.clear();
@@ -1224,14 +1382,15 @@ fn handle_llm_reply(
                     "current_slide": app.session.active().map(|d| d.selection.slide).unwrap_or(0),
                 }))
                 .unwrap_or_default();
-                active.conversation.push(PromptMessage { role: "assistant", content: turn.message.clone(), attachments: Vec::new() });
-                active.conversation.push(PromptMessage {
+                active.turn_messages.push(PromptMessage { role: "assistant", content: turn.message.clone(), attachments: Vec::new() });
+                active.turn_messages.push(PromptMessage {
                     role: "user",
                     content: format!("EXECUTION RESULTS:\n{summary_json}\n\nFinish or issue follow-up commands."),
                     attachments: Vec::new(),
                 });
-                let candidates = build_followup_candidates(&resolved_target, &active.permitted_candidates);
-                let conv = active.conversation.clone();
+                let candidates = build_followup_candidates(candidate_idx, &resolved_target, &active.permitted_candidates, &app.assistant.model_cache);
+                let prior_history = active.prior_history.clone();
+                let turn_messages = active.turn_messages.clone();
                 let cache = app.assistant.model_cache.clone();
                 let cancel = active.cancel.clone();
                 app.assistant.status_text =
@@ -1240,7 +1399,7 @@ fn handle_llm_reply(
                 if let Err(err) = dispatch_llm_step(
                     &app.assistant.tx,
                     ctx,
-                    LlmDispatchArgs { run_id, step: next_step, candidates, model_cache: cache, conversation: conv, cancel },
+                    LlmDispatchArgs { run_id, step: next_step, candidates, model_cache: cache, prior_history, turn_messages, cancel },
                 ) {
                     app.assistant.busy = false;
                     app.assistant.status_text.clear();
@@ -1292,12 +1451,38 @@ fn summarize_action_outcome(succeeded: usize, failed: usize) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_followup_candidates(last_ok: &ResolvedTarget, permitted: &[CandidateTarget]) -> Vec<CandidateTarget> {
-    let mut out = vec![CandidateTarget { connection_id: None, target: last_ok.clone(), auto_select_best_model: false }];
-    let last_key = last_ok.request_dedup_key();
-    for cand in permitted {
-        if cand.target.request_dedup_key() != last_key {
-            out.push(cand.clone());
+fn resolve_candidate_with_cache(cand: &CandidateTarget, model_cache: &[(String, Vec<ModelEntry>)]) -> CandidateTarget {
+    if !cand.auto_select_best_model {
+        return cand.clone();
+    }
+    let ck = cand.target.cache_key();
+    if let Some((_, list)) = model_cache.iter().find(|(k, _)| k == &ck)
+        && let Some(best) = pick_best_model(cand.target.provider_kind(), list)
+    {
+        return CandidateTarget { connection_id: cand.connection_id, target: cand.target.clone().with_model(best), auto_select_best_model: false };
+    }
+    cand.clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_followup_candidates(
+    last_ok_idx: usize,
+    last_ok: &ResolvedTarget,
+    permitted: &[CandidateTarget],
+    model_cache: &[(String, Vec<ModelEntry>)],
+) -> Vec<CandidateTarget> {
+    let conn_id = permitted.get(last_ok_idx).and_then(|c| c.connection_id);
+    let mut out = vec![CandidateTarget { connection_id: conn_id, target: last_ok.clone(), auto_select_best_model: false }];
+    let mut seen = vec![last_ok.request_dedup_key()];
+    for (idx, cand) in permitted.iter().enumerate() {
+        if idx == last_ok_idx {
+            continue;
+        }
+        let resolved = resolve_candidate_with_cache(cand, model_cache);
+        let key = resolved.target.request_dedup_key();
+        if !seen.contains(&key) {
+            seen.push(key);
+            out.push(resolved);
         }
     }
     out
@@ -1361,13 +1546,19 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                     command_id: cmd.id.clone(),
                     params,
                     params_summary: summary.clone(),
+                    params_expanded: false,
                     agent_scope: scope.clone(),
                 });
                 let detail = tl!("Requires explicit user approval before running.").to_owned();
                 active.actions.push(ActionLog { id: cmd.id.clone(), params_summary: summary, ok: false, detail: detail.clone() });
                 results.push(json!({"id": cmd.id, "ok": false, "error": detail}));
             }
-            Ok((CommandPolicy::Allowed, params)) => {
+            Ok((CommandPolicy::Allowed, mut params)) => {
+                if cmd.id == "slide.notes"
+                    && let Some(obj) = params.as_object_mut()
+                {
+                    obj.remove("coalesce");
+                }
                 let summary = summarize_params(&params);
                 let before_undo = undo_snapshot(&app.session);
                 let run_res = file_access::confine(scope.as_ref(), || app.run(&cmd.id, params));
@@ -1412,14 +1603,26 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
     ExecReport { results, had_error }
 }
 
+pub(crate) fn sanitize_params_for_display(v: &Value) -> Value {
+    let mut sanitized = v.clone();
+    if let Some(obj) = sanitized.as_object_mut() {
+        for key in ["data", "picture"] {
+            if obj.contains_key(key) {
+                obj.insert(key.to_owned(), json!("<image bytes>"));
+            }
+        }
+    }
+    sanitized
+}
+
+pub(crate) fn approval_target_path(params: &Value) -> Option<&str> {
+    let obj = params.as_object()?;
+    ["path", "file", "filePath"].iter().find_map(|key| obj.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn summarize_params(v: &Value) -> String {
-    let mut sanitized = v.clone();
-    if let Some(obj) = sanitized.as_object_mut()
-        && obj.contains_key("data")
-    {
-        obj.insert("data".to_owned(), json!("<image bytes>"));
-    }
+    let sanitized = sanitize_params_for_display(v);
     let raw = serde_json::to_string(&sanitized).unwrap_or_default();
     truncate_chars(&raw, 72)
 }
@@ -1444,22 +1647,31 @@ fn truncate_chars(s: &str, max: usize) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn build_history(messages: &[ChatMessage], doc_uid: Option<u64>, provider_scope: &str) -> Vec<PromptMessage> {
-    let recent: Vec<&ChatMessage> = messages
+fn snapshot_prior_history(messages: &[ChatMessage], doc_uid: Option<u64>) -> Vec<ScopedHistoryEntry> {
+    messages
         .iter()
-        .filter(|m| m.role != ChatRole::Notice && m.doc_uid == doc_uid && m.provider_scope.as_deref() == Some(provider_scope))
-        .rev()
-        .take(6)
-        .collect();
-    let mut out = Vec::new();
-    for msg in recent.into_iter().rev() {
-        let role = match msg.role {
-            ChatRole::User => "user",
-            ChatRole::Assistant | ChatRole::Notice => "assistant",
-        };
-        out.push(PromptMessage { role, content: msg.text.clone(), attachments: Vec::new() });
-    }
-    out
+        .filter(|m| m.role != ChatRole::Notice && m.doc_uid == doc_uid && m.provider_scope.is_some())
+        .map(|m| ScopedHistoryEntry {
+            role: match m.role {
+                ChatRole::User => "user",
+                ChatRole::Assistant | ChatRole::Notice => "assistant",
+            },
+            content: m.text.clone(),
+            provider_scope: m.provider_scope.clone(),
+        })
+        .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_history_from_entries(entries: &[ScopedHistoryEntry], provider_scope: &str) -> Vec<PromptMessage> {
+    let recent: Vec<&ScopedHistoryEntry> = entries.iter().filter(|m| m.provider_scope.as_deref() == Some(provider_scope)).rev().take(6).collect();
+    recent.into_iter().rev().map(|m| PromptMessage { role: m.role, content: m.content.clone(), attachments: Vec::new() }).collect()
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn build_history(messages: &[ChatMessage], doc_uid: Option<u64>, provider_scope: &str) -> Vec<PromptMessage> {
+    let entries = snapshot_prior_history(messages, doc_uid);
+    build_history_from_entries(&entries, provider_scope)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1468,79 +1680,109 @@ struct LlmDispatchArgs {
     step: usize,
     candidates: Vec<CandidateTarget>,
     model_cache: Vec<(String, Vec<ModelEntry>)>,
-    conversation: Vec<PromptMessage>,
+    prior_history: Vec<ScopedHistoryEntry>,
+    turn_messages: Vec<PromptMessage>,
     cancel: Arc<AtomicBool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn dispatch_llm_step(tx: &Sender<WorkerEvent>, ctx: &egui::Context, args: LlmDispatchArgs) -> Result<(), String> {
-    let LlmDispatchArgs { run_id, step, candidates, model_cache, conversation, cancel } = args;
     let tx = tx.clone();
     let wake = ctx.clone();
     spawn_job(move || {
-        let mut failovers = Vec::new();
-        let mut last_err = tl!("No available AI providers.").to_owned();
-        let mut chosen_target = candidates.first().map(|c| c.target.clone()).unwrap_or(ResolvedTarget::OpenAiCompatible {
-            display_name: "AI".to_owned(),
-            kind: ProviderKind::CustomOpenAi,
-            base_url: String::new(),
-            api_key: None,
-            model: String::new(),
-        });
+        run_llm_dispatch(&tx, &wake, args, client::complete_cancellable);
+    })
+}
 
-        for idx in 0..candidates.len() {
-            if cancel.load(Ordering::Acquire) {
-                return;
-            }
-            let cand = &candidates[idx];
-            let cached = model_cache.iter().find(|(k, _)| k == &cand.target.cache_key()).map(|(_, list)| list.as_slice()).unwrap_or(&[]);
-            let effective = resolve_live_target(cand.target.clone(), cand.auto_select_best_model, cached, &tx);
-            chosen_target = effective.clone();
-            match client::complete_cancellable(&effective, system_prompt(), &conversation, Some(&cancel)) {
-                Ok(raw) => match parse_planner_turn(&raw) {
-                    Ok(turn) => {
-                        let _ = tx.send(WorkerEvent::LlmReply { run_id, step, resolved_target: effective, failovers, result: Ok(turn) });
-                        wake.request_repaint();
-                        return;
-                    }
-                    Err(parse_err) => {
-                        last_err = parse_err;
-                        if idx + 1 < candidates.len() {
-                            let next_cand = &candidates[idx + 1];
-                            let err_preview = truncate_chars(&last_err, 90);
-                            failovers.push(fmt(
-                                tl!("⚡ {from} failed ({error}) — automatically switched to {to}."),
-                                &[("from", &effective.badge()), ("error", &err_preview), ("to", &next_cand.target.badge())],
-                            ));
-                            continue;
-                        }
-                        break;
-                    }
-                },
-                Err(err) => {
-                    if cancel.load(Ordering::Acquire) {
-                        return;
-                    }
-                    last_err = err.message.clone();
-                    if err.failover_eligible && idx + 1 < candidates.len() {
-                        let next_cand = &candidates[idx + 1];
-                        let err_preview = truncate_chars(&err.message, 90);
-                        failovers.push(fmt(
-                            tl!("⚡ {from} failed ({error}) — automatically switched to {to}."),
-                            &[("from", &effective.badge()), ("error", &err_preview), ("to", &next_cand.target.badge())],
-                        ));
+#[cfg(not(target_arch = "wasm32"))]
+fn run_llm_dispatch(
+    tx: &Sender<WorkerEvent>,
+    wake: &egui::Context,
+    args: LlmDispatchArgs,
+    mut complete_fn: impl FnMut(&ResolvedTarget, &str, &[PromptMessage], Option<&AtomicBool>) -> Result<String, client::ClientError>,
+) {
+    let LlmDispatchArgs { run_id, step, candidates, model_cache, prior_history, turn_messages, cancel } = args;
+    let mut failovers = Vec::new();
+    let mut last_err = tl!("No available AI providers.").to_owned();
+    let mut chosen_idx = 0usize;
+    let mut chosen_target = candidates.first().map(|c| c.target.clone()).unwrap_or(ResolvedTarget::OpenAiCompatible {
+        display_name: "AI".to_owned(),
+        kind: ProviderKind::CustomOpenAi,
+        base_url: String::new(),
+        api_key: None,
+        model: String::new(),
+    });
+    let mut attempted_keys: Vec<String> = Vec::new();
+    let mut pending_failover: Option<(String, String)> = None;
+
+    for (idx, cand) in candidates.iter().enumerate() {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let cached = model_cache.iter().find(|(k, _)| k == &cand.target.cache_key()).map(|(_, list)| list.as_slice()).unwrap_or(&[]);
+        let effective = resolve_live_target(cand.target.clone(), cand.auto_select_best_model, cached, tx, Some(&cancel));
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let dedup_key = effective.request_dedup_key();
+        if attempted_keys.contains(&dedup_key) {
+            continue;
+        }
+        attempted_keys.push(dedup_key);
+        if let Some((from_badge, err_preview)) = pending_failover.take() {
+            failovers.push(fmt(
+                tl!("⚡ {from} failed ({error}) — automatically switched to {to}."),
+                &[("from", &from_badge), ("error", &err_preview), ("to", &effective.badge())],
+            ));
+        }
+        chosen_idx = idx;
+        chosen_target = effective.clone();
+
+        let mut attempt_conv = build_history_from_entries(&prior_history, &effective.cache_key());
+        attempt_conv.extend(turn_messages.iter().cloned());
+
+        match complete_fn(&effective, system_prompt(), &attempt_conv, Some(&cancel)) {
+            Ok(raw) => match parse_planner_turn(&raw) {
+                Ok(turn) => {
+                    let _ =
+                        tx.send(WorkerEvent::LlmReply { run_id, step, candidate_idx: idx, resolved_target: effective, failovers, result: Ok(turn) });
+                    wake.request_repaint();
+                    return;
+                }
+                Err(parse_err) => {
+                    last_err = parse_err;
+                    if idx + 1 < candidates.len() {
+                        pending_failover = Some((effective.badge(), truncate_chars(&last_err, 90)));
                         continue;
                     }
                     break;
                 }
+            },
+            Err(err) => {
+                if cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                last_err = err.message.clone();
+                if err.failover_eligible && idx + 1 < candidates.len() {
+                    pending_failover = Some((effective.badge(), truncate_chars(&err.message, 90)));
+                    continue;
+                }
+                break;
             }
         }
+    }
 
-        if !cancel.load(Ordering::Acquire) {
-            let _ = tx.send(WorkerEvent::LlmReply { run_id, step, resolved_target: chosen_target, failovers, result: Err(last_err) });
-            wake.request_repaint();
-        }
-    })
+    if !cancel.load(Ordering::Acquire) {
+        let _ = tx.send(WorkerEvent::LlmReply {
+            run_id,
+            step,
+            candidate_idx: chosen_idx,
+            resolved_target: chosen_target,
+            failovers,
+            result: Err(last_err),
+        });
+        wake.request_repaint();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1594,6 +1836,15 @@ fn save_config(cfg: &AssistantConfig) -> Result<(), String> {
 pub(crate) fn save_config_to(path: &Path, cfg: &AssistantConfig) -> Result<(), String> {
     use std::io::Write as _;
 
+    save_config_to_with_writer(path, cfg, |file, bytes| file.write_all(bytes).and_then(|()| file.sync_all()))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_config_to_with_writer(
+    path: &Path,
+    cfg: &AssistantConfig,
+    mut write_fn: impl FnMut(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
     static SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
     let json = serde_json::to_string_pretty(cfg).map_err(|e| format!("Failed serializing AI config: {e}"))?;
     let parent = path.parent().ok_or_else(|| format!("Invalid config path `{}`", path.display()))?;
@@ -1628,7 +1879,7 @@ pub(crate) fn save_config_to(path: &Path, cfg: &AssistantConfig) -> Result<(), S
             return Err(format!("Failed securing temporary config permissions: {e}"));
         }
     }
-    let write_res = file.write_all(json.as_bytes()).and_then(|()| file.sync_all());
+    let write_res = write_fn(&mut file, json.as_bytes());
     drop(file);
     if let Err(e) = write_res {
         let _ = std::fs::remove_file(&tmp_path);
@@ -1909,6 +2160,7 @@ mod tests {
             ..Default::default()
         };
         save_config_to(&cfg_path, &cfg1).unwrap();
+        let original_bytes = std::fs::read(&cfg_path).unwrap();
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -1916,11 +2168,31 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
 
+        // Inject a failure after writing to the temp file for `cfg_path` has begun; original bytes must stay intact.
+        let cfg2 = AssistantConfig {
+            connections: vec![ApiConnection { id: 2, name: "Overwrite".into(), api_key: "sk-new".into(), ..Default::default() }],
+            ..Default::default()
+        };
+        let mut started_write = false;
+        let injected = save_config_to_with_writer(&cfg_path, &cfg2, |file, bytes| {
+            use std::io::Write as _;
+            file.write_all(&bytes[..bytes.len().min(8)])?;
+            started_write = true;
+            Err(std::io::Error::other("injected mid-write failure"))
+        });
+        assert!(started_write);
+        assert!(injected.is_err());
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), original_bytes);
+        let leftover_tmps =
+            std::fs::read_dir(&dir).unwrap().filter_map(Result::ok).filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).count();
+        assert_eq!(leftover_tmps, 0);
+
         // Attempt writing through a regular file acting as a bogus parent directory; must fail cleanly.
         let file_as_dir = dir.join("not_a_dir");
         std::fs::write(&file_as_dir, b"x").unwrap();
         assert!(save_config_to(&file_as_dir.join("ai_assistant.json"), &AssistantConfig::default()).is_err());
 
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), original_bytes);
         let reloaded = load_config_from(&cfg_path);
         assert_eq!(reloaded.connections.len(), 1);
         assert_eq!(reloaded.connections[0].api_key, "sk-keep");
@@ -1991,10 +2263,13 @@ mod tests {
             step: 0,
             target: snap.clone(),
             provider_scope: target_ok.cache_key(),
+            user_msg_idx: None,
+            user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
             cancel: cancel.clone(),
             agent_scope: None,
-            conversation: Vec::new(),
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2011,10 +2286,13 @@ mod tests {
             step: 0,
             target: snap.clone(),
             provider_scope: target_ok.cache_key(),
+            user_msg_idx: None,
+            user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
             cancel: Arc::new(AtomicBool::new(false)),
             agent_scope: None,
-            conversation: Vec::new(),
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2025,6 +2303,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 10,
             step: 0,
+            candidate_idx: 0,
             resolved_target: target_ok.clone(),
             failovers: vec!["stale notice".into()],
             result: Ok(PlannerTurn {
@@ -2044,6 +2323,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 11,
             step: 0,
+            candidate_idx: 0,
             resolved_target: target_ok.clone(),
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2067,10 +2347,13 @@ mod tests {
             step: 0,
             target: snap2,
             provider_scope: target_ok.cache_key(),
+            user_msg_idx: None,
+            user_msg_display: String::new(),
             permitted_candidates: app.assistant.candidates(),
             cancel: Arc::new(AtomicBool::new(false)),
             agent_scope: None,
-            conversation: Vec::new(),
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2079,6 +2362,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 12,
             step: 0,
+            candidate_idx: 0,
             resolved_target: target_ok,
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2188,10 +2472,13 @@ mod tests {
             step: 0,
             target: snap,
             provider_scope: target_ok.cache_key(),
+            user_msg_idx: None,
+            user_msg_display: String::new(),
             permitted_candidates: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             agent_scope: Some(roots),
-            conversation: Vec::new(),
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2202,6 +2489,7 @@ mod tests {
         let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
             run_id: 20,
             step: 0,
+            candidate_idx: 0,
             resolved_target: target_ok,
             failovers: Vec::new(),
             result: Ok(PlannerTurn {
@@ -2330,9 +2618,505 @@ mod tests {
             CandidateTarget { connection_id: Some(1), target: primary.clone(), auto_select_best_model: false },
             CandidateTarget { connection_id: Some(2), target: backup.clone(), auto_select_best_model: false },
         ];
-        let followup = super::build_followup_candidates(&backup, &permitted);
+        let followup = super::build_followup_candidates(1, &backup, &permitted, &[]);
         assert_eq!(followup.len(), 2);
         assert_eq!(followup[0].target.model_name(), "llama-3.3-70b-versatile");
         assert_eq!(followup[1].target.model_name(), "gemini-3.8-flash");
+    }
+
+    #[test]
+    fn opencode_error_event_without_message_fails_even_after_text() {
+        let partial_with_empty_error = "{\"type\":\"text\",\"part\":{\"text\":\"partial\"}}\n{\"type\":\"error\"}\n";
+        let err = super::client::parse_opencode_result(partial_with_empty_error, "", true, "exit status: 0").unwrap_err();
+        assert!(err.failover_eligible);
+        assert!(err.message.contains("OpenCode error"));
+
+        let clean = "{\"type\":\"text\",\"part\":{\"text\":\"{\\\"message\\\":\\\"ok\\\",\\\"done\\\":true}\"}}\n";
+        assert_eq!(super::client::parse_opencode_result(clean, "", true, "exit status: 0").unwrap(), "{\"message\":\"ok\",\"done\":true}");
+    }
+
+    #[test]
+    fn prose_json_examples_and_reversed_braces_fall_back_safely() {
+        let example = parse_planner_turn("Example: {\"color\":\"accent1\"}").unwrap();
+        assert!(example.commands.is_empty());
+        assert_eq!(example.message, "Example: {\"color\":\"accent1\"}");
+
+        let extracted = parse_planner_turn("Here is your plan: {\"message\":\"Done\",\"commands\":[],\"done\":true}").unwrap();
+        assert_eq!(extracted.message, "Done");
+
+        let inspect = parse_planner_turn("Note: {\"done\":false,\"inspect_slides\":[1]}").unwrap();
+        assert!(!inspect.done);
+        assert_eq!(inspect.inspect_slides, vec![1]);
+
+        let reversed = parse_planner_turn("Use } before {").unwrap();
+        assert_eq!(reversed.message, "Use } before {");
+        assert!(reversed.commands.is_empty());
+    }
+
+    #[test]
+    fn uncached_auto_profile_retains_pinned_default_backup_and_preserves_url_path_case() {
+        let cfg = AssistantConfig {
+            connections: vec![
+                ApiConnection {
+                    id: 1,
+                    name: "Auto".into(),
+                    provider: ProviderKind::OpenAi,
+                    api_key: "sk-shared".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                ApiConnection {
+                    id: 2,
+                    name: "Pinned".into(),
+                    provider: ProviderKind::OpenAi,
+                    api_key: "sk-shared".into(),
+                    model: "gpt-4o-mini".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            auto_failover: true,
+            ..Default::default()
+        };
+        let uncached = resolve_candidate_chain(&cfg, &[], &[]);
+        assert_eq!(uncached.len(), 2);
+        assert_eq!(uncached[0].connection_id, Some(1));
+        assert_eq!(uncached[1].connection_id, Some(2));
+
+        let cached = vec![(uncached[0].target.cache_key(), vec![ModelEntry::simple("gpt-4o-mini")])];
+        let deduped = resolve_candidate_chain(&cfg, &[], &cached);
+        assert_eq!(deduped.len(), 1);
+
+        assert_eq!(normalize_url("HTTPS://Example.COM/Team/v1/"), "https://example.com/Team/v1");
+        assert_ne!(normalize_url("https://example.com/Team/v1"), normalize_url("https://example.com/team/v1"));
+
+        let routes = AssistantConfig {
+            connections: vec![
+                ApiConnection {
+                    id: 1,
+                    name: "Upper".into(),
+                    provider: ProviderKind::CustomOpenAi,
+                    base_url: "https://example.com/Team/v1".into(),
+                    api_key: "sk-same".into(),
+                    model: "m1".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+                ApiConnection {
+                    id: 2,
+                    name: "Lower".into(),
+                    provider: ProviderKind::CustomOpenAi,
+                    base_url: "https://example.com/team/v1".into(),
+                    api_key: "sk-same".into(),
+                    model: "m1".into(),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            auto_failover: true,
+            ..Default::default()
+        };
+        assert_eq!(resolve_candidate_chain(&routes, &[], &[]).len(), 2);
+    }
+
+    #[test]
+    fn anthropic_pagination_and_discovery_cancellation_work() {
+        // 2-page Anthropic listing follows after_id cursor and completes with truncated=false.
+        let mut seen_urls = Vec::new();
+        let res = super::discovery::fetch_anthropic_models_with("https://api.anthropic.com/v1", None, |url| {
+            seen_urls.push(url.to_owned());
+            if seen_urls.len() == 1 {
+                Ok((200, r#"{"data":[{"id":"claude-1","display_name":"Claude 1"}],"has_more":true,"last_id":"claude-1"}"#.to_owned()))
+            } else {
+                Ok((200, r#"{"data":[{"id":"claude-2","display_name":"Claude 2"}],"has_more":false,"last_id":"claude-2"}"#.to_owned()))
+            }
+        })
+        .unwrap();
+        assert!(!res.truncated);
+        assert_eq!(res.models.len(), 2);
+        assert!(seen_urls[1].contains("after_id=claude-1"));
+
+        // 10-page cap sets truncated=true when has_more stays true.
+        let mut page = 0usize;
+        let res_cap = super::discovery::fetch_anthropic_models_with("https://api.anthropic.com/v1", None, |_| {
+            let i = page;
+            page += 1;
+            Ok((200, format!(r#"{{"data":[{{"id":"claude-p{i}"}}],"has_more":true,"last_id":"claude-p{i}"}}"#)))
+        })
+        .unwrap();
+        assert!(res_cap.truncated);
+        assert_eq!(res_cap.models.len(), 10);
+
+        // Missing cursor when has_more=true also reports truncated=true instead of silent completeness.
+        let res_no_cursor = super::discovery::fetch_anthropic_models_with("https://api.anthropic.com/v1", None, |_| {
+            Ok((200, r#"{"data":[],"has_more":true}"#.to_owned()))
+        })
+        .unwrap();
+        assert!(res_no_cursor.truncated);
+
+        // Cancellation aborts Gemini pagination immediately before issuing the second page request.
+        let cancel = AtomicBool::new(false);
+        let mut gemini_pages = 0usize;
+        let gemini_err = super::discovery::fetch_gemini_models_with("https://generativelanguage.googleapis.com/v1beta", Some(&cancel), |_| {
+            gemini_pages += 1;
+            cancel.store(true, Ordering::Release);
+            Ok((
+                200,
+                r#"{"models":[{"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"page2"}"#
+                    .to_owned(),
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(gemini_err, "Cancelled.");
+        assert_eq!(gemini_pages, 1);
+    }
+
+    #[test]
+    fn run_command_bounded_returns_on_timeout_and_cancel_even_if_descendant_keeps_pipe_open() {
+        let mut cmd = if cfg!(windows) {
+            let mut c = std::process::Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "[System.Diagnostics.Process]::Start((New-Object System.Diagnostics.ProcessStartInfo 'ping','127.0.0.1 -n 6' -Property @{UseShellExecute=$false})) | Out-Null; exit 0",
+            ]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "sleep 5 & exit 0"]);
+            c
+        };
+        super::discovery::hide_console_window(&mut cmd);
+
+        let started = std::time::Instant::now();
+        let err = super::discovery::run_command_bounded(cmd, std::time::Duration::from_millis(200), None).unwrap_err();
+        assert!(err.contains("Timed out"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+
+        let mut cmd_cancel = if cfg!(windows) {
+            let mut c = std::process::Command::new("powershell");
+            c.args([
+                "-NoProfile",
+                "-Command",
+                "[System.Diagnostics.Process]::Start((New-Object System.Diagnostics.ProcessStartInfo 'ping','127.0.0.1 -n 6' -Property @{UseShellExecute=$false})) | Out-Null; exit 0",
+            ]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "sleep 5 & exit 0"]);
+            c
+        };
+        super::discovery::hide_console_window(&mut cmd_cancel);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_bg = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            cancel_bg.store(true, Ordering::Release);
+        });
+        let started_cancel = std::time::Instant::now();
+        let err_cancel = super::discovery::run_command_bounded(cmd_cancel, std::time::Duration::from_secs(10), Some(&cancel)).unwrap_err();
+        assert_eq!(err_cancel, "Cancelled.");
+        assert!(started_cancel.elapsed() < std::time::Duration::from_secs(3));
+    }
+
+    #[test]
+    fn policy_validates_text_at_pairs_and_scalar_slide_indices() {
+        assert_eq!(classify_and_validate_command("text.selectWord", &json!({"at": [0, 12]}), &[]).unwrap().0, CommandPolicy::Allowed);
+        assert_eq!(classify_and_validate_command("text.selectParagraph", &json!({"at": [1, 0]}), &[]).unwrap().0, CommandPolicy::Allowed);
+        assert!(classify_and_validate_command("text.selectWord", &json!({"at": [-1, 0]}), &[]).is_err());
+        assert!(classify_and_validate_command("text.selectWord", &json!({"at": [0]}), &[]).is_err());
+        assert_eq!(classify_and_validate_command("slide.new", &json!({"at": 1}), &[]).unwrap().0, CommandPolicy::Allowed);
+        assert!(classify_and_validate_command("slide.new", &json!({"at": [0, 1]}), &[]).is_err());
+    }
+
+    #[test]
+    fn regression_fixes_for_attachments_selection_order_history_followup_notes_draft_and_approvals() {
+        let mut h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)),
+            |_| {},
+        );
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        app.assistant.config.connections = vec![
+            ApiConnection {
+                id: 1,
+                name: "ProvA".into(),
+                provider: ProviderKind::Gemini,
+                api_key: "AIzaKeyAlpha".into(),
+                enabled: true,
+                ..Default::default()
+            },
+            ApiConnection {
+                id: 2,
+                name: "ProvB".into(),
+                provider: ProviderKind::Groq,
+                api_key: "gsk_KeyBravo".into(),
+                enabled: true,
+                ..Default::default()
+            },
+        ];
+        app.assistant.config.active_connection_id = Some(1);
+        app.assistant.config.auto_failover = true;
+
+        // 1. Pending attachment load blocks Send and stale draft loads do not leak into subsequent draft.
+        app.assistant.pending_attachment_loads = 1;
+        app.assistant.input = "Wait for image".into();
+        assert!(!submit_prompt(app, &ctx, app.assistant.input.clone()));
+        assert_eq!(app.assistant.input, "Wait for image");
+        let stale_draft_id = app.assistant.attachment_draft_id.wrapping_add(99);
+        let _ = app.assistant.tx.send(WorkerEvent::AttachmentsLoaded {
+            draft_id: stale_draft_id,
+            loaded: vec![AttachmentPayload {
+                name: "stale.png".into(),
+                mime: "image/png".into(),
+                is_image: true,
+                raw_bytes: 4,
+                base64_data: "AAAA".into(),
+                text_excerpt: String::new(),
+            }],
+            errors: Vec::new(),
+        });
+        let _ = app.assistant.tx.send(WorkerEvent::AttachmentsLoaded {
+            draft_id: app.assistant.attachment_draft_id,
+            loaded: Vec::new(),
+            errors: vec!["Read failed".into()],
+        });
+        tick(app, &ctx);
+        assert_eq!(app.assistant.pending_attachment_loads, 0);
+        assert!(app.assistant.attachments.is_empty());
+
+        // 2. Text range change inside the same text box rejects range-sensitive reply.
+        app.run("insert.textBox", json!({"rect": [50, 50, 200, 80], "text": "Hello world"})).unwrap();
+        let shape_id = app.session.active().unwrap().doc.slides[0].shapes.last().unwrap().id.0;
+        app.run("text.edit", json!({"id": shape_id, "at": [0, 0]})).unwrap();
+        let snap_text = capture_target_snapshot(app, false).unwrap();
+        app.run("text.select", json!({"anchor": [0, 6], "caret": [0, 11]})).unwrap();
+        assert!(validate_run_target(app, &snap_text, &[PlannedCommand { id: "text.insert".into(), params: json!({"text": "X"}) }]).is_err());
+
+        // 3. Reordering slides while keeping A selected rejects index-based reply.
+        app.run("text.exit", json!({})).unwrap();
+        app.run("slide.new", json!({"title": "B"})).unwrap();
+        app.run("slide.new", json!({"title": "C"})).unwrap();
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        let snap_order = capture_target_snapshot(app, false).unwrap();
+        app.run("slide.move", json!({"from": 2, "to": 1})).unwrap();
+        app.run("slide.go", json!({"index": 0})).unwrap();
+        assert!(
+            validate_run_target(app, &snap_order, &[PlannedCommand { id: "transition.set".into(), params: json!({"kind": "fade", "index": 1}) }])
+                .is_err()
+        );
+
+        // 4. Failover scopes both User and Assistant messages to actual answering provider B, not primary A.
+        let target_a = ResolvedTarget::Gemini {
+            display_name: "ProvA".into(),
+            base_url: "https://generativelanguage.googleapis.com/v1beta".into(),
+            api_key: "AIzaKeyAlpha".into(),
+            model: "gemini-3.8-flash".into(),
+        };
+        let target_b = ResolvedTarget::OpenAiCompatible {
+            display_name: "ProvB".into(),
+            kind: ProviderKind::Groq,
+            base_url: "https://api.groq.com/openai/v1".into(),
+            api_key: Some("gsk_KeyBravo".into()),
+            model: "llama-3.3-70b-versatile".into(),
+        };
+        let doc_uid = app.session.active().unwrap().uid;
+        let user_idx = app.assistant.messages.len();
+        app.assistant.messages.push(ChatMessage {
+            role: ChatRole::User,
+            text: "Failover prompt".into(),
+            doc_uid: Some(doc_uid),
+            provider_scope: None,
+            attachment_names: Vec::new(),
+            actions: Vec::new(),
+            actions_expanded: false,
+            undo_turn: None,
+        });
+        let snap_ok = capture_target_snapshot(app, false).unwrap();
+        app.assistant.next_run_id = 30;
+        app.assistant.busy = true;
+        app.assistant.active_run = Some(ActiveRun {
+            run_id: 30,
+            step: 0,
+            target: snap_ok.clone(),
+            provider_scope: target_a.cache_key(),
+            user_msg_idx: Some(user_idx),
+            user_msg_display: "Failover prompt".into(),
+            permitted_candidates: app.assistant.candidates(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            agent_scope: None,
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
+            attachments: Vec::new(),
+            actions: Vec::new(),
+            undo_turn: None,
+            started_at: Instant::now(),
+        });
+        let _ = app.assistant.tx.send(WorkerEvent::LlmReply {
+            run_id: 30,
+            step: 0,
+            candidate_idx: 1,
+            resolved_target: target_b.clone(),
+            failovers: Vec::new(),
+            result: Ok(PlannerTurn { message: "Answered by B".into(), inspect_slides: Vec::new(), commands: Vec::new(), done: true }),
+        });
+        tick(app, &ctx);
+        assert_eq!(app.assistant.messages[user_idx].provider_scope.as_deref(), Some(target_b.cache_key().as_str()));
+        assert_eq!(app.assistant.messages.last().unwrap().provider_scope.as_deref(), Some(target_b.cache_key().as_str()));
+        assert!(build_history(&app.assistant.messages, Some(doc_uid), &target_a.cache_key()).is_empty());
+        assert_eq!(build_history(&app.assistant.messages, Some(doc_uid), &target_b.cache_key()).len(), 2);
+
+        // 5. Follow-up candidates do not re-add the resolved uncached Auto profile when failover is off.
+        let single_auto = ResolvedTarget::OpenAiCompatible {
+            display_name: "OpenAI".into(),
+            kind: ProviderKind::OpenAi,
+            base_url: "https://api.openai.com/v1".into(),
+            api_key: Some("sk-auto".into()),
+            model: "gpt-4o-mini".into(),
+        };
+        let resolved_live = single_auto.clone().with_model("gpt-4o".into());
+        let permitted = vec![CandidateTarget { connection_id: Some(9), target: single_auto, auto_select_best_model: true }];
+        let cache = vec![(resolved_live.cache_key(), vec![ModelEntry::simple("gpt-4o")])];
+        let followup = build_followup_candidates(0, &resolved_live, &permitted, &cache);
+        assert_eq!(followup.len(), 1);
+        assert_eq!(followup[0].target.model_name(), "gpt-4o");
+
+        // 6. Assistant slide.notes strips coalesce so it gets its own undo record and does not merge into user typing.
+        app.run("slide.notes", json!({"text": "User typed", "index": 0, "coalesce": true})).unwrap();
+        let mut notes_run = ActiveRun {
+            run_id: 31,
+            step: 0,
+            target: snap_ok,
+            provider_scope: target_b.cache_key(),
+            user_msg_idx: None,
+            user_msg_display: String::new(),
+            permitted_candidates: Vec::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            agent_scope: None,
+            prior_history: Vec::new(),
+            turn_messages: Vec::new(),
+            attachments: Vec::new(),
+            actions: Vec::new(),
+            undo_turn: None,
+            started_at: Instant::now(),
+        };
+        let notes_turn = PlannerTurn {
+            message: "Updated notes".into(),
+            inspect_slides: Vec::new(),
+            commands: vec![PlannedCommand { id: "slide.notes".into(), params: json!({"text": "AI notes", "index": 0, "coalesce": true}) }],
+            done: true,
+        };
+        let rep = execute_turn_commands(app, &notes_turn, &mut notes_run);
+        assert!(!rep.had_error);
+        assert_eq!(notes_run.undo_turn.as_ref().unwrap().committed_entry_docs.len(), 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(app.session.active().unwrap().doc.slides[0].notes.text(), "User typed");
+
+        // 7. Replacing draft invalidates stale model fetch so old errors do not appear on new draft.
+        app.assistant.fetching_models = true;
+        app.assistant.active_fetch_req_id = Some(77);
+        app.assistant.active_fetch_draft_revision = Some(app.assistant.draft.revision);
+        app.assistant.replace_draft(ConnectionDraft::from_connection(&app.assistant.config.connections[1], 1, 1));
+        assert!(!app.assistant.fetching_models);
+        let _ = app.assistant.tx.send(WorkerEvent::ModelsFetched {
+            request_id: Some(77),
+            cache_key: target_a.cache_key(),
+            result: Err("Stale A error".into()),
+        });
+        tick(app, &ctx);
+        assert!(app.assistant.models_error.is_none());
+
+        // 8. Approval target path and sanitized parameters keep full filename while eliding binary payloads.
+        let long_path = "/tmp/deckcraft-review/output/quarterly-presentation-materials/archive/approved.deckcraft";
+        let approval_params = json!({"path": long_path, "data": "BASE64PAYLOAD"});
+        assert_eq!(approval_target_path(&approval_params), Some(long_path));
+        let sanitized = sanitize_params_for_display(&approval_params);
+        assert_eq!(sanitized["path"], long_path);
+        assert_eq!(sanitized["data"], "<image bytes>");
+
+        // Render the assistant pane with the pending approval and verify the full filename is shown without truncation.
+        use egui_kittest::kittest::Queryable as _;
+        app.ui.pane = Some("assistant".into());
+        app.assistant.has_scanned = true;
+        app.assistant.pending_approvals.push(PendingApproval {
+            id: 99,
+            doc_uid: app.session.active().unwrap().uid,
+            command_id: "file.saveAs".into(),
+            params: approval_params,
+            params_summary: summarize_params(&json!({"path": long_path})),
+            params_expanded: false,
+            agent_scope: None,
+        });
+        h.run();
+        let rendered_target = h.query_all_by_label_contains("approved.deckcraft").count();
+        assert!(rendered_target >= 1, "Approval card must display complete file target without truncating filename");
+    }
+
+    #[test]
+    fn failover_dispatch_isolates_prior_history_to_actual_recipient() {
+        let target_a = ResolvedTarget::OpenAiCompatible {
+            display_name: "A".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://a.example.com/v1".into(),
+            api_key: Some("sk-a".into()),
+            model: "m-a".into(),
+        };
+        let target_b = ResolvedTarget::OpenAiCompatible {
+            display_name: "B".into(),
+            kind: ProviderKind::CustomOpenAi,
+            base_url: "https://b.example.com/v1".into(),
+            api_key: Some("sk-b".into()),
+            model: "m-b".into(),
+        };
+
+        let h = crate::test_harness::harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)),
+            |_| {},
+        );
+        let (tx, rx) = mpsc::channel();
+        let prior_history = vec![
+            ScopedHistoryEntry { role: "user", content: "SECRET_A_ONLY".into(), provider_scope: Some(target_a.cache_key()) },
+            ScopedHistoryEntry { role: "user", content: "HISTORY_B_OK".into(), provider_scope: Some(target_b.cache_key()) },
+        ];
+        let turn_messages = vec![PromptMessage { role: "user", content: "CURRENT_REQ".into(), attachments: Vec::new() }];
+        let candidates = vec![
+            CandidateTarget { connection_id: Some(1), target: target_a.clone(), auto_select_best_model: false },
+            CandidateTarget { connection_id: Some(2), target: target_b.clone(), auto_select_best_model: false },
+        ];
+        let model_cache = vec![(target_a.cache_key(), vec![ModelEntry::simple("m-a")]), (target_b.cache_key(), vec![ModelEntry::simple("m-b")])];
+
+        let mut seen_a: Vec<String> = Vec::new();
+        let mut seen_b: Vec<String> = Vec::new();
+        run_llm_dispatch(
+            &tx,
+            &h.ctx,
+            LlmDispatchArgs { run_id: 1, step: 0, candidates, model_cache, prior_history, turn_messages, cancel: Arc::new(AtomicBool::new(false)) },
+            |target, _system, conv, _cancel| {
+                let contents: Vec<String> = conv.iter().map(|m| m.content.clone()).collect();
+                if target.cache_key() == target_a.cache_key() {
+                    seen_a = contents;
+                    Err(super::client::ClientError { message: "rate limit".into(), failover_eligible: true })
+                } else {
+                    seen_b = contents;
+                    Ok("{\"message\":\"From B\",\"commands\":[],\"done\":true}".into())
+                }
+            },
+        );
+
+        let ev = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        assert_eq!(seen_a, vec!["SECRET_A_ONLY".to_owned(), "CURRENT_REQ".to_owned()]);
+        assert_eq!(seen_b, vec!["HISTORY_B_OK".to_owned(), "CURRENT_REQ".to_owned()]);
+        match ev {
+            WorkerEvent::LlmReply { candidate_idx, resolved_target, result: Ok(turn), .. } => {
+                assert_eq!(candidate_idx, 1);
+                assert_eq!(resolved_target.cache_key(), target_b.cache_key());
+                assert_eq!(turn.message, "From B");
+            }
+            _ => panic!("expected successful failover LlmReply from B"),
+        }
     }
 }
