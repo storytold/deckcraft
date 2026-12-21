@@ -1929,6 +1929,12 @@ fn a_click_during_a_transition_only_finishes_it() {
 /// #2084: with Use Timings and an After timing shorter than the time the fade has run, the
 /// input that cuts the fade short draws the revealed slide before the timing moves on.
 #[test]
+fn a_fading_cameo_skips_the_foreground_overlay() {
+    assert!(!crate::show::frames::overlay_during_cameo_fade(0.5));
+    assert!(crate::show::frames::overlay_during_cameo_fade(1.0));
+}
+
+#[test]
 fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     let mut harness = show_with_slow_fade(Some(500));
     harness.key_press(egui::Key::ArrowRight);

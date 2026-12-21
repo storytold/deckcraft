@@ -11,6 +11,12 @@ use egui::{Color32, ColorImage, Context, Rect, Vec2};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Whether a cached foreground overlay should paint during a live Cameo fade. The base slide
+/// already carries that foreground under the fading camera mesh.
+pub(crate) fn overlay_during_cameo_fade(opacity: f64) -> bool {
+    !(opacity < 0.999)
+}
+
 /// The render identity of a picture owned by the framework store.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum FrameKey {
@@ -740,7 +746,13 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 cx.painter.extend(video_shapes);
             }
         }
-        over(k, &cx.painter, &meshes, &rects);
+        // During a live Cameo fade the base slide already carries the foreground under the
+        // partially transparent camera mesh; repainting the cached foreground here would
+        // composite it twice.
+        let fading_cameo = *is_cameo && frame.live.as_ref().is_some_and(|live| !overlay_during_cameo_fade(live.cameos[*i].3.opacity));
+        if !fading_cameo {
+            over(k, &cx.painter, &meshes, &rects);
+        }
     }
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
