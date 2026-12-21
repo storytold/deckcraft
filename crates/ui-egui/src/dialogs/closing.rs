@@ -186,10 +186,8 @@ impl SlideApp {
             .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled());
         // A staged take lives outside the document snapshot: only an explicit Don't Save answer
         // may release it. Saving the document does not persist the take.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
-            let discarded = self.session.active().is_some_and(|doc| {
-                self.dialogs.closing.as_ref().is_some_and(|closing| closing.answered.iter().any(|a| a.discard && a.uid == doc.uid))
-            });
+        if let Some(owner) = self.show.as_ref().and_then(|show| show.take_owner_uid()) {
+            let discarded = self.dialogs.closing.as_ref().is_some_and(|closing| closing.answered.iter().any(|a| a.discard && a.uid == owner));
             if !discarded {
                 return false;
             }

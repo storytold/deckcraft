@@ -610,6 +610,11 @@ impl Show {
         self.take_save_failed
     }
 
+    /// The document that owns the staged take, for consent checks.
+    pub(crate) fn take_owner_uid(&self) -> Option<u64> {
+        self.take_uid
+    }
+
     /// The clock a close-time save uses: the last drawn pass, never before the current slide
     /// started.
     pub(crate) fn take_close_time(&self) -> f64 {
