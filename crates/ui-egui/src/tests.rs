@@ -1478,7 +1478,9 @@ fn input_target_changes_retract_a_queued_click() {
         );
         h.state_mut().note_injected(&ctx);
         match case {
-            "show" | "show instance" => h.state_mut().start_show(0, true),
+            "show" | "show instance" => {
+                let _ = h.state_mut().start_show(0, true);
+            }
             "show step" => h.state_mut().show.as_mut().unwrap().state.step += 1,
             "show reading" => h.state_mut().show.as_mut().unwrap().reading = false,
             "show grid" => h.state_mut().show.as_mut().unwrap().grid = true,

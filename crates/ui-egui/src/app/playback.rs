@@ -38,19 +38,22 @@ impl SlideApp {
 
     /// Leave animation preview, stop editor-owned media, and create a show at the requested slide
     /// with the current reading/presenter configuration; an out-of-range slide starts an ended show.
-    pub fn start_show(&mut self, from: usize, reading: bool) {
-        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off });
+    pub fn start_show(&mut self, from: usize, reading: bool) -> bool {
+        self.start_show_with(from, reading, if self.ui.presenter_view { show::PresenterStart::Setting } else { show::PresenterStart::Off })
     }
 
     /// Play custom show `name` from its first slide. Set Up Slide Show is left as it was.
-    pub fn start_custom_show(&mut self, name: &str, reading: bool) {
+    pub fn start_custom_show(&mut self, name: &str, reading: bool) -> bool {
         let state = self.session.active().and_then(|d| deckcraft_anim::ShowState::play_custom(&d.doc, name));
-        let Some(state) = state else { return };
+        let Some(state) = state else { return false };
         let from = state.slide;
-        self.start_show(from, reading);
+        if !self.start_show(from, reading) {
+            return false;
+        }
         if let Some(show) = self.show.as_mut() {
             show.state = state;
         }
+        true
     }
 
     /// The current slide's animations are playing on the editor canvas.
@@ -213,7 +216,17 @@ impl crate::SlideApp {
 
 impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
-    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) {
+    pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> bool {
+        // A staged take owns the show until it is saved or explicitly discarded; starting any
+        // show would replace the Show and drop it.
+        if self.show.as_ref().is_some_and(|s| s.record_view.captured) {
+            self.toast = Some(crate::toast::Toast {
+                text: "Save or discard the staged recording before starting a show".into(),
+                at: crate::now_ms(),
+                sticky: true,
+            });
+            return false;
+        }
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {
@@ -225,5 +238,6 @@ impl crate::SlideApp {
             show.keep_cursor = self.ui.show_keep_cursor;
             self.show = Some(show);
         }
+        true
     }
 }

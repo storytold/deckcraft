@@ -176,7 +176,9 @@ impl SlideApp {
             "view.outline" => self.ui.view = ViewMode::Outline,
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
-            "view.reading" => self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true),
+            "view.reading" => {
+                let _ = self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
+            }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),
             "view.gridlines" => self.ui.gridlines = self.flag(p, self.ui.gridlines),
@@ -285,10 +287,14 @@ impl SlideApp {
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
                 if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    self.start_custom_show(name, false);
+                    if !self.start_custom_show(name, false) {
+                        return Err("the staged recording must be saved or discarded first".into());
+                    }
                 } else {
                     let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    self.start_show(from, false);
+                    if !self.start_show(from, false) {
+                        return Err("the staged recording must be saved or discarded first".into());
+                    }
                 }
                 if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
@@ -501,7 +507,9 @@ impl SlideApp {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }
             "file.save" if fired.command.params.get("path").is_none() => self.save(),
-            "show.fromStart" => self.start_show(self.show_start_index(), false),
+            "show.fromStart" => {
+                let _ = self.start_show(self.show_start_index(), false);
+            }
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
             id => {
                 let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
