@@ -210,7 +210,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 break;
             }
             GuardStep::Cancelled => {
-                if closing.orphan_discarded && closing.orphan_audio_version == Some(app.record.generation()) && !app.record.take_usable() {
+                if closing.orphan_discarded
+                    && closing.orphan_audio_version == Some(app.record.generation())
+                    && !app.record.take_usable()
+                    && !app.record.has_pending()
+                {
                     // Clear only the take the orphan prompt answered; a newer standalone take stays.
                     app.cancel_audio_recording();
                 }
