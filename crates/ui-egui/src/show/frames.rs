@@ -546,7 +546,21 @@ pub(crate) fn prepare(
         };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+            let image = render_overlay(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &skip,
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                key.ink_until_ms,
+            );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
         overlays.push(Some(overlay));

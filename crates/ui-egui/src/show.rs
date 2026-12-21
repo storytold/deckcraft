@@ -753,7 +753,12 @@ impl Show {
         if dt.is_finite() {
             self.show_start += dt;
             self.last_move += dt;
-            if let Some(at) = self.mic_off_at.as_mut() {
+            if moved {
+                // The off interval belongs to the slide left at Pause; a new slide starts fresh.
+                if self.mic_off_at.is_some() {
+                    self.mic_off_at = Some(now);
+                }
+            } else if let Some(at) = self.mic_off_at.as_mut() {
                 *at += dt;
             }
         }
