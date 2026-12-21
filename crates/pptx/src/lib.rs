@@ -1168,6 +1168,18 @@ fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) 
             next
         };
         visit(spid, s);
+        // Mirror the writer's extra fresh IDs so later shapes keep the same allocation.
+        match &s.kind {
+            ShapeKind::Ink { strokes } => {
+                let extra =
+                    strokes.iter().take(10_000).filter(|st| st.points.iter().filter(|p| p.0.is_finite() && p.1.is_finite()).count() >= 2).count();
+                next = next.saturating_add(extra as u32);
+            }
+            ShapeKind::Model3d { poster: Some(_), .. } => {
+                next = next.saturating_add(1);
+            }
+            _ => {}
+        }
     });
 }
 

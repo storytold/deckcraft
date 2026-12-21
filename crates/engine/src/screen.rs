@@ -1084,7 +1084,7 @@ fn schedule_pictures(active: &mut Active, pictures: u32) -> (u32, Option<String>
         let arrived = active.pending_at.take();
         let interval = 1.0 / f64::from(active.fps.max(1));
         let before = arrived.map_or(pictures.saturating_sub(1), |at| {
-            let slots = if at <= active.next_at { 0 } else { ((at - active.next_at) / interval + 1.0e-9).ceil() as u32 };
+            let slots = if at <= active.next_at { 0 } else { ((at - active.next_at) / interval - 1.0e-9).ceil() as u32 };
             slots.min(pictures.saturating_sub(1))
         });
         if before > 0 && !active.encoder.repeat(before) {

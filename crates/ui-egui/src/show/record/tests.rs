@@ -382,7 +382,7 @@ fn devices_report_unavailable_instead_of_faking_success() {
     assert_eq!(h.state().show.as_ref().unwrap().record_view.devices.camera.status, devices::DeviceStatus::Unavailable);
     assert!(!h.state().show.as_ref().unwrap().record_view.camera_bubble, "the camera placeholder starts hidden until a camera surface is available");
     // The buttons are disabled without a host, so a click cannot turn a missing camera on.
-    h.get_by_label("Camera").click();
+    h.get_by_label("Camera — unavailable").click();
     h.run_steps(2);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.devices.camera.status, devices::DeviceStatus::Unavailable);
 }
@@ -442,7 +442,7 @@ fn turning_the_microphone_off_keeps_the_speech_it_buffered() {
     samples.lock().unwrap().extend_from_slice(&vec![0.25f32; 400]);
     // The user switches the microphone Off: the samples it buffered must reach the slide's
     // narration before the backend stop discards them.
-    h.get_by_label("Microphone").click();
+    h.get_by_label("Microphone on").click();
     h.run_steps(3);
     let show = h.state().show.as_ref().unwrap();
     assert!(!show.mic_ok, "the microphone is off");

@@ -85,6 +85,9 @@ pub(crate) struct Recorder {
     /// The microphone failure notice was already shown for this take; keep the buffered take
     /// until the user chooses Stop (keep) or Cancel (discard).
     failure_noticed: bool,
+    /// The original slide of a finished take was gone; the next Stop inserts on the slide in view
+    /// only after the user has moved there and confirmed.
+    retarget: bool,
 }
 
 impl Recorder {
@@ -95,6 +98,7 @@ impl Recorder {
     pub(crate) fn clear_pending(&mut self) {
         self.pending = None;
         self.failure_noticed = false;
+        self.retarget = false;
     }
 
     /// Record that this take's microphone failure was reported. Returns true only for the first
@@ -141,6 +145,7 @@ impl Recorder {
         mic.start().map_err(|e| format!("Couldn't start recording: {e}"))?;
         self.take = Some(Take { rate: 0, samples: Vec::new(), started: now, full: false, target });
         self.failure_noticed = false;
+        self.retarget = false;
         Ok(())
     }
 
@@ -210,6 +215,7 @@ impl Recorder {
         self.take = None;
         self.pending = None;
         self.failure_noticed = false;
+        self.retarget = false;
         if let Some(mic) = mic {
             mic.stop();
         }
@@ -289,15 +295,23 @@ impl SlideApp {
         match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
             Ok(()) => {
                 self.record.clear_pending();
+                self.clear_microphone_notice();
                 self.set_status("Recording inserted on the slide it was made for");
             }
             Err(e) if target_gone(&e) => {
+                if !self.record.retarget {
+                    self.record.retarget = true;
+                    let text = "The recording's original slide is gone. Go to the slide you want and press Stop to insert it there, or Cancel to discard it.".to_string();
+                    self.set_status(text.clone());
+                    return Err(text);
+                }
                 if let Err(again) = self.session.execute("insert.audio", &params).map(|_| ()) {
                     let text = format!("Couldn't insert the recording: {again}. Press Stop to retry or Cancel.");
                     self.set_status(text.clone());
                     return Err(text);
                 }
                 self.record.clear_pending();
+                self.clear_microphone_notice();
                 self.set_status("Recording inserted on the current slide: the one it was made for is gone");
             }
             Err(e) => {
@@ -311,7 +325,17 @@ impl SlideApp {
     /// Cancel the take: stop the microphone and insert nothing.
     pub(crate) fn cancel_audio_recording(&mut self) {
         self.record.cancel(self.services.mic.as_deref_mut());
+        self.clear_microphone_notice();
         self.set_status("Recording cancelled");
+    }
+
+    /// The microphone failure notice belongs to the resolved take; remove it and reveal any
+    /// queued notice that waited behind it.
+    fn clear_microphone_notice(&mut self) {
+        if self.toast.as_ref().is_some_and(|t| t.sticky && t.text.starts_with("The microphone stopped:")) {
+            self.toast = None;
+            crate::toast::show_queued(self);
+        }
     }
 
     /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the presentation.

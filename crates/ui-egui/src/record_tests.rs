@@ -197,8 +197,12 @@ fn a_microphone_lost_mid_take_keeps_the_buffered_speech_for_the_user() {
     assert!(toast.sticky, "the notice stays until it is closed");
     assert!(toast.text.contains("unplugged"), "{}", toast.text);
     app.stop_audio_recording().expect("Stop keeps the buffered speech");
-    let media = app.session.active().expect("doc").doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Media(_)));
+    let media = app.session.active().expect("doc").doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_)));
     assert!(media, "the buffered speech was inserted as audio");
+    assert!(
+        !app.toast.as_ref().is_some_and(|t| t.sticky && t.text.starts_with("The microphone stopped:")),
+        "the resolved take clears its sticky failure notice"
+    );
 }
 
 #[test]
@@ -230,10 +234,16 @@ fn a_take_survives_the_presentation_it_started_in_closing() {
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     app.session.execute("file.close", &json!({})).expect("close the presentation the take was made for");
-    app.stop_audio_recording().expect("the take is kept");
+    let err = app.stop_audio_recording().expect_err("the missing destination asks the user where to insert");
+    assert!(err.contains("original slide is gone") && err.contains("press Stop"), "{err}");
+    assert!(
+        !app.session.active().expect("doc").doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
+        "the first Stop does not insert into an unrelated presentation"
+    );
+    app.stop_audio_recording().expect("the confirmed Stop inserts the retained audio");
     let d = app.session.active().expect("doc");
     assert!(
         d.doc.slides.iter().flat_map(|sl| sl.shapes.iter()).any(|sh| matches!(sh.kind, ShapeKind::Media(_))),
-        "the audio lands on the slide in view"
+        "the audio lands on the slide the user chose for the retry"
     );
 }

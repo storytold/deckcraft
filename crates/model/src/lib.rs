@@ -775,6 +775,11 @@ impl Slide {
     pub fn instance_id(&self) -> u64 {
         self.instance.0
     }
+
+    /// Give a duplicated or pasted slide its own instance identity.
+    pub fn renew_instance(&mut self) {
+        self.instance = SlideInstance::default();
+    }
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
         find_shape(&self.shapes, id)
     }

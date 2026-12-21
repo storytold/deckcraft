@@ -676,14 +676,24 @@ impl Session {
             // A take finishing during a shape drag must not insert into the drag's working
             // document where cancel_drag could discard it. Abandon that interaction first so the
             // take gets its own undo entry outside the drag.
-            if let Some((uid, _)) = destination
-                && let Some(idx) = self.documents().iter().position(|d| d.uid == uid)
-            {
-                self.with_active(idx, |s| {
-                    s.cancel_pointer_interaction();
-                });
-            }
-            if self.active().is_some_and(|d| d.interaction.is_some()) {
+            if let Some((uid, _)) = destination {
+                if let Some(idx) = self.documents().iter().position(|d| d.uid == uid) {
+                    if self.active_index() == Some(idx) {
+                        self.cancel_pointer_interaction();
+                    } else {
+                        // Only the destination document's own snapshot is cleared; the user's live
+                        // drag in the active document uses the session-wide tool state.
+                        let st = &mut self.docs[idx];
+                        if let Some(i) = st.interaction.take()
+                            && !Arc::ptr_eq(&i.doc, &st.doc)
+                        {
+                            st.doc = i.doc;
+                            st.selection = i.selection;
+                            st.revision += 1;
+                        }
+                    }
+                }
+            } else if self.active().is_some_and(|d| d.interaction.is_some()) {
                 self.cancel_pointer_interaction();
             }
             let why = if why.is_empty() { reason.unwrap_or_default() } else { why };

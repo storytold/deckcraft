@@ -354,6 +354,7 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
             for (k, sl) in clip.slides.iter().enumerate() {
                 let mut sl = sl.clone();
                 sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("edit.paste", NO_ID_SPACE))?);
+                sl.renew_instance();
                 let map = reid("edit.paste", doc, &mut sl.shapes)?;
                 remap_animations(&mut sl.animations, &map);
                 crate::media_refs::visit_mut::slide(&mut sl, &mut remap_media(&media));
