@@ -389,6 +389,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         let parent = placement.parent;
         let base = placement.affine;
         let shape_affine = x.affine();
+        let turn = placement.shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -416,7 +417,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                         // Renderer order: `parent * translate(offset) * shape * around`. The
                         // offset is in slide space, so it must be transformed by the parent
                         // (a doubled group doubles the move) but not by the Cameo's own flip.
-                        let q = parent * (shape_affine * animated(p, centre, &s) + s.offset);
+                        let mut q = parent * (shape_affine * animated(p, centre, &s) + s.offset);
+                        if let Some(turn) = turn {
+                            q = turn * q;
+                        }
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -426,7 +430,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 // No animation: the shape's own box (translation, rotation, flips) still maps the
                 // shape-local mesh into slide space, exactly once, then the canvas view.
                 Box::new(move |p: Point| {
-                    let q = base * p;
+                    let mut q = base * p;
+                    if let Some(turn) = turn {
+                        q = turn * q;
+                    }
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 }),
             ),

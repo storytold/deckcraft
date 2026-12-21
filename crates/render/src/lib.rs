@@ -70,6 +70,12 @@ mod text_draw;
 
 use geometry::shade;
 pub use geometry::{camera_turn, crop_dest, parse_path, shape_geometry};
+
+/// The 2-D projection of a shape's stored 3-D camera rotation, for callers that paint outside
+/// the slide renderer (live Cameo placement).
+pub fn camera_rotation(raw: &str, w: f64, h: f64) -> Option<kurbo::Affine> {
+    camera::from_raw(raw).and_then(|c| camera::affine(&c, w, h))
+}
 pub(crate) use geometry::{color, scale_of};
 use opts::SlideFields;
 pub use opts::{ParaState, RenderOpts, ShapeState};
