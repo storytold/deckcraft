@@ -424,7 +424,7 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         // Any camera-bearing viewport is protected: a Show paints Cameos without the editor
         // preview flag, and editor preview paints them without a Show. Requesting/starting is
         // refused too, so a first frame cannot arrive before delivery.
-        if app.camera.state() != deckcraft_media::camera::CameraState::Off {
+        if camera_blocks_screenshot(app) {
             return Some(err("camera-bearing window pixels are not available through automation"));
         }
         let params = match ScreenshotParams::from_params(&params) {
@@ -515,8 +515,19 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
     channel.finish_captures(finished, &mut |path, bytes| {
+        // The camera can start after admission; refuse at delivery as well so a deferred
+        // capture cannot carry camera pixels into automation.
+        if camera_blocks_screenshot(app) {
+            return Err("camera-bearing window pixels are not available through automation".into());
+        }
         app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
     });
+}
+
+/// Active camera states paint pixels; terminal failures do not, so they must not block
+/// screenshots forever after their frames are cleared.
+fn camera_blocks_screenshot(app: &SlideApp) -> bool {
+    matches!(app.camera.state(), deckcraft_media::camera::CameraState::Requesting | deckcraft_media::camera::CameraState::Live)
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {
