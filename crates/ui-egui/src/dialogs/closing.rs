@@ -142,15 +142,24 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     // Don't Save for a live show take must not keep collecting speech while
                     // Quit waits on the other presentations. Pause the capture; a later Cancel
                     // resumes it only if this same take is still current.
-                    if let Some(version) = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid))
-                        && app.show.as_ref().is_some_and(|show| show.capturing)
+                    let paused = app.show.as_ref().is_some_and(|show| show.capturing);
+                    if let Some(doc) = app.session.active().filter(|doc| doc.uid == uid).map(|doc| doc.doc.clone())
+                        && paused
                     {
                         let now = ctx.input(|input| input.time);
                         if let Some(mut show) = app.show.take() {
-                            show.pause_capture(app.services.mic.as_deref_mut(), now);
+                            show.pause_capture(&doc, app.services.mic.as_deref_mut(), now);
+                            let version = show.unsaved_take_version_for(uid);
                             app.show = Some(show);
+                            closing.paused_capture = version.map(|version| (uid, version));
+                            // The pause drains narration, which advances the take version the
+                            // answered record must cover or the next prompt re-asks about it.
+                            if let Some(answered) = closing.answered.last_mut()
+                                && answered.uid == uid
+                            {
+                                answered.take = version;
+                            }
                         }
-                        closing.paused_capture = Some((uid, version));
                     }
                     closing.guard.discarded()
                 } else if let Err(reason) = close_document(app, uid) {
