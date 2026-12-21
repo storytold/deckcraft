@@ -443,21 +443,24 @@ pub(super) mod widgets {
     #[derive(Clone)]
     struct SpinnerDraft {
         ids: Vec<u32>,
+        value: f64,
         text: String,
     }
 
     pub(super) fn spinner(ui: &mut Ui, label: &str, value: f64, step: f64, suffix: &str, width: f32, ids: &[u32]) -> Option<f64> {
         let t = Tokens::get(ui.ctx());
         let key = ui.scope_id().with(label);
-        let mut text: String =
-            ui.data_mut(|d| d.get_temp::<SpinnerDraft>(key)).filter(|d| d.ids.as_slice() == ids).map_or_else(|| fmt_num(value, suffix), |d| d.text);
+        let mut text: String = ui
+            .data_mut(|d| d.get_temp::<SpinnerDraft>(key))
+            .filter(|d| d.ids.as_slice() == ids && d.value == value)
+            .map_or_else(|| fmt_num(value, suffix), |d| d.text);
         let mut out = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let r =
                 ui.add(egui::TextEdit::singleline(&mut text).desired_width(width).font(theme::font(12.0))).accessible_name(format!("{label} value"));
             if r.has_focus() {
-                ui.data_mut(|d| d.insert_temp(key, SpinnerDraft { ids: ids.to_vec(), text: text.clone() }));
+                ui.data_mut(|d| d.insert_temp(key, SpinnerDraft { ids: ids.to_vec(), value, text: text.clone() }));
             } else {
                 ui.data_mut(|d| d.remove::<SpinnerDraft>(key));
             }

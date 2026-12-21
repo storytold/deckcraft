@@ -57,6 +57,9 @@ fn style_gallery(ui: &mut Ui, current: &str, enabled: bool) -> Option<&'static s
         if sel {
             painter.rect_stroke(rect.expand(1.0), CornerRadius::same(4), Stroke::new(1.5, t.accent), egui::StrokeKind::Inside);
         }
+        if resp.has_focus() {
+            painter.rect_stroke(rect.expand(2.0), CornerRadius::same(5), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, sel, st.label));
         if resp.on_hover_text(st.label).clicked() && enabled {
             picked = Some(st.id);

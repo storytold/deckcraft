@@ -1715,9 +1715,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             Err(reason) => {
                 let outcome = TakeSave { commands: 0, ran: 0, failed: vec![reason.clone()], refused: true };
                 if show.record {
-                    app.set_status(format!("Recording could not be saved: {reason}"));
+                    app.notify(format!("Recording could not be saved: {reason}"));
                 } else {
-                    app.set_status(format!("Slide timings could not be saved: {reason}"));
+                    app.notify(format!("Slide timings could not be saved: {reason}"));
                 }
                 return outcome;
             }
@@ -1867,11 +1867,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 (None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
             }
         };
-        app.set_status(status);
+        app.notify(status);
     } else if !outcome.failed.is_empty() {
-        app.set_status(format!("Slide timings could not be saved: {}", outcome.failure_reason()));
+        app.notify(format!("Slide timings could not be saved: {}", outcome.failure_reason()));
     } else {
-        app.set_status("Slide timings recorded.");
+        app.notify("Slide timings recorded.");
     }
     outcome
 }
