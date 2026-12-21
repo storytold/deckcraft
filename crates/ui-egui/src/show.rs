@@ -1615,7 +1615,9 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     // Place the segment by the interval the microphone actually captured: the capped prefix keeps
     // the start it was recorded at, so a long take is cut at the storage horizon instead of being
     // shifted later with silence in front of it.
-    let raw_start = raw_end.saturating_sub(sample_count);
+    // Earlier visits occupy the head of this slide's narration timeline.
+    let visit_base = (show.visit_offset_ms as usize).saturating_mul(rate as usize) / 1000;
+    let raw_start = visit_base.saturating_add(raw_end.saturating_sub(sample_count));
     if raw_start >= max_keep {
         cut = true;
     } else {
