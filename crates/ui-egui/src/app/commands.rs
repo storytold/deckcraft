@@ -45,6 +45,9 @@ fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engi
             !params.get("ids").is_some_and(Value::is_array) && active.is_some_and(|d| d.selection.text.is_none()) && slides_scope(params, active)
         }
         "section.remove" => params.get("slides").and_then(Value::as_bool) == Some(true),
+        // Applying album contents inserts or replaces slides; opening the dialog alone stays
+        // available while a take is staged.
+        "insert.photoAlbum" | "insert.photoAlbumEdit" => params.get("pictures").is_some() || params.get("slides").is_some(),
         "insert.zoom" => params.get("kind").and_then(Value::as_str) == Some("summary"),
         "edit.batch" => params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
             commands.iter().any(|command| {

@@ -446,7 +446,8 @@ pub(crate) fn prepare(
         size,
         doc: Arc::as_ptr(doc) as usize,
         master: master_ptr(doc, slide),
-        ink_until_ms: (show.preview_only || show.recording_preview).then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
+        ink_until_ms: ((show.preview_only || show.recording_preview) && show.recorded.iter().any(|(index, ..)| *index == slide))
+            .then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
