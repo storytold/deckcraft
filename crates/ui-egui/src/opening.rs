@@ -46,6 +46,10 @@ impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
     /// The browser opens through its host bytes immediately.
     pub fn open_path_in_background(&mut self, path: &str) {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.has_pending_notes()) {
+            self.set_status("finish the recorded take or notes edit before opening another presentation");
+            return;
+        }
         if self.show_if_open(path) {
             return;
         }

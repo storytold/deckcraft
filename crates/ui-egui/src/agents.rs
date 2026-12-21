@@ -123,9 +123,11 @@ pub(crate) fn sync(app: &mut SlideApp, ctx: &egui::Context) {
     let update = link.sync(allowed.then_some(&agents.settings), &WindowHost::of(ctx));
     if update.stopped {
         app.control = None;
+        app.camera_free_shots.clear();
     }
     if let Some(requests) = update.requests {
         app.control = Some(ControlChannel::new(requests));
+        app.camera_free_shots.clear();
     }
     if !update.changed {
         return;
