@@ -237,7 +237,7 @@ impl SlideApp {
     pub fn close_decision(&mut self) -> embed::CloseDecision {
         // A staged take is part of the document's unsaved state: commit it before the close
         // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() != crate::show::TakeSave::Saved {
             return embed::CloseDecision::Hold;
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
@@ -265,14 +265,23 @@ impl SlideApp {
         let Some(mut show) = self.show.take() else { return crate::show::TakeSave::Saved };
         let now = show.take_close_time();
         let outcome = crate::show::save_take(self, &mut show, now);
-        if outcome == crate::show::TakeSave::Failed {
-            show.record_view.captured = true;
-            show.stop_take_capture(now);
-            self.show = Some(show);
-        } else {
-            show.record_view.finish_capture();
-            self.media.stop_owned(crate::media::Owner::Show);
-            self.show = None;
+        match outcome {
+            crate::show::TakeSave::Failed => {
+                show.record_view.captured = true;
+                show.stop_take_capture(now);
+                self.show = Some(show);
+            }
+            crate::show::TakeSave::Discarded => {
+                show.record_view.finish_capture();
+                show.record = false;
+                show.rehearse = false;
+                self.show = Some(show);
+            }
+            crate::show::TakeSave::Saved => {
+                show.record_view.finish_capture();
+                self.media.stop_owned(crate::media::Owner::Show);
+                self.show = None;
+            }
         }
         outcome
     }

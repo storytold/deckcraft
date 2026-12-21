@@ -129,6 +129,24 @@ fn saving_a_changed_take_refuses_and_reports_the_discard() {
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
 }
 
+/// A close request holds and keeps the show when the staged take is discarded.
+#[test]
+fn close_holds_when_a_staged_take_is_discarded() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    app.show = Some(show);
+    assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold);
+    assert!(app.show.is_some(), "the show stays open after the discarded take");
+    assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
+}
+
 #[test]
 fn a_take_with_changed_slides_is_discarded_not_saved() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
