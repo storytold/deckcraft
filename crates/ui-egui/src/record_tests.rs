@@ -190,26 +190,32 @@ fn recording_inserts_one_undoable_audio_shape() {
 
 /// A microphone that opens and then loses its device, as an unplugged one does: `start` succeeds
 /// and `failure()` reports why capture stopped.
-struct LostMic;
+struct LostMic {
+    lost: bool,
+}
 
 impl MicIn for LostMic {
     fn start(&mut self) -> Result<(), String> {
+        self.lost = true;
         Ok(())
     }
     fn take(&mut self) -> (u32, Vec<f32>) {
         (8_000, tone(8_000, 0.5))
     }
     fn failure(&self) -> Option<String> {
-        Some("the device was unplugged".into())
+        self.lost.then(|| "the device was unplugged".into())
     }
-    fn stop(&mut self) {}
+    fn stop(&mut self) {
+        // Native `CpalIn::stop` drops the state, so a later `failure()` is None.
+        self.lost = false;
+    }
 }
 
 #[test]
 fn a_microphone_lost_mid_take_keeps_the_samples_and_says_why() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic { lost: true })), ..Default::default() });
     app.start_audio_recording().expect("start");
     assert!(app.record.is_recording(), "the take runs");
     app.tick_audio_recording();
@@ -226,7 +232,7 @@ fn a_microphone_lost_mid_take_keeps_the_samples_and_says_why() {
 fn a_sticky_microphone_notice_is_not_replaced_by_a_transient_one() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
-    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
+    let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic { lost: true })), ..Default::default() });
     app.start_audio_recording().expect("start");
     app.tick_audio_recording();
     let before = app.toast.as_ref().map(|t| t.text.clone()).expect("the failure notice");
