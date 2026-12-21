@@ -187,7 +187,8 @@ pub struct Show {
     pub(crate) take_saved: bool,
     /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
     /// interval as silence so later speech keeps its place on the recording clock.
-    narration_muted_since: Option<f64>,
+    /// `(slide, active recording seconds)` when the microphone was switched off mid-take.
+    narration_muted: Option<(usize, f64)>,
     /// The document this show started in; a take is saved only while it is still active.
     pub(crate) doc_uid: u64,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
@@ -359,7 +360,7 @@ impl Show {
             pending_media: vec![],
             narration_slide: from,
             take_saved: false,
-            narration_muted_since: None,
+            narration_muted: None,
             doc_uid: 0,
             hidden_anchor: None,
         }
@@ -590,15 +591,19 @@ impl Show {
     }
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
-    /// Record that narration capture is muted from `now`; the recording clock keeps running.
-    pub(crate) fn mute_narration(&mut self, now: f64) {
-        self.narration_muted_since.get_or_insert(now);
+    /// Record that narration capture is muted; `elapsed` is the take's active recording clock,
+    /// so a pause between mute and unmute is not counted as muted time.
+    pub(crate) fn mute_narration(&mut self, elapsed: f64) {
+        self.narration_muted.get_or_insert((self.state.slide, elapsed.max(0.0)));
     }
 
-    /// Unmute at `now` and preserve the muted interval as silence for this slide's take.
-    pub(crate) fn unmute_narration(&mut self, slide: usize, now: f64) {
-        let Some(start) = self.narration_muted_since.take() else { return };
-        let secs = (now - start).clamp(0.0, 600.0);
+    /// Unmute and preserve the muted interval as silence for this slide's take. `elapsed` is the
+    /// take's active recording clock; on a slide change the padding is bounded by the time spent
+    /// on the new slide.
+    pub(crate) fn unmute_narration(&mut self, slide: usize, elapsed: f64) {
+        let Some((muted_slide, start)) = self.narration_muted.take() else { return };
+        let end = elapsed.max(0.0);
+        let secs = if muted_slide == slide { (end - start).max(0.0) } else { end }.clamp(0.0, 600.0);
         if secs <= 0.0 {
             return;
         }
@@ -647,6 +652,7 @@ impl Show {
         self.record_paused_at = None;
         self.mic_tried = false;
         self.mic_error = None;
+        self.narration_muted = None;
         self.capturing = true;
         self.timings.clear();
         self.recorded.clear();
@@ -1151,17 +1157,23 @@ fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     let samples = &samples[..samples.len().min(max)];
     let mut sum = 0.0f64;
     let mut n = 0u64;
+    let mut speech = 0u64;
     for s in samples {
         if s.is_finite() {
             let v = *s as f64;
             sum += v * v;
             n += 1;
+            // Synthetic mute padding is exactly zero; counting it in the denominator would let a
+            // long muted interval hide real speech from the presence check.
+            if *s != 0.0 {
+                speech += 1;
+            }
         }
     }
     if n < min_n.max(1) {
         return None;
     }
-    let rms = (sum / n as f64).sqrt();
+    let rms = (sum / speech.max(1) as f64).sqrt();
     if !rms.is_finite() || rms < 0.008 {
         return None;
     }

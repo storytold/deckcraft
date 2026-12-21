@@ -93,11 +93,9 @@ impl Service {
     pub fn with_root(root: PathBuf, interval_ms: u64) -> Self {
         let path = deckcraft_matte::manifest::MANIFEST.path_in(&root);
         let state = match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.len() == deckcraft_matte::manifest::MODEL_BYTES => ModelState::Ready {
-                path: path.display().to_string(),
-                root: path.parent().unwrap_or(&path).to_path_buf(),
-                bytes: deckcraft_matte::manifest::MODEL_BYTES,
-            },
+            Ok(meta) if meta.is_file() && meta.len() == deckcraft_matte::manifest::MODEL_BYTES => {
+                ModelState::Ready { path: path.display().to_string(), root: root.clone(), bytes: deckcraft_matte::manifest::MODEL_BYTES }
+            }
             _ => model::missing_state(&root),
         };
         Self::with_state(root, state, interval_ms, true)
@@ -136,7 +134,7 @@ impl Service {
         let (root, state) = if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
         self.root = root;
         let identity = match &state {
-            ModelState::Ready { root, .. } => Self::file_identity(&root.join(deckcraft_matte::manifest::MANIFEST.file)),
+            ModelState::Ready { root, .. } => Self::file_identity(&deckcraft_matte::manifest::MANIFEST.path_in(root)),
             _ => None,
         };
         if identity != self.last_model_identity {
@@ -174,7 +172,7 @@ impl Service {
         });
         let load_failed = load_failure.is_some();
         if let ModelState::Ready { root, .. } = &state {
-            let path = root.join(deckcraft_matte::manifest::MANIFEST.file);
+            let path = deckcraft_matte::manifest::MANIFEST.path_in(root);
             if self.worker_path.as_deref() == Some(path.to_string_lossy().as_ref()) && load_failed {
                 // A worker that already failed to load this path is the current answer even before
                 // a frame consumes its error: publish that failure now, keep the worker (so the
@@ -235,7 +233,7 @@ impl Service {
             return Ok(());
         }
         let path = match &self.state {
-            ModelState::Ready { root, .. } => root.join(deckcraft_matte::manifest::MANIFEST.file),
+            ModelState::Ready { root, .. } => deckcraft_matte::manifest::MANIFEST.path_in(root),
             other => return Err(MatteError::Unavailable(other.message())),
         };
         // Snapshot the file before the load starts: a replacement that lands while the worker is
@@ -337,11 +335,9 @@ impl MatteService for Service {
             .name("deckcraft-matte-install".into())
             .spawn(move || {
                 let outcome = match model::install_from(Path::new(&path), &root) {
-                    Ok(target) => ModelState::Ready {
-                        path: target.display().to_string(),
-                        root: target.parent().unwrap_or(&target).to_path_buf(),
-                        bytes: deckcraft_matte::manifest::MODEL_BYTES,
-                    },
+                    Ok(target) => {
+                        ModelState::Ready { path: target.display().to_string(), root: root.clone(), bytes: deckcraft_matte::manifest::MODEL_BYTES }
+                    }
                     Err(e) => ModelState::Failed { detail: e },
                 };
                 if let Ok(mut s) = progress.lock() {
@@ -419,7 +415,7 @@ impl MatteService for Service {
         // worker so the 191 MB file is not re-verified on every frame.
         if let Err(MatteError::Unavailable(detail)) = &result {
             if let ModelState::Ready { root, .. } = &self.state {
-                self.failed_load_path = Some(root.join(deckcraft_matte::manifest::MANIFEST.file).to_string_lossy().into_owned());
+                self.failed_load_path = Some(deckcraft_matte::manifest::MANIFEST.path_in(root).to_string_lossy().into_owned());
                 self.failed_load_identity = self.worker_identity;
             }
             self.state = ModelState::Failed { detail: detail.clone() };

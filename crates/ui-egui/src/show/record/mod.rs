@@ -172,11 +172,20 @@ impl RecordView {
         self.teleprompter.rewind();
         self.notes_scroll = 0.0;
         show.begin_recording(now);
+        // A take that starts with the microphone off is muted from its first active second.
+        if !self.devices.mic.is_on() {
+            show.mute_narration(self.elapsed(now));
+        }
     }
 
     /// Hold the capture clock. The slide clock is held by the show's pause bookkeeping.
     pub(super) fn pause(&mut self, show: &mut Show, now: f64) {
         if self.status == RecordStatus::Recording {
+            // Close the muted interval on the pause boundary: the take is not recording while
+            // held, so that time must not become silence when the microphone returns.
+            if !self.devices.mic.is_on() {
+                show.unmute_narration(show.state.slide, self.elapsed(now));
+            }
             self.timer.toggle(now);
             self.status = RecordStatus::Paused;
             show.pause_recording(now);
@@ -190,6 +199,9 @@ impl RecordView {
             self.timer.toggle(now);
             self.status = RecordStatus::Recording;
             show.mic_tried = false;
+            if !self.devices.mic.is_on() {
+                show.mute_narration(self.elapsed(now));
+            }
             show.resume_recording(now);
         }
     }
@@ -210,6 +222,7 @@ impl RecordView {
 
     /// Record or stop, the red button's one action.
     pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) {
+        let starting = self.status == RecordStatus::Idle;
         match self.status {
             RecordStatus::Idle => self.start(show, now),
             RecordStatus::Recording | RecordStatus::Paused => self.stop(show, now),
