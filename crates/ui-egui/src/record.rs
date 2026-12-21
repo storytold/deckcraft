@@ -284,7 +284,7 @@ impl SlideApp {
     /// Insert one encoded take at its capture target, falling back to the current slide only when
     /// that target's presentation is gone.
     fn insert_audio(&mut self, wav: Vec<u8>, target: crate::FileTarget) -> Result<(), String> {
-        let name = self.next_recording_name();
+        let name = self.next_recording_name(&target);
         let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
         // Inserted where the take started, not where the user happens to be now. When that slide
         // or its presentation has gone the audio is still real, so keep the take on the slide in
@@ -315,11 +315,17 @@ impl SlideApp {
     }
 
     /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the presentation.
-    fn next_recording_name(&self) -> String {
+    fn next_recording_name(&self, target: &crate::FileTarget) -> String {
+        // The name must be free in the presentation that receives the take, not whichever deck
+        // happens to be active at Stop.
+        let destination = match target {
+            crate::FileTarget::Document { doc, .. } => self.session.documents().iter().find(|d| d.uid == *doc).or_else(|| self.session.active()),
+            _ => self.session.active(),
+        };
         let mut n = 1u32;
         loop {
             let name = format!("Recording {n}.wav");
-            let taken = self.session.active().is_some_and(|d| d.doc.media.iter().any(|m| m.name == name));
+            let taken = destination.is_some_and(|d| d.doc.media.iter().any(|m| m.name == name));
             if !taken || n == u32::MAX {
                 return name;
             }
