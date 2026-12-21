@@ -43,6 +43,7 @@ impl SlideApp {
     /// for the canvas/show to draw, and follow the running show's cameo need. Texture upload stays
     /// out of the paint pass so the canvas and the show never disagree within one frame.
     pub(super) fn tick_camera(&mut self, ctx: &egui::Context) {
+        self.cancel_screenshots_for_live_camera();
         // The show recomputes camera demand when its identity or its current slide changes:
         // normal navigation skips hidden slides, but an explicit jump can land on one, and its
         // Cameo must not start the camera.
@@ -58,6 +59,7 @@ impl SlideApp {
         if let Some(message) = self.camera.tick(ctx) {
             self.notify(message);
         }
+        self.cancel_screenshots_for_live_camera();
     }
 
     /// Media clocks. Voices belong to the open presentation: closing the last one, or switching
@@ -78,8 +80,15 @@ impl SlideApp {
             } else {
                 vec![]
             };
-            let gone: Vec<_> =
-                self.media.ids().into_iter().filter(|id| !here.contains(id) && self.media.owner(*id) == Some(media::Owner::Editor)).collect();
+            let current_slide = d.doc.slides.get(d.selection.slide).map(|s| s.id);
+            let gone: Vec<_> = self
+                .media
+                .ids()
+                .into_iter()
+                .filter(|id| {
+                    self.media.owner(*id) == Some(media::Owner::Editor) && (!here.contains(id) || !self.media.voice_on_slide(*id, current_slide))
+                })
+                .collect();
             for id in gone {
                 self.media.stop(id);
             }

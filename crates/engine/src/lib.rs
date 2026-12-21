@@ -457,6 +457,7 @@ pub enum UiRequest {
         action: String,
         shape: ShapeId,
         ms: Option<u64>,
+        uid: u64,
         slide: deckcraft_model::SlideId,
     },
     /// Camera Format ▸ Camera ▸ Preview (`cameo.preview`). The UI host owns the camera source;

@@ -424,6 +424,7 @@ impl SlideApp {
         }
         let on = on.unwrap_or_else(|| !self.camera.preview_on());
         self.camera.set_preview(on);
+        self.cancel_screenshots_for_live_camera();
     }
 
     pub fn logic(&mut self, ctx: &egui::Context) {

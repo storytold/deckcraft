@@ -1028,10 +1028,12 @@ impl SlideApp {
 
     pub fn set_camera_preview(&mut self, on: bool) {
         self.camera.set_preview(on);
+        self.cancel_screenshots_for_live_camera();
     }
 
     pub fn toggle_camera_preview(&mut self) {
         self.camera.toggle_preview();
+        self.cancel_screenshots_for_live_camera();
     }
 
     pub fn camera_state(&self) -> CameraState {

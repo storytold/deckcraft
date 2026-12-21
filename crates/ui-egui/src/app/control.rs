@@ -15,6 +15,18 @@ pub(crate) struct AgentInput {
 }
 
 impl SlideApp {
+    /// Drop every pending screenshot and refuse finished images while a live camera is visible.
+    pub(crate) fn cancel_screenshots_for_live_camera(&mut self) {
+        if !self.camera.live_visible() {
+            return;
+        }
+        if let Some(mut channel) = self.control.take() {
+            let finished = channel.captures.cancel_all("camera preview is live");
+            control::finish_captures(self, &mut channel, finished);
+            self.control = Some(channel);
+        }
+    }
+
     /// Drains requests between injected gestures, once a frame before its input: a request is input, which enters a
     /// frame's first pass only, and the command states the frame's passes show are taken after it ran.
     /// The agents link's requests run with the agent folders in force ([`crate::agents`]).
@@ -23,6 +35,10 @@ impl SlideApp {
         crate::agents::sync(self, ctx);
         let Some(mut channel) = self.control.take() else { return };
         let host = WindowHost::of(ctx);
+        if self.camera.live_visible() {
+            let finished = channel.captures.cancel_all("camera preview is live");
+            control::finish_captures(self, &mut channel, finished);
+        }
         if host.injected_idle() {
             channel.poll_access_trees(ctx);
         }
@@ -93,7 +109,8 @@ impl SlideApp {
         let document = control::document_id(self);
         channel.captures.note_windows(&host, document);
         channel.captures.note_pass();
-        let finished = channel.captures.issue(&host, craft::ui::runtime::motion::now(), document);
+        let mut finished = if self.camera.live_visible() { channel.captures.cancel_all("camera preview is live") } else { vec![] };
+        finished.extend(channel.captures.issue(&host, craft::ui::runtime::motion::now(), document));
         control::finish_captures(self, &mut channel, finished);
         // A capture settles over passes and waits out its delay, and the renderer reads an issued one back as it submits
         // a later frame; an idle window would draw no more of them.

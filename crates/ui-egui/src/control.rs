@@ -514,7 +514,15 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
 }
 
 /// Writes through the installed host while the library owns encoding and reply settlement.
-pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
+pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, mut finished: Vec<Finished>) {
+    if app.camera.live_visible() {
+        for item in &mut finished {
+            if item.result.is_ok() {
+                item.result = Err("screenshot cancelled: camera preview is live".into());
+                item.path = None;
+            }
+        }
+    }
     channel.finish_captures(finished, &mut |path, bytes| {
         app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
     });

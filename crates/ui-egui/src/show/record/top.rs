@@ -107,7 +107,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
-                    RecordStatus::Paused if !injected => rec.resume(show, now),
+                    RecordStatus::Paused if !injected => {
+                        rec.resume(show, now);
+                        show.bind_take_slide(doc, show.state.slide);
+                    }
                     RecordStatus::Paused | RecordStatus::Idle => {}
                 },
                 Shortcut::UndoReset => {
@@ -158,7 +161,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();
     }
+    let was_paused = rec.status == RecordStatus::Paused;
     pause::ui(&mut right_ui, show, rec, now, !injected);
+    if was_paused && rec.status == RecordStatus::Recording {
+        show.bind_take_slide(doc, show.state.slide);
+    }
     let was_idle = rec.status == RecordStatus::Idle;
     let started = record::ui(&mut right_ui, show, rec, now, !injected);
     if started && was_idle && rec.status == RecordStatus::Recording {

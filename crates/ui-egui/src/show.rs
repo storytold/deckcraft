@@ -910,9 +910,6 @@ impl Show {
                 let departing = self.current_slide;
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
-                if self.keeps_recording() || self.record_paused_at.is_some() {
-                    self.bind_take_slide(doc, i);
-                }
                 if self.keeps_recording() {
                     // Entering a slide while recording starts a new visit: drop any earlier
                     // visit's laser trace and narration so a final visit without new samples does

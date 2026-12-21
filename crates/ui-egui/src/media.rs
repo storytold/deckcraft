@@ -8,7 +8,7 @@ use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, Text
 use deckcraft_engine::{MediaStatus, Session};
 use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
-use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind};
+use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind, SlideId};
 use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 
 /// Video shapes that get a decoder at once; more play their sound without a picture.
@@ -34,6 +34,8 @@ struct Owned {
     clip: MediaClip,
     /// Address of the source bytes this voice was started with.
     source: usize,
+    /// The slide the voice was started on, when known.
+    slide: Option<SlideId>,
 }
 
 /// A probed duration. `source` keeps that allocation alive so a later buffer cannot reuse the
@@ -251,7 +253,7 @@ impl MediaHost {
             self.videos.remove(&id);
         }
         self.player.play(key(id), media_key as u64, &bytes, spec, from);
-        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key });
+        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key, slide: None });
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
@@ -285,6 +287,18 @@ impl MediaHost {
 
     pub fn pause(&mut self, id: ShapeId) {
         self.player.pause(key(id));
+    }
+
+    /// Record which slide a running voice belongs to.
+    pub fn mark_voice_slide(&mut self, id: ShapeId, slide: SlideId) {
+        if let Some(owned) = self.owners.get_mut(&id) {
+            owned.slide = Some(slide);
+        }
+    }
+
+    /// Whether a running voice belongs to `slide` (unknown origins remain compatible).
+    pub fn voice_on_slide(&self, id: ShapeId, slide: Option<SlideId>) -> bool {
+        self.owners.get(&id).is_none_or(|owned| owned.slide.is_none() || owned.slide == slide)
     }
 
     fn same_source(&self, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
@@ -398,15 +412,37 @@ impl MediaHost {
     /// `slide` is the slide the request comes from: shape ids are only unique per slide.
     pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) {
         self.ensure_doc(doc_uid);
-        let Some(clip) = media_shape_clip_on(doc, slide, id) else { return };
-        let live_matches = self.clip(id).is_some_and(|live| live.media == clip.media);
+        let Some(clip) = clip_on(doc, slide, id) else { return };
+        let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return };
+        let live = self.owners.get(&id);
+        let live_matches = live.is_some_and(|owned| owned.clip.media == clip.media);
+        if let Some(owned) = live
+            && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id))
+        {
+            return;
+        }
         let t = ms.map(|v| v as f64 / 1000.0);
         match action {
-            "play" => self.play(doc_uid, doc, id, &clip, t, owner),
+            "play" => {
+                self.play(doc_uid, doc, id, &clip, t, owner);
+                self.mark_voice_slide(id, slide_id);
+            }
             "pause" if live_matches => self.pause(id),
-            "toggle" => self.toggle(doc_uid, doc, id, &clip, owner),
+            "toggle" => {
+                let was_same = live_matches;
+                self.toggle(doc_uid, doc, id, &clip, owner);
+                if !was_same {
+                    self.mark_voice_slide(id, slide_id);
+                }
+            }
             "stop" if live_matches => self.stop(id),
-            "seek" => self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner),
+            "seek" => {
+                let new_voice = !live_matches;
+                self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner);
+                if new_voice {
+                    self.mark_voice_slide(id, slide_id);
+                }
+            }
             _ => {}
         }
     }
@@ -699,6 +735,30 @@ mod tests {
         let slide = Arc::make_mut(&mut doc.slides[0]);
         slide.shapes.push(Shape { id, xfrm: Some(Xfrm::new(0.0, 0.0, 120.0, 40.0)), kind: ShapeKind::Media(clip.clone()), ..Default::default() });
         (doc, id, clip)
+    }
+
+    #[test]
+    fn a_media_request_only_controls_the_voice_from_its_own_slide() {
+        let (mut doc, id, _) = deck(4100, wav_level(0.2, 0.5));
+        let media = doc.add_media("other.wav", "audio/wav", wav_level(0.2, 0.25)).expect("media");
+        let mut second = (*doc.slides[0]).clone();
+        second.id = deckcraft_model::SlideId(2);
+        second.shapes = vec![Shape {
+            id,
+            xfrm: Some(Xfrm::new(0.0, 0.0, 120.0, 40.0)),
+            kind: ShapeKind::Media(MediaClip { media, volume: 1.0, ..Default::default() }),
+            ..Default::default()
+        }];
+        doc.slides.push(Arc::new(second));
+        let mut host = MediaHost::new(None);
+        host.request(1, &doc, 0, "play", (id, None), Owner::Show);
+        assert!(host.is_playing(id));
+        host.request(1, &doc, 1, "pause", (id, None), Owner::Show);
+        assert!(host.is_playing(id), "pause from another slide's clip must not touch the voice");
+        host.request(1, &doc, 1, "stop", (id, None), Owner::Show);
+        assert!(host.is_playing(id), "stop from another slide's clip must not touch the voice");
+        host.request(1, &doc, 0, "stop", (id, None), Owner::Show);
+        assert!(!host.is_playing(id));
     }
 
     /// A recorded Cameo's overlay mask follows its Camera Shape instead of its rectangular box.

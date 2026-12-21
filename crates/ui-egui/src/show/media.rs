@@ -36,6 +36,14 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             .collect(),
         None => vec![],
     };
+    if let Some(i) = cur {
+        let slide_id = doc.slides[i].id;
+        for id in &keep {
+            if crate::media::clip_on(doc, i, *id).is_some_and(|c| app.media.clip(*id).is_some_and(|live| live.media == c.media)) {
+                app.media.mark_voice_slide(*id, slide_id);
+            }
+        }
+    }
     for id in app.media.ids() {
         if !keep.contains(&id) {
             app.media.stop(id);
@@ -55,7 +63,10 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id)),
-                _ => app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show),
+                _ => {
+                    app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show);
+                    app.media.mark_voice_slide(id, doc.slides[i].id);
+                }
             }
         }
     }
@@ -82,6 +93,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         }
         show.media_origin.insert(*id, *scheduled_slide);
         app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
+        app.media.mark_voice_slide(*id, *scheduled_slide);
         false
     });
 }
@@ -122,7 +134,10 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
             "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
             // Already playing (it also starts automatically): leave it running.
             _ if app.media.is_playing(id) => {}
-            _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),
+            _ => {
+                app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
+                app.media.mark_voice_slide(id, cue_slide);
+            }
         }
     }
 }

@@ -60,8 +60,9 @@ fn target(s: &Session, p: &Value, cmd: &str) -> Result<(ShapeId, MediaClip)> {
 fn request(s: &mut Session, p: &Value, cmd: &str, action: &str, ms: Option<u64>) -> Result<Value> {
     let (shape, _) = target(s, p, cmd)?;
     let st = s.doc()?;
+    let uid = st.uid;
     let slide = st.doc.slides.get(st.selection.slide).map(|s| s.id).unwrap_or(SlideId(0));
-    s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms, slide });
+    s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms, uid, slide });
     Ok(json!({"id": shape}))
 }
 
@@ -225,8 +226,9 @@ mod tests {
         let id = r["id"].as_u64().expect("id");
         s.ui_requests.clear();
         s.execute("media.play", &json!({"from": 100})).expect("play");
+        let uid = s.active().unwrap().uid;
         assert!(
-            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), slide }] if action == "play" && *shape == ShapeId(id as u32) && *slide == SlideId(0))
+            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), uid: got, slide }] if action == "play" && *shape == ShapeId(id as u32) && *slide == SlideId(0) && *got == uid)
         );
         s.execute("media.seek", &json!({"id": id, "ms": 250})).expect("seek");
         assert!(s.execute("media.seek", &json!({"id": id})).is_err());
