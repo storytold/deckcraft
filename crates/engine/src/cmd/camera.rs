@@ -129,9 +129,11 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
 pub fn style_of(sh: &Shape) -> Option<&'static str> {
     let no_line = sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
     let no_effects = sh.effects.as_ref().is_none_or(|e| *e == Effects::default());
-    // A theme style can still supply the frame/effect the renderer draws; only an explicitly
-    // unstyled shape is "No Style".
-    if no_line && no_effects && sh.style.is_none() {
+    // Explicit empty overrides suppress a theme style's frame/effects; an unstyled shape with no
+    // explicit overrides is also No Style. Absent overrides plus a style reference are not.
+    let explicit_neutral =
+        matches!(sh.line, Some(ref l) if matches!(l.fill, None | Some(Fill::None))) && matches!(sh.effects, Some(ref e) if *e == Effects::default());
+    if no_line && no_effects && (explicit_neutral || sh.style.is_none()) {
         return Some("none");
     }
     let preset = sh.geom.preset_name()?;

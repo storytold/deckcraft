@@ -655,7 +655,7 @@ impl Show {
         }
         let Some((_, rate, samples)) = self.narration.iter_mut().find(|(index, _, _)| *index == slide) else { return };
         let room = narration_room(*rate, samples.len());
-        let n = ((*rate as f64 * secs / 1000.0) as usize).min(room);
+        let n = ((*rate as f64 * secs) as usize).min(room);
         samples.extend(std::iter::repeat_n(0.0, n));
     }
 
@@ -753,6 +753,9 @@ impl Show {
         if dt.is_finite() {
             self.show_start += dt;
             self.last_move += dt;
+            if let Some(at) = self.mic_off_at.as_mut() {
+                *at += dt;
+            }
         }
     }
 

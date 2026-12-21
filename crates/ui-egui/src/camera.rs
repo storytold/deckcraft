@@ -627,7 +627,7 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
                 }
                 deckcraft_model::ShapeKind::Group { children, child } => {
                     let child_rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
-                    let child_place = place * deckcraft_geom::group_child_affine(&x, child_rect);
+                    let child_place = parent * deckcraft_geom::group_child_affine(&x, child_rect);
                     walk(children, child_place, hidden, depth + 1, out);
                 }
                 _ => {}
@@ -644,7 +644,8 @@ pub(crate) fn intersect_clip(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option
     match (a, b) {
         (Some(a), Some(b)) => {
             let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
-            (r[2] > r[0] && r[3] > r[1]).then_some(r)
+            // A disjoint intersection is an explicitly empty clip, not "unrestricted".
+            Some(if r[2] > r[0] && r[3] > r[1] { r } else { [r[0], r[1], r[0], r[1]] })
         }
         (Some(a), None) => Some(a),
         (None, b) => b,
@@ -753,8 +754,12 @@ fn cameo_shapes(
     let mesh = match shape.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0) {
         Some(soft) => {
             let centre = to_screen(Point::new(x.w / 2.0, x.h / 2.0));
+            let radius = [(0.0, 0.0), (x.w, 0.0), (0.0, x.h), (x.w, x.h)]
+                .into_iter()
+                .map(|(px, py)| (to_screen(Point::new(px, py)) - centre).length())
+                .fold(0.0f32, f32::max);
             let edge = to_screen(Point::new(x.w / 2.0 + soft, x.h / 2.0));
-            soften_mesh(&mesh, centre, (edge - centre).length(), (edge - centre).length())
+            soften_mesh(&mesh, centre, radius, (edge - centre).length())
         }
         None => mesh,
     };
@@ -1294,7 +1299,8 @@ mod tests {
     fn ancestor_clips_intersect() {
         assert_eq!(intersect_clip(Some([0.0, 0.0, 0.5, 1.0]), Some([0.25, 0.0, 1.0, 1.0])), Some([0.25, 0.0, 0.5, 1.0]));
         assert_eq!(intersect_clip(None, Some([0.0, 0.0, 1.0, 1.0])), Some([0.0, 0.0, 1.0, 1.0]));
-        assert_eq!(intersect_clip(Some([0.0, 0.0, 0.2, 1.0]), Some([0.3, 0.0, 1.0, 1.0])), None);
+        let empty = intersect_clip(Some([0.0, 0.0, 0.2, 1.0]), Some([0.3, 0.0, 1.0, 1.0]));
+        assert!(empty.is_some_and(|c| c[2] <= c[0] || c[3] <= c[1]));
     }
 
     #[test]
