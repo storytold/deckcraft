@@ -680,16 +680,15 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     let mut rects: Vec<Rect> = Vec::new();
     // The overlay for the frames painted so far, masked to them: outside their area the base
     // slide already draws the same shapes, and a second translucent pass would darken it.
-    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect], clip: Rect| {
+    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
         if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            painter.with_clip_rect(clip).add(shape);
+            painter.add(shape);
         }
     };
-    let mut overlay_clip = slide_rect;
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        over(k, &cx.painter, &meshes, &rects, overlay_clip);
+        over(k, &cx.painter, &meshes, &rects);
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, parent, st) = &live.cameos[*i];
@@ -699,18 +698,23 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let q = *parent * (x.affine() * crate::camera::animated(p, centre, st) + st.offset);
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
-            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
-                meshes.push(mask);
-            }
             // A wipe reveal clips the slide's Cameo; the live layer must use the same region or it
-            // covers the still-hidden part of the shape.
+            // covers the still-hidden part of the shape. The overlay mask uses the reveal region
+            // for this Cameo only: earlier Cameos keep their own full masks.
             let reveal = st.clip.map(|c| {
                 let a = to_screen(deckcraft_geom::Point::new(x.w * c[0], x.h * c[1]));
                 let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
                 Rect::from_two_pos(a, b).intersect(slide_rect)
             });
-            overlay_clip = reveal.unwrap_or(slide_rect);
-            let clipped = cx.painter.with_clip_rect(overlay_clip);
+            match reveal {
+                Some(rect) => rects.push(rect),
+                None => {
+                    if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
+                        meshes.push(mask);
+                    }
+                }
+            }
+            let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
@@ -720,11 +724,10 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
                 rects.push(rect);
                 cx.painter.extend(video_shapes);
-                overlay_clip = slide_rect;
             }
         }
     }
-    over(layers.len(), &cx.painter, &meshes, &rects, overlay_clip);
+    over(layers.len(), &cx.painter, &meshes, &rects);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {
