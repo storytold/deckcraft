@@ -163,7 +163,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();
     }
-    pause::ui(&mut right_ui, show, rec, now);
+    pause::ui(&mut right_ui, show, rec, now, !pause_pressed);
     record::ui(&mut right_ui, show, rec, now);
     reset::ui(&mut right_ui, rec, now);
 

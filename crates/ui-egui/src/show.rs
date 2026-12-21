@@ -748,6 +748,11 @@ impl Show {
         // Returning to the paused slide is still a fresh visit: navigation reset its clock.
         let moved = moved || self.pause_slide_start.take().is_some_and(|start| (self.slide_start - start).abs() > f64::EPSILON);
         if moved {
+            // A replacement visit starts that slide over, including its narration and ink.
+            let slide = self.state.slide;
+            self.narration.retain(|(index, _, _)| *index != slide);
+            self.recorded.retain(|(index, ..)| *index != slide);
+            self.laser_saved.retain(|(index, _)| *index != slide);
             self.step_start = now;
             self.slide_start = now;
         } else if dt.is_finite() {

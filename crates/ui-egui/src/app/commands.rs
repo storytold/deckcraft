@@ -177,7 +177,9 @@ impl SlideApp {
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
             "view.reading" => {
-                let _ = self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
+                if !self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true) {
+                    return Err("the staged recording must be saved or discarded first".into());
+                }
             }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),

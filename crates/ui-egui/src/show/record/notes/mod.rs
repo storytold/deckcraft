@@ -137,6 +137,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         rec.notes_edit.reset_in(uid, slide_id);
         let notes = doc.slides.get(slide).map(|s| s.notes.clone()).unwrap_or_default();
         rec.notes_edit.load(&notes);
+        // The shared editor id must not carry the previous slide's undo history.
+        ui.ctx().memory_mut(|m| {
+            m.data.remove::<egui::text_edit::TextEditState>(edit::editor_id());
+        });
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
     }

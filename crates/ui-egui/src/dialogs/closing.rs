@@ -179,12 +179,17 @@ impl SlideApp {
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
-        !self.session.documents().iter().any(|doc| doc.is_dirty())
-            || self
-                .dialogs
-                .closing
-                .as_ref()
-                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
+        let settled = self
+            .dialogs
+            .closing
+            .as_ref()
+            .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled());
+        // A staged take lives outside the document snapshot: a clean document does not make it
+        // safe to close until the user answered the close prompt.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !settled {
+            return false;
+        }
+        !self.session.documents().iter().any(|doc| doc.is_dirty()) || settled
     }
 }
 

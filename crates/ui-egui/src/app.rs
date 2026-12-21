@@ -242,16 +242,30 @@ impl SlideApp {
         // An unsavable take (over the command limit) cannot be committed; let the normal
         // Save/Don't Save prompt decide instead of holding every close forever.
         let unsavable_take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && show.take_save_failed());
-        if !unsavable_take && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+        if unsavable_take {
+            // A failed take lives only in the Show, not in the document snapshot. Keep the Show
+            // alive while the prompt is open: Cancel restores it, Don't Save is an explicit
+            // discard, and Save cannot silently drop it.
+            if self.dialogs.closing.is_none() {
+                let mut dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
+                if let Some(uid) = self.session.active().map(|doc| doc.uid)
+                    && !dirty.contains(&uid)
+                {
+                    dirty.push(uid);
+                }
+                // `start_closing` clears the Show by design; restore the failed take until the
+                // answer settles so Cancel does not destroy it.
+                let held = self.show.take();
+                self.start_closing(craft::quit::CloseScope::Quit, dirty);
+                self.show = held;
+                return embed::CloseDecision::Hold;
+            }
+            return if self.quit_allowed() { embed::CloseDecision::Close } else { embed::CloseDecision::Hold };
+        }
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
             return embed::CloseDecision::Hold;
         }
-        let mut dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
-        if unsavable_take
-            && let Some(uid) = self.session.active().map(|doc| doc.uid)
-            && !dirty.contains(&uid)
-        {
-            dirty.push(uid);
-        }
+        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
                 self.show = None;

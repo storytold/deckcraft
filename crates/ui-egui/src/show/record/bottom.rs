@@ -201,14 +201,17 @@ pub(super) fn ui(
         tools.push((tool, resp));
     }
 
-    let mut swatches = Vec::with_capacity(INK_COLORS.len());
-    for (i, ink_name) in INK_NAMES.iter().enumerate() {
-        let name = format!("Ink colour {}", i + 1);
-        let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
-        let selected = rec.ink.color == i;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-        let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
-        swatches.push(resp);
+    let mut swatches = Vec::new();
+    if r.swatches.width() > 0.0 {
+        swatches.reserve(INK_COLORS.len());
+        for (i, ink_name) in INK_NAMES.iter().enumerate() {
+            let name = format!("Ink colour {}", i + 1);
+            let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
+            let selected = rec.ink.color == i;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+            let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
+            swatches.push(resp);
+        }
     }
 
     // Clicks first, so the count, progress and swatch rings show the new state this frame.
@@ -275,13 +278,14 @@ pub(super) fn ui(
         let (tool, resp) = &tools[i];
         paint_tool(ui, r.tool(i), icon, resp, true, rec.ink.tool == *tool);
     }
-    // A hairline separates the tools from the colours.
-    let sep_x = r.swatches.min.x - 6.0;
-    ui.painter().line_segment([pos2(sep_x, r.tools.min.y + 6.0), pos2(sep_x, r.tools.max.y - 6.0)], Stroke::new(1.0, Color32::from_gray(64)));
-
-    // Colours.
-    for (i, resp) in swatches.iter().enumerate() {
-        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered());
+    if r.swatches.width() > 0.0 {
+        // A hairline separates the tools from the colours.
+        let sep_x = r.swatches.min.x - 6.0;
+        ui.painter().line_segment([pos2(sep_x, r.tools.min.y + 6.0), pos2(sep_x, r.tools.max.y - 6.0)], Stroke::new(1.0, Color32::from_gray(64)));
+        // Colours.
+        for (i, resp) in swatches.iter().enumerate() {
+            paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered());
+        }
     }
 }
 

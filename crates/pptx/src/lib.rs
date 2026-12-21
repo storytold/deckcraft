@@ -586,20 +586,6 @@ fn scan_cameo_feeds(
     if pushed {
         scope.push(decls);
     }
-    // `mc:AlternateContent` keeps several branches in one part. The reader imports only one
-    // (a `p:contentPart` choice, else the fallback picture); scanning both would attach a
-    // choice branch's live feed to the fallback picture with the same id.
-    if el.is(craft_xml::Local("AlternateContent")) {
-        if let Some(branch) = alternate_branch(el) {
-            for c in branch.elements() {
-                scan_cameo_feeds(c, scope, pic, captured, out, budget, depth + 1);
-            }
-        }
-        if pushed {
-            scope.pop();
-        }
-        return;
-    }
     let mut local = false;
     let (pic, captured) = if el.is(craft_xml::Local("pic")) {
         let id = el.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
@@ -638,17 +624,12 @@ fn scan_cameo_feeds(
     }
 }
 
-/// The branch the shared reader imports from `mc:AlternateContent`: a choice carrying a
-/// `p:contentPart` (3-D model) that it can read, otherwise the fallback picture.
-fn alternate_branch(el: &craft_xml::El) -> Option<&craft_xml::El> {
-    el.children(craft_xml::Local("Choice"))
-        .find(|choice| choice.elements().any(|e| e.is(craft_xml::Local("contentPart"))))
-        .or_else(|| el.child(craft_xml::Local("Fallback")))
-}
-
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
-    let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
+    let Ok(mut el) = craft_drawingml::xmlx::parse(bytes) else { return };
+    // Use the same Choice/Fallback decision as the slide reader before reading metadata, so an
+    // inactive branch's feed cannot land on the branch the reader actually imported.
+    craft_drawingml::xmlx::resolve_mc(&mut el);
     let mut feeds = Vec::new();
     let mut scope = Vec::new();
     let mut captured = false;
