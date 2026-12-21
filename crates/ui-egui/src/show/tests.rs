@@ -2691,6 +2691,21 @@ fn transition_clocks_rebase_with_held_progress_across_pause_resume_and_stop() {
     assert!((trans.start - 20.0).abs() < 1e-9);
     assert!(trans.clock.is_some_and(|clock| (clock - 20.0).abs() < 1e-9));
     assert_eq!(trans.progress(20.0), 0.0);
+
+    // Slow render: clock starts at 12 after scheduling start 10. Paused at 15.5 the visible
+    // transition is 70% complete (clock 12, dur 5), not finished at start + dur = 15.
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    enter(&mut show, 10.0);
+    let trans = show.trans.as_mut().expect("transition");
+    assert_eq!(trans.progress(10.0), 0.0, "the first render primes the transition");
+    assert_eq!(trans.progress(12.0), 0.0, "the slow render starts the clock at 12");
+    show.pause_recording(15.5);
+    show.resume_recording(20.0);
+    let trans = show.trans.as_mut().expect("the unfinished transition survives Resume");
+    assert!((trans.start - 14.5).abs() < 1e-9);
+    assert!(trans.clock.is_some_and(|clock| (clock - 16.5).abs() < 1e-9));
+    assert!((trans.progress(20.0) - 0.7).abs() < 1e-9, "the delayed render clock preserves 70% progress");
 }
 
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide

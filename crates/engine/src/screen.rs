@@ -749,7 +749,14 @@ impl ScreenState {
         }
         if active.stopping {
             // Stop already asked for the file: take it when the encoder reports it, and never
-            // re-enter the capture path.
+            // re-enter the capture path. Keep a capture error observed at Pause as the reason
+            // message without re-running the stop/finish path.
+            let deferred = active.deferred_capture_error.take();
+            if active.reason.is_empty()
+                && let Some(e) = deferred
+            {
+                active.reason = e.to_string();
+            }
             let done = active.encoder.take_finished()?;
             let path = active.path.clone();
             let reason = active.reason.clone();
@@ -1219,6 +1226,31 @@ mod tests {
         assert!(s.is_finishing(), "the take finishes with the frames recorded before the failure");
         let stopped = pump(&mut s);
         assert_eq!(stopped.frames, 1);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    #[test]
+    fn a_deferred_capture_error_at_pause_is_kept_when_stop_finishes_first() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let fail = host.fail.clone();
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        fail.store(true, Ordering::Relaxed);
+        s.pause().expect("pause defers the error");
+        s.stop().expect("stop before the next tick");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let (stopped, why) = loop {
+            let _ = s.tick(0.0);
+            if let Some(pair) = s.take_ended_with_reason() {
+                break pair;
+            }
+            assert!(std::time::Instant::now() < deadline, "the encoder did not finish the stopped take");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(stopped.frames, 1);
+        assert!(why.contains("gone") || why.contains("stopped"), "the deferred capture error is kept as the reason: {why}");
         let _ = std::fs::remove_file(&stopped.path);
     }
 

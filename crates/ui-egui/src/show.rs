@@ -776,7 +776,10 @@ impl Show {
     fn transition_elapsed(&self, playback: f64) -> Option<f64> {
         let trans = self.trans.as_ref()?;
         let dur = trans.dur.max(0.01);
-        if playback >= trans.start + dur {
+        // A slow first render can start the visible transition clock after its scheduling
+        // origin; the rendered transition stays unfinished until that clock has run its duration.
+        let origin = trans.clock.unwrap_or(trans.start);
+        if playback >= origin + dur {
             return None;
         }
         Some(trans.clock.map_or(0.0, |clock| (playback - clock).clamp(0.0, dur)))
