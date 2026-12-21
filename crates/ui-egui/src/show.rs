@@ -212,6 +212,8 @@ struct Key {
     step: usize,
     size: (u32, u32),
     doc: usize,
+    /// Master allocation: a theme edit changes the master without replacing the slide.
+    master: usize,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).
@@ -226,6 +228,7 @@ pub(crate) struct BackKey {
     slide: usize,
     size: (u32, u32),
     doc: usize,
+    master: usize,
 }
 
 struct Transition {

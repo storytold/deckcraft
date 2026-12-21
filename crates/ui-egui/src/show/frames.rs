@@ -364,8 +364,21 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
     (width.round().clamp(1.0, limit) as u32, (width / aspect).round().clamp(1.0, limit) as u32)
 }
 
+fn master_ptr(doc: &Presentation, slide: usize) -> usize {
+    doc.slides.get(slide).and_then(|s| doc.layout(s.layout)).map_or(0, |(master, _)| master as *const deckcraft_model::Master as usize)
+}
+
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+    Key {
+        slide,
+        step: 0,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        master: master_ptr(doc, slide),
+        hidden: hidden_on_entry(doc, slide),
+        plays: vec![],
+        gif: 0,
+    }
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -425,11 +438,12 @@ pub(crate) fn prepare(
         step: show.state.step,
         size,
         doc: Arc::as_ptr(doc) as usize,
+        master: master_ptr(doc, slide),
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
     };
-    let back_key = BackKey { slide, size, doc: key.doc };
+    let back_key = BackKey { slide, size, doc: key.doc, master: key.master };
     let frame_key = FrameKey::Frame(key.clone());
     let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
     if texture.is_none()
