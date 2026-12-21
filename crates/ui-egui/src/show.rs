@@ -110,6 +110,8 @@ pub struct Show {
     /// Slide identities when the take opened: recorded data is indexed by place, so a structure
     /// change during the take must never write it onto different slides.
     take_slides: Vec<SlideId>,
+    take_slide_ids: std::collections::HashMap<usize, SlideId>,
+    take_slide_mismatch: bool,
     /// The current slide's timing, ink and narration have been moved into the take's buffers.
     take_sealed: bool,
     /// The last save of this take failed; a close request holds instead of retrying every pass.
@@ -332,6 +334,8 @@ impl Show {
             record_view: record::RecordView::default(),
             doc_uid: 0,
             take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
+            take_slide_ids: std::collections::HashMap::new(),
+            take_slide_mismatch: false,
             take_sealed: false,
             take_save_failed: false,
             record_paused_at: None,
@@ -625,8 +629,20 @@ impl Show {
     /// Re-read the deck this take belongs to before capture starts.
     pub(crate) fn refresh_take_slides(&mut self, doc: &Presentation) {
         self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
+        self.take_slide_ids.clear();
+        self.take_slide_mismatch = false;
+        self.bind_take_slide(doc, self.current_slide);
         self.take_sealed = false;
         self.take_save_failed = false;
+    }
+
+    /// Bind a captured slide index to the slide identity current when it was captured.
+    pub(crate) fn bind_take_slide(&mut self, doc: &Presentation, slide: usize) {
+        if let Some(id) = doc.slides.get(slide).map(|s| s.id)
+            && self.take_slide_ids.insert(slide, id).is_some_and(|old| old != id)
+        {
+            self.take_slide_mismatch = true;
+        }
     }
 
     /// Cancel a delayed automatic start for one shape on the given slide.
@@ -680,6 +696,8 @@ impl Show {
         self.current_slide = self.state.slide;
         self.pending_departure = None;
         self.drained_departure = None;
+        self.take_slide_ids.clear();
+        self.take_slide_mismatch = false;
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -791,6 +809,7 @@ impl Show {
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
     fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
+        self.bind_take_slide(doc, slide);
         let strokes = std::mem::take(&mut self.ink_strokes);
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !keep || !(w > 0.0 && h > 0.0) {
@@ -893,6 +912,7 @@ impl Show {
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
                 if self.keeps_recording() {
+                    self.bind_take_slide(doc, i);
                     // Entering a slide while recording starts a new visit: drop any earlier
                     // visit's laser trace and narration so a final visit without new samples does
                     // not retain the old one. Stopped/paused navigation keeps the staged take.
@@ -1314,6 +1334,12 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
 
 /// Whether every slide the staged take writes to still holds the identity it was recorded on.
 fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
+    if show.take_slide_mismatch {
+        return false;
+    }
+    if show.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {
+        return false;
+    }
     let recorded = show
         .timings
         .iter()
@@ -1322,7 +1348,10 @@ fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
         .chain(show.narration.iter().map(|(i, ..)| *i))
         .chain(show.laser_saved.iter().map(|(i, _)| *i))
         .chain(std::iter::once(show.current_slide));
-    recorded.into_iter().all(|i| doc.slides.get(i).map(|s| s.id) == show.take_slides.get(i).copied())
+    recorded.into_iter().all(|i| {
+        let expected = show.take_slide_ids.get(&i).copied().or(show.take_slides.get(i).copied());
+        doc.slides.get(i).map(|s| s.id) == expected
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1418,6 +1447,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
         return TakeSave::Discarded;
     }
     if !show.take_sealed {
+        show.bind_take_slide(&doc, show.state.slide);
         show.drain_pending_narration(app.services.mic.as_deref_mut());
         let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
         if show.mic_tried

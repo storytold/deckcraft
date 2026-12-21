@@ -59,7 +59,8 @@ fn target(s: &Session, p: &Value, cmd: &str) -> Result<(ShapeId, MediaClip)> {
 
 fn request(s: &mut Session, p: &Value, cmd: &str, action: &str, ms: Option<u64>) -> Result<Value> {
     let (shape, _) = target(s, p, cmd)?;
-    s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms });
+    let slide = s.doc()?.selection.slide;
+    s.ui_requests.push(UiRequest::Media { action: action.into(), shape, ms, slide });
     Ok(json!({"id": shape}))
 }
 
@@ -223,7 +224,9 @@ mod tests {
         let id = r["id"].as_u64().expect("id");
         s.ui_requests.clear();
         s.execute("media.play", &json!({"from": 100})).expect("play");
-        assert_eq!(s.ui_requests, vec![UiRequest::Media { action: "play".into(), shape: ShapeId(id as u32), ms: Some(100) }]);
+        assert!(
+            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), slide: 0 }] if action == "play" && *shape == ShapeId(id as u32))
+        );
         s.execute("media.seek", &json!({"id": id, "ms": 250})).expect("seek");
         assert!(s.execute("media.seek", &json!({"id": id})).is_err());
         // The host reports state; media.info returns it with the probe.

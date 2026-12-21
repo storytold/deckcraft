@@ -575,10 +575,10 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms } => {
+                UiRequest::Media { action, shape, ms, slide } => {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
-                    // The command resolved `shape` on the editor's slide, also while a show runs.
-                    if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
+                    // The command resolved `shape` on its recorded slide, also while a show runs.
+                    if let Some((uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) {
                         let target = crate::media::clip_on(&doc, slide, shape);
                         let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
                         if let Some(show) = self.show.as_mut()

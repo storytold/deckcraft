@@ -575,15 +575,15 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         return err("camera preview can only be enabled locally");
     }
     let starts_show = show_start_command(id, &params);
+    let direct_show = id == "show.start" || id == "view.reading";
     let previous_instance = app.show_instance;
     // app.run drains queued StartShow requests, so queued-show provenance must be set first.
-    app.next_show_from_control = starts_show && id != "show.start";
+    app.next_show_from_control = starts_show && !direct_show;
     let result = app.run(id, params);
     app.next_show_from_control = false;
-    if starts_show
-        && result.is_ok()
-        && id == "show.start"
-        && app.show_instance != previous_instance
+    let created_or_running = if starts_show && direct_show { app.show_instance != previous_instance } else { app.show.is_some() };
+    if result.is_ok()
+        && created_or_running
         && let Some(show) = app.show.as_mut()
     {
         show.agent_started = true;
@@ -618,7 +618,7 @@ fn batch_commands(params: &Value) -> Option<&Vec<Value>> {
 }
 
 fn show_start_command(id: &str, params: &Value) -> bool {
-    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview"];
+    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview", "view.reading"];
     if STARTS.contains(&id) {
         return true;
     }
@@ -626,7 +626,7 @@ fn show_start_command(id: &str, params: &Value) -> bool {
 }
 
 fn batch_starts_show(command: &Value) -> bool {
-    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview"];
+    const STARTS: &[&str] = &["show.start", "show.fromStart", "show.fromCurrent", "show.record", "show.preview", "view.reading"];
     match command.get("id").and_then(Value::as_str) {
         Some(id) if STARTS.contains(&id) => true,
         Some("edit.batch") => command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(batch_starts_show)),

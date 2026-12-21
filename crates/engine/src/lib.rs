@@ -457,6 +457,7 @@ pub enum UiRequest {
         action: String,
         shape: ShapeId,
         ms: Option<u64>,
+        slide: usize,
     },
     /// Camera Format ▸ Camera ▸ Preview (`cameo.preview`). The UI host owns the camera source;
     /// `on` is `Some` for an explicit start/stop and `None` for a toggle, and `device` names the
