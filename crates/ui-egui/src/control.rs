@@ -8,12 +8,13 @@
 //! See `docs/control-protocol.md` for the methods and reply shapes.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use craft::automation::control::{ControlChannel, ControlRequest, Reply};
 use craft::automation::screenshot::{DocumentId, Finished, ScreenshotParams};
 use craft::ui::runtime::windows::{WindowAction, WindowHost};
-use deckcraft_engine::{Mods, PointerEvent};
+use deckcraft_engine::{Mods, PointerEvent, Selection};
 use serde_json::{Value, json};
 
 use crate::SlideApp;
@@ -595,7 +596,8 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
     let mut prefix_start_error: Option<String> = None;
-    let mut prefix_undo: Option<(u64, usize)> = None;
+    let mut split_undo: Option<SplitUndo> = None;
+    let split_snapshot = app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.undo.len()));
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
@@ -615,10 +617,11 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
         prefix_start_error = app.queued_start_error.take();
-        if let Some(uid) = app.session.active().map(|d| d.uid)
-            && let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid)
-        {
-            prefix_undo = Some((uid, doc.history.undo.len()));
+        if let Some((uid, before, selection, before_len)) = split_snapshot {
+            let current = app.session.documents().iter().find(|d| d.uid == uid);
+            let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
+            let prefix_len = current.map(|d| d.history.undo.len()).unwrap_or(before_len);
+            split_undo = Some(SplitUndo { uid, before, selection, before_len, prefix_changed, prefix_len });
         }
         params["commands"] = json!(commands[split..]);
     }
@@ -628,14 +631,14 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             if let Some(message) = target.write_error {
                 if !top_batch {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
-                    collapse_split_undo(app, prefix_undo);
+                    collapse_split_undo(app, split_undo.take());
                     return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
                 }
                 continue;
             }
             if let Err(message) = app.commit_take_before_save(target.uid) {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
-                collapse_split_undo(app, prefix_undo);
+                collapse_split_undo(app, split_undo.take());
                 return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
             }
         }
@@ -672,7 +675,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         result
     };
     app.next_show_from_control = false;
-    collapse_split_undo(app, prefix_undo);
+    collapse_split_undo(app, split_undo.take());
     if prefix_start_error.is_some() {
         app.queued_start_error = prefix_start_error;
     }
@@ -688,9 +691,25 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     wrap(result)
 }
 
-fn collapse_split_undo(app: &mut SlideApp, prefix_undo: Option<(u64, usize)>) {
-    if let Some((uid, len)) = prefix_undo {
-        app.session.truncate_undo(uid, len);
+struct SplitUndo {
+    uid: u64,
+    before: Arc<deckcraft_model::Presentation>,
+    selection: Selection,
+    before_len: usize,
+    prefix_changed: bool,
+    prefix_len: usize,
+}
+
+fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
+    let Some(state) = state else { return };
+    if state.prefix_changed {
+        app.session.truncate_undo(state.uid, state.prefix_len);
+        return;
+    }
+    app.session.truncate_undo(state.uid, state.before_len);
+    let changed = app.session.documents().iter().find(|d| d.uid == state.uid).is_some_and(|d| !Arc::ptr_eq(&state.before, &d.doc));
+    if changed {
+        app.session.push_undo_state(state.uid, state.before, state.selection, "Batch Edit");
     }
 }
 
@@ -793,14 +812,30 @@ fn valid_batch_commands(commands: &[Value]) -> bool {
     commands.len() <= 10_000 && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
 }
 
+struct SlideSim {
+    ids: Vec<u32>,
+    current: usize,
+    selected: Vec<u32>,
+}
+
 /// Document uids whose take must be settled before this command (including batch commands)
 /// writes or closes them; `window.next` entries advance the simulated active document.
 fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<PreflightTarget> {
     let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
-    let slide_counts: std::collections::HashMap<u64, usize> = app.session.documents().iter().map(|d| (d.uid, d.doc.slides.len())).collect();
+    let mut sims: std::collections::HashMap<u64, SlideSim> = app
+        .session
+        .documents()
+        .iter()
+        .map(|d| {
+            let ids: Vec<u32> = d.doc.slides.iter().map(|s| s.id.0).collect();
+            let current = d.selection.slide.min(ids.len().saturating_sub(1));
+            let selected: Vec<u32> = d.selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
+            (d.uid, SlideSim { ids, current, selected })
+        })
+        .collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
-    collect_serializing_targets(app, id, params, &uids, &mut slide_counts.clone(), &mut active, &mut out, false);
+    collect_serializing_targets(app, id, params, &uids, &mut sims, &mut active, &mut out, false);
     out
 }
 
@@ -810,7 +845,7 @@ fn collect_serializing_targets(
     id: &str,
     params: &Value,
     uids: &[u64],
-    slide_counts: &mut std::collections::HashMap<u64, usize>,
+    sims: &mut std::collections::HashMap<u64, SlideSim>,
     active: &mut usize,
     out: &mut Vec<PreflightTarget>,
     in_batch: bool,
@@ -823,6 +858,32 @@ fn collect_serializing_targets(
         *active = next.min(uids.len() - 1);
         return;
     }
+    if matches!(id, "slide.go" | "slide.next" | "slide.prev" | "slide.first" | "slide.last")
+        && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
+        && !sim.ids.is_empty()
+    {
+        let last = sim.ids.len() - 1;
+        match id {
+            "slide.go" => {
+                if let Some(index) = params.get("index").and_then(Value::as_u64) {
+                    if (index as usize) <= last {
+                        sim.current = index as usize;
+                    }
+                } else if let Some(sid) = params.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+                    && let Some(pos) = sim.ids.iter().position(|id| *id == sid)
+                {
+                    sim.current = pos;
+                }
+            }
+            "slide.next" => sim.current = (sim.current + 1).min(last),
+            "slide.prev" => sim.current = sim.current.saturating_sub(1),
+            "slide.first" => sim.current = 0,
+            "slide.last" => sim.current = last,
+            _ => {}
+        }
+        return;
+    }
     if id == "slide.new"
         && let Some(uid) = uids.get(*active)
     {
@@ -832,35 +893,56 @@ fn collect_serializing_targets(
                 .iter()
                 .find(|d| d.uid == *uid)
                 .and_then(|d| {
-                    let master = d
-                        .doc
-                        .slides
-                        .get(d.selection.slide)
-                        .and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()))
-                        .unwrap_or(0);
+                    let current = sims.get(uid).map(|sim| sim.current).unwrap_or(d.selection.slide);
+                    let master = d.doc.slides.get(current).and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0);
                     deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master)
                 })
                 .is_some()
         });
-        if layout_ok {
-            *slide_counts.entry(*uid).or_insert(0) += 1;
+        if layout_ok && let Some(sim) = sims.get_mut(uid) {
+            let next_id = sim.ids.iter().copied().max().map_or(0, |id| id.saturating_add(1));
+            sim.ids.push(next_id);
+            sim.current = sim.ids.len() - 1;
+            sim.selected.clear();
         }
         return;
     }
     if id == "slide.delete"
         && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
     {
-        let count = slide_counts.entry(*uid).or_insert(0);
-        let removed = match params.get("index").and_then(Value::as_u64) {
-            Some(index) => usize::from(index < *count as u64),
-            None => params.get("ids").and_then(Value::as_array).map(|ids| ids.len()).unwrap_or(usize::from(*count > 0)).min(*count),
+        let targets: Vec<u32> = if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+            let mut out = Vec::new();
+            for id in ids.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()) {
+                if sim.ids.contains(&id) && !out.contains(&id) {
+                    out.push(id);
+                }
+            }
+            out
+        } else if let Some(index) = params.get("index").and_then(Value::as_u64) {
+            sim.ids.get(index as usize).copied().into_iter().collect()
+        } else if !sim.selected.is_empty() {
+            let mut out = Vec::new();
+            for id in &sim.selected {
+                if sim.ids.contains(id) && !out.contains(id) {
+                    out.push(*id);
+                }
+            }
+            out
+        } else {
+            sim.ids.get(sim.current).copied().into_iter().collect()
         };
-        *count = count.saturating_sub(removed);
+        if !targets.is_empty() {
+            let first = targets.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).min().unwrap_or(0);
+            sim.ids.retain(|id| !targets.contains(id));
+            sim.selected.retain(|id| !targets.contains(id));
+            sim.current = first.min(sim.ids.len().saturating_sub(1));
+        }
         return;
     }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
-        let slides = uid.and_then(|uid| slide_counts.get(&uid).copied()).unwrap_or(1);
+        let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
         out.push(PreflightTarget { uid, write_error: command_write_error(id, params, slides, fallback_path) });
     }
@@ -871,7 +953,7 @@ fn collect_serializing_targets(
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            collect_serializing_targets(app, id, &params, uids, slide_counts, active, out, true);
+            collect_serializing_targets(app, id, &params, uids, sims, active, out, true);
         }
     }
 }
@@ -1726,6 +1808,19 @@ mod tests {
             "a split batch must not add an undo step over a non-split batch"
         );
         assert_eq!(plain.session.active().expect("deck").history.undo.len(), 1, "the batch is one undo step");
+
+        let mut empty = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let doc = empty.session.active().expect("deck").doc.clone();
+        let uid = empty.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        empty.show = Some(show);
+        let _ = run_control_command(&mut empty, &batch);
+        assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 2, "the prefix's failed undo still lets the batch run");
+        assert_eq!(empty.session.active().expect("deck").history.undo.len(), 1, "the batch leaves one undo step");
+        empty.session.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 1, "one undo restores the pre-batch presentation");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

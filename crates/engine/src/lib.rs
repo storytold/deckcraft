@@ -656,6 +656,12 @@ impl Session {
             }
         }
     }
+    /// Push one undo step restoring `doc` and `selection` for presentation `uid`.
+    pub fn push_undo_state(&mut self, uid: u64, doc: Arc<Presentation>, selection: Selection, label: &str) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            push_undo(st, HistoryEntry { label: label.to_string(), doc, selection, vertex_kind: None });
+        }
+    }
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }

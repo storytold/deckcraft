@@ -623,6 +623,15 @@ impl SlideApp {
                         self.queued_start_error = Some(message.into());
                         continue;
                     }
+                    let live_uid =
+                        self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| self.session.active().map(|d| d.uid));
+                    if live_uid != Some(uid) {
+                        let message = "The presentation for the media command is no longer active";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    }
+                    self.media.set_document(Some(uid));
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
                     let target = crate::media::media_shape_clip_on(&doc, index, shape);
                     if target.as_ref().is_none_or(|t| t.media != media) {
