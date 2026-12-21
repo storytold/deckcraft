@@ -319,16 +319,14 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "ui.contextMenu" => wrap(open_context_menu(app, ctx, p)),
         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
         "app.save" | "app.export" => {
-            if let Some(path) = p.get("path").and_then(Value::as_str)
-                && let Err(message) = deckcraft_engine::file_access::check_write(path)
-            {
+            let command = if req.method.as_str() == "app.save" { "file.save" } else { "file.export" };
+            if let Err(message) = check_serializing_write_paths(app, command, p) {
                 return err(message);
             }
             let uid = app.session.active().map(|d| d.uid);
             if let Err(message) = app.commit_take_before_save(uid) {
                 return err(message);
             }
-            let command = if req.method.as_str() == "app.save" { "file.save" } else { "file.export" };
             wrap(app.run(command, p.clone()))
         }
         "app.quit" => {
@@ -593,7 +591,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
-    if let Err(message) = check_serializing_write_paths(id, &params) {
+    if let Err(message) = check_serializing_write_paths(app, id, &params) {
         return err(message);
     }
     if serializing_command(id, &params) {
@@ -634,8 +632,33 @@ fn preview_command_changes_capture(params: &Value) -> bool {
     params.get("on").and_then(Value::as_bool) != Some(false) || params.get("device").is_some_and(|device| !device.is_null())
 }
 
-fn check_serializing_write_paths(id: &str, params: &Value) -> Result<(), String> {
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes")
+fn export_write_paths(app: &SlideApp, params: &Value, path: &str) -> Vec<String> {
+    let pth = std::path::Path::new(path);
+    let ext = pth.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let format = params.get("format").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| ext.clone());
+    let image = matches!(format.as_str(), "png" | "jpeg" | "jpg");
+    let all = params.get("all").and_then(Value::as_bool).unwrap_or(false);
+    let slide = params.get("slide").and_then(Value::as_u64);
+    if !image || !all || slide.is_some() {
+        return vec![path.to_string()];
+    }
+    let slides = app.session.active().map(|d| d.doc.slides.len()).unwrap_or(1);
+    if slides <= 1 {
+        return vec![path.to_string()];
+    }
+    let stem = pth.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Slide".into());
+    let ext = pth.extension().map(|s| s.to_string_lossy().to_string()).unwrap_or(format);
+    (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
+}
+
+fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
+    if id == "file.export" {
+        if let Some(path) = params.get("path").and_then(Value::as_str) {
+            for out in export_write_paths(app, params, path) {
+                deckcraft_engine::file_access::check_write(&out)?;
+            }
+        }
+    } else if matches!(id, "file.save" | "file.saveAs")
         && let Some(path) = params.get("path").and_then(Value::as_str)
     {
         deckcraft_engine::file_access::check_write(path)?;
@@ -646,7 +669,7 @@ fn check_serializing_write_paths(id: &str, params: &Value) -> Result<(), String>
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            check_serializing_write_paths(id, &params)?;
+            check_serializing_write_paths(app, id, &params)?;
         }
     }
     Ok(())

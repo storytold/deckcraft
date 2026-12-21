@@ -607,14 +607,17 @@ impl SlideApp {
                         let target = crate::media::media_shape_clip_on(&doc, index, shape);
                         let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
                         if self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
-                            if let Some(show) = self.show.as_mut() {
+                            let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || show.doc_uid == uid);
+                            if show_owns && let Some(show) = self.show.as_mut() {
                                 show.cancel_pending_media(shape, Some(slide));
                                 if !matches!(action.as_str(), "pause" | "stop") && !existing_same {
                                     show.media_origin.insert(shape, slide);
                                 }
                             }
                         } else {
-                            self.set_status("Media is already playing on another slide with the same shape id");
+                            let message = "Media is already playing on another slide with the same shape id";
+                            self.set_status(message);
+                            self.queued_start_error = Some(message.into());
                         }
                     }
                 }
