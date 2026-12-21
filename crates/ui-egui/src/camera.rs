@@ -181,6 +181,12 @@ impl CameraHost {
     /// Choose a camera (the Camera Format tab's device menu). A running session restarts with the
     /// new device; an off preview remembers the choice for the next start.
     pub fn set_device(&mut self, device: Option<CameraId>) {
+        if self.show_wants {
+            // The running Show owns the device: an editor change must not replace the feed the
+            // audience is receiving.
+            self.notice = Some("The running show owns the camera; end it to change devices".into());
+            return;
+        }
         if self.request.device == device {
             return;
         }
@@ -196,6 +202,10 @@ impl CameraHost {
     /// Request a format. A running session restarts, because a capture stream cannot reconfigure
     /// itself in place.
     pub fn set_format(&mut self, format: Option<CameraFormat>) {
+        if self.show_wants {
+            self.notice = Some("The running show owns the camera; end it to change formats".into());
+            return;
+        }
         if self.request.format == format {
             return;
         }
@@ -1612,6 +1622,22 @@ mod tests {
         assert_eq!(fake.stops(), 1, "the new document has no Cameo");
         host.set_show(Some((1, 0)), Some(with.as_ref()));
         assert_eq!(fake.starts(), 2, "returning to the Cameo document restarts capture");
+    }
+
+    #[test]
+    fn a_running_show_keeps_exclusive_camera_device_ownership() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let doc = session.active().expect("document").doc.clone();
+        let fake = FakeCamera::default();
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(doc.as_ref()));
+        assert_eq!(fake.starts(), 1);
+        host.set_device(Some("other-camera".into()));
+        host.set_format(Some(CameraFormat { width: 320, height: 240, ..Default::default() }));
+        assert_eq!(host.device(), None, "the show's device selection is unchanged");
+        assert_eq!(host.format(), None, "the show's format is unchanged");
+        assert_eq!(fake.starts(), 1, "no restart replaced the show feed");
     }
 
     #[test]
