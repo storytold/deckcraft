@@ -232,6 +232,15 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        // A focused notes field may hold the only copy of an edit; flush it before checking
+        // document dirtiness.
+        if let Some(mut show) = self.show.take() {
+            if let Some(doc) = self.session.active().map(|d| d.doc.clone()) {
+                let slide = self.session.active().map_or(0, |d| d.selection.slide);
+                show.record_view.flush_notes(self, &doc, slide);
+            }
+            self.show = Some(show);
+        }
         // A standalone Audio take lives outside the document until Stop inserts it.
         if (self.audio_recording() || self.record.has_pending()) && self.stop_audio_recording().is_err() {
             self.set_status("The audio recording is still being saved; stop it before quitting");

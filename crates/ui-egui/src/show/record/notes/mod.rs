@@ -16,7 +16,7 @@
 //! - [`teleprompter`] owns the auto-scrolling overlay and its speed.
 
 mod display;
-mod edit;
+pub(super) mod edit;
 mod scroll;
 mod sizing;
 mod teleprompter;

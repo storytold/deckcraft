@@ -177,6 +177,11 @@ impl RecordView {
         self.close_confirm = false;
     }
 
+    /// Save a focused notes draft before a close check sees the document as clean.
+    pub(crate) fn flush_notes(&mut self, app: &mut crate::SlideApp, doc: &std::sync::Arc<deckcraft_model::Presentation>, slide: usize) {
+        notes::edit::flush(app, self, doc, slide);
+    }
+
     /// The deck's timed length, or zero when no slide carries a recorded advance.
     pub(super) fn total_seconds(&self) -> f64 {
         if self.total.is_finite() && self.total >= 0.0 { self.total } else { 0.0 }

@@ -138,7 +138,7 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
 }
 
 /// Save an in-progress edit before the pane or the Record view goes away.
-pub(super) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) {
+pub(crate) fn flush(app: &mut SlideApp, rec: &mut RecordView, _doc: &Arc<Presentation>, slide: usize) {
     save(app, rec, slide);
 }
 
