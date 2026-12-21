@@ -900,6 +900,11 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // AutoCorrect runs inside the batch's single undo step; do not let the outer dispatch add
+    // a second entry for it.
+    if let Some(st) = s.active_mut() {
+        st.autocorrected = None;
+    }
     Ok(json!({"ran": ran, "failed": failed}))
 }
 

@@ -859,6 +859,21 @@ impl SlideApp {
             self.save_settled(uid, outcome.clone());
             return outcome;
         };
+        // A focused Record notes field may hold the only copy of an edit: flush it before the
+        // snapshot, but only for the document whose Record view is open.
+        if self.session.active().is_some_and(|active| active.uid == uid)
+            && let Some(mut show) = self.show.take()
+        {
+            let doc = d.doc.clone();
+            let slide = self.session.active().map_or(0, |active| active.selection.slide);
+            show.record_view.flush_notes(self, &doc, slide);
+            self.show = Some(show);
+        }
+        let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
+            let outcome = SaveOutcome::Failed("the presentation is closed".into());
+            self.save_settled(uid, outcome.clone());
+            return outcome;
+        };
         let snapshot = d.doc.clone();
         let mut own = d.path.clone();
         let title = d.title();
