@@ -92,7 +92,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
             match action {
-                Shortcut::Record => rec.toggle_record(show, now),
+                Shortcut::Record => {
+                    let starting = rec.status == RecordStatus::Idle;
+                    rec.toggle_record(show, now);
+                    if starting && rec.devices.mic.is_on() {
+                        show.start_mic_capture(&mut app.services.mic);
+                    }
+                }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
                     RecordStatus::Paused => rec.resume(show, now),
@@ -147,10 +153,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
         // Turning the microphone off during a take stops capture: narration recorded after the
         // switch must not be kept.
-        if !rec.devices.mic.is_on() && rec.status != RecordStatus::Idle {
-            app.stop_mic();
-            show.mic_ok = false;
-            show.mic_tried = false;
+        if rec.status != RecordStatus::Idle {
+            if !rec.devices.mic.is_on() {
+                // Keep the speech captured before the switch, then stop capture.
+                crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+                app.stop_mic();
+                show.mic_ok = false;
+                show.mic_tried = false;
+            } else if !show.mic_ok {
+                // Switched back On during the take (including after Resume): open capture again.
+                show.start_mic_capture(&mut app.services.mic);
+            }
         }
     }
     if devices::camera_button(&mut right_ui, rec, now) {

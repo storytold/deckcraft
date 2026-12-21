@@ -95,7 +95,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
-    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+    if out.keep && !(show.record && !show.recording_preview) && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
