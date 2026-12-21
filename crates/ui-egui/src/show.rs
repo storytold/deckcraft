@@ -1354,13 +1354,15 @@ fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
     if show.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {
         return false;
     }
+    let validate_current = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
     let recorded = show
         .timings
         .iter()
         .map(|(i, _)| *i)
         .chain(show.recorded.iter().map(|(i, ..)| *i))
         .chain(show.narration.iter().map(|(i, ..)| *i))
-        .chain(show.laser_saved.iter().map(|(i, _)| *i));
+        .chain(show.laser_saved.iter().map(|(i, _)| *i))
+        .chain(validate_current.then_some(show.current_slide));
     recorded.into_iter().all(|i| {
         let expected = show.take_slide_ids.get(&i).copied().or(show.take_slides.get(i).copied());
         doc.slides.get(i).map(|s| s.id) == expected

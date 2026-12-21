@@ -164,10 +164,13 @@ impl SlideApp {
         if self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
             return;
         }
-        if self.show.as_ref().is_some_and(|show| show.mic_tried) {
-            self.stop_mic();
+        let drops_show = scope == CloseScope::Quit || self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || uids.contains(&show.doc_uid));
+        if drops_show {
+            if self.show.as_ref().is_some_and(|show| show.mic_tried) {
+                self.stop_mic();
+            }
+            self.show = None;
         }
-        self.show = None;
         self.dialogs.closing = Some(Closing {
             guard: CloseGuard::new(scope, uids),
             scope,

@@ -588,7 +588,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
-    if matches!(id, "file.save" | "file.export") {
+    if serializing_command(id, &params) {
         let uid = app.session.active().map(|d| d.uid);
         if let Err(message) = app.commit_take_before_save(uid) {
             return err(message);
@@ -622,6 +622,20 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
 
 fn preview_command_changes_capture(params: &Value) -> bool {
     params.get("on").and_then(Value::as_bool) != Some(false) || params.get("device").is_some_and(|device| !device.is_null())
+}
+
+fn serializing_command(id: &str, params: &Value) -> bool {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes") {
+        return true;
+    }
+    id == "edit.batch"
+        && batch_commands(params).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
+                serializing_command(id, &params)
+            })
+        })
 }
 
 fn camera_preview_command_starts(id: &str, params: &Value) -> bool {
