@@ -240,7 +240,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
     let mut open = app.screen.open || recording;
     let dark = Color32::from_rgb(22, 22, 26);
     let text = Color32::from_rgb(228, 228, 232);
-    let accent = Color32::from_rgb(232, 72, 72);
+    let accent = Color32::from_rgb(178, 42, 42);
     let mut begin = false;
     let mut pause_now = false;
     let mut resume_now = false;

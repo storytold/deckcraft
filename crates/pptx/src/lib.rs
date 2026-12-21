@@ -525,9 +525,6 @@ fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcr
 /// safe to splice when it parses as one `liveFeedProps` root, carries those declarations, has no
 /// relationship reference and no markup that could close the wrapping `a:ext`.
 fn safe_feed(raw: &str) -> bool {
-    if raw.contains("a:ext") {
-        return false;
-    }
     let Ok(doc) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
         return false;
     };
@@ -569,6 +566,12 @@ mod tests {
     fn a_feed_using_the_predefined_xml_prefix_is_safe() {
         assert!(safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xml:space=\"preserve\"/>"));
         assert!(!safe_feed("<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" bad:attr=\"1\"/>"));
+        assert!(
+            safe_feed(
+                "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:extLst><a:ext uri=\"x\"/></a:extLst></alf:liveFeedProps>"
+            ),
+            "a valid extension list inside the feed is retained"
+        );
     }
 }
 

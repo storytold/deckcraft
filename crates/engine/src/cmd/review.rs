@@ -1159,7 +1159,7 @@ fn apply_laser_color(sh: &mut deckcraft_model::ShowSettings, p: &Value) -> Resul
 fn narration(s: &mut Session, p: &Value) -> Result<Value> {
     let index = target_slide(s, p, "show.narration")?;
     let (name, bytes) = if let Some(token) = p.get("token").and_then(Value::as_u64) {
-        let bytes = s.take_staged_media(token).ok_or_else(|| bad("show.narration", "the staged narration is no longer available"))?;
+        let bytes = s.staged_media(token).ok_or_else(|| bad("show.narration", "the staged narration is no longer available"))?;
         let name = p.get("name").and_then(Value::as_str).filter(|n| !n.trim().is_empty()).unwrap_or("narration.wav").to_string();
         (name, bytes)
     } else {
@@ -1574,7 +1574,14 @@ fn recording_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
     match p.get("scope").filter(|v| !v.is_null()) {
         None => slide_scope(s, p, id),
         Some(Value::String(scope)) if scope == "all" => slide_scope(s, &with_all(p), id),
-        Some(Value::String(scope)) if scope == "current" => slide_scope(s, p, id),
+        Some(Value::String(scope)) if scope == "current" => {
+            // An explicit current scope wins over the legacy all flag.
+            let mut q = p.clone();
+            if let Some(obj) = q.as_object_mut() {
+                obj.remove("all");
+            }
+            slide_scope(s, &q, id)
+        }
         Some(_) => Err(bad(id, "scope must be \"current\" or \"all\"")),
     }
 }

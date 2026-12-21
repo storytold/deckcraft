@@ -637,6 +637,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         if show.record {
+            show.presenter_start = crate::show::PresenterStart::Off;
             // Anchor the show lifecycle before capture starts and run the shared immediate start
             // path (device availability, microphone open, status and timer).
             let raw = app.current_frame_now();

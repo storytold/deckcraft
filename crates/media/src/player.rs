@@ -64,7 +64,7 @@ pub trait MicIn {
         let dropped = self.dropped();
         let seconds = self.buffered_seconds();
         let (rate, samples) = self.take();
-        MicDrain { rate, samples, seconds, dropped }
+        MicDrain { rate, samples, seconds, dropped, ended_ago: None }
     }
     /// Why capture stopped on its own (the device was unplugged, the stream errored), if it did.
     /// `start` clears it; a recorder that sees one must not present the take as complete.
@@ -82,6 +82,9 @@ pub struct MicDrain {
     pub seconds: Option<f64>,
     /// Frames were dropped at the cap since the previous drain.
     pub dropped: bool,
+    /// How long before this drain capture stopped on its own, when known. `None` means the drain
+    /// itself is the capture boundary.
+    pub ended_ago: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

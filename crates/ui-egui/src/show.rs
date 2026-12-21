@@ -1427,7 +1427,7 @@ impl Show {
         };
         if self.record_paused_at.is_none() {
             if let Some(trans) = &self.trans {
-                consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
+                consider((now + 1.0 / 60.0).min(trans.clock.unwrap_or(trans.start) + trans.dur.max(0.01)));
             }
             let fallback;
             let timeline = match &self.timeline {
@@ -1680,7 +1680,8 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     let Some(slide) = show.slide_id else { return };
     let elapsed = (show.clock(now) - show.slide_start).max(0.0);
     let captured_secs = drained.seconds.filter(|secs| secs.is_finite() && *secs >= 0.0).unwrap_or_else(|| samples.len() as f64 / f64::from(rate));
-    let start = (elapsed - captured_secs).max(0.0);
+    let ended_ago = drained.ended_ago.filter(|age| age.is_finite() && *age >= 0.0).unwrap_or(0.0);
+    let start = (elapsed - captured_secs - ended_ago).max(0.0);
     let pad = (start * f64::from(rate)).round() as usize;
     let visit = show.slide_visit;
     let pos = match show.narration.iter().position(|n| n.slide == slide) {

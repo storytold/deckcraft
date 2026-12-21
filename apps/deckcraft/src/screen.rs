@@ -261,9 +261,12 @@ impl ScreenIn for PlatformScreen {
             state.error = None;
             state.generation
         };
-        std::thread::spawn(move || {
+        if let Err(e) = std::thread::Builder::new().name("deckcraft-screen-capture".into()).spawn(move || {
             capture_loop(wake, options, chosen, shared, generation);
-        });
+        }) {
+            self.stop();
+            return Err(ScreenError::Failed(format!("couldn't start the screen capture thread: {e}")));
+        }
         Ok(())
     }
 

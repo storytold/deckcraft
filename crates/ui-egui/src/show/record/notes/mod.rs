@@ -176,6 +176,9 @@ fn alpha(n: u32) -> String {
 }
 
 fn roman(mut n: u32) -> String {
+    if n > 3999 {
+        return n.to_string();
+    }
     let mut out = String::new();
     for (v, s) in [
         (1000, "m"),

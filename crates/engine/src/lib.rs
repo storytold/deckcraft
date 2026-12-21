@@ -676,8 +676,14 @@ impl Session {
             // A take finishing during a shape drag must not insert into the drag's working
             // document where cancel_drag could discard it. Abandon that interaction first so the
             // take gets its own undo entry outside the drag.
-            let active_uid = self.active().map(|d| d.uid);
-            if self.active().is_some_and(|d| d.interaction.is_some()) && destination.is_none_or(|(uid, _)| Some(uid) == active_uid) {
+            if let Some((uid, _)) = destination
+                && let Some(idx) = self.documents().iter().position(|d| d.uid == uid)
+            {
+                self.with_active(idx, |s| {
+                    s.cancel_pointer_interaction();
+                });
+            }
+            if self.active().is_some_and(|d| d.interaction.is_some()) {
                 self.cancel_pointer_interaction();
             }
             let why = if why.is_empty() { reason.unwrap_or_default() } else { why };
@@ -733,10 +739,9 @@ impl Session {
         self.staged_media.push((token, bytes));
         token
     }
-    /// The staged media for `token`, removed from the session.
-    pub(crate) fn take_staged_media(&mut self, token: u64) -> Option<Vec<u8>> {
-        let i = self.staged_media.iter().position(|(t, _)| *t == token)?;
-        Some(self.staged_media.remove(i).1)
+    /// The staged media for `token`, kept so a journal replay can use the same narration bytes.
+    pub(crate) fn staged_media(&self, token: u64) -> Option<Vec<u8>> {
+        self.staged_media.iter().find(|(t, _)| *t == token).map(|(_, bytes)| bytes.clone())
     }
     /// Drop staged media that no command consumed (a failed save's leftovers).
     pub fn clear_staged_media(&mut self) {

@@ -142,7 +142,7 @@ pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
     let left = bottom.min.x;
     let right = (bottom.max.x - reserve_right).max(left + 260.0);
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
-    let count_w = 108.0;
+    let count_w = 108.0_f32.min((right - left - 2.0 * (NAV + GAP) - 8.0).max(0.0));
     let min_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
     let single_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
     let single_cluster = tools_w + 12.0 + single_w;
@@ -268,7 +268,9 @@ pub(super) fn ui(
     let slide = show.state.slide;
     paint_nav(ui, &prev, "◀", prev_on);
     paint_nav(ui, &next, "▶", next_on);
-    ui.painter().text(r.count.left_center(), Align2::LEFT_CENTER, slide_count_label(slide, count), theme::font(12.0), Color32::from_gray(210));
+    if r.count.width() >= 1.0 {
+        ui.painter().text(r.count.left_center(), Align2::LEFT_CENTER, slide_count_label(slide, count), theme::font(12.0), Color32::from_gray(210));
+    }
     paint_progress(ui, r.progress, progress_fraction(slide, count));
 
     // Tools.

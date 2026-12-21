@@ -80,6 +80,17 @@ pub(super) fn small_button_ex(
     widgets::small_button_ex(ui, icon, label, on, selected, split)
 }
 
+pub(super) fn small_button_split(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    main_on: bool,
+    arrow_on: bool,
+    selected: bool,
+) -> (egui::Response, Option<egui::Response>) {
+    widgets::small_button_split(ui, icon, label, main_on, arrow_on, selected)
+}
+
 pub(super) fn menu_item(app: &mut SlideApp, ui: &mut Ui, icon: Icon, label: &str, id: &str, p: Value) {
     let en = enabled(app, id);
     let label = tl!(label);
@@ -170,7 +181,7 @@ pub(super) fn arrange_group(app: &mut SlideApp, ui: &mut Ui) {
         let r = big_button(ui, Icon::AlignObjects, "Align", sel);
         egui::Popup::menu(&r).show(|ui| align_menu(app, ui));
         rows(ui, |ui| {
-            let (main, arrow) = small_button_ex(ui, Icon::Group, "Group", sel, false, true);
+            let (main, arrow) = small_button_split(ui, Icon::Group, "Group", enabled(app, "arrange.group"), true, false);
             if main.clicked() {
                 run(app, "arrange.group", json!({}));
             }
@@ -319,15 +330,28 @@ pub(super) mod widgets {
     }
 
     pub(super) fn small_button_ex(ui: &mut Ui, icon: Icon, label: &str, enabled: bool, selected: bool, split: bool) -> (Response, Option<Response>) {
-        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, selected, split)
+        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, enabled, enabled, selected, split)
     }
 
+    pub(super) fn small_button_split(
+        ui: &mut Ui,
+        icon: Icon,
+        label: &str,
+        main_enabled: bool,
+        arrow_enabled: bool,
+        selected: bool,
+    ) -> (Response, Option<Response>) {
+        small_button_named(ui, icon, label, if label.is_empty() { "Options" } else { label }, main_enabled, arrow_enabled, selected, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn small_button_named(
         ui: &mut Ui,
         icon: Icon,
         label: &str,
         name: &str,
         enabled: bool,
+        arrow_enabled: bool,
         selected: bool,
         split: bool,
     ) -> (Response, Option<Response>) {
@@ -350,14 +374,14 @@ pub(super) mod widgets {
             ui.interact(
                 Rect::from_min_max(pos2(rect.max.x - arrow_w, rect.min.y), rect.max),
                 resp.id.with("a"),
-                if enabled { Sense::click() } else { Sense::hover() },
+                if arrow_enabled { Sense::click() } else { Sense::hover() },
             )
         });
         if split {
             main_resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, name));
             if let Some(a) = &arrow_resp {
                 let arrow_name = crate::i18n::fmt(tl!("{name} options"), &[("name", name)]);
-                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, arrow_name.as_str()));
+                a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, arrow_enabled, arrow_name.as_str()));
             }
         }
         if let Some(c) = bg(ui, &main_resp, selected, &t) {

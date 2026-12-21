@@ -287,6 +287,7 @@ impl SlideApp {
                 let mut show = self.show.take().ok_or_else(|| "no presentation open".to_string())?;
                 show.record = true;
                 show.recording_preview = false;
+                show.presenter_start = crate::show::PresenterStart::Off;
                 let now = show.clock(raw);
                 let doc = show
                     .doc_uid

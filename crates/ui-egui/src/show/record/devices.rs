@@ -117,9 +117,10 @@ pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> boo
     let state = &rec.devices.screen;
     let name = crate::tl!("Screen recording");
     let label = state_label(state, name);
+    let accessible = label.clone();
     let usable = state.status != DeviceStatus::Unavailable || state.failed;
     let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(status_color(state.status))).frame(false));
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), &accessible));
     resp.on_hover_text(state_detail(state)).clicked()
 }
 
@@ -128,12 +129,13 @@ pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> boo
 /// automation click on the microphone) leaves the state untouched and reports no change.
 fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allowed: bool) -> bool {
     let label = state_label(state, name);
+    let accessible = label.clone();
     // A refused device is still clickable: the click asks it to open again.
     let usable = state.can_toggle() || state.failed;
     let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(status_color(state.status))).frame(false));
     // The enabled flag is `usable`, not the on/off state: an Off or refused device is still a
     // working control, and the state itself rides along as `selected`.
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), &accessible));
     let resp = resp.on_hover_text(state_detail(state));
     if resp.clicked() && allowed {
         state.failed = false;
