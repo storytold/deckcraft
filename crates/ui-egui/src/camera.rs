@@ -581,6 +581,56 @@ pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, to_screen: &dyn Fn(Point) -> Po
     (!mesh.is_empty()).then_some(mesh)
 }
 
+/// Clip a mask mesh to `rect`: each triangle is clipped with Sutherland–Hodgman and fanned back
+/// into triangles. Mask meshes carry no meaningful UV/colour (they only sample the overlay), so
+/// clipped vertices keep the white mask colour.
+pub(crate) fn clip_mask_rect(mesh: &egui::Mesh, rect: Rect) -> egui::Mesh {
+    fn clip(poly: &[Pos2], inside: impl Fn(Pos2) -> bool, cross: impl Fn(Pos2, Pos2) -> Pos2) -> Vec<Pos2> {
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let cur = poly[i];
+            let prev = poly[(i + poly.len() - 1) % poly.len()];
+            match (inside(prev), inside(cur)) {
+                (true, true) => out.push(cur),
+                (true, false) => out.push(cross(prev, cur)),
+                (false, true) => {
+                    out.push(cross(prev, cur));
+                    out.push(cur);
+                }
+                (false, false) => {}
+            }
+        }
+        out
+    }
+    let mut out = egui::Mesh::with_texture(mesh.texture_id);
+    for tri in mesh.indices.chunks_exact(3) {
+        let p = |i: u32| mesh.vertices[i as usize].pos;
+        let mut poly = vec![p(tri[0]), p(tri[1]), p(tri[2])];
+        poly = clip(&poly, |q| q.x >= rect.min.x, |a, b| pos2(rect.min.x, lerp_y(a, b, rect.min.x)));
+        poly = clip(&poly, |q| q.x <= rect.max.x, |a, b| pos2(rect.max.x, lerp_y(a, b, rect.max.x)));
+        poly = clip(&poly, |q| q.y >= rect.min.y, |a, b| pos2(lerp_x(a, b, rect.min.y), rect.min.y));
+        poly = clip(&poly, |q| q.y <= rect.max.y, |a, b| pos2(lerp_x(a, b, rect.max.y), rect.max.y));
+        if poly.len() < 3 {
+            continue;
+        }
+        let base = out.vertices.len() as u32;
+        for q in &poly {
+            out.vertices.push(egui::epaint::Vertex { pos: *q, uv: Pos2::ZERO, color: Color32::WHITE });
+        }
+        for i in 1..poly.len() - 1 {
+            out.indices.extend_from_slice(&[base, base + i as u32, base + i as u32 + 1]);
+        }
+    }
+    out
+}
+
+fn lerp_x(a: Pos2, b: Pos2, y: f32) -> f32 {
+    if (b.y - a.y).abs() < 1e-6 { a.x } else { a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y) }
+}
+fn lerp_y(a: Pos2, b: Pos2, x: f32) -> f32 {
+    if (b.x - a.x).abs() < 1e-6 { a.y } else { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
+}
+
 /// The first mesh among paint shapes (a Cameo's backing), used as overlay mask geometry.
 pub(crate) fn mask_of(shapes: &[egui::Shape]) -> Option<egui::Mesh> {
     shapes.iter().find_map(|s| match s {
@@ -1408,6 +1458,27 @@ mod tests {
         let ex = m * Point::new(1.0, 0.0) - origin;
         let ey = m * Point::new(0.0, 1.0) - origin;
         assert!((ex.x * ey.x + ex.y * ey.y).abs() > 1e-3, "the non-uniform group scale skews the child: ex={ex:?} ey={ey:?}");
+    }
+
+    /// A reveal clip keeps the Cameo's own outline: clipped mask vertices stay inside the rect.
+    #[test]
+    fn a_reveal_clips_the_cameo_mask() {
+        let shape = deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(1),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            geom: deckcraft_model::Geom::preset("ellipse"),
+            cameo: Some(deckcraft_model::Cameo::live()),
+            ..Default::default()
+        };
+        let to_screen = |p: Point| egui::pos2(p.x as f32, p.y as f32);
+        let mask = cameo_mask(&shape, Xfrm::new(0.0, 0.0, 100.0, 100.0), &to_screen).expect("mask");
+        let rect = egui::Rect::from_min_max(egui::pos2(25.0, 0.0), egui::pos2(75.0, 100.0));
+        let clipped = clip_mask_rect(&mask, rect);
+        assert!(!clipped.indices.is_empty(), "the reveal keeps part of the ellipse");
+        for v in &clipped.vertices {
+            assert!(v.pos.x >= rect.min.x - 0.01 && v.pos.x <= rect.max.x + 0.01, "{:?} outside {rect:?}", v.pos);
+        }
     }
 
     /// Overlapping video rectangles mask the band once: the union is split into disjoint cells.

@@ -706,12 +706,10 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
                 Rect::from_two_pos(a, b).intersect(slide_rect)
             });
-            match reveal {
-                Some(rect) => rects.push(rect),
-                None => {
-                    if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
-                        meshes.push(mask);
-                    }
+            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
+                match reveal {
+                    Some(rect) => meshes.push(crate::camera::clip_mask_rect(&mask, rect)),
+                    None => meshes.push(mask),
                 }
             }
             let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
