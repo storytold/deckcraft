@@ -1404,7 +1404,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         return true;
     }
     if !show.take_sealed {
-        let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
+        // A failed finalization stops the UI but must not discard components that were pending
+        // at that moment: the retry seals them against the take's own document.
+        let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording || show.take_save_failed;
         if show.mic_tried
             && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
         {
