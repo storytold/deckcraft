@@ -204,13 +204,18 @@ mod tests {
         let auto = |start_at| ParaProps { bullet: Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at }), ..Default::default() };
         let body = TextBody {
             paragraphs: vec![
-                Paragraph { props: auto(1), runs: vec![], ..Default::default() },
                 Paragraph { props: auto(1), runs: vec![Run::new("First")], ..Default::default() },
+                Paragraph { props: auto(1), runs: vec![], ..Default::default() },
+                Paragraph { props: auto(1), runs: vec![Run::new("Second")], ..Default::default() },
             ],
             ..Default::default()
         };
         let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
-        assert!(job.text.contains("1. First"), "an empty numbered paragraph does not consume a number: {:?}", job.text);
+        assert_eq!(
+            job.text, "1. First\n\n2. Second",
+            "an empty numbered paragraph keeps its line break but neither consumes nor displays a marker: {:?}",
+            job.text
+        );
         let mut paragraphs = vec![Paragraph { props: ParaProps::default(), runs: vec![Run::new("Item")], ..Default::default() }; 27];
         for p in &mut paragraphs {
             p.props.bullet = Some(Bullet::AutoNum { scheme: "alphaUcPeriod".into(), start_at: 1 });

@@ -181,19 +181,24 @@ impl MicIn for LostMic {
 }
 
 #[test]
-fn a_microphone_lost_mid_take_cancels_the_recording_and_says_why() {
+fn a_microphone_lost_mid_take_keeps_the_buffered_speech_for_the_user() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).expect("slide");
     let mut app = crate::test_harness::test_app(s, Services { mic: Some(Box::new(LostMic)), ..Default::default() });
     app.start_audio_recording().expect("start");
     assert!(app.record.is_recording(), "the take runs");
     app.tick_audio_recording();
-    assert!(!app.record.is_recording(), "the take is cancelled, not left counting");
+    assert!(app.record.is_recording(), "the take and its buffered samples are preserved for Stop or Cancel");
+    assert!(app.record.elapsed() > 0.0, "the buffered speech is still counted");
     let status = app.status.as_ref().map(|(m, _)| m.clone()).unwrap_or_default();
     assert!(status.contains("The microphone stopped") && status.contains("unplugged"), "{status}");
+    assert!(status.contains("Stop") && status.contains("Cancel"), "{status}");
     let toast = app.toast.as_ref().expect("a notice the user must see");
     assert!(toast.sticky, "the notice stays until it is closed");
     assert!(toast.text.contains("unplugged"), "{}", toast.text);
+    app.stop_audio_recording().expect("Stop keeps the buffered speech");
+    let media = app.session.active().expect("doc").doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, ShapeKind::Media(_)));
+    assert!(media, "the buffered speech was inserted as audio");
 }
 
 #[test]

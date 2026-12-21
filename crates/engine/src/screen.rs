@@ -446,9 +446,9 @@ pub struct ScreenState {
     ended_reason: Option<String>,
     /// The presentation and slide the current take was started on: the file is inserted there
     /// (or refused if that destination is gone), never into whichever document is active when
-    /// the encoder finishes. The slide Arc is kept alive so a reissued SlideId cannot masquerade
-    /// as the original destination.
-    destination: Option<(u64, deckcraft_model::SlideId, std::sync::Arc<deckcraft_model::Slide>)>,
+    /// the encoder finishes. The slide's instance token survives edits and refuses a reissued
+    /// SlideId.
+    destination: Option<(u64, deckcraft_model::SlideId, u64)>,
     /// The encoder could not write the finished file on this take: the window must stay open
     /// so the user sees the failure before closing.
     finish_failed: bool,
@@ -487,9 +487,9 @@ impl ScreenState {
         self.host = host;
     }
 
-    /// Bind the take that is about to start to the document and slide identity that requested it.
-    pub fn set_destination(&mut self, doc: u64, slide: deckcraft_model::SlideId, identity: std::sync::Arc<deckcraft_model::Slide>) {
-        self.destination = Some((doc, slide, identity));
+    /// Bind the take that is about to start to the document and slide instance that requested it.
+    pub fn set_destination(&mut self, doc: u64, slide: deckcraft_model::SlideId, instance: u64) {
+        self.destination = Some((doc, slide, instance));
     }
 
     /// The destination bound to the current/ended take, if any.
@@ -497,9 +497,9 @@ impl ScreenState {
         self.destination.as_ref().map(|(doc, slide, _)| (*doc, *slide))
     }
 
-    /// The exact slide identity bound to the current/ended take, if any.
-    pub fn destination_identity(&self) -> Option<std::sync::Arc<deckcraft_model::Slide>> {
-        self.destination.as_ref().map(|(_, _, slide)| slide.clone())
+    /// The exact slide instance token bound to the current/ended take, if any.
+    pub fn destination_identity(&self) -> Option<u64> {
+        self.destination.as_ref().map(|(_, _, instance)| *instance)
     }
 
     pub fn clear_destination(&mut self) {
@@ -662,7 +662,10 @@ impl ScreenState {
             // A picture already published before Pause is pre-pause content: keep it as the
             // newest pending picture instead of discarding it with the paused period.
             match host.frame() {
-                Ok(Some(frame)) => active.pending = Some(frame),
+                Ok(Some(frame)) => {
+                    active.pending = Some(frame);
+                    active.pending_at = active.last_active_now.filter(|t| t.is_finite());
+                }
                 Ok(None) => {}
                 Err(e) => active.deferred_capture_error = Some(e),
             }
@@ -706,12 +709,16 @@ impl ScreenState {
                 && !active.paused
             {
                 active.pending = Some(frame);
+                active.pending_at = now.filter(|t| t.is_finite());
             }
+        }
+        if let Some(at) = now.filter(|t| t.is_finite()) {
+            rebase_resume_debt(active, at);
         }
         active.reason.clear();
         // A full queue can hold the newest picture (or an owed interval) back; sending it before
         // the file is asked for keeps the take's last frame and its length (see `tick`).
-        if active.pending.is_some() || !active.due {
+        if active.pending.is_some() || !active.due || active.paused_owed > 0 {
             active.draining = true;
             active.drain_from = now.filter(|t| t.is_finite());
         } else {
@@ -759,6 +766,9 @@ impl ScreenState {
                 // The take owes intervals only up to the Stop: the wait for a slot must not turn
                 // into extra pictures (and extra duration) for every tick it takes.
                 let at = *active.drain_from.get_or_insert(now);
+                if at.is_finite() {
+                    rebase_resume_debt(active, at);
+                }
                 if let Some(e) = drain_retained(active, at) {
                     let reason = format!("the screen recording stopped: {e}");
                     active.reason = reason;
@@ -804,6 +814,7 @@ impl ScreenState {
                 // failed first, which is worth saying.
                 Ok(_) | Err(RecorderError::Empty) => {
                     let _ = std::fs::remove_file(&path);
+                    self.destination = None;
                     match failed {
                         Some(why) => Some(format!("the screen recording stopped: {why}")),
                         None => Some("the screen recording had nothing in it".into()),
@@ -812,6 +823,7 @@ impl ScreenState {
                 Err(e) => {
                     let _ = std::fs::remove_file(&path);
                     self.finish_failed = true;
+                    self.destination = None;
                     Some(format!("the screen recording couldn't be written: {e}"))
                 }
             };
@@ -937,13 +949,17 @@ impl ScreenState {
                 && !active.paused
             {
                 active.pending = Some(frame);
+                active.pending_at = Some(now).filter(|t| t.is_finite());
             }
+        }
+        if now.is_finite() {
+            rebase_resume_debt(active, now);
         }
         // The same non-blocking finish a Stop uses: the tick that follows hands the file over
         // once the encoder has written it, with this reason attached. Pictures a full queue held
         // back go out first, so the take keeps its last frame.
         active.reason = why.to_string();
-        if active.pending.is_some() || !active.due {
+        if active.pending.is_some() || !active.due || active.paused_owed > 0 {
             active.draining = true;
             active.drain_from = Some(now).filter(|t| t.is_finite());
         } else {
@@ -998,6 +1014,20 @@ fn schedule_owed(active: &mut Active, now: f64, interval: f64) -> Option<String>
     why
 }
 
+/// Stop after Resume while pre-pause debt is still pending: anchor the schedule so the debt is
+/// exactly the pre-pause intervals, not the held period since the old `next_at`. There is no
+/// fresh post-resume capture to contribute the "+1" slot, so the last owed slot is at `at`.
+fn rebase_resume_debt(active: &mut Active, at: f64) {
+    if !active.awaiting_resume {
+        return;
+    }
+    active.awaiting_resume = false;
+    if active.paused_owed > 0 {
+        let interval = 1.0 / f64::from(active.fps.max(1));
+        active.next_at = at - f64::from(active.paused_owed.saturating_sub(1)) * interval;
+    }
+}
+
 /// Intervals the schedule owes at `now` (0 when the next picture is not due yet).
 fn owed_pictures(active: &Active, now: f64) -> u32 {
     // A paused take owes no new intervals; intervals already owed before the hold live in
@@ -1013,7 +1043,7 @@ fn owed_at(active: &Active, now: f64) -> u32 {
         return 0;
     }
     let interval = 1.0 / f64::from(active.fps.max(1));
-    (((now - active.next_at) / interval).floor() as u32).saturating_add(1)
+    (((now - active.next_at) / interval + 1.0e-9).floor() as u32).saturating_add(1)
 }
 
 /// Send what a stop interrupted. A frame the queue refused goes out now rather than at its
@@ -1030,9 +1060,7 @@ fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let (n, why) = schedule_pictures(active, pictures.clamp(1, MAX_CATCH_UP));
     if n > 0 {
         active.due = false;
-        if active.paused {
-            active.paused_owed = active.paused_owed.saturating_sub(n);
-        }
+        active.paused_owed = active.paused_owed.saturating_sub(n);
         // Only the accepted pictures advance the schedule, and only the backlog above the
         // catch-up allowance is dropped: refused intervals within it stay owed for the next tick.
         if was_due {
@@ -1935,5 +1963,122 @@ mod tests {
         let elapsed = started.elapsed();
         assert!(elapsed < std::time::Duration::from_secs(1), "cancel waited on the queued jobs: {elapsed:?}");
         assert!(!path.exists(), "a cancelled take leaves no file");
+    }
+
+    /// Stop after Resume must drain the pre-pause owed intervals even before a fresh picture
+    /// arrives; otherwise the drain condition keeps the take open forever.
+    #[test]
+    fn a_stop_after_resume_drains_pre_pause_debt() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (job_tx, job_rx) = sync_channel::<Job>(1);
+        let (_event_tx, event_rx) = channel::<Event>();
+        let mut s = ScreenState::default();
+        s.active = Some(Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 1,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            awaiting_resume: true,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: None,
+            draining: false,
+            drain_from: None,
+            stopping: false,
+            reason: String::new(),
+            deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 3,
+            pending_at: None,
+        });
+        s.stop_at(Some(2.0)).expect("stop enters draining");
+        assert!(s.active.as_ref().expect("active").draining, "pre-pause debt requires draining");
+        assert_eq!(s.tick(2.0), None);
+        let active = s.active.as_ref().expect("active");
+        assert_eq!(active.paused_owed, 0, "the pre-pause debt is drained");
+        assert!(active.stopping, "the take requests the file once the debt is gone");
+        assert!(matches!(job_rx.try_recv(), Ok(Job::Repeat(3))), "all three pre-pause intervals are queued");
+        drop(job_rx);
+    }
+
+    /// Replacing a retained picture at Stop or end_keeping pairs it with the new arrival time.
+    #[test]
+    fn replacing_a_pending_picture_updates_its_arrival_time() {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let (job_tx, job_rx) = sync_channel::<Job>(1);
+        let (_event_tx, event_rx) = channel::<Event>();
+        let mut s = state_with(host);
+        s.active = Some(Active {
+            encoder: Encoder::Worker(Worker {
+                jobs: Some(job_tx),
+                events: event_rx,
+                handle: None,
+                frames: 1,
+                failure: None,
+                finished: None,
+                kept: None,
+                finish: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                gone: false,
+            }),
+            path: std::path::PathBuf::from("unused.mp4"),
+            fps: 30,
+            paused: false,
+            awaiting_resume: false,
+            due: false,
+            next_at: 0.0,
+            frames: 1,
+            pending: Some(ScreenFrame::solid(160, 120, [1, 1, 1, 255])),
+            draining: false,
+            drain_from: None,
+            stopping: false,
+            reason: String::new(),
+            deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: Some(0.0),
+        });
+        queue.lock().expect("queue").push_back(ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        s.stop_at(Some(2.0)).expect("stop");
+        assert_eq!(s.active.as_ref().expect("active").pending_at, Some(2.0), "the Stop frame carries its stop time");
+        queue.lock().expect("queue").push_back(ScreenFrame::solid(160, 120, [3, 3, 3, 255]));
+        s.end_keeping("capture failed", 3.0);
+        assert_eq!(s.active.as_ref().expect("active").pending_at, Some(3.0), "the end_keeping frame carries its failure time");
+        drop(job_rx);
+    }
+
+    /// An empty take clears its destination so closing the deck is not refused after no file exists.
+    #[test]
+    fn an_empty_take_clears_the_destination() {
+        let (host, _queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        s.set_destination(7, deckcraft_model::SlideId(1), 99);
+        s.stop().expect("stop");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut why = None;
+        while s.is_recording() || s.is_finishing() {
+            if let Some(reason) = s.tick(0.0) {
+                why = Some(reason);
+            }
+            assert!(std::time::Instant::now() < deadline, "the empty take did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(why.as_deref().is_some_and(|w| w.contains("nothing in it")), "the empty take reports why: {why:?}");
+        assert!(s.destination().is_none(), "no take remains for the destination to protect");
+        assert!(s.take_ended_with_reason().is_none(), "an empty take keeps no file");
     }
 }

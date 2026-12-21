@@ -2001,6 +2001,7 @@ fn slide_from(s: craft_pptx::Slide) -> deckcraft_model::Slide {
         tags: s.tags,
         raw_ext: s.raw_ext,
         laser: None,
+        instance: Default::default(),
     }
 }
 

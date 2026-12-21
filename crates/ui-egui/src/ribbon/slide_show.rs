@@ -85,6 +85,14 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         if screen.clicked() {
             crate::screen::pick(app);
         }
+        let audio = Button::new(tl!("Record Audio"))
+            .icon(Icon::Audio.id())
+            .arrangement(Arrangement::Stacked)
+            .tooltip(TooltipSpec::new(tl!("Record Audio")))
+            .show(ui);
+        if audio.clicked() {
+            let _ = app.start_audio_recording();
+        }
         Button::new(tl!("Cameo"))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)

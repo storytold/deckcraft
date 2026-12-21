@@ -82,6 +82,9 @@ pub(crate) struct Recorder {
     /// A validated WAV whose insertion failed: kept so Stop can retry or Cancel discard it,
     /// with the captured duration so the bar still shows the take's length.
     pending: Option<(Vec<u8>, crate::FileTarget, f64)>,
+    /// The microphone failure notice was already shown for this take; keep the buffered take
+    /// until the user chooses Stop (keep) or Cancel (discard).
+    failure_noticed: bool,
 }
 
 impl Recorder {
@@ -91,6 +94,18 @@ impl Recorder {
 
     pub(crate) fn clear_pending(&mut self) {
         self.pending = None;
+        self.failure_noticed = false;
+    }
+
+    /// Record that this take's microphone failure was reported. Returns true only for the first
+    /// report, so the sticky notice is not replaced on every frame.
+    fn mark_failure_noticed(&mut self) -> bool {
+        if self.failure_noticed {
+            false
+        } else {
+            self.failure_noticed = true;
+            true
+        }
     }
 
     /// Seconds captured so far.
@@ -117,7 +132,6 @@ impl Recorder {
     }
 
     /// Open the microphone and begin a take. A failed start leaves the recorder idle.
-    #[allow(dead_code)]
     pub(crate) fn start(&mut self, mic: Option<&mut (dyn MicIn + '_)>, now: f64, target: crate::FileTarget) -> Result<(), String> {
         if self.is_recording() {
             return Err("A recording is already in progress".into());
@@ -126,6 +140,7 @@ impl Recorder {
         mic.stop();
         mic.start().map_err(|e| format!("Couldn't start recording: {e}"))?;
         self.take = Some(Take { rate: 0, samples: Vec::new(), started: now, full: false, target });
+        self.failure_noticed = false;
         Ok(())
     }
 
@@ -159,16 +174,15 @@ impl Recorder {
         if let Some(mic) = mic.as_mut() {
             self.tick(Some(&mut **mic));
         }
-        // The device may have gone away mid-take: say so instead of saving a truncated clip. The
-        // take stays so the caller can discard it explicitly.
-        if let Some(e) = mic.as_ref().and_then(|mic| mic.failure()) {
-            if let Some(mic) = mic.as_mut() {
-                mic.stop();
-            }
-            return Err(format!("The microphone stopped: {e}"));
+        // The device may have gone away mid-take: stop the stream, but keep the buffered speech
+        // and let Stop encode it (or Cancel discard it). A healthy rejected take keeps its
+        // microphone running so the user can record more and stop again.
+        if mic.as_ref().and_then(|mic| mic.failure()).is_some()
+            && let Some(mic) = mic.as_mut()
+        {
+            mic.stop();
         }
         // A rejected take keeps its microphone running: the user can record more and stop again
-        // instead of being stuck with a stopped device and a frozen clock.
         if let Some(take) = &self.take
             && let Err(e) = check(take.rate, take.samples.len())
         {
@@ -195,6 +209,7 @@ impl Recorder {
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
         self.take = None;
         self.pending = None;
+        self.failure_noticed = false;
         if let Some(mic) = mic {
             mic.stop();
         }
@@ -219,8 +234,7 @@ impl SlideApp {
         self.record.is_recording()
     }
 
-    /// Record ▸ Audio ▸ Audio: open the microphone and show the record bar.
-    #[allow(dead_code)]
+    /// Record ▸ Audio: open the microphone and show the record bar.
     pub(crate) fn start_audio_recording(&mut self) -> Result<(), String> {
         if self.session.active().is_none() {
             self.set_status("Open a presentation first");
@@ -244,11 +258,14 @@ impl SlideApp {
         // The device opens asynchronously: a refused permission or a lost microphone shows up only
         // here, and the take must not keep a running clock over a stream that recorded nothing.
         if let Some(e) = self.services.mic.as_ref().and_then(|m| m.failure()) {
-            self.cancel_audio_recording();
-            let text = format!("The microphone stopped: {e}. The take was cancelled.");
-            // The status bar expires and the File tab hides it: keep a notice up until dismissed.
-            self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
-            self.set_status(text);
+            if self.record.mark_failure_noticed() {
+                let mic = self.services.mic.as_deref_mut();
+                self.record.tick(mic);
+                let text = format!("The microphone stopped: {e}. Press Stop to keep what was recorded or Cancel to discard it.");
+                // The status bar expires and the File tab hides it: keep a notice up until dismissed.
+                self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
+                self.set_status(text);
+            }
             return;
         }
         let mic = self.services.mic.as_deref_mut();

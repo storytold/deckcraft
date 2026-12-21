@@ -22,6 +22,7 @@ mod trendline;
 pub mod words;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use deckcraft_color::{ColorScheme, ColorTransform, Rgba, SchemeSlot};
 pub use deckcraft_geom::{Rect, Size, Xfrm};
@@ -686,6 +687,27 @@ pub struct Comment {
     pub shape: Option<ShapeId>,
 }
 
+/// Per-instance identity for a slide. It survives in-memory clones and edits (including
+/// copy-on-write), while a freshly created or deserialised slide gets a new token. Equality is
+/// deliberately ignored so loading or round-tripping a deck keeps comparing equal.
+#[derive(Clone, Debug)]
+pub struct SlideInstance(u64);
+
+impl Default for SlideInstance {
+    fn default() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for SlideInstance {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for SlideInstance {}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Slide {
@@ -717,6 +739,10 @@ pub struct Slide {
     /// Laser pointer recorded with the slide. Empty when the show was not recording one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laser: Option<LaserTrace>,
+    /// Stable in-memory instance token used to tell an edited slide from a replacement that
+    /// reuses its [`SlideId`]. Not serialised.
+    #[serde(skip)]
+    pub instance: SlideInstance,
 }
 
 impl Default for Slide {
@@ -738,11 +764,17 @@ impl Default for Slide {
             tags: vec![],
             raw_ext: None,
             laser: None,
+            instance: SlideInstance::default(),
         }
     }
 }
 
 impl Slide {
+    /// The slide's stable instance token. It is preserved by edits and clones of this slide and
+    /// changes when a different slide is created or loaded in its place.
+    pub fn instance_id(&self) -> u64 {
+        self.instance.0
+    }
     pub fn shape(&self, id: ShapeId) -> Option<&Shape> {
         find_shape(&self.shapes, id)
     }

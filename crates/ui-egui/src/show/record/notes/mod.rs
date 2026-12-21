@@ -76,25 +76,25 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
         let mut prefix = String::new();
         match &para.props.bullet {
             Some(Bullet::AutoNum { scheme, start_at }) => {
-                let n = match &auto[level] {
-                    Some((s, start, last)) if s == scheme && *start == *start_at => last.saturating_add(1),
-                    _ => *start_at,
-                };
                 if !empty {
+                    let n = match &auto[level] {
+                        Some((s, start, last)) if s == scheme && *start == *start_at => last.saturating_add(1),
+                        _ => *start_at,
+                    };
                     auto[level] = Some((scheme.clone(), *start_at, n));
                     for slot in &mut auto[level + 1..] {
                         *slot = None;
                     }
+                    prefix.push_str(&number_marker(scheme, n));
                 }
-                prefix.push_str(&number_marker(scheme, n));
             }
             Some(Bullet::Char { char }) => {
                 if !empty {
                     for slot in &mut auto[level..] {
                         *slot = None;
                     }
+                    prefix.push_str(char);
                 }
-                prefix.push_str(char);
             }
             _ => {
                 if !empty {

@@ -1132,7 +1132,11 @@ fn media_needs_timing(clip: &deckcraft_model::MediaClip) -> bool {
 }
 
 fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) {
+    // Mirror craft-pptx's IdMap::build + Ctx::id_for passes exactly: duplicate model ids consume
+    // a reserved id in the build pass, then receive a fresh id in the emission pass, so [2,2]
+    // writes [2,4].
     let mut used = std::collections::HashSet::new();
+    let mut map = std::collections::HashMap::new();
     let mut max = 1u32;
     deckcraft_model::walk(shapes, &mut |s, _| {
         if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 {
@@ -1141,13 +1145,25 @@ fn assign_spids<'a>(shapes: &'a [Shape], mut visit: impl FnMut(u32, &'a Shape)) 
     });
     let mut next = max;
     deckcraft_model::walk(shapes, &mut |s, _| {
-        let spid = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
+        let id = if s.id.0 >= 2 && s.id.0 < i32::MAX as u32 && !used.contains(&s.id.0) {
             s.id.0
         } else {
             next = next.saturating_add(1);
             next
         };
-        used.insert(spid);
+        used.insert(id);
+        map.entry(s.id).or_insert(id);
+    });
+    let mut written = std::collections::HashSet::new();
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        let id = map.get(&s.id).copied().unwrap_or(0);
+        let spid = if id >= 2 && written.insert(id) {
+            id
+        } else {
+            next = next.saturating_add(1);
+            written.insert(next);
+            next
+        };
         visit(spid, s);
     });
 }
@@ -1854,5 +1870,32 @@ mod group_fill_roundtrip_tests {
                 children.iter().map(|c| &c.fill).collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod spid_tests {
+    use super::*;
+    use deckcraft_model::style::Fill;
+    use deckcraft_model::{MediaId, Shape, ShapeId, ShapeKind};
+
+    #[test]
+    fn duplicate_shape_ids_use_the_writers_reserved_allocation() {
+        let opaque = |id: u32| Shape {
+            id: ShapeId(id),
+            fill: Some(Fill::Group),
+            kind: ShapeKind::Opaque { xml: String::new(), preview: Some(MediaId(1)), label: String::new(), parts: vec![] },
+            ..Default::default()
+        };
+        let shapes = vec![opaque(2), opaque(2)];
+        let mut seen = Vec::new();
+        assign_spids(&shapes, |spid, _| seen.push(spid));
+        assert_eq!(seen, [2, 4], "the second duplicate consumes the writer's reserved id 3 then emits 4");
+        let group = collect_grp_fill_pic_spids(&shapes);
+        assert_eq!(group, [2, 4].into_iter().collect(), "shared media/group consumers use the same mapping");
+        let unique = vec![opaque(2), opaque(5)];
+        let mut seen = Vec::new();
+        assign_spids(&unique, |spid, _| seen.push(spid));
+        assert_eq!(seen, [2, 5], "unique valid ids keep their mapping");
     }
 }

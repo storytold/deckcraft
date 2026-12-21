@@ -689,7 +689,7 @@ impl Session {
             } else {
                 format!("{why}. ")
             };
-            let text = match cmd::screen::insert_take_bound(self, &stopped, destination, slide_identity.as_ref()) {
+            let text = match cmd::screen::insert_take_bound(self, &stopped, destination, slide_identity) {
                 Ok(_) => {
                     self.screen_insert_failed = false;
                     self.screen_finish_failed = false;
