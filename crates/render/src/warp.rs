@@ -56,6 +56,11 @@ fn ref_offset(run: &GlyphRun) -> f64 {
 /// `path` flattened with tolerance `tol`, cut into pieces of at most `seg` and mapped by `f`.
 fn warp_path(path: &BezPath, tol: f64, seg: f64, f: &dyn Fn(Point) -> Point) -> BezPath {
     let mut out = BezPath::new();
+    // kurbo flattens in path units and cannot be stopped mid-quad: a hostile outline far past any
+    // slide is refused rather than hung on.
+    if !crate::pathgrad::within_extent(path) {
+        return out;
+    }
     let mut last: Option<Point> = None;
     let mut start: Option<Point> = None;
     let mut budget = MAX_POINTS;
@@ -236,5 +241,14 @@ mod tests {
         }
         let out = warp_path(&big, 0.01, 1e-3, &|q| q);
         assert!(out.elements().len() <= MAX_POINTS + 2);
+    }
+
+    #[test]
+    fn warp_path_refuses_an_outline_far_beyond_any_slide() {
+        let mut p = BezPath::new();
+        p.move_to((0.0, 0.0));
+        p.quad_to((1e300, 1e300), (10.0, 0.0));
+        let out = warp_path(&p, 0.01, 1.0, &|q| q);
+        assert_eq!(out.elements().len(), 0);
     }
 }
