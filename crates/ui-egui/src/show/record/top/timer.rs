@@ -92,7 +92,7 @@ mod tests {
     fn the_dot_is_grey_when_idle_red_when_recording_and_amber_when_paused() {
         // Pin the palette so a state can never silently borrow its neighbour's colour.
         assert_eq!(dot_color(RecordStatus::Idle), Color32::from_gray(150));
-        assert_eq!(dot_color(RecordStatus::Recording), Color32::from_rgb(224, 62, 62));
+        assert_eq!(dot_color(RecordStatus::Recording), Color32::from_rgb(255, 110, 110));
         assert_ne!(dot_color(RecordStatus::Idle), dot_color(RecordStatus::Paused));
         assert_ne!(dot_color(RecordStatus::Recording), dot_color(RecordStatus::Paused));
     }

@@ -120,10 +120,21 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
 
 /// The camera style `sh` currently matches, or `none` when it has no frame or effects. `None` when
 /// a custom frame or effect was applied on top (Camera Border, Camera Effects).
-pub fn style_of(sh: &Shape) -> Option<&'static str> {
+/// The style read from the resolved slide context, so a style reference's theme outline/effects
+/// are classified like the renderer paints them.
+pub fn style_of_in(pres: &deckcraft_model::Presentation, slide: usize, sh: &Shape) -> Option<&'static str> {
+    let Some(sl) = pres.slides.get(slide) else { return style_of(sh) };
+    let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(pres, sl) else { return style_of(sh) };
+    let (line, _) = deckcraft_model::resolve::line(&ctx, sh);
+    let (effects, _) = deckcraft_model::resolve::effects(&ctx, sh);
+    style_from(sh, Some(&line), effects.as_ref())
+}
+
+/// The style `sh` currently matches, from already-resolved frame and effects.
+fn style_from(sh: &Shape, line: Option<&Line>, effects: Option<&Effects>) -> Option<&'static str> {
     let preset = sh.geom.preset_name()?;
-    let no_line = sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
-    let no_effects = sh.effects.as_ref().is_none_or(|e| *e == Effects::default());
+    let no_line = line.is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
+    let no_effects = effects.is_none_or(|e| *e == Effects::default());
     if no_line && no_effects {
         return Some("none");
     }
@@ -134,16 +145,21 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 return false;
             }
             let line_ok = match st.frame {
-                Some(w) => sh.line.as_ref().is_some_and(|l| {
+                Some(w) => line.is_some_and(|l| {
                     matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
                         && l.width.is_some_and(|v| (v - w).abs() < 0.01)
                 }),
                 None => no_line,
             };
             let want = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-            line_ok && sh.effects.as_ref().is_none_or(|e| *e == want) && (sh.effects.is_some() || want == Effects::default())
+            line_ok && effects.is_none_or(|e| *e == want) && (effects.is_some() || want == Effects::default())
         })
         .map(|s| s.id)
+}
+
+/// The style from the shape's own fields, for callers without a slide context.
+pub fn style_of(sh: &Shape) -> Option<&'static str> {
+    style_from(sh, sh.line.as_ref(), sh.effects.as_ref())
 }
 
 fn list_styles(_s: &mut Session, _p: &Value) -> Result<Value> {

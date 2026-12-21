@@ -201,8 +201,9 @@ impl RecordView {
             show.mic_tried = false;
             show.resume_recording(now);
             if !self.devices.mic.is_on() {
-                // Resume resets the active slide clock, so the interval starts at zero.
-                show.mute_narration(0.0);
+                // The interval starts at the active elapsed slide time, so pre-pause time is not
+                // counted again (ten muted seconds before Pause plus five after = 15, not 25).
+                show.mute_narration(now - show.slide_start);
             }
         }
     }
@@ -223,7 +224,6 @@ impl RecordView {
 
     /// Record or stop, the red button's one action.
     pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) {
-        let starting = self.status == RecordStatus::Idle;
         match self.status {
             RecordStatus::Idle => self.start(show, now),
             RecordStatus::Recording | RecordStatus::Paused => self.stop(show, now),

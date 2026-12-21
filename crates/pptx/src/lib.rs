@@ -1004,39 +1004,87 @@ fn take_ns_decls(tag: &str, out: &mut Vec<(String, String)>) -> usize {
     let mut added = 0;
     let mut i = 0;
     while i < tag.len() {
-        let rest = &tag[i..];
+        // Advance by whole characters: an attribute value such as `Café` must never leave `i`
+        // inside a multi-byte character for the next slice.
+        let Some(ch) = tag[i..].chars().next() else { break };
         let boundary = i == 0 || tag.as_bytes()[i - 1].is_ascii_whitespace();
+        let rest = &tag[i..];
         if !(boundary && rest.starts_with("xmlns")) {
-            i += 1;
+            i += ch.len_utf8();
             continue;
         }
         let after = &rest[5..];
-        let (prefix, after) = if let Some(after) = after.strip_prefix(':') {
+        let (prefix, after) = if let Some(after) = after.strip_prefix(' ') {
+            let trimmed = after.trim_start();
+            match trimmed.strip_prefix(':') {
+                Some(after) => {
+                    let Some(eq) = after.find('=') else {
+                        i += ch.len_utf8();
+                        continue;
+                    };
+                    (after[..eq].trim().to_string(), &after[eq + 1..])
+                }
+                None => match trimmed.strip_prefix('=') {
+                    Some(after) => (String::new(), after),
+                    None => {
+                        i += ch.len_utf8();
+                        continue;
+                    }
+                },
+            }
+        } else if let Some(after) = after.strip_prefix(':') {
             let Some(eq) = after.find('=') else {
-                i += 5;
+                i += ch.len_utf8();
                 continue;
             };
             (after[..eq].trim().to_string(), &after[eq + 1..])
-        } else if let Some(after) = after.strip_prefix('=') {
+        } else if let Some(after) = after.trim_start().strip_prefix('=') {
             (String::new(), after)
         } else {
-            i += 5;
+            i += ch.len_utf8();
             continue;
         };
         let after = after.trim_start();
-        let Some(after) = after.strip_prefix('"').or_else(|| after.strip_prefix('\'')) else {
-            i += 5;
+        let (quote, after) = if let Some(after) = after.strip_prefix('"') {
+            ('"', after)
+        } else if let Some(after) = after.strip_prefix('\'') {
+            ('\'', after)
+        } else {
+            i += ch.len_utf8();
             continue;
         };
-        let Some(end) = after.find(['"', '\'']) else {
-            i += 5;
+        let Some(end) = after.find(quote) else {
+            i += ch.len_utf8();
             continue;
         };
         out.push((prefix, after[..end].to_string()));
         added += 1;
-        i += 1;
+        i += ch.len_utf8();
     }
     added
+}
+
+/// One XML attribute value, accepting whitespace around `=` and either quote style.
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(rel) = tag[i..].find(name) {
+        let at = i + rel;
+        let boundary = at == 0 || tag.as_bytes()[at - 1].is_ascii_whitespace();
+        let after = &tag[at + name.len()..];
+        let after_ws = after.trim_start();
+        if boundary && let Some(after) = after_ws.strip_prefix('=') {
+            let value = after.trim_start();
+            for quote in ['"', '\''] {
+                if let Some(v) = value.strip_prefix(quote) {
+                    if let Some(end) = v.find(quote) {
+                        return Some(&v[..end]);
+                    }
+                }
+            }
+        }
+        i = at + name.len();
+    }
+    None
 }
 
 fn ns_uri<'a>(scopes: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
@@ -1108,14 +1156,7 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     // extension's namespace URI, and a sibling may rebind `dc` for another URI.
     let (start, tag_end, _, scope) = find_ns_tag(&xml, &[], "laser", NS_DC)?;
     let tag = &xml[start..=tag_end];
-    let attr = |name: &str| -> u8 {
-        let marker = format!("{name}=\"");
-        tag.rfind(&marker)
-            .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
-            .and_then(|v| v.parse::<u16>().ok())
-            .map(|v| v.min(255) as u8)
-            .unwrap_or(255)
-    };
+    let attr = |name: &str| -> u8 { attr_value(tag, name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(255) };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
     let mut points = Vec::new();
     let body_start = tag_end + 1;
@@ -1125,12 +1166,7 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
         let Some((rel_start, rel_end, _, _)) = find_ns_tag(&xml[offset..close], &scope, "pt", NS_DC) else { break };
         let (start, end) = (offset + rel_start, offset + rel_end);
         let pt = &xml[start..=end];
-        let number = |name: &str| -> Option<f64> {
-            let marker = format!("{name}=\"");
-            pt.find(&marker)
-                .and_then(|j| pt[j + marker.len()..].find('"').map(|k| &pt[j + marker.len()..j + marker.len() + k]))
-                .and_then(|v| v.parse::<f64>().ok())
-        };
+        let number = |name: &str| -> Option<f64> { attr_value(pt, name).and_then(|v| v.parse::<f64>().ok()) };
         if let (Some(x), Some(y)) = (number("x"), number("y")) {
             let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
             points.push(deckcraft_model::LaserSample { x, y, t_ms });

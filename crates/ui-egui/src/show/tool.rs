@@ -179,14 +179,17 @@ impl CanvasTool for ShowTool<'_> {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 let now = self.time(cx);
                 let mode = self.show.ink_mode();
-                self.show.ink_strokes.push(crate::show::InkStroke {
+                let stroke = crate::show::InkStroke {
+                    slide: self.show.state.slide,
                     points: vec![egui::pos2((at.x / w) as f32, (at.y / h) as f32)],
                     mode,
                     color: self.show.ink_color(),
                     width: ink_width(mode),
                     at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
                     in_take: self.show.capturing && self.show.record_paused_at.is_none(),
-                });
+                };
+                self.show.ink_strokes.push(stroke.clone());
+                self.show.ink_display.push(stroke);
             }
             cx.request_repaint();
         }
@@ -205,8 +208,8 @@ impl CanvasTool for ShowTool<'_> {
             stroke.push(at);
             if self.show.record && !self.show.recording_preview && self.recording_active() {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
-                if let Some(stroke) = self.show.ink_strokes.last_mut() {
-                    let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
+                let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
+                for stroke in [self.show.ink_strokes.last_mut(), self.show.ink_display.last_mut()].into_iter().flatten() {
                     if stroke.points.last() != Some(&p) {
                         stroke.points.push(p);
                     }
@@ -370,9 +373,9 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        if self.show.record && !self.show.recording_preview && !self.show.ink_strokes.is_empty() {
+        if self.show.record && !self.show.recording_preview && !self.show.ink_display.is_empty() {
             let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
-            for stroke in &self.show.ink_strokes {
+            for stroke in &self.show.ink_display {
                 if stroke.points.len() > 1 {
                     let points = stroke.points.iter().map(|p| self.show.view.to_screen(Point::new(f64::from(p.x) * w, f64::from(p.y) * h))).collect();
                     let ink = DataColor::new(data_color(stroke.color));
@@ -444,10 +447,12 @@ fn ink_width(mode: crate::show::InkMode) -> f64 {
 /// the recording's buffer.
 fn ctx_erase_ink(show: &mut crate::show::Show, at: Point, doc: &deckcraft_model::Presentation) {
     let (w, h) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
-    show.ink_strokes.retain(|stroke| {
-        let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
-        !stroke_near(&points, at, 8.0)
-    });
+    for strokes in [&mut show.ink_strokes, &mut show.ink_display] {
+        strokes.retain(|stroke| {
+            let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
+            !stroke_near(&points, at, 8.0)
+        });
+    }
 }
 
 /// The laser's translucent halo radius in points, as the production show draws it.

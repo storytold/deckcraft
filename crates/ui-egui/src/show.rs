@@ -39,6 +39,8 @@ impl InkMode {
 /// One live stroke on the show canvas, in normalized slide coordinates.
 #[derive(Clone, Debug)]
 pub(crate) struct InkStroke {
+    /// The slide the stroke was drawn on, independent of the show's current index by save time.
+    pub slide: usize,
     pub points: Vec<Pos2>,
     pub mode: InkMode,
     pub color: Rgba,
@@ -140,6 +142,8 @@ pub struct Show {
     ink_width: f64,
     /// Ink with tool, colour and timestamp, kept for a recorded take.
     ink_strokes: Vec<InkStroke>,
+    /// Styled strokes kept for display across Pause/Resume; `ink_strokes` is drained into the take.
+    ink_display: Vec<InkStroke>,
     /// Pen strokes kept while recording, in slide points with the time drawn.
     recorded: Vec<(usize, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
     /// Laser samples on the current slide, and the traces saved with a take.
@@ -334,6 +338,7 @@ impl Show {
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
             ink_width: 2.25,
             ink_strokes: vec![],
+            ink_display: vec![],
             recorded: vec![],
             laser_live: vec![],
             laser_saved: vec![],
@@ -651,6 +656,7 @@ impl Show {
         self.last_move = now;
         self.record_paused_at = None;
         self.mic_tried = false;
+        self.mic_ok = false;
         self.mic_error = None;
         self.narration_muted = None;
         self.capturing = true;
@@ -660,6 +666,7 @@ impl Show {
         self.narration.clear();
         self.narration_cut = false;
         self.ink_strokes.clear();
+        self.ink_display.clear();
         self.laser_live.clear();
     }
 
@@ -737,7 +744,7 @@ impl Show {
     }
 
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
-    fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
+    fn stash_ink(&mut self, doc: &Presentation, _slide: usize, keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
         let strokes = std::mem::take(&mut self.ink_strokes);
         let (w, h) = (doc.slide_size.width, doc.slide_size.height);
@@ -748,6 +755,7 @@ impl Show {
             if !stroke.in_take {
                 continue;
             }
+            let slide = stroke.slide;
             let mut pts = Vec::new();
             for q in stroke.points.iter().take(4096) {
                 let (x, y) = (q.x as f64 * w, q.y as f64 * h);
@@ -1098,7 +1106,9 @@ impl Show {
     pub(crate) fn clock(&self, now: f64) -> f64 {
         match self.hold {
             Some(t) if self.started => self.show_start + t,
-            _ => now,
+            // Pausing capture holds the show's time-driven progression at the boundary, so an
+            // animation or automatic advance cannot finish while the recorder says Paused.
+            _ => self.record_paused_at.unwrap_or(now),
         }
     }
 }
@@ -1243,10 +1253,22 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             kept.extend(samples.into_iter().take(room));
         }
         Some(entry) => {
-            if !entry.2.is_empty() || samples.len() > narration_sample_cap() {
+            // A take that started muted created its padding before the device's rate was known.
+            // Preserve the muted duration by converting that synthetic silence to this rate.
+            let synthetic = entry.2.iter().all(|v| *v == 0.0);
+            let mut head = Vec::new();
+            if synthetic && entry.1 != rate {
+                let secs = entry.2.len() as f64 / f64::from(entry.1.max(1));
+                let want = ((secs * f64::from(rate)) as usize).min(narration_sample_cap());
+                head.resize(want, 0.0);
+            } else {
+                head = std::mem::take(&mut entry.2);
+            }
+            if !head.is_empty() || samples.len() > narration_sample_cap() {
                 show.narration_cut = true;
             }
-            *entry = (slide, rate, samples.into_iter().take(narration_sample_cap()).collect());
+            head.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(head.len())));
+            *entry = (slide, rate, head);
         }
         None => {
             if samples.len() > narration_sample_cap() {

@@ -199,6 +199,21 @@ impl Service {
             return;
         }
         self.job_failed = false;
+        // A worker built from the previous file must not keep answering for a model that is now
+        // missing or different: drop it before publishing the new state, but keep an unchanged one.
+        if self.worker.is_some() {
+            let desired = match &state {
+                ModelState::Ready { root, .. } => Some(deckcraft_matte::manifest::MANIFEST.path_in(root).to_string_lossy().into_owned()),
+                _ => None,
+            };
+            if self.worker_path != desired {
+                self.worker = None;
+                self.worker_path = None;
+                self.worker_identity = None;
+                self.failed_load_path = None;
+                self.failed_load_identity = None;
+            }
+        }
         self.state = state;
     }
 

@@ -578,6 +578,8 @@ pub struct Session {
     /// The model identity the failure was recorded for (`None` = unknown). A repaired file keeps
     /// its name but changes this, so the loader is asked again without a restart.
     segmenter_failed_identity: Option<u64>,
+    /// The cheap probe identity the loaded segmenter was built from.
+    segmenter_identity: Option<u64>,
     /// Text keys follow the Mac (Option+arrows move by word, Cmd+arrows to the line or text
     /// ends) instead of Windows and Linux (Ctrl+arrows by word or paragraph). Defaults to the
     /// platform DeckCraft was built for.
@@ -631,6 +633,7 @@ impl Session {
             segmenter_failed: None,
             segmenter_failed_probe: None,
             segmenter_failed_identity: None,
+            segmenter_identity: None,
             mac_keys: cfg!(target_os = "macos"),
             panics_caught: 0,
             loaded: vec![],
@@ -647,6 +650,7 @@ impl Session {
         self.segmenter = Some(segmenter);
         self.segmenter_failed = None;
         self.segmenter_failed_probe = None;
+        self.segmenter_identity = self.probe_identity();
         self.preview_matte = None;
     }
 
@@ -667,10 +671,12 @@ impl Session {
     pub fn ensure_segmenter(&mut self) -> std::result::Result<(), String> {
         if self.segmenter.is_some() {
             // A segmenter loaded through the host's loader is stale once the host's cheap probe no
-            // longer names a model (removed while the session ran). Do not serve it, and do not
-            // report it from `segmenter_name`: drop it and ask the loader again.
-            let removed = self.segmenter_loader.is_some() && self.probe_model().is_none();
-            if !removed {
+            // longer names a model, or names a different model identity (replaced while the
+            // session ran). Drop it and ask the loader again instead of serving its cached matte.
+            let via_loader = self.segmenter_loader.is_some();
+            let (removed, replaced) =
+                if via_loader { (self.probe_model().is_none(), self.segmenter_identity != self.probe_identity()) } else { (false, false) };
+            if !removed && !replaced {
                 return Ok(());
             }
             self.clear_segmenter();
@@ -693,6 +699,7 @@ impl Session {
                 self.segmenter_failed = None;
                 self.segmenter_failed_probe = None;
                 self.segmenter_failed_identity = None;
+                self.segmenter_identity = self.probe_identity();
                 Ok(())
             }
             Err(detail) => {
@@ -721,6 +728,7 @@ impl Session {
         self.segmenter_failed = None;
         self.segmenter_failed_probe = None;
         self.segmenter_failed_identity = None;
+        self.segmenter_identity = None;
         self.preview_matte = None;
     }
 

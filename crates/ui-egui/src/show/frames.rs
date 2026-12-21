@@ -657,9 +657,22 @@ pub(crate) fn prepare(
             }
             let skip = band_skip(doc, slide, &band);
             let overlay = FrameKey::Overlay(key.clone(), skip.clone(), live_order[..k].to_vec());
-            if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-                let mut image =
-                    render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+            if animating || ink_until_ms.is_some() || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
+                let mut image = render_overlay(
+                    doc,
+                    slide,
+                    tl.clone(),
+                    key.step,
+                    t,
+                    size,
+                    hidden.clone(),
+                    &skip,
+                    &times,
+                    render_threads(),
+                    &plays,
+                    &stamps,
+                    ink_until_ms,
+                );
                 let cover = union_coverage(doc, slide, &cameos, &videos_geo, &live_order[..k], size);
                 for (px, c) in image.pixels.iter_mut().zip(cover) {
                     if c == 0 {

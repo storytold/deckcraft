@@ -93,6 +93,7 @@ pub(crate) fn render_overlay(
     threads: u16,
     plays: &[TriggerPlay],
     stamps: &[StepStamp],
+    ink_until_ms: Option<u32>,
 ) -> egui::ColorImage {
     let f = move |id: ShapeId| {
         let mut st = state_for(&tl, id, step, t, plays, stamps);
@@ -107,7 +108,7 @@ pub(crate) fn render_overlay(
         state: Some(&f),
         skip,
         gif_times: times,
-        ink_until_ms: None,
+        ink_until_ms,
         threads,
         ..Default::default()
     };

@@ -294,12 +294,51 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
     (bytes > 0 && bytes <= MAX_FRAME_BYTES).then_some(pixels)
 }
 
+/// The SOF dimensions of a JPEG, without decoding it: a MJPEG header is validated before the
+/// decoder allocates its output from the very numbers that could be hostile.
+fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    if data.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut i = 2;
+    while i + 3 < data.len() {
+        if data[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        let marker = data[i + 1];
+        i += 2;
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        let len = u16::from_be_bytes([*data.get(i)?, *data.get(i + 1)?]) as usize;
+        if len < 2 || i + len > data.len() {
+            return None;
+        }
+        // SOF0..SOF15 except DHT (C4), JPG (C8) and DAC (CC).
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let h = u16::from_be_bytes([*data.get(i + 3)?, *data.get(i + 4)?]) as u32;
+            let w = u16::from_be_bytes([*data.get(i + 5)?, *data.get(i + 6)?]) as u32;
+            return (w > 0 && h > 0).then_some((w, h));
+        }
+        i += len;
+    }
+    None
+}
+
 /// Convert and forward one frame. Returns false when the UI dropped the session.
 fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     let (width, height) = (frame.width, frame.height);
     let source_format = pixel_format(frame.pixel_format);
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
     // The device's own numbers: validate them before the conversion allocates a picture from them.
+    // MJPEG allocates from the JPEG header instead, so bound that header before `to_rgba8`.
+    if frame.pixel_format == cameras::PixelFormat::Mjpeg
+        && let Some((jw, jh)) = jpeg_dimensions(&frame.plane_primary)
+        && frame_pixels(jw, jh).is_none()
+    {
+        return true;
+    }
     let Some(pixels) = frame_pixels(width, height) else { return true };
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
     let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
@@ -540,7 +579,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod slow_drop_tests {
     use super::*;
 
     struct SlowDrop;

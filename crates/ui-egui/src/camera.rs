@@ -190,9 +190,8 @@ impl CameraHost {
     /// Cameo only there must not start the camera. A show that contains a cameo wants the camera
     /// even when the editor's preview toggle is off, as in PowerPoint's slide show.
     pub fn set_show(&mut self, instance: Option<(u64, usize)>, doc: Option<&Presentation>) {
-        if self.show_instance == instance {
-            return;
-        }
+        // Recompute the demand even for the same (show, slide): a control client can insert or
+        // remove a Cameo without navigating, and the camera must follow the slide's content.
         self.show_instance = instance;
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
@@ -806,7 +805,15 @@ fn cameo_shapes(
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
     }
-    let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let picture_alpha = match &shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+        _ => 1.0,
+    };
+    let opacity = (opacity * picture_alpha).clamp(0.0, 1.0);
+    if opacity <= 0.0 {
+        return vec![];
+    }
+    let tint = Color32::from_white_alpha((opacity * 255.0).round() as u8);
     let crop = match &shape.kind {
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
@@ -921,12 +928,24 @@ fn cameo_mesh(
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
-    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
-    let cropped = crop.iter().any(|v| *v > 0.0);
+    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(-1.0, 0.99) as f32 } else { 0.0 });
+    let cropped = crop.iter().any(|v| *v != 0.0);
+    // Negative crop values are padding: the picture occupies an inset rectangle and the rest of
+    // the Camera Shape stays transparent. Positive values keep selecting a rectangle of the frame.
+    let pad = (l < 0.0 || t < 0.0 || r < 0.0 || b < 0.0).then_some([
+        f64::from(-l) * x.w,
+        f64::from(-t) * x.h,
+        f64::from(1.0 - r) * x.w,
+        f64::from(1.0 - b) * x.h,
+    ]);
     let uv_at = |p: Point| {
         let u = (p.x / x.w).clamp(0.0, 1.0) as f32;
         let v = (p.y / x.h).clamp(0.0, 1.0) as f32;
-        if cropped {
+        if let Some([x0, y0, x1, y1]) = pad {
+            let u = ((p.x - x0) / (x1 - x0).max(1e-6)).clamp(0.0, 1.0) as f32;
+            let v = ((p.y - y0) / (y1 - y0).max(1e-6)).clamp(0.0, 1.0) as f32;
+            pos2(u, v)
+        } else if cropped {
             // A crop selects a rectangle of the whole frame; it is not a zoom inside the
             // centre-cover window. This matches the rendered picture's `crop_dest`.
             pos2(l + u * (1.0 - l - r).max(0.01), t + v * (1.0 - t - b).max(0.01))
@@ -957,7 +976,7 @@ fn cameo_mesh(
             }
             for [a, b, c] in triangulate_polygon(points) {
                 let corner = |idx: u32| Corner { screen: points[idx as usize], local: local[idx as usize] };
-                let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, &uv_at);
+                let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, pad, &uv_at);
                 emit([corner(a), corner(b), corner(c)]);
             }
         }
@@ -981,6 +1000,7 @@ fn emit_filled(
     even_odd: bool,
     depth: u8,
     tint: Color32,
+    pad: Option<[f64; 4]>,
     uv_at: &dyn Fn(Point) -> Pos2,
 ) {
     let centre = Corner {
@@ -1002,7 +1022,8 @@ fn emit_filled(
     } else if inside.iter().all(|v| *v) {
         let base = mesh.vertices.len() as u32;
         for corner in [a, b, c] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
+            let color = corner_color(corner.local, tint, pad);
+            mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color });
         }
         mesh.add_triangle(base, base + 1, base + 2);
         return;
@@ -1015,7 +1036,8 @@ fn emit_filled(
         if fill_contains(screen, centre.screen, even_odd) {
             let base = mesh.vertices.len() as u32;
             for corner in [a, b, c] {
-                mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color: tint });
+                let color = corner_color(corner.local, tint, pad);
+                mesh.vertices.push(egui::epaint::Vertex { pos: corner.screen, uv: uv_at(corner.local), color });
             }
             mesh.add_triangle(base, base + 1, base + 2);
         }
@@ -1027,8 +1049,16 @@ fn emit_filled(
         let (ab, bc, ca) = (mid(a, b), mid(b, c), mid(c, a));
         let next = depth - 1;
         for tri in [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]] {
-            emit_filled(mesh, tri, screen, source, even_odd, next, tint, uv_at);
+            emit_filled(mesh, tri, screen, source, even_odd, next, tint, pad, uv_at);
         }
+    }
+}
+
+/// A vertex inside the picture rectangle keeps the tint; a padding vertex is transparent.
+fn corner_color(local: Point, tint: Color32, pad: Option<[f64; 4]>) -> Color32 {
+    match pad {
+        Some([x0, y0, x1, y1]) if local.x < x0 || local.y < y0 || local.x > x1 || local.y > y1 => Color32::TRANSPARENT,
+        _ => tint,
     }
 }
 
@@ -1208,9 +1238,6 @@ impl SlideApp {
 /// slide. The slide matters: an explicit jump can land on a hidden slide whose Cameo must not
 /// start the camera.
 pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)>) {
-    if app.camera.show_instance() == current {
-        return;
-    }
     let doc = app.session.active().map(|d| d.doc.clone());
     app.camera.set_show(current, doc.as_deref());
 }
