@@ -597,16 +597,14 @@ fn scan_cameo_feeds(
             // with the same local name must not become a Cameo.
             let prefix = el.name.split_once(':').map_or("", |(p, _)| p);
             let bound = scope.iter().rev().flat_map(|d| d.iter()).find(|(k, _)| k.strip_prefix("xmlns:") == Some(prefix)).map(|(_, v)| v.as_str());
-            if prefix.is_empty() || bound == Some(NS_ALF) {
-                if !*captured {
-                    // Nearest binding first, so an inner declaration shadows an outer one of the same
-                    // prefix; `keep_with` skips keys already present on the feed element itself.
-                    let flat: Vec<(String, String)> = scope.iter().rev().flat_map(|d| d.iter().cloned()).collect();
-                    let raw = craft_drawingml::xmlx::keep_with(el, &[flat.as_slice()], None);
-                    if !raw.is_empty() {
-                        out.push((id, raw));
-                        *captured = true;
-                    }
+            if (prefix.is_empty() || bound == Some(NS_ALF)) && !*captured {
+                // Nearest binding first, so an inner declaration shadows an outer one of the same
+                // prefix; `keep_with` skips keys already present on the feed element itself.
+                let flat: Vec<(String, String)> = scope.iter().rev().flat_map(|d| d.iter().cloned()).collect();
+                let raw = craft_drawingml::xmlx::keep_with(el, &[flat.as_slice()], None);
+                if !raw.is_empty() {
+                    out.push((id, raw));
+                    *captured = true;
                 }
             }
         } else {
