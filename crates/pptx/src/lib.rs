@@ -586,6 +586,20 @@ fn scan_cameo_feeds(
     if pushed {
         scope.push(decls);
     }
+    // `mc:AlternateContent` keeps several branches in one part. The reader imports only one
+    // (a `p:contentPart` choice, else the fallback picture); scanning both would attach a
+    // choice branch's live feed to the fallback picture with the same id.
+    if el.is(craft_xml::Local("AlternateContent")) {
+        if let Some(branch) = alternate_branch(el) {
+            for c in branch.elements() {
+                scan_cameo_feeds(c, scope, pic, captured, out, budget, depth + 1);
+            }
+        }
+        if pushed {
+            scope.pop();
+        }
+        return;
+    }
     let mut local = false;
     let (pic, captured) = if el.is(craft_xml::Local("pic")) {
         let id = el.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
@@ -622,6 +636,14 @@ fn scan_cameo_feeds(
     if pushed {
         scope.pop();
     }
+}
+
+/// The branch the shared reader imports from `mc:AlternateContent`: a choice carrying a
+/// `p:contentPart` (3-D model) that it can read, otherwise the fallback picture.
+fn alternate_branch(el: &craft_xml::El) -> Option<&craft_xml::El> {
+    el.children(craft_xml::Local("Choice"))
+        .find(|choice| choice.elements().any(|e| e.is(craft_xml::Local("contentPart"))))
+        .or_else(|| el.child(craft_xml::Local("Fallback")))
 }
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
@@ -1717,7 +1739,7 @@ mod group_fill_roundtrip_tests {
 #[cfg(test)]
 mod ink_time_tests {
     use super::*;
-    use deckcraft_model::{InkStroke, LaserSample, LaserTrace, Shape, ShapeKind};
+    use deckcraft_model::{InkStroke, LaserSample, LaserTrace, Shape, ShapeId, ShapeKind};
 
     fn slide_xml() -> Vec<u8> {
         b"<p:sld><p:cSld name=\"Test\"><p:spTree/></p:cSld></p:sld>".to_vec()
@@ -1757,6 +1779,25 @@ mod ink_time_tests {
         let text = String::from_utf8(xml).unwrap();
         assert_eq!(text.matches("<p:extLst>").count(), 1, "{text}");
         assert!(text.contains(NARRATION_EXT_URI), "{text}");
+    }
+
+    #[test]
+    fn cameo_metadata_follows_the_alternate_content_branch_the_reader_keeps() {
+        let feed = "<a:extLst><a:ext uri=\"{51228E76-BA90-4043-B771-695A4F85340A}\">\
+                    <alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>\
+                    </a:ext></a:extLst>";
+        let pic = |feed: &str| format!("<p:pic><p:nvPicPr><p:cNvPr id=\"7\"/><p:cNvPicPr>{feed}</p:cNvPicPr><p:nvPr/></p:nvPicPr></p:pic>");
+        let xml = format!(
+            "<p:sld xmlns:p=\"p\" xmlns:a=\"a\" xmlns:mc=\"mc\"><p:cSld><p:spTree>\
+             <mc:AlternateContent><mc:Choice Requires=\"future\">{}</mc:Choice>\
+             <mc:Fallback>{}</mc:Fallback></mc:AlternateContent>\
+             </p:spTree></p:cSld></p:sld>",
+            pic(feed),
+            pic("")
+        );
+        let mut shapes = vec![Shape { id: ShapeId(7), ..Default::default() }];
+        apply_cameo(xml.as_bytes(), &mut shapes);
+        assert!(shapes[0].cameo.is_none(), "the inactive Choice branch must not mark the fallback picture");
     }
 
     #[test]
