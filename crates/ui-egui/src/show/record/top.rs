@@ -106,7 +106,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Close => close_requested = true,
                 Shortcut::Export => {
                     export::request(rec);
-                    app.notify("Export did not run: the recording export pipeline is not wired yet.");
+                    app.notify(crate::tl!("Export did not run: the recording export pipeline is not wired yet."));
                 }
             }
         }
@@ -132,14 +132,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     right_ui.visuals_mut().override_text_color = Some(FG);
 
     if export::ui(&mut right_ui, rec) {
-        app.notify("Export did not run: the recording export pipeline is not wired yet.");
+        app.notify(crate::tl!("Export did not run: the recording export pipeline is not wired yet."));
     }
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
         if app.session.screen.host_installed() {
             crate::screen::pick_for_show(app, show.doc_uid, show.slide_id.map(|id| id.0));
         } else {
-            app.notify("Screen recording is not available here.");
+            app.notify(crate::tl!("Screen recording is not available here."));
         }
     }
     // The microphone toggle is the user's explicit request: turning it on starts a fresh attempt
@@ -179,7 +179,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // The show never draws the editor's status bar, so a microphone that stopped mid-take says why
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
-        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
+        let detail = crate::i18n::fmt(crate::tl!("Microphone: {e}"), &[("e", e)]);
+        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, detail, theme::font(10.0), RED);
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
@@ -216,9 +217,9 @@ fn end_and_close(show: &mut Show, rec: &mut RecordView, now: f64) {
 
 fn status_label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Ready",
-        RecordStatus::Recording => "Recording",
-        RecordStatus::Paused => "Paused",
+        RecordStatus::Idle => crate::tl!("Ready"),
+        RecordStatus::Recording => crate::tl!("Recording"),
+        RecordStatus::Paused => crate::tl!("Paused"),
     }
 }
 

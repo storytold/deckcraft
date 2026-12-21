@@ -28,7 +28,9 @@ pub(super) fn paint(ui: &mut Ui, painter: &Painter, rect: Rect, rec: &RecordView
     // read the capture time. The label only changes when the displayed time does.
     let clock_rect = Rect::from_min_size(pos2(center.x - 66.0, center.y - 12.0), vec2(190.0, 24.0));
     let resp = ui.interact(clock_rect, ui.scope_id().with("record_capture_clock"), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Capture time {clock}")));
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, true, crate::i18n::fmt(crate::tl!("Capture time {clock}"), &[("clock", &clock)]))
+    });
 }
 
 #[cfg(test)]

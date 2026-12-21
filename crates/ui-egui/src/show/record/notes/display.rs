@@ -20,7 +20,7 @@ const EMPTY: Color32 = Color32::from_gray(140);
 
 /// The label shown when the slide has no notes.
 pub(super) fn empty(ui: &mut Ui, px: f32) -> Response {
-    ui.label(RichText::new("No notes for this slide").size(clamp_px(px)).color(EMPTY))
+    ui.label(RichText::new(crate::tl!("No notes for this slide")).size(clamp_px(px)).color(EMPTY))
 }
 
 /// The formatted notes drawn read-only, wrapped to the available width.
@@ -52,7 +52,7 @@ pub(super) fn overlay(ui: &mut Ui, rect: Rect, body: &TextBody, tele: &mut Telep
     }
     let mut panel = ui.new_child(UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::LEFT)));
     panel.set_clip_rect(panel.clip_rect().intersect(rect));
-    panel.label(RichText::new("Teleprompter").size((px * 0.6).clamp(10.0, 14.0)).color(Color32::from_gray(160)));
+    panel.label(RichText::new(crate::tl!("Teleprompter")).size((px * 0.6).clamp(10.0, 14.0)).color(Color32::from_gray(160)));
 
     let area = Rect::from_min_max(panel.available_rect_before_wrap().min, inner.max);
     if area.height() < 1.0 {

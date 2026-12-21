@@ -12,34 +12,34 @@ pub(super) fn can_undo(rec: &RecordView) -> bool {
 /// Draw the `…` button and its menu. Returns true when an item actually changed something.
 pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
     let more = button(ui, "…", true);
-    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
-    let more = more.on_hover_text("More recording options");
+    more.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("More")));
+    let more = more.on_hover_text(crate::tl!("More recording options"));
 
     let shown = egui::Popup::menu(&more).width(220.0).show(|ui| {
         let mut changed = false;
         // Slide view has no notes area, so the switch would toggle nothing.
         let notes = ui.add_enabled(
             rec.view != super::super::views::ViewKind::Slide,
-            egui::Checkbox::new(&mut rec.notes_open, RichText::new("Notes pane").size(13.0)),
+            egui::Checkbox::new(&mut rec.notes_open, RichText::new(crate::tl!("Notes pane")).size(13.0)),
         );
         changed |= notes.changed();
-        changed |= ui.checkbox(&mut rec.camera_bubble, RichText::new("Camera bubble").size(13.0)).changed();
+        changed |= ui.checkbox(&mut rec.camera_bubble, RichText::new(crate::tl!("Camera bubble")).size(13.0)).changed();
         // No camera surface in the Record view yet: the switch reads as unavailable.
-        let camera = ui.add_enabled(false, egui::Checkbox::new(&mut rec.camera_preview, RichText::new("Camera preview").size(13.0)));
-        let _ = camera.on_hover_text("The Record view's camera preview arrives with the camera section");
+        let camera = ui.add_enabled(false, egui::Checkbox::new(&mut rec.camera_preview, RichText::new(crate::tl!("Camera preview")).size(13.0)));
+        let _ = camera.on_hover_text(crate::tl!("The Record view's camera preview arrives with the camera section"));
         ui.separator();
-        let undo = egui::Button::new(RichText::new("Undo reset").size(13.0)).frame(false);
+        let undo = egui::Button::new(RichText::new(crate::tl!("Undo reset")).size(13.0)).frame(false);
         if ui.add_enabled(can_undo(rec), undo).clicked() {
             changed |= rec.undo(now);
         }
-        let reset = egui::Button::new(RichText::new("Reset clock").size(13.0)).frame(false);
+        let reset = egui::Button::new(RichText::new(crate::tl!("Reset clock")).size(13.0)).frame(false);
         if ui.add(reset).clicked() {
             rec.reset(now);
             changed = true;
         }
         ui.separator();
         // Nothing owns recording settings yet, so the entry is present but inert.
-        ui.add_enabled(false, egui::Button::new(RichText::new("Recording settings…").size(13.0)));
+        ui.add_enabled(false, egui::Button::new(RichText::new(crate::tl!("Recording settings…")).size(13.0)));
         changed
     });
 

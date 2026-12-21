@@ -35,7 +35,7 @@ pub(super) fn intent(rec: &RecordView) -> Closing {
 
 /// Draw the Edit button. Returns true when it was clicked; the view is left untouched.
 pub(super) fn ui(ui: &mut Ui, _rec: &RecordView) -> bool {
-    button(ui, "‹ Edit", true).on_hover_text("Leave the Record view").clicked()
+    button(ui, crate::tl!("‹ Edit"), true).on_hover_text(crate::tl!("Leave the Record view")).clicked()
 }
 
 /// Draw the close confirmation while `rec.close_confirm` is set.
@@ -60,19 +60,19 @@ pub(super) fn confirm(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> Option<Ve
     let mut verdict = None;
     // Anchored to the screen rather than laid out in the top bar: the question must be drawn
     // at full size even when the bar has no room left for it.
-    let _window = egui::Window::new("End recording?")
+    let _window = egui::Window::new(crate::tl!("End recording?"))
         .id(ui.scope_id().with("record_close_confirm"))
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .collapsible(false)
         .resizable(false)
         .order(egui::Order::Foreground)
         .show(&ctx, |ui| {
-            ui.label("The recording so far will be kept.");
+            ui.label(crate::tl!("The recording so far will be kept."));
             ui.horizontal(|ui| {
-                if button(ui, "Keep recording", true).clicked() {
+                if button(ui, crate::tl!("Keep recording"), true).clicked() {
                     verdict = Some(Verdict::Keep);
                 }
-                if button(ui, "End recording", true).clicked() {
+                if button(ui, crate::tl!("End recording"), true).clicked() {
                     verdict = Some(Verdict::End);
                 }
             });

@@ -78,12 +78,12 @@ pub(super) fn header(ui: &mut Ui, rec: &mut RecordView, rect: Rect) -> Rect {
         Rect::from_min_max(egui::pos2(rect.min.x + super::INSET, rect.min.y + 2.0), egui::pos2(rect.max.x - super::INSET, rect.min.y + HEADER_H));
     let mut row = ui.new_child(UiBuilder::new().max_rect(row_rect).layout(EguiLayout::left_to_right(Align::Center)));
     row.spacing_mut().item_spacing.x = 4.0;
-    row.label(RichText::new("Notes").size(12.0).color(TITLE));
+    row.label(RichText::new(crate::tl!("Notes")).size(12.0).color(TITLE));
 
     row.with_layout(EguiLayout::right_to_left(Align::Center), |row| {
         if row
             .add(egui::Button::new(RichText::new("A+").size(12.0).color(SAMPLE)).frame(false).min_size(super::CONTROL))
-            .on_hover_text("Larger notes text")
+            .on_hover_text(crate::tl!("Larger notes text"))
             .clicked()
         {
             rec.set_notes_size(NOTES_STEP);
@@ -91,7 +91,7 @@ pub(super) fn header(ui: &mut Ui, rec: &mut RecordView, rect: Rect) -> Rect {
         row.label(RichText::new(sample_label(rec.notes_px)).size(12.0).color(SAMPLE));
         if row
             .add(egui::Button::new(RichText::new("A−").size(12.0).color(SAMPLE)).frame(false).min_size(super::CONTROL))
-            .on_hover_text("Smaller notes text")
+            .on_hover_text(crate::tl!("Smaller notes text"))
             .clicked()
         {
             rec.set_notes_size(-NOTES_STEP);

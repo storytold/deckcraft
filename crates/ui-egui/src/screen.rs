@@ -254,7 +254,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
     // the status bar's does. `fresh_status` needs `&mut app`, so read it before the closure holds
     // the borrow.
     let status = app.fresh_status().map(str::to_owned);
-    egui::Window::new("Screen Recording")
+    egui::Window::new(crate::tl!("Screen Recording"))
         .id(egui::Id::new("deckcraft-screen-recording"))
         .anchor(Align2::RIGHT_BOTTOM, Vec2::new(-28.0, -28.0))
         .collapsible(false)
@@ -275,15 +275,15 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 let dot = if recording { accent } else { Color32::from_gray(120) };
                 ui.label(RichText::new("●").color(dot).size(16.0));
-                ui.label(RichText::new("Screen Recording").strong().size(15.0));
+                ui.label(RichText::new(crate::tl!("Screen Recording")).strong().size(15.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !recording {
                         let close_button = ui.small_button("✕");
                         if close_button.clicked() {
                             close = true;
                         }
-                        close_button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-                        close_button.on_hover_text("Close the screen recording window");
+                        close_button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Close")));
+                        close_button.on_hover_text(crate::tl!("Close the screen recording window"));
                     }
                 });
             });
@@ -294,12 +294,12 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("●").color(accent).size(16.0));
                         ui.label(RichText::new(clock(app.session.screen.elapsed_ms())).monospace().size(18.0));
-                        if ui.add(egui::Button::new(RichText::new("Stop").color(Color32::WHITE)).fill(accent)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(crate::tl!("Stop")).color(Color32::WHITE)).fill(accent)).clicked() {
                             stop_now = true;
                         }
                         let expand = ui.small_button("▸");
-                        expand.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Show the recording controls"));
-                        if expand.on_hover_text("Show the recording controls").clicked() {
+                        expand.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Show the recording controls")));
+                        if expand.on_hover_text(crate::tl!("Show the recording controls")).clicked() {
                             app.screen.compact = false;
                         }
                     });
@@ -308,46 +308,47 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                         ui.label(RichText::new(clock(app.session.screen.elapsed_ms())).monospace().size(26.0));
                         ui.add_space(8.0);
                         if app.session.screen.is_paused() {
-                            if ui.button("Resume").clicked() {
+                            if ui.button(crate::tl!("Resume")).clicked() {
                                 resume_now = true;
                             }
-                        } else if ui.button("Pause").clicked() {
+                        } else if ui.button(crate::tl!("Pause")).clicked() {
                             pause_now = true;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let collapse = ui.small_button("▾");
-                            collapse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Collapse to a status bar"));
-                            if collapse.on_hover_text("Collapse to a status bar").clicked() {
+                            collapse.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Collapse to a status bar")));
+                            if collapse.on_hover_text(crate::tl!("Collapse to a status bar")).clicked() {
                                 app.screen.compact = true;
                             }
                         });
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.add(egui::Button::new(RichText::new("Stop and insert").color(Color32::WHITE)).fill(accent)).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(crate::tl!("Stop and insert")).color(Color32::WHITE)).fill(accent)).clicked() {
                             stop_now = true;
                         }
-                        if ui.button("Cancel").clicked() {
+                        if ui.button(crate::tl!("Cancel")).clicked() {
                             cancel_now = true;
                         }
                     });
                     ui.add_space(4.0);
-                    ui.label(RichText::new(format!("{} frames", app.session.screen.frames())).size(11.0).color(Color32::from_gray(170)));
+                    let frames = app.session.screen.frames().to_string();
+                    ui.label(RichText::new(crate::i18n::fmt(crate::tl!("{n} frames"), &[("n", &frames)])).size(11.0).color(Color32::from_gray(170)));
                 }
             } else {
                 if app.screen.status == "permissionDenied" {
-                    ui.label(RichText::new("DeckCraft needs permission to record the screen.").size(12.0));
-                    if ui.button("Grant permission…").clicked() {
+                    ui.label(RichText::new(crate::tl!("DeckCraft needs permission to record the screen.")).size(12.0));
+                    if ui.button(crate::tl!("Grant permission…")).clicked() {
                         permission = true;
                     }
                     ui.add_space(6.0);
                 }
                 ui.horizontal(|ui| {
-                    ui.label("Record");
+                    ui.label(crate::tl!("Record"));
                     if app.screen.targets.is_empty() {
                         // A host that picks its own source has nothing to list but can record: ask
                         // for the choice rather than reporting that there is no screen.
-                        let note = if app.screen.implicit { "select a screen when recording" } else { "no screen found" };
+                        let note = if app.screen.implicit { crate::tl!("select a screen when recording") } else { crate::tl!("no screen found") };
                         ui.label(RichText::new(note).color(Color32::from_gray(170)));
                     } else {
                         let current = app
@@ -355,7 +356,7 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                             .selected
                             .and_then(|i| app.screen.targets.get(i))
                             .map(TargetRow::label)
-                            .unwrap_or_else(|| "Select a display".into());
+                            .unwrap_or_else(|| crate::tl!("Select a display").into());
                         egui::ComboBox::from_id_salt("screen-target").selected_text(current).show_ui(ui, |ui| {
                             for (i, t) in app.screen.targets.iter().enumerate() {
                                 if ui.selectable_label(app.screen.selected == Some(i), t.label()).clicked() {
@@ -368,14 +369,14 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     }
                     // The list is read when the picker opens and after Grant permission; a display
                     // plugged in (or a window opened) since then needs a way to appear.
-                    if ui.small_button("Refresh").on_hover_text("List displays and windows again").clicked() {
+                    if ui.small_button(crate::tl!("Refresh")).on_hover_text(crate::tl!("List displays and windows again")).clicked() {
                         refresh = true;
                     }
                 });
-                ui.checkbox(&mut app.screen.full, "Full screen");
+                ui.checkbox(&mut app.screen.full, crate::tl!("Full screen"));
                 ui.add_enabled_ui(!app.screen.full, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Region");
+                        ui.label(crate::tl!("Region"));
                         // The region must stay inside the picked target: an origin past its edge
                         // makes the recorder reject every frame.
                         let size = app.screen.selected.and_then(|i| app.screen.targets.get(i)).map(|t| (t.width, t.height)).unwrap_or((0, 0));
@@ -411,25 +412,28 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Frame rate");
-                    ui.add(egui::Slider::new(&mut app.screen.fps, 10..=60).suffix(" fps"));
+                    ui.label(crate::tl!("Frame rate"));
+                    ui.add(egui::Slider::new(&mut app.screen.fps, 10..=60).suffix(crate::tl!(" fps")));
                 });
                 ui.horizontal(|ui| {
                     // The capture backend does not draw the pointer yet: a toggle that changes
                     // nothing would promise a pointer the recording never has.
                     ui.add_enabled_ui(false, |ui| {
                         let mut pointer = app.screen.cursor;
-                        ui.checkbox(&mut pointer, "Pointer").on_disabled_hover_text("The screen capture backend does not draw the pointer yet");
+                        ui.checkbox(&mut pointer, crate::tl!("Pointer"))
+                            .on_disabled_hover_text(crate::tl!("The screen capture backend does not draw the pointer yet"));
                     });
                     ui.add_space(10.0);
                     let quality = ui.add(egui::Slider::new(&mut app.screen.quality, 10..=51));
-                    quality.on_hover_text("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better");
+                    quality.on_hover_text(crate::tl!("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better"));
                 });
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("The OS capture returns the full desktop image; DeckCraft crops the selected display and region locally.")
-                        .size(11.0)
-                        .color(Color32::from_gray(160)),
+                    RichText::new(crate::tl!(
+                        "The OS capture returns the full desktop image; DeckCraft crops the selected display and region locally."
+                    ))
+                    .size(11.0)
+                    .color(Color32::from_gray(160)),
                 );
                 ui.add_space(8.0);
                 let ready = can_record(
@@ -439,11 +443,15 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     app.screen.selected.is_some(),
                     app.screen.chosen_id.is_some(),
                 );
-                if ui.add_enabled(ready, egui::Button::new(RichText::new("Record").color(Color32::WHITE)).fill(accent)).clicked() {
+                if ui.add_enabled(ready, egui::Button::new(RichText::new(crate::tl!("Record")).color(Color32::WHITE)).fill(accent)).clicked() {
                     begin = true;
                 }
                 if !ready && !app.screen.status.is_empty() && app.screen.status != "ready" {
-                    let why = if app.screen.status == "permissionDenied" { "permission is needed" } else { "screen capture is unavailable here" };
+                    let why = if app.screen.status == "permissionDenied" {
+                        crate::tl!("permission is needed")
+                    } else {
+                        crate::tl!("screen capture is unavailable here")
+                    };
                     ui.label(RichText::new(why).size(11.0).color(Color32::from_gray(170)));
                 }
             }

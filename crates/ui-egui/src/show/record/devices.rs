@@ -77,12 +77,13 @@ pub(super) fn connect_screen(rec: &mut RecordView, screen: &ScreenState) {
 }
 
 fn state_label(state: &DeviceState, name: &str) -> String {
-    match state.status {
-        DeviceStatus::On => format!("{name} on"),
-        DeviceStatus::Paused => format!("{name} paused"),
-        DeviceStatus::Off => format!("{name} off"),
-        DeviceStatus::Unavailable => format!("{name} — unavailable"),
-    }
+    let key = match state.status {
+        DeviceStatus::On => "{name} on",
+        DeviceStatus::Paused => "{name} paused",
+        DeviceStatus::Off => "{name} off",
+        DeviceStatus::Unavailable => "{name} — unavailable",
+    };
+    crate::i18n::fmt(crate::tl!(key), &[("name", name)])
 }
 
 fn status_color(status: DeviceStatus) -> Color32 {
@@ -95,29 +96,30 @@ fn status_color(status: DeviceStatus) -> Color32 {
 
 fn state_detail(state: &DeviceState) -> &'static str {
     match state.status {
-        DeviceStatus::Unavailable if state.failed => "The device could not be opened",
-        DeviceStatus::Unavailable => "No device found",
-        DeviceStatus::Paused => "Capture is paused",
-        DeviceStatus::On | DeviceStatus::Off => "Device is available",
+        DeviceStatus::Unavailable if state.failed => crate::tl!("The device could not be opened"),
+        DeviceStatus::Unavailable => crate::tl!("No device found"),
+        DeviceStatus::Paused => crate::tl!("Capture is paused"),
+        DeviceStatus::On | DeviceStatus::Off => crate::tl!("Device is available"),
     }
 }
 
 pub(super) fn camera_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
-    toggle(ui, &mut rec.devices.camera, "Camera", true)
+    toggle(ui, &mut rec.devices.camera, crate::tl!("Camera"), true)
 }
 
 pub(super) fn mic_button(ui: &mut Ui, rec: &mut RecordView, _now: f64, allowed: bool) -> bool {
-    toggle(ui, &mut rec.devices.mic, "Microphone", allowed)
+    toggle(ui, &mut rec.devices.mic, crate::tl!("Microphone"), allowed)
 }
 
 /// The screen button reports the session's capture state; a click opens the picker/control
 /// window, so the displayed state is never toggled locally.
 pub(super) fn screen_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {
     let state = &rec.devices.screen;
-    let label = state_label(state, "Screen recording");
+    let name = crate::tl!("Screen recording");
+    let label = state_label(state, name);
     let usable = state.status != DeviceStatus::Unavailable || state.failed;
     let resp = ui.add_enabled(usable, egui::Button::new(RichText::new(label).size(12.0).color(status_color(state.status))).frame(false));
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), "Screen recording"));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, usable, state.is_on(), name));
     resp.on_hover_text(state_detail(state)).clicked()
 }
 

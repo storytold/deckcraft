@@ -54,6 +54,15 @@ fn control_stop_and_pause_finalize_without_a_visible_pass() {
     let v = super::control_now(&mut app, &mut show, super::RecordControl::Pause, 5.0).unwrap();
     assert_eq!(v["status"], "idle");
     assert!(!show.record_view.pending_start, "Pause cancels a queued start");
+    // A stopped user take refuses automation Toggle even when a queued start is pending.
+    show.record_view.pending_start = true;
+    let err = super::control_now(&mut app, &mut show, super::RecordControl::Toggle, 6.0).unwrap_err();
+    assert!(err.contains("DeckCraft window"), "{err}");
+    assert_eq!(show.record_view.status, RecordStatus::Idle);
+    assert!(show.record_view.captured, "the stopped user take is retained");
+    assert!(show.record_view.pending_start, "the refused Toggle left the queued start untouched");
+    // An automation-owned take can still consume a queued start.
+    show.record_view.mic_authorized = false;
     show.record_view.pending_start = true;
     let v = super::control_now(&mut app, &mut show, super::RecordControl::Toggle, 6.0).unwrap();
     assert_eq!(v["status"], "recording");

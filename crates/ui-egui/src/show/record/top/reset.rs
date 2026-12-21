@@ -13,15 +13,15 @@ pub(super) fn undo_enabled(rec: &RecordView) -> bool {
 pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, now: f64) -> bool {
     let mut clicked = false;
 
-    if button(ui, "Reset", true).on_hover_text("Reset the capture clock").clicked() {
+    if button(ui, crate::tl!("Reset"), true).on_hover_text(crate::tl!("Reset the capture clock")).clicked() {
         rec.reset(now);
         clicked = true;
     }
 
     // Undo is only live while a Reset value is stored; a second Undo has nothing to put back.
     let undo = ui
-        .add_enabled(undo_enabled(rec), egui::Button::new(egui::RichText::new("Undo").size(13.0)).frame(false))
-        .on_hover_text("Restore the clock from before Reset");
+        .add_enabled(undo_enabled(rec), egui::Button::new(egui::RichText::new(crate::tl!("Undo")).size(13.0)).frame(false))
+        .on_hover_text(crate::tl!("Restore the clock from before Reset"));
     if undo.clicked() {
         rec.undo(now);
         clicked = true;

@@ -9,16 +9,16 @@ use crate::show::Show;
 /// never leaves the red button looking like it would start a second recording.
 pub(super) fn label(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "● Record",
-        RecordStatus::Recording | RecordStatus::Paused => "■ Stop",
+        RecordStatus::Idle => crate::tl!("● Record"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("■ Stop"),
     }
 }
 
 /// What the button will do, for the hover text.
 fn hint(status: RecordStatus) -> &'static str {
     match status {
-        RecordStatus::Idle => "Start recording",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop recording",
+        RecordStatus::Idle => crate::tl!("Start recording"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("Stop recording"),
     }
 }
 
@@ -28,8 +28,8 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -
     let button = ui.add_enabled(enabled, egui::Button::new(RichText::new(label(rec.status)).size(13.0).color(RED_LABEL)).frame(false));
     // Screen readers must hear what the button does, not what it used to be called.
     let name = match rec.status {
-        RecordStatus::Idle => "Record",
-        RecordStatus::Recording | RecordStatus::Paused => "Stop",
+        RecordStatus::Idle => crate::tl!("Record"),
+        RecordStatus::Recording | RecordStatus::Paused => crate::tl!("Stop"),
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
     let detail = if rec.awaiting_retry { crate::tl!("End the show to retry saving, or discard the retained take first") } else { hint(rec.status) };

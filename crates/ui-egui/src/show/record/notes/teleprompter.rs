@@ -104,25 +104,29 @@ pub(super) fn header_controls(ui: &mut Ui, rec: &mut RecordView) {
     let state = &mut rec.teleprompter;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (text, label) = if state.playing { ("Pause", "Pause teleprompter") } else { ("Play", "Play teleprompter") };
+        let (text, label) = if state.playing {
+            (crate::tl!("Pause"), crate::tl!("Pause teleprompter"))
+        } else {
+            (crate::tl!("Play"), crate::tl!("Play teleprompter"))
+        };
         let play = ui.add(egui::Button::new(RichText::new(text).size(12.0)).frame(false).min_size(CONTROL));
         play.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
         if play.on_hover_text(label).clicked() {
             state.playing = !state.playing;
         }
         let slower = ui.add(egui::Button::new(RichText::new("−").size(12.0)).frame(false).min_size(CONTROL));
-        slower.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Teleprompter slower"));
-        if slower.on_hover_text("Teleprompter slower").clicked() {
+        slower.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Teleprompter slower")));
+        if slower.on_hover_text(crate::tl!("Teleprompter slower")).clicked() {
             state.speed = clamp_speed(state.speed - SPEED_STEP);
         }
-        ui.label(RichText::new(format!("{:.0}", state.speed)).size(11.0)).on_hover_text("Teleprompter speed, in points per second");
+        ui.label(RichText::new(format!("{:.0}", state.speed)).size(11.0)).on_hover_text(crate::tl!("Teleprompter speed, in points per second"));
         let faster = ui.add(egui::Button::new(RichText::new("+").size(12.0)).frame(false).min_size(CONTROL));
-        faster.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Teleprompter faster"));
-        if faster.on_hover_text("Teleprompter faster").clicked() {
+        faster.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::tl!("Teleprompter faster")));
+        if faster.on_hover_text(crate::tl!("Teleprompter faster")).clicked() {
             state.speed = clamp_speed(state.speed + SPEED_STEP);
         }
-        ui.checkbox(&mut state.overlay, RichText::new("Teleprompter overlay").size(11.0))
-            .on_hover_text("Show the script over the slide while recording");
+        ui.checkbox(&mut state.overlay, RichText::new(crate::tl!("Teleprompter overlay")).size(11.0))
+            .on_hover_text(crate::tl!("Show the script over the slide while recording"));
     });
 }
 

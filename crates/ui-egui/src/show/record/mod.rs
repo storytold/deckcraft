@@ -424,15 +424,17 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
     // whether it is live or already stopped and unsaved: Pause finalizes speech, automation
     // Resume runs without microphone authorization, and Toggle on an Idle stopped take would
     // start a new take and clear the retained one. Require window authority for that take.
-    let protected_user_take = show.record_view.mic_authorized
-        && (show.record_view.status != RecordStatus::Idle
-            || show.record_view.captured
-            || show.record_view.awaiting_retry
-            || show.mic_ok
-            || show.mic_tried
-            || show.record_view.devices.mic.status == devices::DeviceStatus::On);
-    if !ui_caller && protected_user_take && matches!(cmd, RecordControl::Pause | RecordControl::Resume | RecordControl::Stop | RecordControl::Toggle)
-    {
+    let live_mic_take = show.record_view.status != RecordStatus::Idle
+        && (show.mic_ok || show.mic_tried || show.record_view.devices.mic.status == devices::DeviceStatus::On);
+    let stopped_unsaved_take = show.record_view.status == RecordStatus::Idle && (show.record_view.captured || show.record_view.awaiting_retry);
+    let protected_live_take = show.record_view.mic_authorized && live_mic_take;
+    let protected_stopped_take = show.record_view.mic_authorized && stopped_unsaved_take;
+    let protected_command = match cmd {
+        RecordControl::Pause | RecordControl::Resume | RecordControl::Stop => protected_live_take,
+        RecordControl::Toggle => protected_live_take || protected_stopped_take,
+        RecordControl::Reset | RecordControl::Undo => false,
+    };
+    if !ui_caller && protected_command {
         return Err("The DeckCraft window must pause, resume or stop its own recording take".into());
     }
     let doc = show
