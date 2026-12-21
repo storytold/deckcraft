@@ -574,9 +574,10 @@ fn scan_cameo_feeds(
     pic: Option<u32>,
     captured: &mut bool,
     out: &mut Vec<(u32, String)>,
+    budget: &std::cell::Cell<usize>,
     depth: usize,
 ) {
-    if depth > 256 {
+    if depth > 256 || out.len() >= 10_000 {
         return;
     }
     let decls: Vec<(String, String)> = craft_drawingml::xmlx::ns_decls(el);
@@ -609,12 +610,12 @@ fn scan_cameo_feeds(
             }
         } else {
             for c in el.elements() {
-                scan_cameo_feeds(c, scope, Some(id), captured, out, depth + 1);
+                scan_cameo_feeds(c, scope, Some(id), captured, out, budget, depth + 1);
             }
         }
     } else if !el.is(craft_xml::Local("liveFeedProps")) {
         for c in el.elements() {
-            scan_cameo_feeds(c, scope, None, captured, out, depth + 1);
+            scan_cameo_feeds(c, scope, None, captured, out, budget, depth + 1);
         }
     }
     if pushed {
@@ -628,7 +629,8 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let mut feeds = Vec::new();
     let mut scope = Vec::new();
     let mut captured = false;
-    scan_cameo_feeds(&el, &mut scope, None, &mut captured, &mut feeds, 0);
+    let budget = std::cell::Cell::new(1usize << 20);
+    scan_cameo_feeds(&el, &mut scope, None, &mut captured, &mut feeds, &budget, 0);
     for (id, raw) in feeds.into_iter().take(10_000) {
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), ..Default::default() };
         set_cameo_by_id(shapes, id, cameo);
