@@ -104,6 +104,45 @@ fn paragraph_start(body: &deckcraft_model::text::TextBody, caret: usize) -> usiz
     offset
 }
 
+/// Previous word boundary for a `wordLeft` move.
+fn word_left(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
+    let chars: Vec<char> = body.text().chars().collect();
+    let mut at = caret.min(chars.len());
+    while at > 0 && chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    while at > 0 && !chars[at - 1].is_whitespace() {
+        at -= 1;
+    }
+    at
+}
+
+/// Next word boundary for a `wordRight` move.
+fn word_right(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
+    let chars: Vec<char> = body.text().chars().collect();
+    let mut at = caret.min(chars.len());
+    while at < chars.len() && chars[at].is_whitespace() {
+        at += 1;
+    }
+    while at < chars.len() && !chars[at].is_whitespace() {
+        at += 1;
+    }
+    at
+}
+
+/// Start offset of the next paragraph after `caret` (engine `paraDown`), or the current end.
+fn paragraph_down(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
+    let mut offset = 0;
+    for (index, paragraph) in body.paragraphs.iter().enumerate() {
+        let end = offset + paragraph.char_len();
+        if caret <= end {
+            return if index + 1 < body.paragraphs.len() { end + 1 } else { end };
+        }
+        offset = end + 1;
+    }
+    offset
+}
+
 /// End offset of the paragraph holding `caret`.
 fn paragraph_end(body: &deckcraft_model::text::TextBody, caret: usize) -> usize {
     let mut offset = 0;
@@ -224,10 +263,6 @@ impl BatchResolution {
 /// Whether `edit.paste`/`edit.pasteSpecial` with `params` inserts the internal slide clipboard as
 /// the batch's state resolves it.
 fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, state: &BatchResolution) -> bool {
-    if state.text_vertical {
-        // A layout-dependent vertical move can still leave slides on the clipboard.
-        return matches!(id, "edit.paste" | "edit.pasteSpecial");
-    }
     if !state.clipboard_slides {
         return false;
     }
@@ -239,6 +274,11 @@ fn pastes_slides(session: &deckcraft_engine::Session, id: &str, params: &Value, 
             }
             let pastes_text = state.text_editing && (state.text_notes || state.clipboard_text || !state.clipboard_shapes);
             let _ = session;
+            if state.text_vertical {
+                // Layout-dependent movement can leave slides on the clipboard even when the
+                // simulated collapse says text.
+                return !external_text;
+            }
             !pastes_text
         }
         "edit.pasteSpecial" => matches!(
@@ -524,8 +564,10 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                             "start" => 0,
                             "lineStart" | "paraStart" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
                             "paraUp" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
-                            "paraDown" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
-                            "left" | "wordLeft" | "up" => state.text_caret.saturating_sub(1),
+                            "paraDown" => body.map_or(state.text_len, |body| paragraph_down(body, state.text_caret)),
+                            "wordLeft" => body.map_or(0, |body| word_left(body, state.text_caret)),
+                            "wordRight" => body.map_or(state.text_len, |body| word_right(body, state.text_caret)),
+                            "left" | "up" => state.text_caret.saturating_sub(1),
                             _ => state.text_caret.saturating_add(1).min(state.text_len),
                         };
                         let extend = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
@@ -540,8 +582,8 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "edit.copy" | "edit.cut" => {
                 let explicit_shapes = id == "edit.cut" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
                 if explicit_shapes {
-                    // Copy precedence follows the selection as it was before Cut deleted the shapes.
-                    if state.slide_scope() && !state.cut_had_shape {
+                    // Copy precedence: explicit slide scope wins, then the pre-Cut selection.
+                    if params.get("scope").and_then(Value::as_str) == Some("slides") || (state.slide_scope() && !state.cut_had_shape) {
                         state.clipboard_slides = true;
                         state.clipboard_text = false;
                         state.clipboard_shapes = false;
@@ -570,6 +612,12 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     state.clipboard_shapes = !state.shapes.is_empty();
                     state.clipboard_plain = String::new();
                 }
+            }
+            "text.insert" => {
+                // Insertion collapses the range in the engine; a later Copy is a caret no-op.
+                state.text_range = false;
+                state.text_anchor = state.text_caret;
+                state.unsettled = true;
             }
             "review.compare" => state.comparing = true,
             _ => {}
@@ -725,7 +773,9 @@ impl SlideApp {
         let active_uid = self.session.active().map(|d| d.uid);
         if order_change
             && active_uid.is_some_and(|uid| {
-                self.show.as_ref().is_some_and(|show| !show.recording_preview && (show.has_unsaved_take_for(uid) || self.dialogs.closing.is_some()))
+                self.show.as_ref().is_some_and(|show| {
+                    !show.recording_preview && (show.has_unsaved_take_for(uid) || (self.dialogs.closing.is_some() && show.doc_uid == Some(uid)))
+                })
             })
         {
             let message = "finish the recording before changing the slide order".to_string();
