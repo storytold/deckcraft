@@ -386,7 +386,9 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     for placement in cameo_placements(&slide.shapes) {
         let shape = placement.shape;
         let x = placement.x;
+        let parent = placement.parent;
         let base = placement.affine;
+        let shape_affine = x.affine();
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -411,7 +413,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 (
                     s.opacity,
                     Box::new(move |p: Point| {
-                        let q = base * animated(p, centre, &s) + s.offset;
+                        // Renderer order: `parent * translate(offset) * shape * around`. The
+                        // offset is in slide space, so it must be transformed by the parent
+                        // (a doubled group doubles the move) but not by the Cameo's own flip.
+                        let q = parent * (shape_affine * animated(p, centre, &s) + s.offset);
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -608,6 +613,8 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
 pub(crate) struct CameoPlacement<'a> {
     pub shape: &'a deckcraft_model::Shape,
     pub x: deckcraft_geom::Xfrm,
+    /// The enclosing group chain, without the Cameo's own transform.
+    pub parent: deckcraft_geom::Affine,
     pub affine: deckcraft_geom::Affine,
 }
 
@@ -622,7 +629,7 @@ pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPl
             let place = parent * x.affine();
             match &shape.kind {
                 deckcraft_model::ShapeKind::Picture { .. } if !hidden && shape.is_cameo() => {
-                    out.push(CameoPlacement { shape, x, affine: place });
+                    out.push(CameoPlacement { shape, x, parent, affine: place });
                 }
                 deckcraft_model::ShapeKind::Group { children, child } => {
                     let child_rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
