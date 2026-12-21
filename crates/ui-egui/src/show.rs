@@ -30,7 +30,6 @@ impl InkMode {
         matches!(self, Self::Pen | Self::Highlighter)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn width_scale(self) -> f64 {
         if self == Self::Highlighter { 3.0 } else { 1.0 }
     }

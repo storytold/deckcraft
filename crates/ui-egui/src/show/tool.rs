@@ -211,11 +211,12 @@ impl CanvasTool for ShowTool<'_> {
                 if w > 0.0 && h > 0.0 {
                     let points = stroke.iter().map(|p| pos2((p.x / w) as f32, (p.y / h) as f32)).collect();
                     let at_ms = ((now - self.show.slide_start).max(0.0) * 1000.0) as u32;
+                    let mode = self.show.ink_mode();
                     self.show.ink_strokes.push(super::InkStroke {
                         points,
-                        mode: self.show.ink_mode(),
+                        mode,
                         color: self.show.ink_color(),
-                        width: INK_WIDTH as f64,
+                        width: INK_WIDTH as f64 * mode.width_scale(),
                         at_ms: Some(at_ms),
                         in_take: true,
                     });

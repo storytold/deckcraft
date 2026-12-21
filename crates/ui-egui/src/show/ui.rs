@@ -568,8 +568,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         {
             // Keep the sealed take staged but freeze capture: no mic, ink or laser may join a
             // take that the retry path will save unchanged.
-            show.record_view.captured = true;
-            show.record_view.status = super::record::RecordStatus::Idle;
+            show.record_view.stage_failed_take(now);
             show.capturing = false;
             show.end_recording();
             app.show = Some(show);

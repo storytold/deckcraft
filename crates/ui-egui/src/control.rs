@@ -241,8 +241,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
             if let Some(mut show) = app.show.take() {
+                let now = show.clock(ctx.input(|input| input.time));
                 let saved = if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                    let now = show.clock(ctx.input(|input| input.time));
                     crate::show::save_take(app, &mut show, &doc, now)
                 } else {
                     false
@@ -250,7 +250,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
                 if saved {
                     show.record_view.finish_capture();
                 } else {
-                    show.record_view.stage_failed_take();
+                    show.record_view.stage_failed_take(now);
                     show.capturing = false;
                     show.end_recording();
                 }

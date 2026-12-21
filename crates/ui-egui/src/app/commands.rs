@@ -316,7 +316,7 @@ impl SlideApp {
                         show.record_view.finish_capture();
                         self.show = None;
                     } else {
-                        show.record_view.stage_failed_take();
+                        show.record_view.stage_failed_take(now);
                         show.capturing = false;
                         show.end_recording();
                         self.show = Some(show);

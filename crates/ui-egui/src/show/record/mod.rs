@@ -168,7 +168,10 @@ impl RecordView {
     }
 
     /// Hold a failed take for retry while making the controls show that capture is stopped.
-    pub(crate) fn stage_failed_take(&mut self) {
+    pub(crate) fn stage_failed_take(&mut self, now: f64) {
+        if !self.timer.paused() {
+            self.timer.toggle(now);
+        }
         self.status = RecordStatus::Idle;
         self.captured = true;
         self.close_confirm = false;
