@@ -346,9 +346,12 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
         if named == Some("subtitles") || no_host_dialog {
             // A dialog restore runs outside the command dispatcher; keep the request's grant so a
             // later provider restart does not inherit desktop authority.
-            let roots = deckcraft_engine::file_access::current();
-            let show = app.subtitles.show_instance;
-            app.subtitles.remember_start_grant_for(roots, show);
+            // Only Cancel restores provider settings; Close must leave a pending grant alone.
+            if method == "ui.dialog.cancel" {
+                let roots = deckcraft_engine::file_access::current();
+                let show = app.subtitles.show_instance;
+                app.subtitles.remember_start_grant_for(roots, show);
+            }
             subtitles::close(app, method == "ui.dialog.cancel");
             return Some(Ok(Value::Null));
         }

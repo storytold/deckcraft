@@ -570,6 +570,11 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
         }
         assert!(!subs.is_verifying(), "the cancelled install's verification finishes");
         assert_eq!(reported, None, "a cancelled download must not activate its result or retry the start");
+        assert!(subs.suppression_active(), "the cancelled install suppresses this show until an explicit off→on");
+        let off = SubtitleSettings { on: false, ..settings.clone() };
+        subs.sync(&off, true);
+        let _ = subs.sync(&settings, true);
+        assert!(!subs.suppression_active(), "an explicit captions-off→on activation clears the cancellation suppression");
     }
 }
 

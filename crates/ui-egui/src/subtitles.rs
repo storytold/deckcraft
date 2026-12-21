@@ -100,6 +100,8 @@ pub struct Subtitles {
     suppress_retry: bool,
     /// The show instance this stream belongs to; a restarted show must not inherit its caption.
     pub(crate) show_instance: Option<u64>,
+    /// The previous caption switch, so an explicit off→on clears cancelled-install suppression.
+    was_on: bool,
     /// The grant the last discovery ran under; a different grant must be able to re-discover.
     discovery_confined: bool,
     discovery_grant: Option<Arc<file_access::AutomationRoots>>,
@@ -132,6 +134,7 @@ impl Default for Subtitles {
             explicit_check: false,
             suppress_retry: false,
             show_instance: None,
+            was_on: false,
             discovery_confined: false,
             discovery_grant: None,
             start_roots: None,
@@ -278,6 +281,11 @@ impl Subtitles {
     /// the shared status bar.
     pub(crate) fn has_restricted_start(&self) -> bool {
         self.start_roots.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn suppression_active(&self) -> bool {
+        self.suppress_retry
     }
 
     /// Remember a grant for the specific show instance the command started.
@@ -690,6 +698,10 @@ impl Subtitles {
     pub fn sync(&mut self, settings: &SubtitleSettings, show_active: bool) -> Option<String> {
         self.poll_download();
         self.poll_verification();
+        if settings.on && !self.was_on {
+            self.suppress_retry = false;
+        }
+        self.was_on = settings.on;
         // A preference changed with no active show must not lend its grant to a later desktop
         // start: only a grant bound to this show instance survives.
         if show_active && self.start_roots_show.is_none() {
