@@ -157,6 +157,14 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.grid {
             return ToolAction::Ignored;
         }
+        if !self.show.pen && self.show.ink_mode() == super::InkMode::Eraser && pointer.button == PointerButton::Primary {
+            let at = self.show.view.to_doc(pointer.pos);
+            if self.slide_point(at) {
+                self.show.erase_ink_at(at, self.doc.slide_size.width, self.doc.slide_size.height);
+                cx.request_repaint();
+            }
+            return ToolAction::Claimed;
+        }
         if self.show.pen && pointer.button == PointerButton::Primary {
             let at = self.show.view.to_doc(pointer.pos);
             if !self.slide_point(at) {
@@ -171,6 +179,14 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn drag(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if !self.show.pen && self.show.ink_mode() == super::InkMode::Eraser && pointer.button == PointerButton::Primary {
+            let at = self.show.view.to_doc(pointer.pos);
+            if self.slide_point(at) {
+                self.show.erase_ink_at(at, self.doc.slide_size.width, self.doc.slide_size.height);
+                cx.request_repaint();
+            }
+            return;
+        }
         if !self.show.pen || pointer.button != PointerButton::Primary {
             return;
         }

@@ -269,6 +269,21 @@ fn a_rehearsal_reports_a_failed_timing_batch() {
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
 #[test]
+fn the_eraser_removes_live_and_staged_strokes_together() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    let p = deckcraft_geom::Point::new(5.0, 5.0);
+    show.strokes.push(vec![p]);
+    show.stroke_styles.push((crate::show::InkMode::Pen, deckcraft_model::Rgba::rgb(0, 0, 0), 2.0));
+    show.recorded.push((0, vec![(5.0, 5.0)], crate::show::InkMode::Pen, deckcraft_model::Rgba::rgb(0, 0, 0), 2.0, 0));
+    show.erase_ink_at(p, doc.slide_size.width, doc.slide_size.height);
+    assert!(show.strokes.is_empty(), "live stroke erased");
+    assert!(show.stroke_styles.is_empty(), "style erased with it");
+    assert!(show.recorded.is_empty(), "staged copy erased too");
+}
+
+#[test]
 fn a_staged_take_blocks_every_show_start() {
     let session = deckcraft_engine::Session::with_new();
     let mut harness =

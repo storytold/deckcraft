@@ -826,6 +826,31 @@ impl Show {
         self.ink_mode
     }
 
+    /// Erase whole strokes touched by the Eraser pointer, live and staged copies together.
+    pub(crate) fn erase_ink_at(&mut self, at: Point, w: f64, h: f64) {
+        let near = |p: &Point| ((p.x - at.x).powi(2) + (p.y - at.y).powi(2)).sqrt() <= 8.0;
+        let mut i = 0;
+        while i < self.strokes.len() {
+            if self.strokes[i].iter().any(near) {
+                self.strokes.remove(i);
+                if i < self.stroke_styles.len() {
+                    self.stroke_styles.remove(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        let slide = self.state.slide;
+        self.recorded
+            .retain(|(index, points, ..)| *index != slide || !points.iter().any(|(x, y)| ((x - at.x).powi(2) + (y - at.y).powi(2)).sqrt() <= 8.0));
+        if w > 0.0 && h > 0.0 {
+            let (nx, ny, nr) = (at.x / w, at.y / h, 8.0 / w.max(h));
+            self.ink_strokes.retain(|stroke| {
+                !stroke.in_take || !stroke.points.iter().any(|p| ((p.x as f64 - nx).powi(2) + (p.y as f64 - ny).powi(2)).sqrt() <= nr)
+            });
+        }
+    }
+
     pub(crate) fn set_ink_color(&mut self, color: Rgba) {
         self.ink_color = color;
     }
