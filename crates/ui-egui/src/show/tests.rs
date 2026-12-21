@@ -1867,8 +1867,8 @@ fn overlapping_cameo_masks_are_covered_once() {
         })
         .collect();
     let size = (200, 200);
-    let one = union_coverage(&pres, &cameos, &[], &[ShapeId(1)], size);
-    let both = union_coverage(&pres, &cameos, &[], &[ShapeId(1), ShapeId(2)], size);
+    let one = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1)], size);
+    let both = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1), ShapeId(2)], size);
     let covered = |buf: &[u8]| buf.iter().filter(|c| **c > 0).count();
     assert!(covered(&both) >= covered(&one), "the overlapping union covers at least one Cameo");
     assert!(covered(&one) > 0, "the first Cameo covers pixels");

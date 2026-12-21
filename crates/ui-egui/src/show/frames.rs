@@ -388,6 +388,7 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
 /// once, so a band is never blended twice over the same pixel.
 pub(super) fn union_coverage(
     doc: &Presentation,
+    slide: usize,
     cameos: &[(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)],
     videos: &[(ShapeId, deckcraft_geom::Xfrm)],
     ids: &[ShapeId],
@@ -395,8 +396,7 @@ pub(super) fn union_coverage(
 ) -> Vec<u8> {
     let (w, h) = (size.0 as usize, size.1 as usize);
     let mut cov = vec![0u8; w * h];
-    let Some(slide) = doc.slides.first() else { return cov };
-    let _ = slide;
+    let Some(slide_doc) = doc.slides.get(slide) else { return cov };
     let sx = w as f64 / doc.slide_size.width.max(1.0);
     let sy = h as f64 / doc.slide_size.height.max(1.0);
     fn fill_rows(cov: &mut [u8], w: usize, h: usize, edges: &[(f64, f64, f64, f64)]) {
@@ -420,7 +420,7 @@ pub(super) fn union_coverage(
     }
     for id in ids {
         if let Some((_, x, parent, st)) = cameos.iter().find(|c| c.0 == *id) {
-            let Some(shape) = doc.slides.iter().find_map(|s| s.shape(*id)) else { continue };
+            let Some(shape) = slide_doc.shape(*id) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             for fill_ in crate::camera::cameo_fills(shape, x.w, x.h) {
                 let mut edges = Vec::new();
@@ -637,7 +637,7 @@ pub(crate) fn prepare(
             if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
                 let mut image =
                     render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
-                let cover = union_coverage(doc, &cameos, &videos_geo, &live_order[..k], size);
+                let cover = union_coverage(doc, slide, &cameos, &videos_geo, &live_order[..k], size);
                 for (px, c) in image.pixels.iter_mut().zip(cover) {
                     if c == 0 {
                         *px = Color32::TRANSPARENT;
