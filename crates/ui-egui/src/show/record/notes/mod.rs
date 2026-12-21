@@ -72,6 +72,7 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
         }
         let indent = para.props.margin_left.unwrap_or(0.0) as f32 + f32::from(para.level) * 18.0 + para.props.indent.unwrap_or(0.0) as f32;
         let level = (para.level as usize).min(8);
+        let empty = para.runs.iter().all(|run| run.content().is_empty());
         let mut prefix = String::new();
         match &para.props.bullet {
             Some(Bullet::AutoNum { scheme, start_at }) => {
@@ -79,21 +80,27 @@ pub(super) fn script_job(body: &deckcraft_model::text::TextBody, look: &Look) ->
                     Some((s, start, last)) if s == scheme && *start == *start_at => last.saturating_add(1),
                     _ => *start_at,
                 };
-                auto[level] = Some((scheme.clone(), *start_at, n));
-                for slot in &mut auto[level + 1..] {
-                    *slot = None;
+                if !empty {
+                    auto[level] = Some((scheme.clone(), *start_at, n));
+                    for slot in &mut auto[level + 1..] {
+                        *slot = None;
+                    }
                 }
                 prefix.push_str(&number_marker(scheme, n));
             }
             Some(Bullet::Char { char }) => {
-                for slot in &mut auto[level..] {
-                    *slot = None;
+                if !empty {
+                    for slot in &mut auto[level..] {
+                        *slot = None;
+                    }
                 }
                 prefix.push_str(char);
             }
             _ => {
-                for slot in &mut auto[level..] {
-                    *slot = None;
+                if !empty {
+                    for slot in &mut auto[level..] {
+                        *slot = None;
+                    }
                 }
             }
         }
@@ -140,7 +147,7 @@ fn number_marker(scheme: &str, n: u32) -> String {
     let core = if scheme.contains("roman") {
         roman(n)
     } else if scheme.contains("alpha") {
-        char::from(b'a' + (n.saturating_sub(1) % 26) as u8).to_string()
+        alpha(n)
     } else {
         n.to_string()
     };
@@ -154,6 +161,18 @@ fn number_marker(scheme: &str, n: u32) -> String {
     } else {
         core
     }
+}
+
+/// Spreadsheet-style alphabetical numbering: 1=A, 26=Z, 27=AA, 52=AZ, 53=BA.
+fn alpha(n: u32) -> String {
+    let mut out = Vec::new();
+    let mut n = n.max(1);
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        out.push(b'a' + rem as u8);
+        n = (n - 1) / 26;
+    }
+    out.iter().rev().map(|b| char::from(*b)).collect()
 }
 
 fn roman(mut n: u32) -> String {

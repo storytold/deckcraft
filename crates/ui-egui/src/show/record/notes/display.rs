@@ -201,6 +201,24 @@ mod tests {
         for expected in ["I. Roman", "1) Paren", "A. Alpha"] {
             assert!(job.text.contains(expected), "missing {expected:?} in {:?}", job.text);
         }
+        let auto = |start_at| ParaProps { bullet: Some(Bullet::AutoNum { scheme: "arabicPeriod".into(), start_at }), ..Default::default() };
+        let body = TextBody {
+            paragraphs: vec![
+                Paragraph { props: auto(1), runs: vec![], ..Default::default() },
+                Paragraph { props: auto(1), runs: vec![Run::new("First")], ..Default::default() },
+            ],
+            ..Default::default()
+        };
+        let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
+        assert!(job.text.contains("1. First"), "an empty numbered paragraph does not consume a number: {:?}", job.text);
+        let mut paragraphs = vec![Paragraph { props: ParaProps::default(), runs: vec![Run::new("Item")], ..Default::default() }; 27];
+        for p in &mut paragraphs {
+            p.props.bullet = Some(Bullet::AutoNum { scheme: "alphaUcPeriod".into(), start_at: 1 });
+        }
+        let body = TextBody { paragraphs, ..Default::default() };
+        let job = super::super::script_job(&body, &Look { size: 18.0, color: Some(SCRIPT) });
+        assert!(job.text.contains("Z. Item"), "{:?}", job.text);
+        assert!(job.text.contains("AA. Item"), "alphabetical numbering continues past Z: {:?}", job.text);
     }
 
     #[test]

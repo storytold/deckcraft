@@ -494,19 +494,16 @@ const SVG_BLIP_URI: &str = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}";
 const NS_ASVG: &str = "http://schemas.microsoft.com/office/drawing/2016/SVG/main";
 
 fn collect_cameos(p: &deckcraft_model::Presentation, shapes: &[deckcraft_model::Shape], out: &mut Vec<(u32, deckcraft_model::Cameo, bool)>) {
-    for s in shapes {
+    assign_spids(shapes, |spid, s| {
         if let Some(c) = s.cameo.clone() {
             let svg = matches!(&s.kind, deckcraft_model::ShapeKind::Picture { fill }
             if p.media(fill.media).is_some_and(|m| {
                 let picture = m.content_type == "image/svg+xml" || m.name.to_ascii_lowercase().ends_with(".svg");
                 picture && !(m.data.is_empty() && m.link.is_some())
             }));
-            out.push((s.id.0, c, svg));
+            out.push((spid, c, svg));
         }
-        if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-            collect_cameos(p, children, out);
-        }
-    }
+    });
 }
 
 fn set_cameo_by_id(shapes: &mut [deckcraft_model::Shape], id: u32, cameo: deckcraft_model::Cameo) -> bool {
@@ -727,8 +724,11 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
         "<p:ext uri=\"{LASER_EXT_URI}\"><dc:laser xmlns:dc=\"{NS_DC}\" r=\"{}\" g=\"{}\" b=\"{}\">{body}</dc:laser></p:ext>",
         trace.color.r, trace.color.g, trace.color.b
     );
-    if let Some(lst) = xml[at..c_sld_end].find("<p:extLst") {
-        let lst_open = at + lst;
+    // The slide's own extension list is a direct child of `p:cSld`, after `p:spTree`; media
+    // `p:nvPr/p:extLst` descendants must not be selected for the laser trace.
+    let tail_start = xml[at..c_sld_end].rfind("</p:spTree>").map(|i| at + i + "</p:spTree>".len()).unwrap_or(at);
+    if let Some(lst) = xml[tail_start..c_sld_end].find("<p:extLst") {
+        let lst_open = tail_start + lst;
         let Some(close) = xml[lst_open..c_sld_end].find("</p:extLst>") else { return xml.into_bytes() };
         xml.insert_str(lst_open + close, &ext);
     } else {

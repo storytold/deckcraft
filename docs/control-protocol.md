@@ -71,6 +71,14 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 | `ui.paneState` | `{part: selection\|sorter, fold?, rename?}` | Replace folded groups or sections, or request a rename. `rename: null` cancels a rename, including a pending start. Selection keys are shape IDs; sorter keys are section indices |
 | `app.save` / `app.export` / `app.quit` | `{path?, …}` / `{path, …}` / `{save?: bool}` | Save, export using `file.export` parameters, or quit. Quit discards without prompting unless `save: true` asks to save every presentation first |
 
+`show.end` (and its `engine.execute` form) refuses to finalize an unsaved recording take from an
+automation caller. End the recording from the DeckCraft window so the window-owned take can be
+saved into its presentation.
+
+Screen recording on the desktop captures the full desktop image from the OS and applies the chosen
+target and region crop locally; no capture request is narrowed to a single display at the platform
+API level.
+
 `docWindow` targets the document window after its first displayed pass. `presenter` targets the
 Presenter View's recorded local viewport while that window is open. A remote browser presenter
 without a locally registered viewport is unavailable for window input and screenshots.

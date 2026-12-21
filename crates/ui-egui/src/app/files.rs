@@ -199,6 +199,13 @@ impl SlideApp {
     pub fn close_presentation(&mut self) -> Result<(), String> {
         // A typed description belongs to the document before close checks whether it is dirty.
         crate::panels::flush_alt_text(self);
+        if let Some((destination, _)) = self.session.screen.destination()
+            && self.session.active().is_some_and(|d| d.uid == destination)
+        {
+            let problem = "Wait for the screen recording to finish before closing this presentation".to_string();
+            self.set_status(problem.clone());
+            return Err(problem);
+        }
         // Only the active deck's close finalizes its own Show take; a take owned by another open
         // presentation must not be committed or block this close.
         let active_uid = self.session.active().map(|d| d.uid);

@@ -425,6 +425,12 @@ pub fn window(app: &mut SlideApp, ctx: &egui::Context) {
                     let quality = ui.add(egui::Slider::new(&mut app.screen.quality, 10..=51));
                     quality.on_hover_text("Quality: 10 is the sharpest and largest file, 51 the smallest; lower values are better");
                 });
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("The OS capture returns the full desktop image; DeckCraft crops the selected display and region locally.")
+                        .size(11.0)
+                        .color(Color32::from_gray(160)),
+                );
                 ui.add_space(8.0);
                 let ready = can_record(
                     &app.screen.status,

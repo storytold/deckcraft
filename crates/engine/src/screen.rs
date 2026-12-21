@@ -56,6 +56,15 @@ struct Active {
     /// A capture error observed while pausing, finalized on the next tick so the take is kept
     /// instead of being stranded paused with a consumed host error.
     deferred_capture_error: Option<ScreenError>,
+    /// The clock of the last capturing tick, used to price pre-pause owed intervals when Pause
+    /// has no clock argument.
+    last_active_now: Option<f64>,
+    /// Intervals already owed before Pause; Stop drains them and Resume replays them before the
+    /// fresh picture without counting the held period.
+    paused_owed: u32,
+    /// The clock when the pending picture arrived, so catch-up repeats use it for the intervals
+    /// after its arrival instead of pushing it to the end.
+    pending_at: Option<f64>,
 }
 
 /// One scheduled picture for the encoder thread.
@@ -437,8 +446,9 @@ pub struct ScreenState {
     ended_reason: Option<String>,
     /// The presentation and slide the current take was started on: the file is inserted there
     /// (or refused if that destination is gone), never into whichever document is active when
-    /// the encoder finishes.
-    destination: Option<(u64, deckcraft_model::SlideId)>,
+    /// the encoder finishes. The slide Arc is kept alive so a reissued SlideId cannot masquerade
+    /// as the original destination.
+    destination: Option<(u64, deckcraft_model::SlideId, std::sync::Arc<deckcraft_model::Slide>)>,
     /// The encoder could not write the finished file on this take: the window must stay open
     /// so the user sees the failure before closing.
     finish_failed: bool,
@@ -477,14 +487,19 @@ impl ScreenState {
         self.host = host;
     }
 
-    /// Bind the take that is about to start to the document and slide that requested it.
-    pub fn set_destination(&mut self, doc: u64, slide: deckcraft_model::SlideId) {
-        self.destination = Some((doc, slide));
+    /// Bind the take that is about to start to the document and slide identity that requested it.
+    pub fn set_destination(&mut self, doc: u64, slide: deckcraft_model::SlideId, identity: std::sync::Arc<deckcraft_model::Slide>) {
+        self.destination = Some((doc, slide, identity));
     }
 
     /// The destination bound to the current/ended take, if any.
     pub fn destination(&self) -> Option<(u64, deckcraft_model::SlideId)> {
-        self.destination
+        self.destination.as_ref().map(|(doc, slide, _)| (*doc, *slide))
+    }
+
+    /// The exact slide identity bound to the current/ended take, if any.
+    pub fn destination_identity(&self) -> Option<std::sync::Arc<deckcraft_model::Slide>> {
+        self.destination.as_ref().map(|(_, _, slide)| slide.clone())
     }
 
     pub fn clear_destination(&mut self) {
@@ -628,12 +643,19 @@ impl ScreenState {
             stopping: false,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         });
         Ok(())
     }
 
     pub fn pause(&mut self) -> Result<(), ScreenError> {
         let Some(active) = self.active.as_mut() else { return Err(ScreenError::NotRecording) };
+        if !active.paused {
+            let owed = active.last_active_now.map(|at| owed_at(active, at)).unwrap_or(0);
+            active.paused_owed = active.paused_owed.saturating_add(owed);
+        }
         active.paused = true;
         if let Some(host) = self.host.as_mut() {
             host.pause();
@@ -655,7 +677,7 @@ impl ScreenState {
         }
         active.paused = false;
         active.awaiting_resume = true;
-        active.due = true;
+        active.due = active.paused_owed == 0;
         Ok(())
     }
 
@@ -720,6 +742,9 @@ impl ScreenState {
     pub fn tick(&mut self, now: f64) -> Option<String> {
         let active = self.active.as_mut()?;
         active.encoder.poll();
+        if !active.paused && !active.draining && !active.stopping {
+            active.last_active_now = Some(now);
+        }
         if active.draining {
             // Stop was asked for while the queue held work back: send it without capturing
             // anything (the host is already stopped), then ask for the file.
@@ -738,7 +763,7 @@ impl ScreenState {
                     let reason = format!("the screen recording stopped: {e}");
                     active.reason = reason;
                 }
-                if active.pending.is_some() || owed_pictures(active, at) > 0 {
+                if active.pending.is_some() || owed_pictures(active, at) > 0 || active.paused_owed > 0 {
                     return None;
                 }
                 active.draining = false;
@@ -842,6 +867,7 @@ impl ScreenState {
         match self.host.as_mut().map(|h| h.frame()) {
             Some(Ok(Some(frame))) => {
                 active.pending = Some(frame);
+                active.pending_at = Some(now);
                 active.awaiting_resume = false;
             }
             Some(Ok(None)) => {
@@ -869,6 +895,11 @@ impl ScreenState {
                     Some(why)
                 };
             }
+        }
+        if active.paused_owed > 0 {
+            let debt = std::mem::take(&mut active.paused_owed);
+            active.due = false;
+            active.next_at = now - f64::from(debt) * interval;
         }
         let mut why = schedule_owed(active, now, interval);
         active.encoder.poll();
@@ -969,9 +1000,16 @@ fn schedule_owed(active: &mut Active, now: f64, interval: f64) -> Option<String>
 
 /// Intervals the schedule owes at `now` (0 when the next picture is not due yet).
 fn owed_pictures(active: &Active, now: f64) -> u32 {
-    // A paused take owes nothing: `resume` puts `due` back and restarts the schedule, so the held
-    // period must not become repeats at its end (the file would be longer than `elapsed_ms`).
-    if active.due || active.paused || now + 1.0e-9 < active.next_at {
+    // A paused take owes no new intervals; intervals already owed before the hold live in
+    // `paused_owed` and are drained on Stop or replayed on Resume.
+    if active.paused {
+        return 0;
+    }
+    owed_at(active, now)
+}
+
+fn owed_at(active: &Active, now: f64) -> u32 {
+    if active.due || now + 1.0e-9 < active.next_at {
         return 0;
     }
     let interval = 1.0 / f64::from(active.fps.max(1));
@@ -983,7 +1021,7 @@ fn owed_pictures(active: &Active, now: f64) -> u32 {
 /// content and its length. Returns an encoder failure, if any.
 fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let interval = 1.0 / f64::from(active.fps.max(1));
-    let owed = owed_pictures(active, now);
+    let owed = if active.paused { active.paused_owed } else { owed_pictures(active, now) };
     let was_due = active.due;
     let pictures = if active.pending.is_some() { owed.max(1) } else { owed };
     if pictures == 0 {
@@ -992,6 +1030,9 @@ fn drain_retained(active: &mut Active, now: f64) -> Option<String> {
     let (n, why) = schedule_pictures(active, pictures.clamp(1, MAX_CATCH_UP));
     if n > 0 {
         active.due = false;
+        if active.paused {
+            active.paused_owed = active.paused_owed.saturating_sub(n);
+        }
         // Only the accepted pictures advance the schedule, and only the backlog above the
         // catch-up allowance is dropped: refused intervals within it stay owed for the next tick.
         if was_due {
@@ -1012,22 +1053,31 @@ fn schedule_pictures(active: &mut Active, pictures: u32) -> (u32, Option<String>
     // those, so a busy encoder catches up instead of shortening the take.
     let mut scheduled = 0;
     if let Some(frame) = active.pending.take() {
-        // A delayed tick owes repeats of the picture already on screen before the newest capture
-        // takes its slot: queue them first, then encode this capture as the newest sample.
-        let repeats = pictures.saturating_sub(1);
-        if repeats > 0 && !active.encoder.repeat(repeats) {
-            // The queue had no room for the earlier intervals: keep the capture pending and
-            // queue nothing ahead of the repeats, so it is not encoded too early.
+        let arrived = active.pending_at.take();
+        let interval = 1.0 / f64::from(active.fps.max(1));
+        let before = arrived.map_or(pictures.saturating_sub(1), |at| {
+            let slots = if at <= active.next_at { 0 } else { ((at - active.next_at) / interval + 1.0e-9).ceil() as u32 };
+            slots.min(pictures.saturating_sub(1))
+        });
+        if before > 0 && !active.encoder.repeat(before) {
+            // The queue had no room for the earlier intervals: keep both the capture and its
+            // arrival time pending so it is not encoded too early.
             active.pending = Some(frame);
+            active.pending_at = arrived;
             return (0, active.encoder.failure().map(str::to_string));
         }
-        scheduled = repeats;
+        scheduled = before;
         // A refused picture goes back to the pending slot and is retried next interval.
         if !active.encoder.encode(frame) {
             active.pending = active.encoder.take_kept();
+            active.pending_at = arrived;
             return (scheduled, active.encoder.failure().map(str::to_string));
         }
         scheduled += 1;
+        let after = (pictures.saturating_sub(1)).saturating_sub(before);
+        if after > 0 && active.encoder.repeat(after) {
+            scheduled += after;
+        }
     } else if active.encoder.repeat(pictures) {
         scheduled = pictures;
     }
@@ -1650,6 +1700,9 @@ mod tests {
             stopping: false,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         };
         assert_eq!(owed_pictures(&active, 1.0), 31);
         assert!(drain_retained(&mut active, 1.0).is_none());
@@ -1696,6 +1749,9 @@ mod tests {
             stopping: false,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         };
         assert_eq!(owed_pictures(&active, now), 31);
         assert!(drain_retained(&mut active, now).is_none());
@@ -1748,6 +1804,9 @@ mod tests {
             stopping: false,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         };
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
         assert!(schedule_owed(&mut active, now, interval).is_none());
@@ -1792,6 +1851,9 @@ mod tests {
             stopping: false,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         };
         let now = f64::from(MAX_CATCH_UP) * interval;
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
@@ -1834,6 +1896,9 @@ mod tests {
             stopping: true,
             reason: String::new(),
             deferred_capture_error: None,
+            last_active_now: None,
+            paused_owed: 0,
+            pending_at: None,
         });
         assert_eq!(s.tick(0.0), None);
         let (rec, why) = s.take_ended_with_reason().expect("the partial take is handed over");

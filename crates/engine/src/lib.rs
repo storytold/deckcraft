@@ -671,7 +671,15 @@ impl Session {
         }
         if let Some((stopped, why)) = self.screen.take_ended_with_reason() {
             let destination = self.screen.destination();
+            let slide_identity = self.screen.destination_identity();
             self.screen.clear_destination();
+            // A take finishing during a shape drag must not insert into the drag's working
+            // document where cancel_drag could discard it. Abandon that interaction first so the
+            // take gets its own undo entry outside the drag.
+            let active_uid = self.active().map(|d| d.uid);
+            if self.active().is_some_and(|d| d.interaction.is_some()) && destination.is_none_or(|(uid, _)| Some(uid) == active_uid) {
+                self.cancel_pointer_interaction();
+            }
             let why = if why.is_empty() { reason.unwrap_or_default() } else { why };
             // The error texts carry no closing period; the status bar reads complete sentences.
             let why = if why.is_empty() {
@@ -681,7 +689,7 @@ impl Session {
             } else {
                 format!("{why}. ")
             };
-            let text = match cmd::screen::insert_take(self, &stopped, destination) {
+            let text = match cmd::screen::insert_take_bound(self, &stopped, destination, slide_identity.as_ref()) {
                 Ok(_) => {
                     self.screen_insert_failed = false;
                     self.screen_finish_failed = false;

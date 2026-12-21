@@ -489,8 +489,12 @@ pub(super) mod widgets {
                     start
                 });
                 if start.as_deref() != Some(text.as_str()) {
-                    let num: String = text.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
-                    if let Ok(v) = num.parse::<f64>() {
+                    let trimmed = text.trim();
+                    let unit = suffix.trim();
+                    let num = if unit.is_empty() { trimmed } else { trimmed.strip_suffix(unit).map(str::trim_end).unwrap_or(trimmed).trim() };
+                    if let Ok(v) = num.parse::<f64>()
+                        && v.is_finite()
+                    {
                         out = Some(v);
                         base = v;
                     }

@@ -246,6 +246,26 @@ impl Session {
         }
     }
 
+    /// Abandon an active pointer interaction before background work modifies the document,
+    /// whether or not the pointer tool's drag state is still present.
+    pub(crate) fn cancel_pointer_interaction(&mut self) {
+        if self.tool.drag.is_some() {
+            self.cancel_drag();
+            return;
+        }
+        if let Some(st) = self.active_mut()
+            && let Some(i) = st.interaction.take()
+        {
+            let kind = i.vertex_kind;
+            if !Arc::ptr_eq(&i.doc, &st.doc) {
+                st.doc = i.doc;
+                st.selection = i.selection;
+                st.revision += 1;
+            }
+            self.tool.vertex_kind = kind;
+        }
+    }
+
     /// End the interaction only when it is the one `label` started. A twist must not commit a drag.
     pub(crate) fn commit_named(&mut self, label: &str) {
         let ours = self.active().and_then(|st| st.interaction.as_ref()).is_some_and(|i| i.label == label);

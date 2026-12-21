@@ -133,22 +133,26 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             }
             // Record view from a slide show passes the show's owning document and displayed slide;
             // calls outside a show keep the editor's current-slide fallback.
-            let (doc_uid, slide_id) =
+            let (doc_uid, slide_id, slide_identity) =
                 match (p.get("docUid").and_then(Value::as_u64), p.get("slideId").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())) {
                     (Some(uid), Some(slide)) => {
                         let sid = deckcraft_model::SlideId(slide);
                         let found = s.documents().iter().find(|d| d.uid == uid);
                         let Some(st) = found else { return Err(bad(CMD, "the show's presentation is no longer open")) };
-                        if !st.doc.slides.iter().any(|sl| sl.id == sid) {
+                        let Some(identity) = st.doc.slides.iter().find(|sl| sl.id == sid).cloned() else {
                             return Err(bad(CMD, "the displayed slide is no longer in the presentation"));
-                        }
-                        (uid, sid)
+                        };
+                        (uid, sid, identity)
                     }
                     _ => {
                         has_slide(s).map_err(|e| bad(CMD, e))?;
                         let st = s.doc()?;
-                        let slide = st.current_slide().ok_or_else(|| bad(CMD, "no slide to insert the recording on"))?;
-                        (st.uid, slide.id)
+                        let identity = st
+                            .current_slide()
+                            .and_then(|_| st.doc.slides.get(st.selection.slide))
+                            .cloned()
+                            .ok_or_else(|| bad(CMD, "no slide to insert the recording on"))?;
+                        (st.uid, identity.id, identity)
                     }
                 };
             let options = CaptureOptions { target: target(p)?, kind, region, fps, show_cursor };
@@ -159,7 +163,7 @@ fn run(s: &mut Session, p: &Value) -> crate::Result<Value> {
             s.screen.start(options, cfg).map_err(err)?;
             // The finished file belongs to the document and slide that started the take, even if
             // another presentation becomes active before the encoder finishes.
-            s.screen.set_destination(doc_uid, slide_id);
+            s.screen.set_destination(doc_uid, slide_id, slide_identity);
             Ok(json!({
                 "action": "start",
                 "state": "recording",
@@ -274,10 +278,20 @@ fn with_action(action: &str, mut v: Value) -> Value {
 /// file. Both the `stop` action and a recording that a capture failure ended use this, so the
 /// shape is the same. A closed document or deleted slide keeps the take (nothing is written
 /// into whichever presentation happens to be active now).
+#[cfg(test)]
 pub(crate) fn insert_take(
     s: &mut Session,
     stopped: &crate::screen::StoppedRecording,
     destination: Option<(u64, deckcraft_model::SlideId)>,
+) -> crate::Result<Value> {
+    insert_take_bound(s, stopped, destination, None)
+}
+
+pub(crate) fn insert_take_bound(
+    s: &mut Session,
+    stopped: &crate::screen::StoppedRecording,
+    destination: Option<(u64, deckcraft_model::SlideId)>,
+    identity: Option<&std::sync::Arc<deckcraft_model::Slide>>,
 ) -> crate::Result<Value> {
     // Hide the temporary file name from the deck: the shape is named "Screen Recording". The file
     // is the recorder's own (not a caller's path), so it is read outside the automation roots a
@@ -293,6 +307,11 @@ pub(crate) fn insert_take(
                 .doc
                 .slide_index(slide_id)
                 .ok_or_else(|| crate::EngineError::Other("the slide the recording started on is deleted".into()))?;
+            if let Some(expected) = identity
+                && !std::sync::Arc::ptr_eq(&s.documents()[idx].doc.slides[slide], expected)
+            {
+                return Err(crate::EngineError::Other("the slide the recording started on was replaced".into()));
+            }
             Some((idx, slide))
         }
         None => None,
@@ -366,7 +385,7 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
             let old_xfrm = if notes {
                 None
             } else {
-                crate::shapes_mut(&mut old_doc, &sel).and_then(|list| deckcraft_model::find_shape(list, shape)).map(|sh| sh.xfrm.clone())
+                crate::shapes_mut(&mut old_doc, &sel).and_then(|list| deckcraft_model::find_shape(list, shape)).map(|sh| sh.xfrm)
             };
             if let Some(old_body) = crate::cmd::text::body_mut(&mut old_doc, &sel, &text).cloned()
                 && let Some(body) = crate::cmd::text::body_mut(&mut new_doc, &sel, &text)
@@ -895,6 +914,35 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A reissued SlideId after Undo must not redirect a background take to a different slide.
+    #[test]
+    fn a_reissued_slide_id_does_not_receive_an_old_take() {
+        let mut s = Session::with_new();
+        s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+        let doc_uid = s.active().unwrap().uid;
+        let slide0 = s.active().unwrap().doc.slides[0].id;
+        let identity = s.active().unwrap().doc.slides[0].clone();
+        {
+            let st = s.doc_mut().unwrap();
+            let doc = std::sync::Arc::make_mut(&mut st.doc);
+            let mut replacement = (*doc.slides[0]).clone();
+            replacement.id = slide0;
+            doc.slides[0] = std::sync::Arc::new(replacement);
+        }
+        let path = std::env::temp_dir().join(format!("deckcraft-reissued-slide-take-{}.mp4", std::process::id()));
+        let fixture = concat!(env!("CARGO_MANIFEST_DIR"), "/../media/tests/fixtures/clip-h264.mp4");
+        std::fs::copy(fixture, &path).unwrap();
+        let stopped = crate::screen::StoppedRecording { path: path.clone(), frames: 1, width: 16, height: 16, duration_ms: 100 };
+        let err = insert_take_bound(&mut s, &stopped, Some((doc_uid, slide0)), Some(&identity)).unwrap_err();
+        assert!(err.to_string().contains("replaced") || err.to_string().contains("deleted"), "{err}");
+        assert!(
+            !s.doc().unwrap().doc.slides[0].shapes.iter().any(|sh| matches!(sh.kind, deckcraft_model::ShapeKind::Media(_))),
+            "the replacement slide did not receive the old take"
+        );
+        assert!(path.is_file(), "the take is kept for recovery");
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A take finishing while the user edits text in the same document preserves the Cancel Text

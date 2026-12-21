@@ -19,6 +19,11 @@ pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, sco
     // owned by the active deck, so an unrelated presentation's recording is neither committed nor
     // able to block this close. A retryable refusal keeps the take and reports the error.
     let active_uid = app.session.active().map(|d| d.uid);
+    if let Some((destination, _)) = app.session.screen.destination()
+        && (matches!(scope, CloseScope::Quit) || Some(destination) == active_uid)
+    {
+        return Err("Wait for the screen recording to finish before closing this presentation".into());
+    }
     let owns_show = app.show.as_ref().is_some_and(|show| show.doc_uid.is_none_or(|uid| Some(uid) == active_uid));
     if matches!(scope, CloseScope::Quit) || owns_show {
         app.finish_take_for_close()?;
