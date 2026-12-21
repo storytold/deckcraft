@@ -1395,7 +1395,12 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if let Some((index, secs)) = show.narration_lead_in.take()
         && index == slide
     {
-        let n = ((rate as f64 * secs.max(0.0)) as usize).min(narration_room(rate, samples.len()));
+        let requested = (rate as f64 * secs.max(0.0)) as usize;
+        let allowance = narration_room(rate, 0);
+        let n = requested.min(allowance);
+        if requested > allowance {
+            show.narration_cut = true;
+        }
         if n > 0 {
             let mut lead = Vec::with_capacity(n + samples.len());
             lead.resize(n, 0.0);
@@ -1511,7 +1516,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         // A stopped take's final timing was captured at Stop; an active finalization may have
         // left an earlier visit/partial timing and must still append this visit's duration.
         let stopped_timing = show.take_save_failed && show.timings.iter().any(|(index, _)| *index == show.state.slide);
-        if live && !stopped_timing {
+        if show.capturing || (live && !stopped_timing) {
             show.timings.push((show.state.slide, now - show.slide_start));
         }
         show.take_sealed = true;
