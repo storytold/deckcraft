@@ -595,6 +595,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
     let mut prefix_start_error: Option<String> = None;
+    let mut prefix_undo: Option<(u64, usize)> = None;
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
@@ -614,6 +615,11 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
         prefix_start_error = app.queued_start_error.take();
+        if let Some(uid) = app.session.active().map(|d| d.uid)
+            && let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid)
+        {
+            prefix_undo = Some((uid, doc.history.undo.len()));
+        }
         params["commands"] = json!(commands[split..]);
     }
     if serializing_command(id, &params) {
@@ -622,12 +628,14 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             if let Some(message) = target.write_error {
                 if !top_batch {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
+                    collapse_split_undo(app, prefix_undo);
                     return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
                 }
                 continue;
             }
             if let Err(message) = app.commit_take_before_save(target.uid) {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
+                collapse_split_undo(app, prefix_undo);
                 return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
             }
         }
@@ -664,6 +672,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         result
     };
     app.next_show_from_control = false;
+    collapse_split_undo(app, prefix_undo);
     if prefix_start_error.is_some() {
         app.queued_start_error = prefix_start_error;
     }
@@ -677,6 +686,12 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         return err(format!("{message} (command result: {detail})"));
     }
     wrap(result)
+}
+
+fn collapse_split_undo(app: &mut SlideApp, prefix_undo: Option<(u64, usize)>) {
+    if let Some((uid, len)) = prefix_undo {
+        app.session.truncate_undo(uid, len);
+    }
 }
 
 fn apply_show_provenance(app: &mut SlideApp, created: bool, owner_uid: Option<u64>, previous_revision: Option<u64>) {
@@ -1681,6 +1696,38 @@ mod tests {
 
     /// A request from a client's own thread is answered by the UI thread's frame: the connection thread only
     /// forwards it and asks for a repaint, so it never touches a running pass's state.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_split_batch_with_undo_keeps_the_same_single_undo_step() {
+        let setup = || {
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 80, 40]})).expect("shape");
+            crate::test_harness::test_app(session, crate::Services::default())
+        };
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.undo"},
+            {"id": "file.saveBytes"},
+            {"id": "slide.new", "params": {}}
+        ]}});
+        let mut plain = setup();
+        let _ = run_control_command(&mut plain, &batch);
+        let mut split = setup();
+        let doc = split.session.active().expect("deck").doc.clone();
+        let uid = split.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        split.show = Some(show);
+        let _ = run_control_command(&mut split, &batch);
+        assert_eq!(split.session.active().expect("deck").doc.slides.len(), 2, "the batch ran");
+        assert_eq!(
+            split.session.active().expect("deck").history.undo.len(),
+            plain.session.active().expect("deck").history.undo.len(),
+            "a split batch must not add an undo step over a non-split batch"
+        );
+        assert_eq!(plain.session.active().expect("deck").history.undo.len(), 1, "the batch is one undo step");
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_request_over_the_socket_is_answered_in_the_frame() -> Result<(), Box<dyn Error>> {

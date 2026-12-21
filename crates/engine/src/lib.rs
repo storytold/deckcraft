@@ -646,6 +646,16 @@ impl Session {
     pub fn documents(&self) -> &[DocState] {
         &self.docs
     }
+    /// Drop undo entries above `len` for presentation `uid`, keeping the batch's single step.
+    pub fn truncate_undo(&mut self, uid: u64, len: usize) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            while st.history.undo.len() > len {
+                if let Some(entry) = st.history.undo.pop() {
+                    st.history.costs.remove(&(Arc::as_ptr(&entry.doc) as usize));
+                }
+            }
+        }
+    }
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }

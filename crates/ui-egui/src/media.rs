@@ -421,6 +421,11 @@ impl MediaHost {
         if self.owners.values().any(|owned| owned.owner == Owner::Show) && self.doc.is_some_and(|doc| doc != doc_uid) {
             return false;
         }
+        if self.doc.is_some_and(|doc| doc != doc_uid) && self.owners.values().any(|owned| owned.owner == Owner::Editor) {
+            // A queued request from a document that is no longer active must not stop the
+            // finishing document's own editor playback by rebinding the shared host.
+            return false;
+        }
         self.ensure_doc(doc_uid);
         let Some(clip) = clip_on(doc, slide, id) else { return false };
         let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return false };
@@ -927,6 +932,19 @@ mod tests {
         let mut buf = vec![0.0f32; 4];
         host.player.render(&mut buf, 1, 8_000);
         buf[0]
+    }
+
+    #[test]
+    fn an_inactive_documents_request_does_not_stop_the_active_documents_voice() {
+        let (origin, id, _) = deck(4000, wav_level(0.05, 0.5));
+        let (active, _, active_clip) = deck(4000, wav_level(0.10, 0.25));
+        let mut host = MediaHost::new(None);
+        host.play(2, &active, id, &active_clip, None, Owner::Editor);
+        assert!(host.is_playing(id), "the active document has its own editor voice");
+        assert!(!host.request(1, &origin, 0, "play", (id, None), Owner::Editor), "the inactive document's request is refused");
+        assert!(host.is_playing(id), "the finishing document's voice keeps playing");
+        assert_eq!(host.doc, Some(2), "the host stays bound to the active document");
+        assert_eq!(host.clip(id).map(|clip| clip.media), Some(active_clip.media), "the voice is still the active document's clip");
     }
 
     #[test]
