@@ -1766,6 +1766,7 @@ fn narration_uses_the_departing_slide() {
         fn start(&mut self) -> Result<(), String> {
             Ok(())
         }
+        fn stop(&mut self) {}
         fn take(&mut self) -> (u32, Vec<f32>) {
             (48_000, vec![0.25; 480])
         }
@@ -1777,9 +1778,11 @@ fn narration_uses_the_departing_slide() {
     let doc = s.active().unwrap().doc.clone();
     let mut show = Show::new(&doc, 1, false, false);
     show.mic_ok = true;
+    show.record = true;
+    show.capturing = true;
     show.narration_slide = 1;
     show.state.slide = 2;
-    let mut mic: MicSlot = Some(Box::new(TestMic));
+    let mut mic: super::MicSlot = Some(Box::new(TestMic));
     super::before_slide_change_with(&mut mic, &mut show, &ShowAction::Slide(2));
     assert!(
         show.narration.iter().any(|(i, _, _)| *i == 1),
