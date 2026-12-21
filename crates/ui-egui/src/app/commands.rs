@@ -517,7 +517,14 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                 }
             }
             "edit.copy" | "edit.cut" => {
-                if state.text_editing && !state.text_range {
+                let explicit_shapes = id == "edit.cut" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
+                if explicit_shapes {
+                    // Shape Cut copies those shapes before deleting them; it never selects slides.
+                    state.clipboard_slides = false;
+                    state.clipboard_text = false;
+                    state.clipboard_shapes = true;
+                    state.clipboard_plain = String::new();
+                } else if state.text_editing && !state.text_range {
                     // A caret copy is a no-op: the previous clipboard stays.
                 } else if state.text_editing {
                     state.clipboard_slides = false;

@@ -1189,6 +1189,7 @@ impl Show {
                 // hook; nothing drawn there may paint or save on the slide that arrives.
                 self.ink_strokes.clear();
                 self.ink_active = None;
+                self.last_erase = None;
                 if self.preview_only {
                     return false;
                 }
