@@ -1109,6 +1109,9 @@ impl Show {
                 wake = Some(wake.map_or(deadline, |old| old.min(deadline)));
             }
         };
+        for (_, due, ..) in &self.pending_media {
+            consider(*due);
+        }
         if let Some(trans) = &self.trans {
             consider((now + 1.0 / 60.0).min(trans.start + trans.dur.max(0.01)));
         }
@@ -1357,8 +1360,7 @@ fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
         .map(|(i, _)| *i)
         .chain(show.recorded.iter().map(|(i, ..)| *i))
         .chain(show.narration.iter().map(|(i, ..)| *i))
-        .chain(show.laser_saved.iter().map(|(i, _)| *i))
-        .chain(std::iter::once(show.current_slide));
+        .chain(show.laser_saved.iter().map(|(i, _)| *i));
     recorded.into_iter().all(|i| {
         let expected = show.take_slide_ids.get(&i).copied().or(show.take_slides.get(i).copied());
         doc.slides.get(i).map(|s| s.id) == expected

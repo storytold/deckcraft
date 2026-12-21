@@ -201,8 +201,10 @@ impl SlideApp {
         // check decides whether a close prompt is needed.
         crate::panels::flush_alt_text(self);
         // A staged take makes its owning deck unsaved state before the close decides whether to
-        // prompt and which document to hand the closing guard.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
+        // prompt and which document to hand the closing guard; a take owned by another document
+        // is left untouched.
+        let uid = self.session.active().map(|d| d.uid);
+        if self.commit_take_before_save(uid).is_err() {
             return;
         }
         match self.session.active() {
@@ -231,6 +233,12 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the export snapshots the document.
         crate::panels::flush_alt_text(self);
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        if let Err(message) = self.commit_take_before_save(Some(uid)) {
+            return self.file_failure(message);
+        }
         let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };

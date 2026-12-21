@@ -588,6 +588,12 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
+    if matches!(id, "file.save" | "file.export") {
+        let uid = app.session.active().map(|d| d.uid);
+        if let Err(message) = app.commit_take_before_save(uid) {
+            return err(message);
+        }
+    }
     let starts_show = show_start_command(id, &params);
     let direct_show = id == "show.start" || id == "view.reading";
     let previous_instance = app.show_instance;
