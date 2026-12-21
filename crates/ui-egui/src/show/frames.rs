@@ -16,8 +16,9 @@ use std::time::Duration;
 pub(super) enum FrameKey {
     /// A slide at a settled step and media state.
     Frame(Key),
-    /// Shapes stacked above videos with decoded frames.
-    Overlay(Key, Vec<ShapeId>),
+    /// Shapes stacked above videos with decoded frames. The live prefix is part of the identity:
+    /// the band image has that prefix's coverage baked into its alpha.
+    Overlay(Key, Vec<ShapeId>, Vec<ShapeId>),
     /// Background, master and layout graphics.
     Backdrop(BackKey),
     /// A presenter's first-frame preview.
@@ -424,16 +425,19 @@ pub(super) fn union_coverage(
             for fill_ in crate::camera::cameo_fills(shape, x.w, x.h) {
                 let mut edges = Vec::new();
                 for contour in &fill_.contours {
-                    let mut points: Vec<deckcraft_geom::Point> = contour
+                    // The reveal is shape-local: clip before the shape's translation and group
+                    // affine, or a Cameo away from the origin loses its whole reveal.
+                    let local = match st.clip {
+                        Some(clip) => clip_polygon(contour, x.w, x.h, clip),
+                        None => contour.clone(),
+                    };
+                    let points: Vec<deckcraft_geom::Point> = local
                         .iter()
                         .map(|p| {
                             let q = *parent * (x.affine() * crate::camera::animated(*p, centre, st) + st.offset);
                             deckcraft_geom::Point::new(q.x * sx, q.y * sy)
                         })
                         .collect();
-                    if let Some(clip) = st.clip {
-                        points = clip_polygon(&points, x.w * sx, x.h * sy, clip);
-                    }
                     for i in 0..points.len() {
                         let a = points[i];
                         let b = points[(i + 1) % points.len()];
@@ -627,7 +631,7 @@ pub(crate) fn prepare(
                 continue;
             }
             let skip = band_skip(doc, slide, &band);
-            let overlay = FrameKey::Overlay(key.clone(), skip.clone());
+            let overlay = FrameKey::Overlay(key.clone(), skip.clone(), live_order[..k].to_vec());
             if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
                 let mut image =
                     render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
