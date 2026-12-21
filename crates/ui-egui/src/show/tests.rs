@@ -2596,6 +2596,22 @@ fn stopping_after_a_paused_slide_change_rebases_the_new_slide_to_stop() {
     show.stop_recording_at(14.0);
     assert!((show.slide_start - 14.0).abs() < 1e-9, "the slide origin rebases to Stop");
     assert!((show.step_start - 19.0).abs() < 1e-9, "the animation clock keeps its five-second delay after rebasing: {}", show.step_start);
+    assert!(
+        show.trans.as_ref().is_some_and(|trans| (trans.start - 14.0).abs() < 1e-9 && (trans.start + trans.dur - 19.0).abs() < 1e-9),
+        "the rebased transition stays aligned with the animation clock"
+    );
+
+    let mut skipped = Show::new(&doc, 0, false, false);
+    skipped.begin_recording(10.0);
+    skipped.pause_recording(10.0);
+    let action = skipped.state.next(&doc);
+    assert_eq!(action, ShowAction::Slide(1));
+    assert!(skipped.apply(action, &doc, 12.0));
+    assert!((skipped.step_start - 17.0).abs() < 1e-9);
+    assert!(skipped.finish_transition(13.0), "Next skips the playing transition");
+    assert!(skipped.trans.is_none());
+    skipped.stop_recording_at(14.0);
+    assert!((skipped.step_start - 14.0).abs() < 1e-9, "a skipped transition no longer delays the animation: {}", skipped.step_start);
 }
 
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide

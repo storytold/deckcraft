@@ -374,7 +374,14 @@ fn image_px(bytes: &[u8], svg: bool) -> (f64, f64) {
 /// `viewBox`. The XML reader finds the actual document root, so long comments or processing
 /// instructions before it cannot supply fake attributes.
 fn svg_px(bytes: &[u8]) -> Option<(f64, f64)> {
-    let root = craft_xml::Options::local().parse(bytes).ok()?;
+    let mut events = craft_xml::Options::local().events(bytes);
+    let root = loop {
+        match events.next() {
+            Ok(Some(craft_xml::Event::Start { name, attrs })) => break craft_xml::El { name, attrs, children: Vec::new() },
+            Ok(Some(_)) => {}
+            _ => return None,
+        }
+    };
     if !root.local().eq_ignore_ascii_case("svg") {
         return None;
     }
@@ -973,11 +980,13 @@ mod tests {
             "an exponent with a supported pixel unit is parsed"
         );
         assert_eq!(
-            image_px(b"<svg width=\"400\" height=\"300parsec\" viewBox=\"0 0 400 300\"></svg>", true),
-            (400.0, 300.0),
+            image_px(b"<svg width=\"400\" height=\"300parsec\" viewBox=\"0 0 200 100\"></svg>", true),
+            (200.0, 100.0),
             "an unsupported unit falls back to the viewBox instead of taking the numeric prefix"
         );
         assert_eq!(image_px(b"<svg width=\"1in\" height=\"2in\"></svg>", true), (96.0, 192.0), "absolute units convert to CSS pixels");
+        let nested = format!("<svg width=\"120\" height=\"120\">{}{}</svg>", "<g>".repeat(300), "</g>".repeat(300));
+        assert_eq!(image_px(nested.as_bytes(), true), (120.0, 120.0), "deep descendants do not hide the root dimensions");
     }
 }
 

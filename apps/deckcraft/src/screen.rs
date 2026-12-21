@@ -300,7 +300,9 @@ impl Shared {
     fn pause(&mut self) {
         self.paused = true;
         self.epoch = self.epoch.wrapping_add(1);
-        self.frame = None;
+        // A picture already published before Pause is pre-pause content: the engine drains it
+        // into its pending slot at the pause boundary. In-flight captures are invalidated by
+        // the bumped epoch and will not publish after this point.
     }
 
     fn resume(&mut self) {

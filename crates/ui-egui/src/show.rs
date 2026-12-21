@@ -820,10 +820,20 @@ impl Show {
             if moved_slide || moved_visit {
                 // A slide entered during the pause already has its origins on the new slide:
                 // rebase them to the Stop instant and rebuild its delayed media instead of
-                // shifting them by the whole pause as well. Shift `step_start` by the same
-                // elapsed time so an entry animation keeps waiting for its transition delay.
+                // shifting them by the whole pause as well. Keep a still-running transition and
+                // the entry animation aligned by shifting both by the same elapsed time; a
+                // transition already skipped or finished no longer delays the animation.
                 let elapsed = (now - self.slide_start).max(0.0);
-                self.step_start += elapsed;
+                let transition_requires = self.trans.as_ref().is_some_and(|t| t.start + t.dur.max(0.01) > now);
+                if transition_requires {
+                    if let Some(trans) = self.trans.as_mut() {
+                        trans.start += elapsed;
+                    }
+                    self.step_start += elapsed;
+                } else {
+                    self.trans = None;
+                    self.step_start = now;
+                }
                 self.slide_start = now;
                 self.step_end = now;
                 self.media_slide = None;

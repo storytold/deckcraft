@@ -633,6 +633,13 @@ impl ScreenState {
         active.paused = true;
         if let Some(host) = self.host.as_mut() {
             host.pause();
+            // A picture already published before Pause is pre-pause content: keep it as the
+            // newest pending picture instead of discarding it with the paused period.
+            match host.frame() {
+                Ok(Some(frame)) => active.pending = Some(frame),
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }
@@ -1161,6 +1168,25 @@ mod tests {
         let stopped = pump(&mut s);
         assert_eq!(stopped.frames, 1, "the picture exposed only while paused is not encoded: {stopped:?}");
         assert!(stopped.duration_ms < 200, "the ten paused seconds are not recorded: {} ms", stopped.duration_ms);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    #[test]
+    fn a_pause_keeps_a_picture_published_before_the_pause() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        assert_eq!(s.frames(), 1);
+        // The host published a newer picture after the last tick; Pause must retain it as
+        // pre-pause work, and Stop without another capture must encode it.
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [2, 2, 2, 255]));
+        s.pause().expect("pause");
+        assert!(s.active.as_ref().is_some_and(|a| a.pending.is_some()), "the pre-pause picture is pending");
+        s.stop().expect("stop");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 2, "the pre-pause picture survives Pause and Stop: {stopped:?}");
         let _ = std::fs::remove_file(&stopped.path);
     }
 
