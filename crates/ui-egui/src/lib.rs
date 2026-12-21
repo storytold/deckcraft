@@ -251,6 +251,8 @@ pub struct SlideApp {
     /// A control-channel command queued a show start; the next StartShow request takes that
     /// provenance so the show cannot open the local camera or microphone without a local action.
     pub(crate) next_show_from_control: bool,
+    /// Why a queued StartShow request was refused by the host, returned to the control caller.
+    pub(crate) queued_start_error: Option<String>,
     /// An eyedropper waiting for a sample from the slide.
     pub eyedropper: Option<eyedropper::Armed>,
     /// Whether the platform integrates its window controls into the title bar.

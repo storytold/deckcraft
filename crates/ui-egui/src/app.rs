@@ -200,6 +200,7 @@ impl SlideApp {
             show_instance: 0,
             injected_active: false,
             next_show_from_control: false,
+            queued_start_error: None,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
             backstage: None,
