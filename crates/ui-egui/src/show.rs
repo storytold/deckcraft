@@ -103,6 +103,8 @@ pub struct Show {
     pause_slide: Option<usize>,
     /// The show clock at the pause, so time-driven steps do not run while the take is held.
     pause_clock: Option<f64>,
+    /// The slide clock when paused, so navigation that returns to the same slide is detected.
+    pause_slide_start: Option<f64>,
     /// The slide a command-driven navigation left, for the narration drain that follows it.
     narration_source: Option<usize>,
     /// The logical slide the view is on; unlike `frames.shown_slide`, hidden passes advance it.
@@ -328,6 +330,7 @@ impl Show {
             record_paused_at: None,
             pause_slide: None,
             pause_clock: None,
+            pause_slide_start: None,
             narration_source: None,
             logical_slide: from,
             last_now: 0.0,
@@ -733,6 +736,7 @@ impl Show {
             self.record_paused_at = Some(now);
             self.pause_slide = Some(self.state.slide);
             self.pause_clock = Some(self.clock(now));
+            self.pause_slide_start = Some(self.slide_start);
         }
     }
 
@@ -742,6 +746,8 @@ impl Show {
         self.pause_clock = None;
         let dt = (now - at).max(0.0);
         let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+        // Returning to the paused slide is still a fresh visit: navigation reset its clock.
+        let moved = moved || self.pause_slide_start.take().is_some_and(|start| (self.slide_start - start).abs() > f64::EPSILON);
         if moved {
             self.step_start = now;
             self.slide_start = now;
@@ -768,6 +774,7 @@ impl Show {
         self.capturing = false;
         self.record_paused_at = None;
         self.pause_slide = None;
+        self.pause_slide_start = None;
         self.pause_clock = None;
     }
 

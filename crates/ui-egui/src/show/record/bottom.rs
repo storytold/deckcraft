@@ -214,7 +214,7 @@ pub(super) fn ui(
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
     }
-    if next.clicked() && next_on {
+    if next.clicked() && next_on && !show.finish_transition(now) {
         let action = show.state.next(doc);
         if matches!(action, deckcraft_anim::ShowAction::Slide(_)) {
             show.stash_annotations(doc, now);

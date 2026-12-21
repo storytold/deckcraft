@@ -210,6 +210,8 @@ pub(crate) fn run_command(
             show.strokes.clear();
             // Erase removes the take's pending copies too, or erased ink returns in the saved deck.
             show.ink_strokes.clear();
+            let slide = show.state.slide;
+            show.recorded.retain(|r| r.0 != slide);
             None
         }
         Grid => {

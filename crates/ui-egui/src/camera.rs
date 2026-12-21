@@ -42,6 +42,8 @@ pub struct CameraHost {
     /// The running show's identity and current slide, so a new show — or an explicit jump to a
     /// hidden slide — recomputes whether it has a cameo.
     show_instance: Option<(u64, usize)>,
+    /// Identity of the document the show renders; `window.next` can change it without a new show.
+    show_doc: usize,
     /// The running show contains at least one cameo, so the camera is live on it.
     show_wants: bool,
     /// The last value of `preview || show_wants` a start/stop acted on.
@@ -66,6 +68,7 @@ impl Default for CameraHost {
             texture: None,
             preview: false,
             show_instance: None,
+            show_doc: 0,
             show_wants: false,
             wanted: false,
             over: vec![],
@@ -99,12 +102,6 @@ impl CameraHost {
 
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
-    }
-
-    /// The show whose camera need is already known; the logic pass compares this to the live
-    /// show's identity and slide before cloning the presentation.
-    pub(crate) fn show_instance(&self) -> Option<(u64, usize)> {
-        self.show_instance
     }
 
     /// A sentence for a tooltip or the status bar.
@@ -186,10 +183,12 @@ impl CameraHost {
     /// Cameo only there must not start the camera. A show that contains a cameo wants the camera
     /// even when the editor's preview toggle is off, as in PowerPoint's slide show.
     pub fn set_show(&mut self, instance: Option<(u64, usize)>, doc: Option<&Presentation>) {
-        if self.show_instance == instance {
+        let doc_key = doc.map(|d| d as *const Presentation as usize).unwrap_or(0);
+        if self.show_instance == instance && self.show_doc == doc_key {
             return;
         }
         self.show_instance = instance;
+        self.show_doc = doc_key;
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
@@ -1245,9 +1244,6 @@ impl SlideApp {
 /// slide. The slide matters: an explicit jump can land on a hidden slide whose Cameo must not
 /// start the camera.
 pub(crate) fn wants_show_camera(app: &mut SlideApp, current: Option<(u64, usize)>) {
-    if app.camera.show_instance() == current {
-        return;
-    }
     let doc = app.session.active().map(|d| d.doc.clone());
     app.camera.set_show(current, doc.as_deref());
 }
@@ -1505,6 +1501,23 @@ mod tests {
         assert!(!host.preview_on());
         host.set_show(None, None);
         assert_eq!(fake.stops(), 1);
+    }
+
+    #[test]
+    fn a_show_switching_documents_recomputes_its_camera_need() {
+        // `window.next` keeps the show instance and slide index but swaps the rendered document.
+        let mut with = deckcraft_engine::Session::with_new();
+        with.execute("insert.cameo", &serde_json::json!({})).expect("cameo");
+        let with = with.active().expect("document").doc.clone();
+        let without = deckcraft_engine::Session::with_new().active().expect("document").doc.clone();
+        let fake = FakeCamera::default();
+        let mut host = CameraHost::new(Some(Box::new(fake.clone())));
+        host.set_show(Some((1, 0)), Some(with.as_ref()));
+        assert_eq!(fake.starts(), 1);
+        host.set_show(Some((1, 0)), Some(without.as_ref()));
+        assert_eq!(fake.stops(), 1, "the new document has no Cameo");
+        host.set_show(Some((1, 0)), Some(with.as_ref()));
+        assert_eq!(fake.starts(), 2, "returning to the Cameo document restarts capture");
     }
 
     #[test]

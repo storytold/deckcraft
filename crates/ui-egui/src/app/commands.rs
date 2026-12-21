@@ -316,7 +316,9 @@ impl SlideApp {
                         show.record_view.finish_capture();
                         self.show = None;
                     } else {
-                        show.record_view.captured = true;
+                        show.record_view.stage_failed_take();
+                        show.capturing = false;
+                        show.end_recording();
                         self.show = Some(show);
                         return Err("the recording could not be saved; the take is still open".into());
                     }
