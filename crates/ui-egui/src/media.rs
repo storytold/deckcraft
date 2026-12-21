@@ -418,6 +418,9 @@ impl MediaHost {
     /// Carry out a `media.*` request from the engine for presentation `doc_uid`.
     /// `slide` is the slide the request comes from: shape ids are only unique per slide.
     pub fn request(&mut self, doc_uid: u64, doc: &Presentation, slide: usize, action: &str, (id, ms): (ShapeId, Option<u64>), owner: Owner) -> bool {
+        if self.owners.values().any(|owned| owned.owner == Owner::Show) && self.doc.is_some_and(|doc| doc != doc_uid) {
+            return false;
+        }
         self.ensure_doc(doc_uid);
         let Some(clip) = clip_on(doc, slide, id) else { return false };
         let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return false };
