@@ -101,13 +101,13 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
             if slide_id == Some(cue_slide) {
                 cancel_pending_media(show, id, slide_id);
             }
-            if show.media_origin.get(&id) == Some(&cue_slide) {
+            if show.media_origin.get(&id) == Some(&cue_slide) || slide_id == Some(cue_slide) {
                 app.media.stop(id);
                 show.media_origin.remove(&id);
             }
             continue;
         }
-        if effect == "pause" && show.media_origin.get(&id) == Some(&cue_slide) {
+        if effect == "pause" && slide_id != Some(cue_slide) && show.media_origin.get(&id) == Some(&cue_slide) {
             app.media.pause(id);
             continue;
         }

@@ -500,6 +500,9 @@ fn media_bar(
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);
     }
     if let Some(position) = result.seek.landed().copied().or_else(|| result.nudge.map(|dt| (position + dt).max(0.0))) {
+        if let Some(slide_id) = doc.slides.get(show.state.slide).map(|s| s.id) {
+            show.media_origin.insert(id, slide_id);
+        }
         app.media.seek(doc_uid, doc, id, clip, position, crate::media::Owner::Show);
     }
 }

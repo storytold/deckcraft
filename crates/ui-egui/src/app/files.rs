@@ -474,6 +474,7 @@ impl SlideApp {
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
+        crate::panels::flush_alt_text(self);
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
         let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
         for uid in dirty {
@@ -578,6 +579,12 @@ impl SlideApp {
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
                     // The command resolved `shape` on the editor's slide, also while a show runs.
                     if let Some((uid, doc, slide)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide)) {
+                        if self.show.is_some()
+                            && let Some(slide_id) = doc.slides.get(slide).map(|s| s.id)
+                            && let Some(show) = self.show.as_mut()
+                        {
+                            show.media_origin.insert(shape, slide_id);
+                        }
                         self.media.request(uid, &doc, slide, &action, (shape, ms), owner);
                     }
                 }
