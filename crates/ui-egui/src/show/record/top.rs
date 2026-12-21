@@ -17,6 +17,7 @@ mod record;
 mod reset;
 mod timer;
 
+use craft::ui::runtime::windows::WindowHost;
 use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, Rect, RichText, Ui, UiBuilder, vec2};
 
 use super::devices;
@@ -95,6 +96,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             match action {
                 Shortcut::Record => {
                     let was_idle = rec.status == RecordStatus::Idle;
+                    if was_idle && !WindowHost::of(ui.ctx()).injected_idle() {
+                        continue;
+                    }
                     rec.toggle_record(show, now);
                     if was_idle && rec.status == RecordStatus::Recording {
                         show.refresh_take_slides(doc);
@@ -155,7 +159,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     pause::ui(&mut right_ui, show, rec, now);
     let was_idle = rec.status == RecordStatus::Idle;
-    let started = record::ui(&mut right_ui, show, rec, now);
+    let injected = !WindowHost::of(ui.ctx()).injected_idle();
+    let started = record::ui(&mut right_ui, show, rec, now, !injected);
     if started && was_idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc);
     }

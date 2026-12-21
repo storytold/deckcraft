@@ -197,8 +197,8 @@ pub struct Show {
     links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>)>,
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
-    /// Media effects set off and not yet carried out: (shape, effect id).
-    media_cues: Vec<(ShapeId, String)>,
+    /// Media effects set off and not yet carried out: (shape, effect id, scheduled slide id).
+    media_cues: Vec<(ShapeId, String, SlideId)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time, scheduled slide id).
     pub(crate) pending_media: Vec<(ShapeId, f64, SlideId)>,
     /// A show started through the external control channel (agent/automation) must not open the
@@ -984,9 +984,12 @@ impl Show {
             return;
         }
         let slide = self.state.slide;
+        let Some(slide_id) = doc.slides.get(slide).map(|s| s.id) else { return };
         let cues = self.timeline(doc).media_cues(step, from, t);
-        let effects: Vec<(ShapeId, String)> =
-            cues.iter().filter_map(|e| doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, a.effect.clone()))).collect();
+        let effects: Vec<(ShapeId, String, SlideId)> = cues
+            .iter()
+            .filter_map(|e| doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, a.effect.clone(), slide_id)))
+            .collect();
         self.media_cues.extend(effects);
         self.media_clock = if t.is_finite() { Some((k, t)) } else { None };
     }

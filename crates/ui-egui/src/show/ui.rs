@@ -490,7 +490,8 @@ fn media_bar(
     let result = controls.show(&mut child);
     let changed = result.toggle || result.seek.landed().is_some() || result.nudge.is_some();
     if changed {
-        super::media::cancel_pending_media(show, id);
+        let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
+        super::media::cancel_pending_media(show, id, slide_id);
     }
     if result.toggle {
         app.media.toggle(doc_uid, doc, id, clip, crate::media::Owner::Show);

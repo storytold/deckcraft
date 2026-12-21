@@ -911,7 +911,7 @@ fn media_in_the_click_sequence_plays_with_its_step() {
     assert!(show.apply(a, &doc, 1.0));
     show.cue_media(&doc, 0, 0.0);
     show.cue_media(&doc, 0, 0.5);
-    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string())]);
+    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string(), doc.slides[0].id)]);
     // The step doesn't wait for the video: the step clock ends it at once.
     assert_eq!(show.timeline(&doc).step_duration(0), 0.0);
     let a = show.state.step_done(&doc);
@@ -925,7 +925,7 @@ fn media_in_the_click_sequence_plays_with_its_step() {
     assert!(show.media_cues.is_empty());
     let a = show.state.step_done(&doc);
     assert!(show.apply(a, &doc, 2.6));
-    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string())]);
+    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string(), doc.slides[0].id)]);
     // Going back doesn't set anything off.
     let a = show.state.prev(&doc);
     assert!(show.apply(a, &doc, 3.0));

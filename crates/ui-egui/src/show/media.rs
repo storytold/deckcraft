@@ -1,4 +1,4 @@
-use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, pos2, vec2};
+use super::{Click, HitShape, Hyperlink, PlacedShape, Presentation, Rect, ShapeId, Show, SlideApp, SlideId, pos2, vec2};
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CanvasView, Proposal};
 use craft::timeline::ui::transport::MediaControls;
@@ -86,17 +86,21 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 
 /// Drop a clip's pending automatic start: the presenter took it over by hand, so the deadline
 /// must not fire the clip back up (or resume a manual pause) later.
-pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
-    show.pending_media.retain(|(pending, ..)| *pending != id);
+pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId, slide_id: Option<SlideId>) {
+    show.pending_media.retain(|(pending, _, scheduled)| *pending != id || slide_id != Some(*scheduled));
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
 /// the clip is already playing, Pause toggles, Stop stops.
 pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
-    for (id, effect) in std::mem::take(&mut show.media_cues) {
-        let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
+    let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
+    for (id, effect, cue_slide) in std::mem::take(&mut show.media_cues) {
+        if slide_id != Some(cue_slide) {
+            continue;
+        }
+        let Some(clip) = crate::media::clip_on(doc, show.state.slide, id) else { continue };
         // The presenter took over the clip: a start scheduled for it must not fire later.
-        cancel_pending_media(show, id);
+        cancel_pending_media(show, id, slide_id);
         match effect.as_str() {
             "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
             "stop" => app.media.stop(id),
@@ -440,7 +444,8 @@ mod tests {
         let id = show.pending_media[0].0;
         // The presenter takes over before the deadline: start, then pause.
         app.media.play(uid, &doc, id, &clip_of(&doc, id), None, crate::media::Owner::Show);
-        super::cancel_pending_media(&mut show, id);
+        let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
+        super::cancel_pending_media(&mut show, id, slide_id);
         app.media.toggle(uid, &doc, id, &clip_of(&doc, id), crate::media::Owner::Show);
         assert!(show.pending_media.is_empty(), "the manual take owns the clip now");
         // Past the deadline the automatic start must not fire the clip back up.

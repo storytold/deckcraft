@@ -262,6 +262,7 @@ impl SlideApp {
         let outcome = crate::show::save_take(self, &mut show, now);
         if outcome == crate::show::TakeSave::Failed {
             show.record_view.captured = true;
+            show.stop_take_capture(now);
             self.show = Some(show);
         } else {
             show.record_view.finish_capture();
@@ -415,7 +416,7 @@ impl SlideApp {
 
     /// Pumps background work even while the window is hidden, then runs its one close path.
     /// Apply a `cameo.preview` request from the engine to the live camera host.
-    fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
+    pub(crate) fn apply_camera_request(&mut self, on: Option<bool>, device: Option<String>) {
         if on != Some(false) && device.is_some() {
             self.camera.set_device(device);
         }

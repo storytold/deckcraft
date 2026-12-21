@@ -425,6 +425,9 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(err(error));
     }
     if method == "ui.screenshot" {
+        if app.camera.live_visible() {
+            return Some(err("screenshots are unavailable while the camera preview is live"));
+        }
         let params = match ScreenshotParams::from_params(&params) {
             Ok(params) => params,
             Err(error) => return Some(err(error)),
@@ -602,7 +605,8 @@ fn camera_preview_command_starts(id: &str, params: &Value) -> bool {
 
 fn batch_preview_changes_capture(command: &Value) -> bool {
     match command.get("id").and_then(Value::as_str) {
-        Some("cameo.preview") => command.get("params").is_some_and(preview_command_changes_capture),
+        // Missing params means `{}` at execution: a toggle, which may start capture.
+        Some("cameo.preview") => command.get("params").is_none_or(preview_command_changes_capture),
         Some("edit.batch") => {
             command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(batch_preview_changes_capture))
         }

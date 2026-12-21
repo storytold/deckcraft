@@ -276,6 +276,11 @@ impl CameraHost {
         self.preview || self.show_wants
     }
 
+    /// Whether a live camera layer is being drawn in the app window.
+    pub(crate) fn live_visible(&self) -> bool {
+        self.visible()
+    }
+
     /// Reopen the camera after a device or format change, if a session is wanted.
     fn restart(&mut self) {
         if !self.wanted {

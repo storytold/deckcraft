@@ -229,7 +229,9 @@ impl CanvasTool for ShowTool<'_> {
         if self.on_slide()
             && let Some((id, _)) = media_hit(self.show, self.doc, at, self.under.as_ref())
         {
-            self.show.media_cues.push((id, "pause".into()));
+            if let Some(slide_id) = self.doc.slides.get(self.show.state.slide).map(|s| s.id) {
+                self.show.media_cues.push((id, "pause".into(), slide_id));
+            }
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
                 LinkJump::Show(action) => self.out.actions.push(action),
