@@ -79,8 +79,9 @@ fn record_nav_enabled(show: &Show, doc: &Presentation) -> (bool, bool) {
     let slide = show.state.slide;
     let count = doc.slides.len();
     let steps = deckcraft_anim::ShowState::steps(doc, slide);
-    let prev = slide > 0 || show.state.step > 0 || show.trans.is_some();
-    let next = slide.saturating_add(1) < count || show.state.step < steps || show.trans.is_some();
+    let prev = slide > 0 || show.state.step > 0 || show.state.playing || show.trans.is_some();
+    let looping = doc.show.loop_until_esc || doc.show.show_type == "kiosk";
+    let next = slide.saturating_add(1) < count || show.state.step < steps || show.trans.is_some() || looping;
     (prev, next)
 }
 

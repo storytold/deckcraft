@@ -35,8 +35,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, a
         if !allow {
             return false;
         }
-        rec.toggle_record(show, now);
-        return true;
+        return rec.toggle_record(show, now);
     }
     false
 }

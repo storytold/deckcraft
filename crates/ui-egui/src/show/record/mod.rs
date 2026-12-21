@@ -245,14 +245,20 @@ impl RecordView {
         self.ink.active = false;
     }
 
-    /// Record or stop, the red button's one action.
-    pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) {
+    /// Record or stop, the red button's one action. Returns whether capture changed state.
+    pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) -> bool {
         match self.status {
             // A stopped take stays staged until leaving the Record view saves it; starting a
             // new take here would clear its timings, narration, ink and laser first.
-            RecordStatus::Idle if self.captured || show.take_save_failed() => {}
-            RecordStatus::Idle => self.start(show, now),
-            RecordStatus::Recording | RecordStatus::Paused => self.stop(show, now),
+            RecordStatus::Idle if self.captured || show.take_save_failed() => false,
+            RecordStatus::Idle => {
+                self.start(show, now);
+                true
+            }
+            RecordStatus::Recording | RecordStatus::Paused => {
+                self.stop(show, now);
+                true
+            }
         }
     }
 
@@ -390,7 +396,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if was_status == RecordStatus::Idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc, app.session.active().map_or(0, |d| d.uid));
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
-        if !rec.mic_enabled() {
+        if !rec.mic_enabled() || (show.mic_tried && !show.mic_ok) {
             show.mic_off_at.get_or_insert(now);
         }
         if show.mic_tried {
