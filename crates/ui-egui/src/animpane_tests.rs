@@ -360,7 +360,7 @@ fn last_key(h: &Harness<'_, SlideApp>) -> deckcraft_model::anim::Keyframe {
 fn dragging_a_keyframe_mark_on_the_slide_moves_the_shape_at_that_keyframe() {
     let mut h = keyed_harness();
     let before = last_key(&h);
-    let mark = h.get_by_label("Keyframe at 2.00 s").rect().center();
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 1)").rect().center();
     drag(&mut h, mark, mark + egui::vec2(-40.0, 30.0));
     let after = last_key(&h);
     assert!(after.x < before.x && after.y > before.y, "the key followed the drag left and down: {before:?} → {after:?}");
@@ -371,7 +371,7 @@ fn arrow_keys_nudge_a_focused_keyframe_mark_and_leave_the_shape_alone() {
     let mut h = keyed_harness();
     let shape_before = h.state().session.active().unwrap().current_slide().unwrap().shapes.clone();
     let before = last_key(&h);
-    h.get_by_label("Keyframe at 2.00 s").click();
+    h.get_by_label("Keyframe at 2.00 s (effect 1)").click();
     h.run_steps(2);
     h.key_press(egui::Key::ArrowUp);
     h.run_steps(2);
@@ -429,10 +429,28 @@ fn moving_a_mark_on_the_slide_keeps_showing_the_playhead_and_leaves_the_shape_in
     let mut h = keyed_harness();
     let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.clone();
     click_key(&mut h, 1);
-    let mark = h.get_by_label("Keyframe at 2.00 s").rect().center();
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 1)").rect().center();
     drag(&mut h, mark, mark + egui::vec2(0.0, 40.0));
     assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes, shapes, "the shape itself did not move");
     let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
     let at = shown(&h, id).expect("the canvas still holds the playhead");
     assert!(at.offset.y > 10.0, "and shows the moved keyframe: {}", at.offset.y);
+}
+
+#[test]
+fn clicking_a_mark_of_a_later_keyframes_effect_shows_that_effect_at_its_own_time() {
+    let mut h = keyed_harness();
+    h.state_mut().run("animation.add", json!({"effect": "keyframes", "start": "afterPrevious"})).unwrap();
+    h.state_mut().run("animation.keyframe", json!({"index": 1, "at": 2000, "y": 200})).unwrap();
+    h.run_steps(3);
+    let mark = h.get_by_label("Keyframe at 2.00 s (effect 2)").rect().center();
+    h.hover_at(mark);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: mark, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(4);
+    let (_, at, _) = h.state().anim_preview_report().expect("the canvas holds the slide at the keyframe");
+    assert!(at > 3.5, "the second effect's 2 s keyframe comes after the first effect: {at}");
 }

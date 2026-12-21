@@ -34,6 +34,11 @@ impl AnimPaneState {
     pub(crate) fn picked_on(&self, uid: u64, slide: usize) -> Option<usize> {
         self.picked.filter(|&(d, s, _)| d == uid && s == slide).map(|(_, _, i)| i)
     }
+
+    /// Picks effect `index` of document `uid`'s slide `slide`, as a click on its row does.
+    pub(crate) fn pick(&mut self, uid: u64, slide: usize, index: usize) {
+        self.picked = Some((uid, slide, index));
+    }
 }
 
 struct Rows {

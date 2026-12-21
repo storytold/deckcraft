@@ -41,8 +41,8 @@ pub struct KeyTimeline {
     fitted: Option<TimeView>,
     /// The playhead was moved: the canvas shows the slide at that moment.
     scrubbing: bool,
-    /// The playhead was put on a keyframe from outside the timeline (a mark on the slide).
-    jumped: bool,
+    /// A keyframe time to put the playhead on, from outside the timeline (a mark on the slide).
+    jump: Option<u32>,
     /// The pane's height, once resized.
     pub(crate) height: Option<f32>,
     /// The keyframe (its time) the lane's menu was opened on; `None` on the empty lane.
@@ -60,12 +60,13 @@ impl KeyTimeline {
     }
 }
 
-/// Puts the playhead on the keyframe at `ms`, so the slide shows that moment.
-pub(crate) fn stand_on(app: &mut SlideApp, ms: u32) {
-    let keys = &mut app.anim_pane.keys;
-    keys.playhead = tick_of(ms);
-    keys.scrubbing = true;
-    keys.jumped = true;
+/// Shows effect `index`'s timeline with its playhead on the keyframe at `ms`, so the slide
+/// shows that moment.
+pub(crate) fn stand_on(app: &mut SlideApp, index: usize, ms: u32) {
+    if let Some(st) = app.session.active() {
+        app.anim_pane.pick(st.uid, st.selection.slide, index);
+    }
+    app.anim_pane.keys.jump = Some(ms);
 }
 
 /// What a menu row asks for, done once the menu has been shown.
@@ -177,12 +178,21 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
     }
     let state = &mut app.anim_pane.keys;
     if state.owner != Some(owner) {
-        *state = KeyTimeline { owner: Some(owner), height: state.height, copied: state.copied.take(), ..Default::default() };
+        *state = KeyTimeline {
+            owner: Some(owner),
+            height: state.height,
+            copied: state.copied.take(),
+            jump: state.jump.take(),
+            marks: std::mem::take(&mut state.marks),
+            ..Default::default()
+        };
     }
+    let jumped = state.jump.take().map(|ms| state.playhead = tick_of(ms)).is_some();
     // Keys retimed, undone or merged elsewhere: a kept time could name another key now.
     let times: Vec<u32> = keys.iter().map(|k| k.at_ms).collect();
-    if state.seen != times {
-        if state.own_edit {
+    // A move of its own whose key times came back (undo before this pass) leaves stale times too.
+    if state.seen != times || state.own_edit {
+        if state.own_edit && state.seen != times {
             state.selection.retain(|id| u32::try_from(id.get()).is_ok_and(|ms| times.contains(&ms)));
         } else {
             state.selection.clear();
@@ -209,7 +219,7 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
     let (before, after) = (keys.iter().any(|k| k.at_ms < at), keys.iter().any(|k| k.at_ms > at));
 
     let mut commands: Vec<(&'static str, Value)> = Vec::new();
-    let mut moved_playhead = std::mem::take(&mut app.anim_pane.keys.jumped);
+    let mut moved_playhead = jumped;
     let format = TimeFormat::timecode(FrameRate::FPS_30).display(TimeDisplay::Seconds);
     Row::new().show(ui, |ui, _| {
         // The values column: the shape, the navigator, and its values at the playhead.

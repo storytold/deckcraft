@@ -27,7 +27,17 @@ struct Track {
 }
 
 pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
+    // Marks of an earlier pass must not keep taking presses once they are gone.
+    app.anim_pane.keys.marks.clear();
+    // One drag at a time: which mark, and how far it has gone (slide points).
+    let drag_id = ui.scope_id().with("keyframe-mark-drag");
+    let drag: Option<(egui::Id, Vec2)> = ui.data(|d| d.get_temp(drag_id));
+    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        // Let go with the mark gone (another slide, the shape deselected): nothing to keep.
+        ui.data_mut(|d| d.remove::<(egui::Id, Vec2)>(drag_id));
+    }
     let Some(st) = app.session.active() else { return };
+    let slide_no = st.selection.slide;
     let Some(slide) = st.current_slide() else { return };
     let tracks: Vec<Track> = slide
         .animations
@@ -49,27 +59,27 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         let mut keys = t.keys.clone();
         let mut active = None;
         for (i, k) in t.keys.iter().enumerate() {
-            let id = ui.scope_id().with(("keyframe-mark", t.index, k.at_ms));
+            let id = ui.scope_id().with(("keyframe-mark", slide_no, t.index, k.at_ms));
             let rect = egui::Rect::from_center_size(at((k.x, k.y)), egui::vec2(GRAB, GRAB));
-            let label = format!("{} {:.2} s", tl!("Keyframe at"), f64::from(k.at_ms) / 1000.0);
+            let label = format!("{} {:.2} s ({} {})", tl!("Keyframe at"), f64::from(k.at_ms) / 1000.0, tl!("effect"), t.index + 1);
             marks.push(rect);
             let r = ui.interact(rect, id, egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Move);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             if r.clicked() || r.drag_started() {
                 r.request_focus();
                 // Like the timeline: picking a keyframe shows the slide at that moment.
-                stand = Some(k.at_ms);
+                stand = Some((t.index, k.at_ms));
             }
             // The drag so far, in slide points, shown on the track until it is let go.
-            let mut moved: Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+            let mut moved: Vec2 = drag.filter(|(of, _)| *of == id).map(|(_, v)| v).unwrap_or_default();
             if r.dragged() {
                 let d = space.view.unmap_vec(r.drag_delta());
                 moved += Vec2::new(d.x, d.y);
-                ui.data_mut(|data| data.insert_temp(id, moved));
+                ui.data_mut(|data| data.insert_temp(drag_id, (id, moved)));
             }
             let mut commit = r.drag_stopped().then_some(moved);
             if r.drag_stopped() {
-                ui.data_mut(|data| data.remove::<Vec2>(id));
+                ui.data_mut(|data| data.remove::<(egui::Id, Vec2)>(drag_id));
             }
             if r.has_focus() {
                 // The arrows nudge the mark instead of moving focus to another control.
@@ -112,8 +122,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         });
     }
     app.anim_pane.keys.marks = marks;
-    if let Some(ms) = stand {
-        crate::panels::keyframes::stand_on(app, ms);
+    if let Some((index, ms)) = stand {
+        crate::panels::keyframes::stand_on(app, index, ms);
     }
     for p in commands {
         if let Err(e) = app.run("animation.keyframe", p) {
