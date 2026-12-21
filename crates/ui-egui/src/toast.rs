@@ -71,6 +71,8 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     if !toast.sticky && crate::now_ms() - toast.at > SHOW_MS {
         app.toast = None;
         show_queued(app);
+        // Paint the queued notice on the next frame instead of waiting for unrelated input.
+        ctx.request_repaint();
         return;
     }
     let t = Tokens::get(ctx);

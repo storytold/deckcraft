@@ -243,9 +243,9 @@ impl RecordView {
     /// Record or stop, the red button's one action.
     pub(super) fn toggle_record(&mut self, show: &mut Show, now: f64) {
         match self.status {
-            // A failed save keeps the only copy of the take staged for recovery; starting a new
-            // take here would clear it before the presenter can retry or discard it.
-            RecordStatus::Idle if show.take_save_failed() => {}
+            // A stopped take stays staged until leaving the Record view saves it; starting a
+            // new take here would clear its timings, narration, ink and laser first.
+            RecordStatus::Idle if self.captured || show.take_save_failed() => {}
             RecordStatus::Idle => self.start(show, now),
             RecordStatus::Recording | RecordStatus::Paused => self.stop(show, now),
         }

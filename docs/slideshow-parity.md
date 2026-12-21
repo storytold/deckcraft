@@ -60,7 +60,7 @@ ready** (estimated), **10–16 h** to parity.
 |---|---|---|
 | Rehearse Timings, keep timings | yes | yes |
 | Record Slide Show (narration, ink, laser, camera; Cameo) | yes | **partial**: timings, narration, ink and laser are saved; the Cameo preview works through `CameraIn`, but the take does not record a camera track. Video export remains separate. |
-| Clear timing / narration | yes | yes (timing, narration, recording media and Cameo reset) |
+| Clear timing / narration | yes | yes (Clear Timing and Clear Narration separately; Clear Recording and Reset to Cameo are separate commands) |
 | Export the recorded show to video | yes | no (see [file-format-parity.md](file-format-parity.md)) |
 
 ## Reading View
