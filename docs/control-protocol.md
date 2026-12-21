@@ -75,6 +75,12 @@ Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless note
 Presenter View's recorded local viewport while that window is open. A remote browser presenter
 without a locally registered viewport is unavailable for window input and screenshots.
 
+In the Web build, non-UI `window.deckcraft` requests, including inspection, engine commands
+and `ui.render`, wake application logic on arrival even when the background audience has no
+animation frames and its page timers are throttled. UI input, settled accessibility trees and
+`ui.screenshot` still need a presented UI pass; make the page visible for those operations.
+A browser-suspended or discarded page cannot process requests until the browser resumes it.
+
 The MCP server (`deckcraft-cli mcp`, see [mcp.md](mcp.md)) wraps the same methods for Claude
 and other agents; `deckcraft-cli app --method METHOD [PARAMS]` sends one request from a shell.
 

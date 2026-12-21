@@ -329,6 +329,50 @@ mod wasm_smoke_tests {
         }
     }
 
+    async fn exercise_browser_command_errors() -> Result<(), wasm_bindgen::JsValue> {
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen_futures::JsFuture;
+
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let (requests, replies) = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
+        let mut session = Session::new();
+        for (command, params, succeeds) in [
+            ("file.new", serde_json::json!({}), true),
+            ("font.add", serde_json::json!({"data": "AAAA"}), false),
+            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
+            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
+        ] {
+            let params = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params)?.dyn_into::<js_sys::Promise>()?;
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            let command = request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing command"))?;
+            let params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing params"))?;
+            let result = session.execute(command, params).map_err(|error| error.to_string());
+            request.reply.send(result_reply(result)).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            replies.notify();
+            if JsFuture::from(promise).await.is_ok() != succeeds {
+                return Err(JsValue::from_str("malformed command did not reject or the session stopped accepting valid commands"));
+            }
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
+        let result = exercise_browser_command_errors().await;
+        assert!(result.is_ok(), "browser command recovery failed: {result:?}");
+    }
+
     async fn exercise_browser_reply_notification() -> Result<(), wasm_bindgen::JsValue> {
         use std::cell::Cell;
         use std::rc::Rc;
