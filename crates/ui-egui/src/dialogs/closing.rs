@@ -142,8 +142,10 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     // Don't Save for a live show take must not keep collecting speech while
                     // Quit waits on the other presentations. Pause the capture; a later Cancel
                     // resumes it only if this same take is still current.
-                    let paused = app.show.as_ref().is_some_and(|show| show.capturing);
-                    if let Some(doc) = app.session.active().filter(|doc| doc.uid == uid).map(|doc| doc.doc.clone())
+                    let paused = app.show.as_ref().is_some_and(|show| show.has_unsaved_take_for(uid) && show.capturing);
+                    // The show may own A while another document is active; pause using A's document
+                    // dimensions, never the active document's.
+                    if let Some(doc) = app.session.documents().iter().find(|doc| doc.uid == uid).map(|doc| doc.doc.clone())
                         && paused
                     {
                         let now = ctx.input(|input| input.time);

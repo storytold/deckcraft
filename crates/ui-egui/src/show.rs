@@ -838,11 +838,14 @@ impl Show {
         let mut rec = std::mem::take(&mut self.record_view);
         rec.pause(self, now);
         let slide = self.state.slide;
-        take_narration(mic.as_deref_mut(), self, slide, now);
-        if let Some(mic) = mic {
-            mic.stop();
+        // The microphone may belong to a standalone recorder when this show's toggle is off.
+        if self.owns_microphone() {
+            take_narration(mic.as_deref_mut(), self, slide, now);
+            if let Some(mic) = mic {
+                mic.stop();
+            }
+            self.mic_ok = false;
         }
-        self.mic_ok = false;
         self.stash_ink(doc, slide, true, now);
         self.stash_laser(slide, true, now);
         self.end_take_timing(now);
