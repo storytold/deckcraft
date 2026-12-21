@@ -691,6 +691,14 @@ impl Show {
             self.step_start += dt;
             self.slide_start += dt;
             self.step_end += dt;
+            // Absolute deadlines move with the origins, so a clip due during the hold keeps its
+            // remaining active delay instead of firing immediately on Resume.
+            for (_, due) in &mut self.pending_media {
+                *due += dt;
+            }
+            for (_, _, due) in &mut self.media_cues {
+                *due += dt;
+            }
         }
         if dt.is_finite() {
             self.show_start += dt;
@@ -1288,10 +1296,11 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             } else {
                 head = std::mem::take(&mut entry.2);
             }
-            if !head.is_empty() || samples.len() > narration_sample_cap() {
+            let room = narration_sample_cap().saturating_sub(head.len());
+            if samples.len() > room {
                 show.narration_cut = true;
             }
-            head.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(head.len())));
+            head.extend(samples.into_iter().take(room));
             *entry = (slide, rate, head);
         }
         None => {

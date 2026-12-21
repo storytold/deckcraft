@@ -10,10 +10,10 @@ use serde_json::json;
 
 pub(super) fn accessibility_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     let _ = app;
-    row.group(RibbonGroup::new("camera.accessibility", "Accessibility", Icon::AltText.id().into()), |ui| {
+    row.group(RibbonGroup::new("camera.accessibility", tl!("Accessibility"), Icon::AltText.id().into()), |ui| {
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "altText"})))
             .icon(Icon::AltText.id())
-            .label("Alt\nText")
+            .label(tl!("Alt\nText"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });

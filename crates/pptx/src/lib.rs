@@ -948,7 +948,7 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
     let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
     let Some(csld_end) = xml[at..].find("</p:cSld>").map(|i| at + i) else { return xml.into_bytes() };
     let _ = end;
-    if xml[at..csld_end].contains("dc:laser") {
+    if find_ns_tag(&xml[at..csld_end], &[], "laser", NS_DC).is_some() {
         return xml.into_bytes();
     }
     let mut body = String::new();

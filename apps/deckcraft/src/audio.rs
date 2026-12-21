@@ -312,6 +312,9 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
+                        // Complete the startup handshake before waiting: `stop()` must see a
+                        // successful open and shut this worker down instead of detaching it.
+                        let _ = tx.send(Ok(()));
                         let (lock, cv) = &*worker_stop;
                         let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         while !*done {

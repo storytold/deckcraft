@@ -308,6 +308,11 @@ fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         }
         let marker = data[i + 1];
         i += 2;
+        if marker == 0xFF {
+            // Fill bytes before a marker: step back so the next byte is parsed as the marker.
+            i -= 1;
+            continue;
+        }
         if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
             continue;
         }

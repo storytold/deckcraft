@@ -802,8 +802,8 @@ mod tests {
         let path = deckcraft_matte::manifest::MANIFEST.path_in(&root);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         std::fs::write(&path, b"not the model").expect("file");
-        let mut s = Service::with_root(root, 0);
-        s.state = ModelState::Ready { path: path.display().to_string(), root: path.parent().unwrap_or(&path).to_path_buf(), bytes: 13 };
+        let mut s = Service::with_root(root.clone(), 0);
+        s.state = ModelState::Ready { path: path.display().to_string(), root, bytes: 13 };
         let f = RgbaFrame::solid(8, 8, [1, 2, 3, 255]).expect("frame");
         let opts = CompositeOptions::new(deckcraft_model::CameraBackgroundMode::Removed);
         let mut first = None;

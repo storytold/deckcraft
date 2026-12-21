@@ -153,7 +153,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
         // Turning the microphone off during a take stops capture: narration recorded after the
         // switch must not be kept.
-        if rec.status != RecordStatus::Idle {
+        if rec.status == RecordStatus::Recording {
             if !rec.devices.mic.is_on() {
                 // Keep the speech captured before the switch, then stop capture.
                 crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);

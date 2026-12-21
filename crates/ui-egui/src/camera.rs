@@ -524,7 +524,12 @@ fn overlay_texture(
     let gkey = crate::media::gif_key(&gifs);
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
-    let master = doc.masters.first().map(|m| std::sync::Arc::as_ptr(m) as usize).unwrap_or(0);
+    let master = doc
+        .slides
+        .get(idx)
+        .and_then(|sl| doc.master_for(sl))
+        .and_then(|(m, _)| doc.masters.iter().find(|x| std::ptr::eq(x.as_ref(), m)).map(|x| std::sync::Arc::as_ptr(x) as usize))
+        .unwrap_or(0);
     if app.camera.over_master != Some(master) {
         app.camera.over.clear();
         app.camera.over_master = Some(master);

@@ -76,10 +76,6 @@ impl ShowTool<'_> {
             && !self.show.zoom_arm
     }
 
-    fn recording_active(&self) -> bool {
-        matches!(self.show.record_view.status, crate::show::record::RecordStatus::Recording | crate::show::record::RecordStatus::Paused)
-    }
-
     fn slide_point(&self, at: Point) -> bool {
         at.x >= 0.0 && at.y >= 0.0 && at.x <= self.doc.slide_size.width && at.y <= self.doc.slide_size.height
     }
@@ -175,7 +171,7 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.push(vec![at]);
             // The recording's ink buffer is separate from the visible stroke list; a pen press
             // during a take must feed both, or the saved take has no stroke.
-            if self.show.record && !self.show.recording_preview && self.recording_active() {
+            if self.show.record && !self.show.recording_preview {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 let now = self.time(cx);
                 let mode = self.show.ink_mode();
@@ -206,7 +202,7 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
-            if self.show.record && !self.show.recording_preview && self.recording_active() {
+            if self.show.record && !self.show.recording_preview {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
                 for stroke in [self.show.ink_strokes.last_mut(), self.show.ink_display.last_mut()].into_iter().flatten() {

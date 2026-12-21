@@ -384,7 +384,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
         show.start_mic_capture(&mut app.services.mic);
     }
-    if rec.status != RecordStatus::Idle && rec.devices.mic.is_on() && show.mic_tried && !show.mic_ok {
+    if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && show.mic_tried && !show.mic_ok {
+        // A failed open starts its silence now: a later successful retry must preserve it.
+        show.mute_narration(now - show.slide_start);
         rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
         rec.devices.mic.failed = true;
     }
