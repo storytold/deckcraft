@@ -68,7 +68,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.tick_triggers(&doc, now);
     show.frames.initialize(&ctx, &app.host, ShowFrameOptions::default());
 
-    let room = ui.max_rect();
+    let room = show_room(ui.max_rect(), &show, &doc);
     let canvas_room = bars::slide_room(room, show.reading);
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
     let target = ViewTarget::new(size).fit(ViewFit::EdgeToEdge);
@@ -113,6 +113,12 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
     }
     finish(app, show, now, out.keep);
+}
+
+/// The canvas room: the Record layout's slide rect while the Record shell is up (so the slide is
+/// fitted to the area the shell leaves), otherwise the whole page.
+pub(crate) fn show_room(room: Rect, show: &Show, doc: &Presentation) -> Rect {
+    if show.record && !show.recording_preview { super::record::layout(room, doc, &show.record_view).slide } else { room }
 }
 
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {

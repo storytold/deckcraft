@@ -249,3 +249,19 @@ fn a_shell_snapshot() {
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }
+
+/// The canvas is fitted to the Record shell's slide area, not the whole window: the shell then
+/// paints only chrome around it instead of cropping the slide.
+#[test]
+fn the_record_shell_fits_the_slide_before_painting() {
+    let doc = doc_with(1);
+    let full = Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1440.0, 900.0));
+    let mut show = Show::new(&doc, 0, false, false);
+    let outside = crate::show::ui::show_room(full, &show, &doc);
+    assert_eq!(outside, full, "the ordinary canvas uses the whole room");
+    show.record = true;
+    let inside = crate::show::ui::show_room(full, &show, &doc);
+    let layout = layout(full, &doc, &show.record_view);
+    assert_eq!(inside, layout.slide, "the slide is fitted to the Record layout");
+    assert!(full.contains_rect(inside) && inside.width() < full.width(), "the slide is a subset of the window");
+}
