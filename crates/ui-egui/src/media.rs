@@ -468,7 +468,7 @@ pub fn cameo_clip(shape: &Shape) -> Option<MediaClip> {
 /// Whether the voice `id`, playing `clip` (the clip it was started with), keeps playing on slide
 /// `to`: the clip plays across slides and `to` doesn't hold another clip under the same id.
 pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize) -> bool {
-    clip.play_across_slides && clip_on(doc, to, id).is_none_or(|c| c.media == clip.media)
+    clip.play_across_slides && clip_on(doc, to, id).is_none_or(|c| c.media == clip.media || (is_recorded_cameo(doc, to, id) && !c.autoplay))
 }
 
 /// Media shapes directly on slide `index`, and recorded Cameos (a picture whose recorded clip

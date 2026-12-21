@@ -51,6 +51,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             if !super::play_on_enter(&clip, show.without_narration(doc)) || keep.contains(&id) {
                 continue;
             }
+            show.media_origin.insert(id, doc.slides[i].id);
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
                 delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id)),
@@ -79,6 +80,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         if !super::play_on_enter(&clip, without_narration) {
             return false;
         }
+        show.media_origin.insert(*id, *scheduled_slide);
         app.media.play(doc_uid, doc, *id, &clip, None, crate::media::Owner::Show);
         false
     });
@@ -99,7 +101,10 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
             if slide_id == Some(cue_slide) {
                 cancel_pending_media(show, id, slide_id);
             }
-            app.media.stop(id);
+            if show.media_origin.get(&id) == Some(&cue_slide) {
+                app.media.stop(id);
+                show.media_origin.remove(&id);
+            }
             continue;
         }
         if slide_id != Some(cue_slide) {
@@ -108,6 +113,7 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
         let Some(clip) = crate::media::clip_on(doc, show.state.slide, id) else { continue };
         // The presenter took over the clip: a start scheduled for it must not fire later.
         cancel_pending_media(show, id, slide_id);
+        show.media_origin.insert(id, cue_slide);
         match effect.as_str() {
             "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
             // Already playing (it also starts automatically): leave it running.

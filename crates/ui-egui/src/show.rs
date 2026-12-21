@@ -199,6 +199,9 @@ pub struct Show {
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id, scheduled slide id).
     media_cues: Vec<(ShapeId, String, SlideId)>,
+    /// The slide each playing media voice was started on, so a stale stop cue cannot stop a
+    /// same-id successor clip.
+    pub(crate) media_origin: std::collections::HashMap<ShapeId, SlideId>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time, scheduled slide id).
     pub(crate) pending_media: Vec<(ShapeId, f64, SlideId)>,
     /// A show started through the external control channel (agent/automation) must not open the
@@ -380,6 +383,7 @@ impl Show {
             links: None,
             media_clock: None,
             media_cues: vec![],
+            media_origin: std::collections::HashMap::new(),
             pending_media: vec![],
             agent_started: false,
             hidden_anchor: None,

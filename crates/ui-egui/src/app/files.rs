@@ -560,7 +560,7 @@ impl SlideApp {
                     if self.show_instance != previous
                         && let Some(show) = self.show.as_mut()
                     {
-                        show.agent_started = from_control;
+                        show.agent_started = from_control || show.agent_started;
                         show.recording_preview = preview;
                         show.record = record && !preview;
                     }
