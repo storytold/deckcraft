@@ -62,14 +62,13 @@ mod tests {
 
     #[test]
     fn a_stopped_capture_reports_zero_and_no_samples() {
-        let mic = CpalIn::default();
+        let mut mic = CpalIn::default();
         {
             let mut g = mic.buf.lock().unwrap();
             g.rate = 48_000;
             g.samples = vec![0.25];
         }
         assert_eq!(mic.take(), (48_000, vec![0.25]));
-        let mut mic = mic;
         mic.stop();
         assert_eq!(mic.take(), (0, Vec::new()), "a stopped take has no rate and no samples");
     }

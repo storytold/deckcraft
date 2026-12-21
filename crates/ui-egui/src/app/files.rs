@@ -701,6 +701,9 @@ impl SlideApp {
                     .is_some_and(|d| d.selection.target == located.target && located.slide.is_none_or(|slide| d.selection.slide == slide))
             });
         if current {
+            // The direct path still validates captured ids: a shape deleted between the picker
+            // and the answer must reject the operation, not silently edit the remaining ones.
+            self.validate_file_shapes(cmd, params)?;
             return self.session.execute(cmd, params).map(|_| ()).map_err(|e| e.to_string());
         }
         let view = self.session.active_index();

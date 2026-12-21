@@ -274,8 +274,10 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>, terminal: Arc<
             return None;
         }
     };
-    // The backend selects a native media type and reports the rate it actually negotiated; the
-    // requested/clamped estimate can differ (e.g. a 60 fps type for a 30 fps request).
+    // Windows selects a native media type and reports the rate it actually negotiated; the
+    // requested/clamped estimate can differ (e.g. a 60 fps type for a 30 fps request). The Linux
+    // backend echoes the request, so the bounded estimate stays authoritative there.
+    #[cfg(target_os = "windows")]
     let fps = applied_fps(camera.config.framerate, fps);
     Some(Running { camera, events, device: desc(device), fps, terminal, seq: 0, opened: false })
 }
@@ -344,7 +346,8 @@ fn send_terminal(events: &SyncSender<CameraEvent>, mut event: CameraEvent) {
 }
 
 /// The rate the opened stream reports, falling back to the estimate when the backend did not
-/// publish one.
+/// publish one. Only Windows actually negotiates a media type; Linux echoes the request.
+#[cfg(target_os = "windows")]
 fn applied_fps(opened: u32, estimated: f32) -> f32 {
     if opened > 0 { opened as f32 } else { estimated }
 }

@@ -8,8 +8,9 @@
 use std::sync::Arc;
 
 use deckcraft_color::Rgba;
+use deckcraft_model::SchemeSlot;
 use deckcraft_model::style::{Effects, Shadow};
-use deckcraft_model::{ColorRef, Fill, Geom, Line, Shape};
+use deckcraft_model::{ColorBase, ColorRef, Fill, Geom, Line, Shape};
 use serde_json::{Value, json};
 
 use super::edit::walk_mut;
@@ -200,6 +201,40 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"style": id}))
 }
 
+/// Replace a style-matrix placeholder colour (`phClr`) with the colour its style reference
+/// supplied, keeping the reference's transforms; other theme references stay references.
+fn substitute_ph(color: &mut ColorRef, ph: Option<Rgba>) {
+    if let Some(ph) = ph
+        && matches!(color.base, ColorBase::Scheme { slot: SchemeSlot::PhClr })
+    {
+        color.base = ColorBase::Rgb { rgb: ph };
+    }
+}
+
+fn substitute_fill(fill: &mut Fill, ph: Option<Rgba>) {
+    match fill {
+        Fill::Solid { color } => substitute_ph(color, ph),
+        Fill::Gradient(g) => {
+            for stop in &mut g.stops {
+                substitute_ph(&mut stop.color, ph);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn substitute_effects(effects: &mut Effects, ph: Option<Rgba>) {
+    for shadow in [effects.outer_shadow.as_mut(), effects.inner_shadow.as_mut()].into_iter().flatten() {
+        substitute_ph(&mut shadow.color, ph);
+    }
+    if let Some(glow) = &mut effects.glow {
+        substitute_ph(&mut glow.color, ph);
+    }
+    if let Some(overlay) = &mut effects.fill_overlay {
+        substitute_fill(&mut overlay.fill, ph);
+    }
+}
+
 fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape) {
     to.geom = from.geom.clone();
     to.line = Some(line.clone());
@@ -228,8 +263,14 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = s.doc()?;
         let slide = doc.doc.slides.get(doc.selection.slide).ok_or_else(|| bad("camera.applyToAll", "no slide"))?;
         let ctx = deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide).ok_or_else(|| bad("camera.applyToAll", "no master"))?;
-        let (line, _) = deckcraft_model::resolve::line(&ctx, &source);
-        let (effects, _) = deckcraft_model::resolve::effects(&ctx, &source);
+        let (mut line, line_ph) = deckcraft_model::resolve::line(&ctx, &source);
+        if let Some(fill) = &mut line.fill {
+            substitute_fill(fill, line_ph);
+        }
+        let (mut effects, effects_ph) = deckcraft_model::resolve::effects(&ctx, &source);
+        if let Some(effects) = &mut effects {
+            substitute_effects(effects, effects_ph);
+        }
         (line, effects)
     };
     let styled = s.edit(|doc, _| {

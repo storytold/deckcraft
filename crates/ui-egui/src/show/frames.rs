@@ -392,6 +392,7 @@ pub(crate) fn prepare(
     now: f64,
     gifs: &[crate::media::Gif],
     room_px: Vec2,
+    hide_live: bool,
 ) -> Option<f64> {
     if cfg!(target_arch = "wasm32") {
         show.frames.run_inline(1);
@@ -463,7 +464,9 @@ pub(crate) fn prepare(
     // skip list, and the editor paints the same frames (see `crate::camera`).
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the overlay.
-    let camera_texture = camera.texture().cloned();
+    // A screenshot captures the window as painted: omit the live camera layer while a capture is
+    // queued or read back, exactly as the editor's canvas does.
+    let camera_texture = if hide_live { None } else { camera.texture().cloned() };
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
     let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
