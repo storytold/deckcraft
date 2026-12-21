@@ -178,6 +178,10 @@ impl RecordView {
     }
 
     /// The document the focused notes draft belongs to.
+    pub(crate) fn has_pending_notes(&self) -> bool {
+        self.notes_edit.edited()
+    }
+
     pub(crate) fn notes_doc_uid(&self) -> Option<u64> {
         self.notes_edit.doc_uid()
     }

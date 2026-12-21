@@ -42,6 +42,10 @@ impl State {
         self.doc
     }
 
+    pub(crate) fn edited(&self) -> bool {
+        self.draft.edited
+    }
+
     pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>) {
         self.doc = Some(doc);
         self.reset(slide);
@@ -126,8 +130,8 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
         // The draft belongs to another presentation: writing it here would overwrite a fresh
         // slide that happens to reuse the id.
         (Some(_), Some(_)) => {
-            log::warn!("record notes: the draft belongs to another presentation; the edit is dropped");
-            rec.notes_edit.draft.edited = false;
+            // The draft belongs to another presentation: keep it until that document is active
+            // again rather than silently discarding the only copy.
             return;
         }
         _ => slide,

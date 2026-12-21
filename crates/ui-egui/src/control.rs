@@ -317,9 +317,20 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "ui.iconSheet" => wrap(icon_sheet(app, ctx, p)),
         "ui.contextMenu" => wrap(open_context_menu(app, ctx, p)),
         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
-        "app.save" => wrap(app.run("file.save", p.clone())),
+        "app.save" => {
+            if app.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+                return err("finish the notes edit before saving");
+            }
+            wrap(app.run("file.save", p.clone()))
+        }
         "app.export" => wrap(app.run("file.export", p.clone())),
         "app.quit" => {
+            if app.audio_recording() || app.record.has_pending() {
+                return err("stop or cancel the audio recording before quitting");
+            }
+            if app.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+                return err("finish the notes edit before quitting");
+            }
             if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
                 return err("finish the recorded take before quitting");
             }

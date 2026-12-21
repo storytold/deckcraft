@@ -132,7 +132,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // teleprompter take restarts at the top when it is shown again.
     let slide_id = doc.slides.get(slide).map(|s| s.id);
     // A new presentation can reuse the old slide id, so the document counts too.
-    if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
+    let draft_elsewhere = rec.notes_edit.doc.is_some_and(|owner| owner != uid) && rec.notes_edit.edited();
+    if draft_elsewhere {
+        // Keep the draft until its owning document is active again.
+    } else if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
         edit::flush(app, rec, doc, slide);
         rec.notes_edit.reset_in(uid, slide_id);
         let notes = doc.slides.get(slide).map(|s| s.notes.clone()).unwrap_or_default();
