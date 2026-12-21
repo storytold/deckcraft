@@ -177,7 +177,7 @@ pub struct Show {
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
-    media_cues: Vec<(ShapeId, String)>,
+    media_cues: Vec<(ShapeId, String, f64)>,
     /// Automatic clips waiting for their slide-start delay: (shape, due time).
     pub(crate) pending_media: Vec<(ShapeId, f64)>,
     /// The slide narration still belongs to. Producers move `state.slide` before `advance` sees
@@ -843,8 +843,14 @@ impl Show {
         }
         let slide = self.state.slide;
         let cues = self.timeline(doc).media_cues(step, from, t);
-        let effects: Vec<(ShapeId, String)> =
-            cues.iter().filter_map(|e| doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, a.effect.clone()))).collect();
+        // Absolute step time: a delayed hidden pass can dispatch overdue starts and cues in the
+        // order they were due, not in the order this pass happened to observe them.
+        let effects: Vec<(ShapeId, String, f64)> = cues
+            .iter()
+            .filter_map(|e| {
+                doc.slides.get(slide).and_then(|s| s.animations.get(e.anim)).map(|a| (e.shape, a.effect.clone(), self.step_start + e.start))
+            })
+            .collect();
         self.media_cues.extend(effects);
         self.media_clock = if t.is_finite() { Some((k, t)) } else { None };
     }
@@ -1121,8 +1127,7 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 /// Advance delayed media without a paint pass (a hidden window still plays its show).
 pub(crate) fn run_pending_media_hidden(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
-    media::run_pending_media(app, show, doc_uid, doc, now);
-    media::run_media_cues(app, show, doc_uid, doc);
+    media::run_ordered_media(app, show, doc_uid, doc, now);
 }
 
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {

@@ -87,16 +87,45 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
 /// the clip is already playing, Pause toggles, Stop stops.
 pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
-    for (id, effect) in std::mem::take(&mut show.media_cues) {
-        let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
-        // The presenter took over the clip: a start scheduled for it must not fire later.
-        cancel_pending_media(show, id);
-        match effect.as_str() {
-            "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
-            "stop" => app.media.stop(id),
-            // Already playing (it also starts automatically): leave it running.
-            _ if app.media.is_playing(id) => {}
-            _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),
+    for (id, effect, _) in std::mem::take(&mut show.media_cues) {
+        apply_cue(app, show, doc_uid, doc, id, &effect);
+    }
+}
+
+fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, effect: &str) {
+    let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { return };
+    // The presenter took over the clip: a start scheduled for it must not fire later.
+    cancel_pending_media(show, id);
+    match effect {
+        "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
+        "stop" => app.media.stop(id),
+        // Already playing (it also starts automatically): leave it running.
+        _ if app.media.is_playing(id) => {}
+        _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),
+    }
+}
+
+/// Hidden playback: dispatch overdue automatic starts and media cues in time order, so a pause due
+/// before a delayed start cancels it even when one pass observes both.
+pub(super) fn run_ordered_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    loop {
+        let cue = show.media_cues.iter().enumerate().filter(|(_, c)| c.2 <= now).map(|(i, c)| (c.2, i)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let pending = show.pending_media.iter().enumerate().filter(|(_, p)| p.1 <= now).map(|(i, p)| (p.1, i)).min_by(|a, b| a.0.total_cmp(&b.0));
+        match (cue, pending) {
+            (Some((ct, i)), Some((pt, _))) if ct <= pt => {
+                let (id, effect, _) = show.media_cues.remove(i);
+                apply_cue(app, show, doc_uid, doc, id, &effect);
+            }
+            (Some((_, i)), None) => {
+                let (id, effect, _) = show.media_cues.remove(i);
+                apply_cue(app, show, doc_uid, doc, id, &effect);
+            }
+            (_, Some((_, j))) => {
+                let (id, _) = show.pending_media.remove(j);
+                let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
+                app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
+            }
+            (None, None) => break,
         }
     }
 }

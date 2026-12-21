@@ -202,7 +202,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.on_slide()
             && let Some((id, _)) = media_hit(self.doc, self.show.state.slide, at)
         {
-            self.show.media_cues.push((id, "pause".into()));
+            self.show.media_cues.push((id, "pause".into(), now));
         } else if let Some(Pick::Text(link)) = self.under.as_ref().and_then(|under| under.pick.clone()) {
             match self.show.state.follow_link(self.doc, &link, self.show.last_viewed) {
                 LinkJump::Show(action) => self.out.actions.push(action),
