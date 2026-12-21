@@ -737,6 +737,7 @@ fn paint_cameo(
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
 /// Alpha factor for a soft edge: 1 inside `radius - soft`, ramping to 0 at `radius`.
+#[cfg(test)]
 fn soft_edge_factor(distance: f32, radius: f32, soft: f32) -> f32 {
     if radius <= 0.0 || soft <= 0.0 || !radius.is_finite() || !soft.is_finite() {
         return 1.0;
@@ -744,30 +745,46 @@ fn soft_edge_factor(distance: f32, radius: f32, soft: f32) -> f32 {
     ((radius - distance) / soft).clamp(0.0, 1.0)
 }
 
-/// Add a centre vertex per triangle so the edge's alpha can ramp to the interior instead of
-/// interpolating only between boundary vertices.
-fn soften_mesh(mesh: &Mesh, centre: Pos2, radius: f32, soft: f32) -> Mesh {
-    if radius <= 0.0 || soft <= 0.0 {
+/// Feather a mesh along the shape's actual outline: every triangle is subdivided until its
+/// vertices are close enough to the boundary, and each vertex fades by its distance to the
+/// nearest contour segment. Concave outlines and holes therefore feather on their own boundary,
+/// not on the bounding box.
+fn soften_mesh(mesh: &Mesh, segments: &[(Pos2, Pos2)], soft: f32) -> Mesh {
+    if segments.is_empty() || soft <= 0.0 || !soft.is_finite() {
         return mesh.clone();
+    }
+    fn dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let l2 = dx * dx + dy * dy;
+        let t = if l2 > 0.0 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+        ((p.x - (a.x + t * dx)).powi(2) + (p.y - (a.y + t * dy)).powi(2)).sqrt()
+    }
+    fn emit(v: [egui::epaint::Vertex; 3], segments: &[(Pos2, Pos2)], soft: f32, depth: usize, out: &mut Mesh) {
+        let max_edge = (v[0].pos - v[1].pos).length().max((v[1].pos - v[2].pos).length()).max((v[2].pos - v[0].pos).length());
+        if depth >= 4 || max_edge <= soft {
+            let base = out.vertices.len() as u32;
+            for mut corner in v {
+                let d = segments.iter().map(|(a, b)| dist(corner.pos, *a, *b)).fold(f32::INFINITY, f32::min);
+                corner.color = corner.color.gamma_multiply((d / soft).clamp(0.0, 1.0));
+                out.vertices.push(corner);
+            }
+            out.indices.extend_from_slice(&[base, base + 1, base + 2]);
+            return;
+        }
+        let mid = |a: egui::epaint::Vertex, b: egui::epaint::Vertex| egui::epaint::Vertex {
+            pos: Pos2::new((a.pos.x + b.pos.x) / 2.0, (a.pos.y + b.pos.y) / 2.0),
+            uv: Pos2::new((a.uv.x + b.uv.x) / 2.0, (a.uv.y + b.uv.y) / 2.0),
+            color: a.color,
+        };
+        let (ab, bc, ca) = (mid(v[0], v[1]), mid(v[1], v[2]), mid(v[2], v[0]));
+        for tri in [[v[0], ab, ca], [ab, v[1], bc], [ca, bc, v[2]], [ab, bc, ca]] {
+            emit(tri, segments, soft, depth + 1, out);
+        }
     }
     let mut out = Mesh::with_texture(mesh.texture_id);
     for tri in mesh.indices.as_chunks::<3>().0 {
         let v = [mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]];
-        let centre_pos = Pos2::new((v[0].pos.x + v[1].pos.x + v[2].pos.x) / 3.0, (v[0].pos.y + v[1].pos.y + v[2].pos.y) / 3.0);
-        let centre_uv = Pos2::new((v[0].uv.x + v[1].uv.x + v[2].uv.x) / 3.0, (v[0].uv.y + v[1].uv.y + v[2].uv.y) / 3.0);
-        let mut corners = v;
-        for corner in &mut corners {
-            let f = soft_edge_factor((corner.pos - centre).length(), radius, soft);
-            corner.color = corner.color.gamma_multiply(f);
-        }
-        let c = egui::epaint::Vertex {
-            pos: centre_pos,
-            uv: centre_uv,
-            color: v[0].color.gamma_multiply(soft_edge_factor((centre_pos - centre).length(), radius, soft)),
-        };
-        let base = out.vertices.len() as u32;
-        out.vertices.extend_from_slice(&[corners[0], corners[1], c, corners[1], corners[2], c, corners[2], corners[0], c]);
-        out.indices.extend_from_slice(&[base, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6, base + 7, base + 8]);
+        emit(v, segments, soft, 0, &mut out);
     }
     out
 }
@@ -796,13 +813,20 @@ fn cameo_shapes(
     }
     let mesh = match shape.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0) {
         Some(soft) => {
+            let mut segments = Vec::new();
+            for fill in &fills {
+                for contour in &fill.contours {
+                    for pair in contour.windows(2) {
+                        segments.push((to_screen(pair[0]), to_screen(pair[1])));
+                    }
+                    if let (Some(first), Some(last)) = (contour.first(), contour.last()) {
+                        segments.push((to_screen(*last), to_screen(*first)));
+                    }
+                }
+            }
             let centre = to_screen(Point::new(x.w / 2.0, x.h / 2.0));
-            let radius = [(0.0, 0.0), (x.w, 0.0), (0.0, x.h), (x.w, x.h)]
-                .into_iter()
-                .map(|(px, py)| (to_screen(Point::new(px, py)) - centre).length())
-                .fold(0.0f32, f32::max);
             let edge = to_screen(Point::new(x.w / 2.0 + soft, x.h / 2.0));
-            soften_mesh(&mesh, centre, radius, (edge - centre).length())
+            soften_mesh(&mesh, &segments, (edge - centre).length())
         }
         None => mesh,
     };
@@ -2019,6 +2043,24 @@ mod tests {
         let plain_tex = host.cameo_texture(&plain, &ctx).expect("base texture");
         assert_ne!(gray_tex.id(), base.id(), "the corrected Cameo gets its own texture");
         assert_eq!(plain_tex.id(), base.id(), "uncorrected Cameo keeps the shared texture");
+    }
+
+    #[test]
+    fn a_soft_edge_feathers_from_the_outline() {
+        let mut mesh = Mesh::default();
+        for p in [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 100.0), pos2(0.0, 100.0)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: Pos2::ZERO, color: Color32::WHITE });
+        }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        let segments = [
+            (pos2(0.0, 0.0), pos2(100.0, 0.0)),
+            (pos2(100.0, 0.0), pos2(100.0, 100.0)),
+            (pos2(100.0, 100.0), pos2(0.0, 100.0)),
+            (pos2(0.0, 100.0), pos2(0.0, 0.0)),
+        ];
+        let out = soften_mesh(&mesh, &segments, 20.0);
+        assert!(out.vertices.iter().any(|v| v.color.a() == 0), "the outline reaches transparent");
+        assert!(out.vertices.iter().any(|v| v.color.a() == 255), "the interior stays opaque");
     }
 
     #[test]
