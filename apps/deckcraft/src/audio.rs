@@ -5,7 +5,7 @@
 //! input stream and its callback appends mono samples, so neither the app nor the UI thread ever
 //! runs the device loop.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -127,6 +127,7 @@ pub struct CpalIn {
     /// before touching anything shared.
     live: Arc<AtomicU64>,
     generation: u64,
+    errors: Arc<AtomicU32>,
 }
 
 /// Open the default input device and start capturing into `state`'s buffer. Runs on the worker,
@@ -136,7 +137,15 @@ fn current_attempt(live: &Arc<AtomicU64>, generation: u64) -> bool {
 }
 
 fn open_capture(state: &WorkerState) -> Result<(cpal::Stream, u32), String> {
-    open_capture_into(state.buf.clone(), state.error.clone(), state.dead.clone(), state.dropped.clone(), state.generation, state.live.clone())
+    open_capture_into(
+        state.buf.clone(),
+        state.error.clone(),
+        state.dead.clone(),
+        state.dropped.clone(),
+        state.generation,
+        state.live.clone(),
+        state.errors.clone(),
+    )
 }
 
 /// The device open with explicit capture state, so the generation check can gate the realtime
@@ -149,6 +158,7 @@ fn open_capture_into(
     full: Arc<AtomicBool>,
     generation: u64,
     live: Arc<AtomicU64>,
+    errors: Arc<AtomicU32>,
 ) -> Result<(cpal::Stream, u32), String> {
     let dev = cpal::default_host().default_input_device().ok_or_else(|| "no microphone".to_string())?;
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
@@ -165,11 +175,12 @@ fn open_capture_into(
     let rate_slot = buf.clone();
     // Stream errors must not fail the take that replaced this attempt.
     let err_live = live.clone();
+    let err_errors = errors.clone();
     let err = move |e: cpal::StreamError| {
         if !current_attempt(&err_live, generation) {
             return;
         }
-        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+        if matches!(e, cpal::StreamError::DeviceNotAvailable) || err_errors.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
             dead.store(true, Ordering::Relaxed);
         }
         keep_stream_error(&slot, &e);
@@ -178,12 +189,14 @@ fn open_capture_into(
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
             let live_cb = live.clone();
+            let errors_cb = errors.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
                     if !current_attempt(&live_cb, generation) {
                         return;
                     }
+                    errors_cb.store(0, Ordering::Relaxed);
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -200,12 +213,14 @@ fn open_capture_into(
         cpal::SampleFormat::I16 => {
             let mut spill: Vec<f32> = Vec::new();
             let live_cb = live.clone();
+            let errors_cb = errors.clone();
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
                     if !current_attempt(&live_cb, generation) {
                         return;
                     }
+                    errors_cb.store(0, Ordering::Relaxed);
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -252,6 +267,7 @@ struct WorkerState {
     dropped: Arc<AtomicBool>,
     generation: u64,
     live: Arc<AtomicU64>,
+    errors: Arc<AtomicU32>,
 }
 
 impl WorkerState {
@@ -276,6 +292,7 @@ impl MicIn for CpalIn {
         }
         self.dead.store(false, Ordering::Relaxed);
         self.dropped.store(false, Ordering::Relaxed);
+        self.errors.store(0, Ordering::Relaxed);
         // A previous failure has been reported; the new take starts clean.
         let _ = take_stream_error(&self.error);
         self.generation = self.generation.wrapping_add(1);
@@ -294,6 +311,7 @@ impl MicIn for CpalIn {
             dropped: self.dropped.clone(),
             generation,
             live: self.live.clone(),
+            errors: self.errors.clone(),
         };
         let handle = std::thread::Builder::new()
             .name("deckcraft-mic".into())
