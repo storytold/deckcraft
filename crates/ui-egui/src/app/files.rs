@@ -199,8 +199,12 @@ impl SlideApp {
     pub fn close_presentation(&mut self) {
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
+            Some(d) if d.is_dirty() && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) => {
+                self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]);
+            }
             Some(_) => {
+                // A staged take lives only in the Show: the guarded command refuses rather than
+                // letting `start_closing` clear it before the save prompt is answered.
                 let _ = self.run("file.close", json!({}));
             }
         }
