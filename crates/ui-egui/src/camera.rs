@@ -384,7 +384,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
-    for (shape, x) in cameo_boxes(&slide.shapes) {
+    for placement in cameo_placements(&slide.shapes) {
+        let shape = placement.shape;
+        let x = placement.x;
+        let base = placement.affine;
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -409,7 +412,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 (
                     s.opacity,
                     Box::new(move |p: Point| {
-                        let q = x.affine() * animated(p, centre, &s) + s.offset;
+                        let q = base * animated(p, centre, &s) + s.offset;
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -419,7 +422,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 // No animation: the shape's own box (translation, rotation, flips) still maps the
                 // shape-local mesh into slide space, exactly once, then the canvas view.
                 Box::new(move |p: Point| {
-                    let q = x.affine() * p;
+                    let q = base * p;
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 }),
             ),
@@ -597,9 +600,43 @@ pub(crate) fn animated(p: Point, centre: Point, st: &ShapeState) -> Point {
 /// and Cameos inside a hidden group are skipped, matching the renderer: a hidden Cameo must not
 /// paint its live frame in the editor or the show (see `placed::place`).
 pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
-    let mut pictures = vec![];
-    crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
-    pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
+    cameo_placements(shapes).into_iter().map(|p| (p.shape, p.x)).collect()
+}
+
+/// A Cameo's shape-local-to-slide mapping. `x` still carries its size/crop for the mask; `affine`
+/// keeps the complete group chain (rotation, skew and non-uniform scale), unlike the single
+/// composed `Xfrm`.
+pub(crate) struct CameoPlacement<'a> {
+    pub shape: &'a deckcraft_model::Shape,
+    pub x: deckcraft_geom::Xfrm,
+    pub affine: deckcraft_geom::Affine,
+}
+
+pub(crate) fn cameo_placements(shapes: &[deckcraft_model::Shape]) -> Vec<CameoPlacement<'_>> {
+    fn walk<'a>(shapes: &'a [deckcraft_model::Shape], parent: deckcraft_geom::Affine, hidden: bool, depth: usize, out: &mut Vec<CameoPlacement<'a>>) {
+        if depth > 32 {
+            return;
+        }
+        for shape in shapes {
+            let Some(x) = shape.xfrm else { continue };
+            let hidden = hidden || shape.hidden;
+            let place = parent * x.affine();
+            match &shape.kind {
+                deckcraft_model::ShapeKind::Picture { .. } if !hidden && shape.is_cameo() => {
+                    out.push(CameoPlacement { shape, x, affine: place });
+                }
+                deckcraft_model::ShapeKind::Group { children, child } => {
+                    let child_rect = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                    let child_place = place * deckcraft_geom::group_child_affine(&x, child_rect);
+                    walk(children, child_place, hidden, depth + 1, out);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut out);
+    out
 }
 
 /// Intersect two unit-space reveal clips (`l, t, r, b`), if both are present.
@@ -1176,6 +1213,29 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_preview(true);
         host
+    }
+
+    #[test]
+    fn a_grouped_cameo_keeps_the_composed_affine() {
+        let child = deckcraft_model::Shape {
+            id: ShapeId(2),
+            xfrm: Some(deckcraft_geom::Xfrm { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rot: 45.0, ..Default::default() }),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            cameo: Some(deckcraft_model::Cameo::default()),
+            ..Default::default()
+        };
+        let group = deckcraft_model::Shape {
+            id: ShapeId(1),
+            xfrm: Some(deckcraft_geom::Xfrm { x: 10.0, y: 10.0, w: 200.0, h: 100.0, rot: 0.0, ..Default::default() }),
+            kind: deckcraft_model::ShapeKind::Group {
+                children: vec![child],
+                child: deckcraft_geom::Xfrm { x: 0.0, y: 0.0, w: 100.0, h: 100.0, rot: 0.0, ..Default::default() },
+            },
+            ..Default::default()
+        };
+        let shapes = [group];
+        let placement = cameo_placements(&shapes).pop().expect("grouped cameo");
+        assert_ne!(placement.affine, placement.x.affine(), "the group's non-uniform scale must survive");
     }
 
     #[test]

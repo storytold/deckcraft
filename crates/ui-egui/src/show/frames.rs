@@ -106,7 +106,7 @@ pub(crate) struct CameraLayer {
     pub texture: egui::TextureHandle,
     /// The frame carries no transparency, so its Cameo mesh needs no black backing.
     pub opaque: bool,
-    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)>,
+    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)>,
 }
 
 struct PaintFrame {
@@ -496,12 +496,14 @@ pub(crate) fn prepare(
     let camera_texture = camera.texture().cloned();
     let camera_opaque = camera.frame().is_none_or(|f| f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
+    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
     } else {
-        crate::camera::cameo_boxes(&doc.slides[slide].shapes)
+        crate::camera::cameo_placements(&doc.slides[slide].shapes)
             .into_iter()
-            .filter_map(|(shape, x)| {
+            .filter_map(|placement| {
+                let shape = placement.shape;
+                let (x, affine) = (placement.x, placement.affine);
                 let mut state = anim(shape.id);
                 for group in crate::camera::cameo_ancestors(&doc.slides[slide].shapes, shape.id) {
                     let parent = anim(group);
@@ -511,11 +513,11 @@ pub(crate) fn prepare(
                     state.opacity *= parent.opacity;
                     state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
                 }
-                crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
+                crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, affine, state))
             })
             .collect()
     };
-    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _)| *id)).collect();
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
             .get(slide)
@@ -716,11 +718,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         let mut rects: Vec<Rect> = Vec::new();
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
-            let (id, x, st) = &live.cameos[*i];
+            let (id, x, affine, st) = &live.cameos[*i];
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let to_screen = |p: deckcraft_geom::Point| {
-                let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
+                let q = *affine * crate::camera::animated(p, centre, st) + st.offset;
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
             if let Some(mask) = crate::camera::cameo_mask(shape, *x, st.clip, &to_screen) {
