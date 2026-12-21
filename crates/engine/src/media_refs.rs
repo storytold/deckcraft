@@ -175,6 +175,12 @@ macro_rules! walkers {
                     }
                 }
             }
+            // A recorded Cameo keeps its clip id outside ShapeKind.
+            if let Some(c) = &$($m)? s.cameo
+                && let Some(r) = &$($m)? c.recorded
+            {
+                f(r);
+            }
             opt_fill(&$($m)? s.fill, f);
             opt_line(&$($m)? s.line, f);
             if let Some(t) = &$($m)? s.text {
