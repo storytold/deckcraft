@@ -498,6 +498,12 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     // The engine rejects an unknown direction; skip only this transition and keep
                     // classifying later children.
                     if known {
+                        if matches!(to, "up" | "down" | "paraUp" | "paraDown") {
+                            // Line layout decides whether a vertical move produces a range; the
+                            // simulator cannot know it, so later selection-dependent children are
+                            // classified conservatively until the batch settles.
+                            state.unsettled = true;
+                        }
                         let body = text_body_for_state(&app.session, state);
                         let caret = match to {
                             "end" => state.text_len,
