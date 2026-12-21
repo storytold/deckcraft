@@ -745,7 +745,7 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     std::sync::Arc::make_mut(&mut doc.masters[0]).shapes.push(deco);
     let doc = std::sync::Arc::new(doc);
     let size = (480, 270);
-    let key = BackKey { slide: 0, size, doc: std::sync::Arc::as_ptr(&doc) as usize };
+    let key = BackKey { slide: 0, size, doc: std::sync::Arc::as_ptr(&doc) as usize, master: 0 };
     let mut show = Show::new(&doc, 0, false, false);
     let h = harness(s, Services::default());
     let ctx = &h.ctx;
