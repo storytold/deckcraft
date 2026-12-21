@@ -209,6 +209,11 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 break;
             }
             GuardStep::Cancelled => {
+                if closing.orphan_discarded {
+                    // The user explicitly discarded this orphan; cancelling the Quit must not
+                    // resurrect a take that may be too short to finish.
+                    app.cancel_audio_recording();
+                }
                 if let Some((uid, version)) = closing.paused_capture.take() {
                     let now = ctx.input(|input| input.time);
                     if let Some(show) = app.show.as_mut()

@@ -818,6 +818,9 @@ impl SlideApp {
             Ok(_) => {}
             Err(e) => self.set_status(e.clone()),
         }
+        if id == "file.revert" && r.is_ok() {
+            self.record.detach_target();
+        }
         self.drain_requests();
         if let Some(d) = self.session.active()
             && before != Some(current(d))

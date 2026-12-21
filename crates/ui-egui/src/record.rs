@@ -225,6 +225,22 @@ impl Recorder {
         self.take.as_ref().is_some_and(|take| take.samples.is_empty() || take.rate == 0)
     }
 
+    /// Forget slide identity after a document reload reissues IDs: the finished take must ask for a
+    /// destination instead of silently landing on a successor slide with the same ID.
+    pub(crate) fn detach_target(&mut self) {
+        fn detach(target: &mut crate::FileTarget) {
+            if let crate::FileTarget::Document { doc, .. } = *target {
+                *target = crate::FileTarget::Document { doc, place: crate::state::FilePlace::Unspecified };
+            }
+        }
+        if let Some(pending) = self.pending.as_mut() {
+            detach(&mut pending.target);
+        }
+        if let Some(take) = self.take.as_mut() {
+            detach(&mut take.target);
+        }
+    }
+
     /// Encode the samples already collected after the device failed. The failure path still keeps
     /// the take because it is the only copy of what was recorded before the device went away.
     pub(crate) fn finish_captured(&mut self) -> Result<(Vec<u8>, crate::FileTarget), String> {
