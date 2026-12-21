@@ -761,6 +761,7 @@ impl Show {
 
     pub(crate) fn resume_recording(&mut self, now: f64) {
         let Some(at) = self.record_paused_at.take() else { return };
+        let held = self.clock(at);
         self.capturing = true;
         self.pause_clock = None;
         let dt = (now - at).max(0.0);
@@ -775,6 +776,9 @@ impl Show {
             self.laser_saved.retain(|(index, _)| *index != slide);
             self.step_start = now;
             self.slide_start = now;
+            for (_, due) in &mut self.pending_media {
+                *due = now + (*due - held).max(0.0);
+            }
         } else if dt.is_finite() {
             self.step_start += dt;
             self.slide_start += dt;

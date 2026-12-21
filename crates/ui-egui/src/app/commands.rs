@@ -37,6 +37,7 @@ pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&dec
         | "file.open"
         | "file.revert"
         | "file.close"
+        | "file.save"
         | "app.closePresentation"
         | "app.open"
         | "edit.undo"
