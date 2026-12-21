@@ -95,6 +95,13 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId, slide_id: Optio
 pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
     let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
     for (id, effect, cue_slide) in std::mem::take(&mut show.media_cues) {
+        if effect == "stop" {
+            if slide_id == Some(cue_slide) {
+                cancel_pending_media(show, id, slide_id);
+            }
+            app.media.stop(id);
+            continue;
+        }
         if slide_id != Some(cue_slide) {
             continue;
         }
@@ -103,7 +110,6 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
         cancel_pending_media(show, id, slide_id);
         match effect.as_str() {
             "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
-            "stop" => app.media.stop(id),
             // Already playing (it also starts automatically): leave it running.
             _ if app.media.is_playing(id) => {}
             _ => app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show),

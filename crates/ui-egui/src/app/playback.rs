@@ -234,6 +234,7 @@ impl crate::SlideApp {
             show.instance = self.show_instance;
             show.doc_uid = d.uid;
             show.keep_cursor = self.ui.show_keep_cursor;
+            show.agent_started = self.injected_active;
             self.show = Some(show);
             true
         } else {

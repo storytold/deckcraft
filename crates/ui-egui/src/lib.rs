@@ -246,6 +246,8 @@ pub struct SlideApp {
     /// Frame and picture rendering measurements.
     pub perf: Perf,
     show_instance: u64,
+    /// Whether the current frame is processing synthetic/injected window input.
+    pub(crate) injected_active: bool,
     /// A control-channel command queued a show start; the next StartShow request takes that
     /// provenance so the show cannot open the local camera or microphone without a local action.
     pub(crate) next_show_from_control: bool,

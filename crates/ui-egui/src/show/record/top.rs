@@ -97,7 +97,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             match action {
                 Shortcut::Record => {
                     let was_idle = rec.status == RecordStatus::Idle;
-                    if was_idle && !WindowHost::of(ui.ctx()).injected_idle() {
+                    if was_idle && (!WindowHost::of(ui.ctx()).injected_idle() || show.take_save_failed()) {
                         continue;
                     }
                     rec.toggle_record(show, now);
@@ -152,7 +152,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     }
     // An explicit Off → On (or retry after a refused device) gets a fresh start attempt; a
     // failed start still suppresses automatic retries until the user asks again.
-    if devices::mic_button(&mut right_ui, rec, now) && rec.devices.mic.status == devices::DeviceStatus::On {
+    if devices::mic_button(&mut right_ui, rec, now, !injected) && rec.devices.mic.status == devices::DeviceStatus::On {
         show.mic_tried = false;
     }
     if devices::camera_button(&mut right_ui, rec, now) {

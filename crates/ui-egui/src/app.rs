@@ -198,6 +198,7 @@ impl SlideApp {
             fonts_noted: Default::default(),
             perf: Perf { frame_ms: 0.0, render_ms: 0.0 },
             show_instance: 0,
+            injected_active: false,
             next_show_from_control: false,
             eyedropper: None,
             integrated_titlebar: !matches!(frame, craft::window::policy::Frame::Native),
@@ -365,6 +366,7 @@ impl SlideApp {
     }
 
     fn input_pass(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.injected_active = !WindowHost::of(ctx).injected_idle();
         self.withdraw_if_retargeted(ctx);
         if !Self::root_viewport_admitted(ctx) {
             return;

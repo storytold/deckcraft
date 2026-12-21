@@ -32,7 +32,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, a
     };
     button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
     if button.on_hover_text(hint(rec.status)).clicked() {
-        if rec.status == RecordStatus::Idle && !allow_start {
+        if rec.status == RecordStatus::Idle && (!allow_start || show.take_save_failed()) {
             return false;
         }
         rec.toggle_record(show, now);
