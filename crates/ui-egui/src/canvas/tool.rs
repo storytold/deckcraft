@@ -222,6 +222,10 @@ impl CanvasTool for EngineTool<'_> {
         if self.blocked() {
             return ToolAction::Ignored;
         }
+        // A keyframe mark over the slide takes its own press (it is dragged, not the shape).
+        if self.app.anim_pane.keys.on_mark(pointer.pos) {
+            return ToolAction::Ignored;
+        }
         if self.app.anim_preview_active() {
             self.app.stop_anim_preview();
         }

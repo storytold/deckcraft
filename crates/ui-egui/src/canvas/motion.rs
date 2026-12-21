@@ -42,6 +42,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
         })
         .collect();
     let mut commands = Vec::new();
+    let mut marks = Vec::new();
+    let mut stand = None;
     for t in tracks {
         let at = |(dx, dy): (f64, f64)| space.view.to_screen(Point::new(t.centre.x + dx, t.centre.y + dy));
         let mut keys = t.keys.clone();
@@ -50,10 +52,13 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             let id = ui.scope_id().with(("keyframe-mark", t.index, k.at_ms));
             let rect = egui::Rect::from_center_size(at((k.x, k.y)), egui::vec2(GRAB, GRAB));
             let label = format!("{} {:.2} s", tl!("Keyframe at"), f64::from(k.at_ms) / 1000.0);
+            marks.push(rect);
             let r = ui.interact(rect, id, egui::Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::Move);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             if r.clicked() || r.drag_started() {
                 r.request_focus();
+                // Like the timeline: picking a keyframe shows the slide at that moment.
+                stand = Some(k.at_ms);
             }
             // The drag so far, in slide points, shown on the track until it is let go.
             let mut moved: Vec2 = ui.data(|d| d.get_temp(id)).unwrap_or_default();
@@ -105,6 +110,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                 paint_handle(draw, style, HandleShape::Square, at((k.x, k.y)), active == Some(i), false);
             }
         });
+    }
+    app.anim_pane.keys.marks = marks;
+    if let Some(ms) = stand {
+        crate::panels::keyframes::stand_on(app, ms);
     }
     for p in commands {
         if let Err(e) = app.run("animation.keyframe", p) {

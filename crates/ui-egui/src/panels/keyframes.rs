@@ -41,12 +41,31 @@ pub struct KeyTimeline {
     fitted: Option<TimeView>,
     /// The playhead was moved: the canvas shows the slide at that moment.
     scrubbing: bool,
+    /// The playhead was put on a keyframe from outside the timeline (a mark on the slide).
+    jumped: bool,
     /// The pane's height, once resized.
     pub(crate) height: Option<f32>,
     /// The keyframe (its time) the lane's menu was opened on; `None` on the empty lane.
     menu_key: Option<u32>,
     /// Values copied with Copy Values.
     copied: Option<Keyframe>,
+    /// Where the keyframe marks sit on the slide this frame (screen): a press there is theirs.
+    pub(crate) marks: Vec<egui::Rect>,
+}
+
+impl KeyTimeline {
+    /// Is `pos` on one of the keyframe marks drawn over the slide?
+    pub(crate) fn on_mark(&self, pos: egui::Pos2) -> bool {
+        self.marks.iter().any(|r| r.contains(pos))
+    }
+}
+
+/// Puts the playhead on the keyframe at `ms`, so the slide shows that moment.
+pub(crate) fn stand_on(app: &mut SlideApp, ms: u32) {
+    let keys = &mut app.anim_pane.keys;
+    keys.playhead = tick_of(ms);
+    keys.scrubbing = true;
+    keys.jumped = true;
 }
 
 /// What a menu row asks for, done once the menu has been shown.
@@ -190,7 +209,7 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
     let (before, after) = (keys.iter().any(|k| k.at_ms < at), keys.iter().any(|k| k.at_ms > at));
 
     let mut commands: Vec<(&'static str, Value)> = Vec::new();
-    let mut moved_playhead = false;
+    let mut moved_playhead = std::mem::take(&mut app.anim_pane.keys.jumped);
     let format = TimeFormat::timecode(FrameRate::FPS_30).display(TimeDisplay::Seconds);
     Row::new().show(ui, |ui, _| {
         // The values column: the shape, the navigator, and its values at the playhead.
@@ -325,7 +344,14 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
             if let Some(change) = &lane.select {
                 let sel = &mut app.anim_pane.keys.selection;
                 match change {
-                    SelectionChange::Set(ids) => *sel = ids.clone(),
+                    SelectionChange::Set(ids) => {
+                        *sel = ids.clone();
+                        // A click on one keyframe stands the playhead on it, so the slide shows it.
+                        if let [id] = ids.as_slice() {
+                            playhead = Tick::from_seconds_f64(id.get() as f64 / 1000.0);
+                            moved_playhead = true;
+                        }
+                    }
                     SelectionChange::Toggle(id) => {
                         if let Some(i) = sel.iter().position(|x| x == id) {
                             sel.remove(i);

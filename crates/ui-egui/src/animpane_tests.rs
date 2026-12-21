@@ -381,3 +381,58 @@ fn arrow_keys_nudge_a_focused_keyframe_mark_and_leave_the_shape_alone() {
     assert!(after.y < before.y && after.x > before.x, "up then right: {before:?} → {after:?}");
     assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes, shape_before, "the shape itself stayed put");
 }
+
+/// Left-clicks the keyframe whose lane mark is `n`th from the left.
+fn click_key(h: &mut Harness<'_, SlideApp>, n: usize) {
+    let key = h.query_all_by_role(egui::accesskit::Role::ListBoxOption).map(|n| n.rect()).nth(n).expect("a keyframe on the lane");
+    h.hover_at(key.center());
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: key.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+/// Where the canvas shows `id` now: its state in the held preview, if any.
+fn shown(h: &Harness<'_, SlideApp>, id: deckcraft_model::ShapeId) -> Option<deckcraft_render::ShapeState> {
+    h.state().anim_preview_draw().map(|(tl, t)| crate::canvas::preview::shape_state_at(&tl, id, t))
+}
+
+#[test]
+fn clicking_a_keyframe_on_the_lane_shows_the_shape_where_that_keyframe_puts_it() {
+    let mut h = keyed_harness();
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    click_key(&mut h, 1);
+    let at = shown(&h, id).expect("the canvas holds the slide at the keyframe");
+    assert!(at.offset.x > 250.0, "the shape stands where the keyframe at 2 s puts it: {}", at.offset.x);
+}
+
+#[test]
+fn standing_on_a_keyframe_shows_the_effect_it_starts_on_another_shape() {
+    let mut h = keyed_harness();
+    let other = h.state_mut().run("shape.insert", json!({"preset": "ellipse", "rect": [400, 80, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    h.state_mut().run("edit.select", json!({"ids": [first.0]})).unwrap();
+    h.state_mut().run("animation.keyframe", json!({"index": 0, "at": 1000, "x": 150})).unwrap();
+    h.state_mut().run("animation.keyframeAction", json!({"index": 0, "at": 1000, "effect": "appear", "shape": other})).unwrap();
+    h.run_steps(3);
+    let other = deckcraft_model::ShapeId(u32::try_from(other).unwrap());
+    click_key(&mut h, 0);
+    assert!(shown(&h, other).is_some_and(|s| !s.visible), "before its keyframe the other shape is not in yet");
+    click_key(&mut h, 1);
+    assert!(shown(&h, other).is_some_and(|s| s.visible), "on its keyframe the other shape has come in");
+}
+
+#[test]
+fn moving_a_mark_on_the_slide_keeps_showing_the_playhead_and_leaves_the_shape_in_place() {
+    let mut h = keyed_harness();
+    let shapes = h.state().session.active().unwrap().current_slide().unwrap().shapes.clone();
+    click_key(&mut h, 1);
+    let mark = h.get_by_label("Keyframe at 2.00 s").rect().center();
+    drag(&mut h, mark, mark + egui::vec2(0.0, 40.0));
+    assert_eq!(h.state().session.active().unwrap().current_slide().unwrap().shapes, shapes, "the shape itself did not move");
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape;
+    let at = shown(&h, id).expect("the canvas still holds the playhead");
+    assert!(at.offset.y > 10.0, "and shows the moved keyframe: {}", at.offset.y);
+}
