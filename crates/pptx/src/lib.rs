@@ -780,28 +780,31 @@ fn safe_feed(raw: &str) -> bool {
     if doc.local() != "liveFeedProps" || craft_drawingml::xmlx::has_rel_refs(&doc) {
         return false;
     }
-    let declared: std::collections::HashSet<&str> = doc.attrs.iter().filter(|(k, _)| k.starts_with("xmlns:")).map(|(k, _)| k.as_str()).collect();
-    fn prefixes(e: &craft_xml::El, out: &mut Vec<String>, depth: usize) {
+    fn scoped(e: &craft_xml::El, mut scope: std::collections::HashSet<String>, depth: usize) -> bool {
         if depth > 64 {
-            return;
+            return false;
         }
-        if let Some((p, _)) = e.name.split_once(':') {
-            out.push(format!("xmlns:{p}"));
+        for (k, _) in &e.attrs {
+            if k.starts_with("xmlns:") {
+                scope.insert(k.clone());
+            }
+        }
+        if let Some((p, _)) = e.name.split_once(':')
+            && !scope.contains(&format!("xmlns:{p}"))
+        {
+            return false;
         }
         for (k, _) in &e.attrs {
             if !k.starts_with("xmlns")
                 && let Some((p, _)) = k.split_once(':')
+                && !scope.contains(&format!("xmlns:{p}"))
             {
-                out.push(format!("xmlns:{p}"));
+                return false;
             }
         }
-        for c in e.elements() {
-            prefixes(c, out, depth + 1);
-        }
+        e.elements().all(|child| scoped(child, scope.clone(), depth + 1))
     }
-    let mut used = Vec::new();
-    prefixes(&doc, &mut used, 0);
-    used.iter().all(|d| declared.contains(d.as_str()))
+    scoped(&doc, std::collections::HashSet::new(), 0)
 }
 
 /// Add the Cameo extension to the pictures that carry one: the last child of `p:cNvPicPr`, after
