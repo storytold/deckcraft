@@ -240,6 +240,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
+            if app.show.as_ref().is_some_and(|show| show.record_view.has_pending_notes()) {
+                return err("finish the notes edit before ending the show");
+            }
             if let Some(mut show) = app.show.take() {
                 let now = show.clock(ctx.input(|input| input.time));
                 let saved = if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
@@ -441,11 +444,11 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };
-        if camera_blocks_screenshot(app) {
-            let presenter = app.show.as_ref().and_then(|show| show.presenter_viewport);
-            if viewport != egui::ViewportId::ROOT && Some(viewport) != presenter {
-                app.camera_free_shots.insert(token);
-            }
+        let presenter = app.show.as_ref().and_then(|show| show.presenter_viewport);
+        if viewport != egui::ViewportId::ROOT && Some(viewport) != presenter {
+            // Camera-free regardless of the current camera state; delivery decides whether the
+            // camera started after admission.
+            app.camera_free_shots.insert(token);
         }
         return Some(Reply::screenshot(token, params, viewport));
     }
@@ -520,11 +523,11 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
 
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &mut SlideApp, channel: &mut ControlChannel, mut finished: Vec<Finished>) {
-    if camera_blocks_screenshot(app) {
-        for item in &mut finished {
-            if !app.camera_free_shots.remove(&item.token) {
-                item.result = Err("camera-bearing window pixels are not available through automation".into());
-            }
+    let camera_active = camera_blocks_screenshot(app);
+    for item in &mut finished {
+        let camera_free = app.camera_free_shots.remove(&item.token);
+        if camera_active && !camera_free {
+            item.result = Err("camera-bearing window pixels are not available through automation".into());
         }
     }
     channel.finish_captures(finished, &mut |path, bytes| {
