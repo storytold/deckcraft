@@ -499,10 +499,14 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                     // classifying later children.
                     if known {
                         if matches!(to, "up" | "down" | "paraUp" | "paraDown") {
-                            // Line layout decides whether a vertical move produces a range; the
-                            // simulator cannot know it, so later selection-dependent children are
-                            // classified conservatively until the batch settles.
-                            state.unsettled = true;
+                            // Line layout decides whether a vertical move produces a range. In text
+                            // editing the scope stays text; otherwise an uncertain selection can let a
+                            // later paste insert slides, so mark the batch unsettled.
+                            if state.text_editing {
+                                state.text_range = true;
+                            } else {
+                                state.unsettled = true;
+                            }
                         }
                         let body = text_body_for_state(&app.session, state);
                         let caret = match to {
@@ -525,11 +529,19 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "edit.copy" | "edit.cut" => {
                 let explicit_shapes = id == "edit.cut" && params.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
                 if explicit_shapes {
-                    // Shape Cut copies those shapes before deleting them; it never selects slides.
-                    state.clipboard_slides = false;
-                    state.clipboard_text = false;
-                    state.clipboard_shapes = true;
-                    state.clipboard_plain = String::new();
+                    // Copy precedence follows the selection: a slide selection is copied as slides
+                    // even when explicit IDs restrict what the Cut deletes.
+                    if state.slide_scope() {
+                        state.clipboard_slides = true;
+                        state.clipboard_text = false;
+                        state.clipboard_shapes = false;
+                        state.clipboard_plain = slide_titles(&app.session, state);
+                    } else {
+                        state.clipboard_slides = false;
+                        state.clipboard_text = false;
+                        state.clipboard_shapes = true;
+                        state.clipboard_plain = String::new();
+                    }
                 } else if state.text_editing && !state.text_range {
                     // A caret copy is a no-op: the previous clipboard stays.
                 } else if state.text_editing {
