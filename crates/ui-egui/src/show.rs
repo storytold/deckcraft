@@ -833,6 +833,21 @@ impl Show {
         }
     }
 
+    /// Pause a live Record take and its microphone before Quit waits on other answers.
+    pub(crate) fn pause_capture(&mut self, mic: Option<&mut (dyn MicIn + 'static)>, now: f64) {
+        let mut rec = std::mem::take(&mut self.record_view);
+        rec.pause(self, now);
+        take_narration(mic, self, self.state.slide, now);
+        self.record_view = rec;
+    }
+
+    /// Resume the take paused by `pause_capture` after the Quit was cancelled.
+    pub(crate) fn resume_capture(&mut self, now: f64) {
+        let mut rec = std::mem::take(&mut self.record_view);
+        rec.resume(self, now);
+        self.record_view = rec;
+    }
+
     pub(crate) fn resume_recording(&mut self, now: f64) {
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;

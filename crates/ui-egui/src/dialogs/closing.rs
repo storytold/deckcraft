@@ -143,10 +143,13 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     // Quit waits on the other presentations. Pause the capture; a later Cancel
                     // resumes it only if this same take is still current.
                     if let Some(version) = app.show.as_ref().and_then(|show| show.unsaved_take_version_for(uid))
-                        && let Some(show) = app.show.as_mut()
-                        && show.capturing
+                        && app.show.as_ref().is_some_and(|show| show.capturing)
                     {
-                        show.pause_recording(ctx.input(|input| input.time));
+                        let now = ctx.input(|input| input.time);
+                        if let Some(mut show) = app.show.take() {
+                            show.pause_capture(app.services.mic.as_deref_mut(), now);
+                            app.show = Some(show);
+                        }
                         closing.paused_capture = Some((uid, version));
                     }
                     closing.guard.discarded()
@@ -200,7 +203,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                     if let Some(show) = app.show.as_mut()
                         && show.unsaved_take_version_for(uid) == Some(version)
                     {
-                        show.resume_recording(now);
+                        show.resume_capture(now);
                     }
                 }
                 return;
@@ -743,8 +746,8 @@ mod tests {
         {
             let show = h.state_mut().show.as_mut().unwrap();
             show.record = true;
+            show.start_record_view(10.0);
             show.record_view.captured = true;
-            show.begin_recording(10.0);
         }
         h.state_mut().start_closing(CloseScope::Quit, uids.clone());
         h.run_steps(4);
@@ -892,7 +895,7 @@ mod tests {
         assert!(!h.state().quit_allowed(), "a failed take commit must not grant Quit");
         assert!(h.state().show.as_ref().is_some_and(Show::has_unsaved_take), "the take stays retryable");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the question asks again");
-        assert!(h.query_by_label_contains("could not be saved").is_some(), "the retry prompt carries the failure");
+        assert!(h.query_all_by_label_contains("could not be saved").next().is_some(), "the retry prompt carries the failure");
         assert!(h.state().session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was committed");
     }
 
