@@ -1420,7 +1420,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         show.stash_ink(doc, show.state.slide, live, now);
         show.stash_laser(show.state.slide, live);
-        if live {
+        if live && !show.timings.iter().any(|(index, _)| *index == show.state.slide) {
             show.timings.push((show.state.slide, now - show.slide_start));
         }
         show.take_sealed = true;

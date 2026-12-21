@@ -184,12 +184,22 @@ impl SlideApp {
             .closing
             .as_ref()
             .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled());
-        // A staged take lives outside the document snapshot: a clean document does not make it
-        // safe to close until the user answered the close prompt.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !settled {
-            return false;
+        // A staged take lives outside the document snapshot: only an explicit Don't Save answer
+        // may release it. Saving the document does not persist the take.
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+            let discarded = self.session.active().is_some_and(|doc| {
+                self.dialogs.closing.as_ref().is_some_and(|closing| closing.answered.iter().any(|a| a.discard && a.uid == doc.uid))
+            });
+            if !discarded {
+                return false;
+            }
         }
         !self.session.documents().iter().any(|doc| doc.is_dirty()) || settled
+    }
+
+    /// Whether the close prompt is still waiting for an answer.
+    pub(crate) fn close_prompt_open(&self) -> bool {
+        self.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished())
     }
 }
 
