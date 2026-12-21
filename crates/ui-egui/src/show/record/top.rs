@@ -157,11 +157,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
             if !rec.devices.mic.is_on() {
                 // Keep the speech captured before the switch, then stop capture.
                 crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+                show.mute_narration(now);
                 app.stop_mic();
                 show.mic_ok = false;
                 show.mic_tried = false;
             } else if !show.mic_ok {
-                // Switched back On during the take (including after Resume): open capture again.
+                // Switched back On during the take (including after Resume): keep the muted
+                // interval as silence, then open capture again.
+                show.unmute_narration(show.state.slide, now);
                 show.start_mic_capture(&mut app.services.mic);
             }
         }

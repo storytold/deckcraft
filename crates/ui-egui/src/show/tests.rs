@@ -1898,3 +1898,19 @@ fn a_shape_between_two_live_frames_is_not_in_the_final_overlay_skip() {
     assert!(prefix.contains(&ids[0]), "the live frame is UI-painted");
     assert!(!prefix.contains(&ids[1]), "T is overlay content after A: {prefix:?}");
 }
+
+/// Switching the microphone back on inserts the muted interval as silence, so speech after the
+/// mute keeps its place on the recording clock.
+#[test]
+fn unmuting_preserves_the_muted_interval_as_silence() {
+    use serde_json::json;
+    let s = deckcraft_engine::Session::with_new();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.narration.push((0, 48_000, vec![0.0; 100]));
+    show.mute_narration(1.0);
+    show.unmute_narration(0, 2.0);
+    assert_eq!(show.narration[0].2.len(), 100 + 48_000, "one muted second at the take's rate");
+    assert!(show.narration[0].2[100..].iter().all(|v| *v == 0.0), "the inserted interval is silence");
+    let _ = json!({});
+}

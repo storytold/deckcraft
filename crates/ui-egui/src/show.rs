@@ -185,6 +185,9 @@ pub struct Show {
     pub(crate) narration_slide: usize,
     /// The take was stashed by `save_take`; closing later must not stash it again.
     pub(crate) take_saved: bool,
+    /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
+    /// interval as silence so later speech keeps its place on the recording clock.
+    narration_muted_since: Option<f64>,
     /// The document this show started in; a take is saved only while it is still active.
     pub(crate) doc_uid: u64,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
@@ -356,6 +359,7 @@ impl Show {
             pending_media: vec![],
             narration_slide: from,
             take_saved: false,
+            narration_muted_since: None,
             doc_uid: 0,
             hidden_anchor: None,
         }
@@ -586,6 +590,32 @@ impl Show {
     }
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
+    /// Record that narration capture is muted from `now`; the recording clock keeps running.
+    pub(crate) fn mute_narration(&mut self, now: f64) {
+        self.narration_muted_since.get_or_insert(now);
+    }
+
+    /// Unmute at `now` and preserve the muted interval as silence for this slide's take.
+    pub(crate) fn unmute_narration(&mut self, slide: usize, now: f64) {
+        let Some(start) = self.narration_muted_since.take() else { return };
+        let secs = (now - start).clamp(0.0, 600.0);
+        if secs <= 0.0 {
+            return;
+        }
+        let rate = self.narration.iter().find(|(i, _, _)| *i == slide).map(|(_, r, _)| *r).unwrap_or(48_000).max(1);
+        let want = ((secs * f64::from(rate)) as usize).min(narration_sample_cap());
+        if want == 0 {
+            return;
+        }
+        match self.narration.iter_mut().find(|(i, _, _)| *i == slide) {
+            Some((_, _, kept)) => {
+                let room = narration_room(rate, kept.len()).min(want);
+                kept.extend(std::iter::repeat_n(0.0, room));
+            }
+            None => self.narration.push((slide, rate, vec![0.0; want])),
+        }
+    }
+
     /// Open the microphone for a take started by the Record view. The switch may be off; the
     /// caller only invokes this when it is on. Failures surface through `mic_error`.
     pub(crate) fn start_mic_capture(&mut self, mic: &mut MicSlot) {
