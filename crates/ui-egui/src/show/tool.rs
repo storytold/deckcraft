@@ -450,12 +450,18 @@ fn ink_width(mode: crate::show::InkMode) -> f64 {
 /// the recording's buffer.
 fn ctx_erase_ink(show: &mut crate::show::Show, at: Point, doc: &deckcraft_model::Presentation) {
     let (w, h) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
-    for strokes in [&mut show.ink_strokes, &mut show.ink_display] {
-        strokes.retain(|stroke| {
-            let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
-            !stroke_near(&points, at, 8.0)
-        });
-    }
+    show.ink_strokes.retain(|stroke| {
+        let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
+        !stroke_near(&points, at, 8.0)
+    });
+    let slide = show.state.slide;
+    show.ink_display.retain(|stroke| {
+        if stroke.slide != slide {
+            return true;
+        }
+        let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
+        !stroke_near(&points, at, 8.0)
+    });
 }
 
 /// The laser's translucent halo radius in points, as the production show draws it.

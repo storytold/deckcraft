@@ -200,7 +200,8 @@ pub(crate) fn run_command(
         }
         EraseInk => {
             show.strokes.clear();
-            show.ink_display.clear();
+            let slide = show.state.slide;
+            show.ink_display.retain(|stroke| stroke.slide != slide);
             None
         }
         Grid => {

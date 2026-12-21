@@ -1072,26 +1072,43 @@ fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        if i < bytes.len() && bytes[i] == b'<' {
-            i += 1;
-            continue;
+        if i >= bytes.len() || matches!(bytes[i], b'<' | b'>') {
+            if i < bytes.len() && bytes[i] == b'<' {
+                i += 1;
+                continue;
+            }
+            break;
+        }
+        if bytes[i] == b'/' {
+            break;
         }
         let name_start = i;
         while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'>' | b'/') {
             i += 1;
+        }
+        if i == name_start {
+            i += 1;
+            continue;
         }
         let attr = &tag[name_start..i];
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
         if i >= bytes.len() || bytes[i] != b'=' {
+            if i < bytes.len() && bytes[i] == b'>' {
+                break;
+            }
+            i = i.max(name_start + 1);
             continue;
         }
         i += 1;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
-        let Some(quote) = bytes.get(i).copied().filter(|b| *b == b'"' || *b == b'\'') else { continue };
+        let Some(quote) = bytes.get(i).copied().filter(|b| *b == b'"' || *b == b'\'') else {
+            i = i.max(name_start + 1);
+            continue;
+        };
         i += 1;
         let value_start = i;
         while i < bytes.len() && bytes[i] != quote {
