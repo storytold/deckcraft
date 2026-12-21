@@ -49,7 +49,6 @@ pub(super) fn ink_mode(tool: InkTool) -> InkMode {
 }
 
 /// The toolbar choice for the show's ink mode.
-#[cfg(test)]
 pub(super) fn ink_tool(mode: InkMode) -> InkTool {
     match mode {
         InkMode::Arrow => InkTool::Arrow,
@@ -207,26 +206,44 @@ pub(super) fn ui(
         show.apply(action, doc, now);
         show.narration_slide = show.state.slide;
     }
+    let mut picked = false;
     for (tool, resp) in &tools {
         if resp.clicked() {
             pick_tool(rec, *tool);
+            picked = true;
         }
     }
     for (i, resp) in swatches.iter().enumerate() {
         if resp.clicked() {
             pick_color(rec, i);
+            picked = true;
         }
     }
 
-    // One source of truth for the canvas and the recording.
-    let mode = ink_mode(rec.ink.tool);
-    if show.ink_mode() != mode {
-        show.set_ink_mode(mode);
-    }
-    let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
-    let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
-    if show.ink_color() != rgba {
-        show.set_ink_color(rgba);
+    // One source of truth for the canvas and the recording. A toolbar click applies its choice;
+    // otherwise the keyboard may have changed the show's mode first (Cmd+P), so mirror the show
+    // into the toolbar instead of restoring the stale choice.
+    if picked {
+        let mode = ink_mode(rec.ink.tool);
+        if show.ink_mode() != mode {
+            show.set_ink_mode(mode);
+        }
+        let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
+        let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
+        if show.ink_color() != rgba {
+            show.set_ink_color(rgba);
+        }
+    } else {
+        let mode = show.ink_mode();
+        if ink_mode(rec.ink.tool) != mode {
+            rec.ink.tool = ink_tool(mode);
+        }
+        let shown = show.ink_color();
+        if INK_COLORS.iter().all(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) != shown) {
+            // A deck pen colour outside the swatches: leave the swatch alone.
+        } else if let Some(i) = INK_COLORS.iter().position(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) == shown) {
+            rec.ink.color = i;
+        }
     }
     rec.ink.active = show.ink_active();
 

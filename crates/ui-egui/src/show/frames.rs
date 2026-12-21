@@ -570,8 +570,21 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image =
-            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            show.recording_preview.then(|| (t.max(0.0) * 1000.0) as u32),
+            backdrop.as_deref(),
+        );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -762,7 +775,7 @@ fn prepare_transition(
             key.hidden.clear();
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

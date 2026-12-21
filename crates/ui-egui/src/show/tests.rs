@@ -498,7 +498,7 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
 }
@@ -549,8 +549,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], None, Some(&back));
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();
@@ -1868,10 +1868,13 @@ fn overlapping_cameo_masks_are_covered_once() {
         .collect();
     let size = (200, 200);
     let one = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1)], size);
+    let two = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(2)], size);
     let both = union_coverage(&pres, 0, &cameos, &[], &[ShapeId(1), ShapeId(2)], size);
     let covered = |buf: &[u8]| buf.iter().filter(|c| **c > 0).count();
-    assert!(covered(&both) >= covered(&one), "the overlapping union covers at least one Cameo");
     assert!(covered(&one) > 0, "the first Cameo covers pixels");
+    assert!(one.iter().zip(&two).any(|(a, b)| *a == 0 && *b > 0), "the second mask contributes exclusive pixels");
+    let union: Vec<u8> = one.iter().zip(&two).map(|(a, b)| (*a).max(*b)).collect();
+    assert_eq!(both, union, "the combined coverage is the per-pixel union of both masks");
     assert!(both.iter().all(|c| *c == 0 || *c == 255), "binary coverage: overlaps are unioned, never summed");
 }
 

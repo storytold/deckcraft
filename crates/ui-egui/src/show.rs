@@ -808,8 +808,13 @@ impl Show {
                 self.media_clock = Some((k, f64::NEG_INFINITY));
             }
             ShowAction::FinishStep(n) => {
-                // A step cut short by a click still sets off the media it holds.
+                // A step cut short by a click still sets off the media it holds, in its scheduled
+                // order and immediately: a cue due at 5 s must not wait for the clock to reach it.
+                let before = self.media_cues.len();
                 self.cue_media(doc, n, f64::INFINITY);
+                for cue in &mut self.media_cues[before..] {
+                    cue.2 = now;
+                }
                 self.step_end = now;
             }
             ShowAction::StepBack(_) => {
@@ -1246,7 +1251,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         return;
     }
     show.take_saved = true;
-    let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
+    let live = show.rehearse || (show.record && (show.capturing || show.record_view.captured));
     if show.mic_tried
         && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
     {

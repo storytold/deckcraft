@@ -344,14 +344,18 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     let full = layout.full;
     let slide = layout.slide;
     let backdrop = Color32::from_rgb(16, 16, 18);
-    for band in [
-        Rect::from_min_max(full.min, pos2(full.max.x, slide.min.y)),
-        Rect::from_min_max(pos2(full.min.x, slide.max.y), full.max),
-        Rect::from_min_max(pos2(full.min.x, slide.min.y), pos2(slide.min.x, slide.max.y)),
-        Rect::from_min_max(pos2(slide.max.x, slide.min.y), pos2(full.max.x, slide.max.y)),
-    ] {
-        if band.width() > 0.0 && band.height() > 0.0 {
-            ui.painter().rect_filled(band, CornerRadius::ZERO, backdrop);
+    // The slide grid lays itself out over the whole room; opaque chrome bands outside the slide
+    // rect would cover it. The grid owns the surface while it is open.
+    if !show.grid {
+        for band in [
+            Rect::from_min_max(full.min, pos2(full.max.x, slide.min.y)),
+            Rect::from_min_max(pos2(full.min.x, slide.max.y), full.max),
+            Rect::from_min_max(pos2(full.min.x, slide.min.y), pos2(slide.min.x, slide.max.y)),
+            Rect::from_min_max(pos2(slide.max.x, slide.min.y), pos2(full.max.x, slide.max.y)),
+        ] {
+            if band.width() > 0.0 && band.height() > 0.0 {
+                ui.painter().rect_filled(band, CornerRadius::ZERO, backdrop);
+            }
         }
     }
     notes::ui(app, ui, show, &mut rec, doc, layout);
@@ -361,6 +365,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
     bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
+    // Resume starts a fresh capture buffer: pause drained the old one and stopped the device.
+    // A failed open is reflected in the control instead of claiming "Microphone on".
+    if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
+        show.start_mic_capture(&mut app.services.mic);
+    }
+    if rec.status != RecordStatus::Idle && rec.devices.mic.is_on() && show.mic_tried && !show.mic_ok {
+        rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
+        rec.devices.mic.failed = true;
+    }
     canvas::bubble(ui, &rec, layout);
     views::ui(ui, &mut rec, layout);
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its

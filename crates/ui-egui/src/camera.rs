@@ -51,6 +51,9 @@ pub struct CameraHost {
     /// grayscale, GIF frames, edited shape, texture, and whether the animation preview moved them.
     #[allow(clippy::type_complexity)]
     over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
+    /// The master behind the cached overlays: a theme or colour edit changes only the master, so
+    /// its pointer identity must invalidate the cache even when the slide `Arc` is unchanged.
+    over_master: Option<usize>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -69,6 +72,7 @@ impl Default for CameraHost {
             show_wants: false,
             wanted: false,
             over: vec![],
+            over_master: None,
             notice: None,
         }
     }
@@ -501,6 +505,11 @@ fn overlay_texture(
     let gkey = crate::media::gif_key(&gifs);
     // The shape being edited draws its text through the UI, not the texture: the overlay must
     // skip it exactly when the slide texture does, or stale text doubles under the live edit.
+    let master = doc.masters.first().map(|m| std::sync::Arc::as_ptr(m) as usize).unwrap_or(0);
+    if app.camera.over_master != Some(master) {
+        app.camera.over.clear();
+        app.camera.over_master = Some(master);
+    }
     let slot = |o: &(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)| {
         o.0 == ptr && o.1 == size && o.2 == skip && o.3 == gray && o.4 == gkey && o.5 == editing
     };
@@ -809,6 +818,12 @@ fn cameo_shapes(
     // A dark backing over the same triangles, so a frame that arrives with transparency or not at
     // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
     // fill would only be correct for convex outlines, and Camera Shape offers concave presets.
+    // At full opacity a dark backing makes transparent frames read as a camera. Under an animation
+    // opacity the camera must be a single layer: a half-opacity backing plus a half-opacity image
+    // would leave 25% of the backing over the slide instead of 50% of the camera.
+    if opacity < 1.0 {
+        return vec![egui::Shape::mesh(mesh)];
+    }
     let mut backing = Mesh::default();
     backing.indices.clone_from(&mesh.indices);
     backing.vertices =

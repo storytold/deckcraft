@@ -169,6 +169,21 @@ impl CanvasTool for ShowTool<'_> {
                 return ToolAction::Ignored;
             }
             self.show.strokes.push(vec![at]);
+            // The recording's ink buffer is separate from the visible stroke list; a pen press
+            // during a take must feed both, or the saved take has no stroke.
+            if self.show.record && !self.show.recording_preview && self.show.capturing {
+                let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
+                let now = self.time(cx);
+                let mode = self.show.ink_mode();
+                self.show.ink_strokes.push(crate::show::InkStroke {
+                    points: vec![egui::pos2((at.x / w) as f32, (at.y / h) as f32)],
+                    mode,
+                    color: self.show.ink_color(),
+                    width: ink_width(mode),
+                    at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                    in_take: true,
+                });
+            }
             cx.request_repaint();
         }
         ToolAction::Claimed
@@ -184,6 +199,15 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
+            if self.show.record && !self.show.recording_preview && self.show.capturing {
+                let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
+                if let Some(stroke) = self.show.ink_strokes.last_mut() {
+                    let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
+                    if stroke.points.last() != Some(&p) {
+                        stroke.points.push(p);
+                    }
+                }
+            }
             cx.request_repaint();
         }
     }
@@ -212,12 +236,12 @@ impl CanvasTool for ShowTool<'_> {
         // letting it fall through to slide navigation.
         if self.show.ink_mode() == InkMode::Eraser && self.on_slide() {
             let at = self.show.view.to_doc(pointer.pos);
-            let before = self.show.strokes.len();
             self.show.strokes.retain(|stroke| !stroke_near(stroke, at, 8.0));
-            if self.show.strokes.len() != before {
-                cx.request_repaint();
-                return;
-            }
+            ctx_erase_ink(&mut self.show, at, self.doc);
+            cx.request_repaint();
+            // The eraser owns the gesture even with no stroke near the click: falling through
+            // would advance the slide instead of doing nothing.
+            return;
         }
         // PLAN: plan error: ToolContext needs the release-click verdict from ToolHost::phase's PressPhase::Release to suppress actions after a drag (canvas-w4).
         let now = self.time(cx);
@@ -342,11 +366,22 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        let ink = DataColor::new(data_color(self.doc.show.pen_color));
-        for stroke in &self.show.strokes {
-            if stroke.len() > 1 {
-                let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+        if self.show.record && !self.show.recording_preview && !self.show.ink_strokes.is_empty() {
+            let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
+            for stroke in &self.show.ink_strokes {
+                if stroke.points.len() > 1 {
+                    let points = stroke.points.iter().map(|p| self.show.view.to_screen(Point::new(f64::from(p.x) * w, f64::from(p.y) * h))).collect();
+                    let ink = DataColor::new(data_color(stroke.color));
+                    draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(stroke.width as f32)), ink);
+                }
+            }
+        } else {
+            let ink = DataColor::new(data_color(self.doc.show.pen_color));
+            for stroke in &self.show.strokes {
+                if stroke.len() > 1 {
+                    let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
+                    draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+                }
             }
         }
         if self.show.laser
@@ -392,6 +427,28 @@ impl CanvasTool for ShowTool<'_> {
 
 /// The pen's stroke width in points, as the production show draws it.
 const INK_WIDTH: f32 = 3.0;
+
+/// Recorded ink keeps the highlighter's wider, translucent style next to the pen's.
+fn ink_width(mode: crate::show::InkMode) -> f64 {
+    match mode {
+        crate::show::InkMode::Highlighter => f64::from(INK_WIDTH) * 4.0,
+        _ => f64::from(INK_WIDTH),
+    }
+}
+
+/// Remove recorded strokes near `at` (slide points) because the eraser's visible strokes are not
+/// the recording's buffer.
+fn ctx_erase_ink(show: &mut crate::show::Show, at: Point, doc: &deckcraft_model::Presentation) {
+    let (w, h) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
+    let target = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
+    show.ink_strokes.retain(|stroke| {
+        !stroke.points.iter().any(|p| {
+            let dx = f64::from(p.x - target.x) * w;
+            let dy = f64::from(p.y - target.y) * h;
+            dx.hypot(dy) <= 8.0
+        })
+    });
+}
 
 /// The laser's translucent halo radius in points, as the production show draws it.
 const LASER_HALO_RADIUS: f32 = 16.0;
