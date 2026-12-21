@@ -622,8 +622,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         if let Some((uid, before, selection, before_len, vertex_kind)) = split_snapshot {
             let current = app.session.documents().iter().find(|d| d.uid == uid);
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
-            let prefix_len = current.map(|d| d.history.undo.len()).unwrap_or(before_len);
-            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, prefix_changed, prefix_len });
+            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, prefix_changed });
         }
         params["commands"] = json!(commands[split..]);
     }
@@ -632,7 +631,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
-                if !top_batch {
+                if !top_batch || app.show.as_ref().is_some_and(|show| show.capture_active() || show.has_unsaved_take()) {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
                     collapse_split_undo(app, split_undo.take());
                     return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
@@ -701,13 +700,14 @@ struct SplitUndo {
     vertex_kind: Option<(deckcraft_model::ShapeId, usize, usize, String)>,
     before_len: usize,
     prefix_changed: bool,
-    prefix_len: usize,
 }
 
 fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
     let Some(state) = state else { return };
     if state.prefix_changed {
-        app.session.truncate_undo(state.uid, state.prefix_len);
+        if !app.session.truncate_undo_after_doc(state.uid, &state.before) {
+            app.session.push_undo_state(state.uid, state.before, state.selection, state.vertex_kind, "Batch Edit");
+        }
         return;
     }
     app.session.truncate_undo(state.uid, state.before_len);
@@ -868,25 +868,45 @@ fn collect_serializing_targets(
         && !sim.ids.is_empty()
     {
         let last = sim.ids.len() - 1;
-        match id {
+        let moved = match id {
             "slide.go" => {
                 if let Some(index) = params.get("index").and_then(Value::as_u64) {
                     if (index as usize) <= last {
                         sim.current = index as usize;
+                        true
+                    } else {
+                        false
                     }
                 } else if let Some(sid) = params.get("id").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
                     && let Some(pos) = sim.ids.iter().position(|id| *id == sid)
                 {
                     sim.current = pos;
+                    true
+                } else {
+                    false
                 }
             }
-            "slide.next" => sim.current = (sim.current + 1).min(last),
-            "slide.prev" => sim.current = sim.current.saturating_sub(1),
-            "slide.first" => sim.current = 0,
-            "slide.last" => sim.current = last,
-            _ => {}
+            "slide.next" => {
+                sim.current = (sim.current + 1).min(last);
+                true
+            }
+            "slide.prev" => {
+                sim.current = sim.current.saturating_sub(1);
+                true
+            }
+            "slide.first" => {
+                sim.current = 0;
+                true
+            }
+            "slide.last" => {
+                sim.current = last;
+                true
+            }
+            _ => false,
+        };
+        if moved {
+            sim.selected = vec![sim.ids[sim.current]];
         }
-        sim.selected = vec![sim.ids[sim.current]];
         return;
     }
     if id == "slide.new"

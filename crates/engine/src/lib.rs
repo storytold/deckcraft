@@ -669,6 +669,17 @@ impl Session {
             push_undo(st, HistoryEntry { label: label.to_string(), doc, selection, vertex_kind });
         }
     }
+    /// Truncate undo entries after the entry whose document is `keep`; returns whether it was found.
+    pub fn truncate_undo_after_doc(&mut self, uid: u64, keep: &Arc<Presentation>) -> bool {
+        let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) else { return false };
+        let Some(pos) = st.history.undo.iter().rposition(|entry| Arc::ptr_eq(&entry.doc, keep)) else { return false };
+        while st.history.undo.len() > pos + 1 {
+            if let Some(entry) = st.history.undo.pop() {
+                st.history.costs.remove(&(Arc::as_ptr(&entry.doc) as usize));
+            }
+        }
+        true
+    }
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }
@@ -695,6 +706,9 @@ impl Session {
     pub fn finalize_interaction(&mut self) {
         let Some(st) = self.active_mut() else { return };
         let Some(interaction) = st.interaction.take() else { return };
+        if Arc::ptr_eq(&interaction.doc, &st.doc) {
+            return;
+        }
         push_undo(
             st,
             HistoryEntry { label: interaction.label, doc: interaction.doc, selection: interaction.selection, vertex_kind: interaction.vertex_kind },
