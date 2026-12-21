@@ -95,7 +95,7 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 (ShowCommands::Zoom, model.zoom_armed || model.zoomed, "Zoom"),
                 (ShowCommands::Timer, model.paused, if model.paused { "Resume" } else { "Pause" }),
             ] {
-                let title = cx.env.resolve(&Word::plain(title).into());
+                let title = cx.env.resolve(&Word::plain(tl!(title)).into());
                 cx.publish(command, CommandState::new().checked(checked).title(title.as_str()));
             }
             Row::new().fill_width().align(RowAlign::SpaceBetween).show(ui, |ui, _| {
@@ -157,7 +157,7 @@ fn pictures_and_notes(ui: &mut egui::Ui, model: &PresenterModel<'_>, aspect: f32
     Grid::new(COLUMNS).fill().gap(Gap::Section).cells(CellAlign::Top).show(ui, |ui, _| {
         Stack::new().fill().show(ui, |ui, cx| {
             let room = ui.available_size();
-            let zoom_label = cx.env.resolve(&Word::plain("Zoom").into());
+            let zoom_label = cx.env.resolve(&Word::plain(tl!("Zoom")).into());
             // Production's split (current slide: top 80% of the column); no weighted vertical split exists yet (lead ruling, show-w7 review 1).
             Stack::new().fill_width().room_height(room.y * 0.8).show(ui, |ui, _| {
                 let image = match model.current {

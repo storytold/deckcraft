@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, run_media_cues, shapes_under_pointer, show_media};
+use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -54,7 +54,6 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     };
     let Some(mut show) = app.show.take() else { return };
     let now = show.clock(frame::clock(&ctx));
-    show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
             PresenterStart::Off => false,
@@ -63,6 +62,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         };
     }
     begin_show(&mut show, &doc, now);
+    show.observe_visible_frame(now, web_time::Instant::now());
     super::lock_window(app, &ctx, show.reading, &doc);
     show.expire_goto(now);
     // Trigger clocks precede controls and the pointer tool, including passes showing the grid.
@@ -99,7 +99,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
-    let wake = match (show.next_wake(&doc, now), media_wake) {
+    let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
@@ -500,7 +500,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
             out.keep = false;
         }
     }
-    if !show.queue_clock_actions(doc, now, &mut out.actions) {
+    if !show.queue_clock_actions(doc, &app.media, now, &mut out.actions) {
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {
@@ -512,8 +512,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
-    show_media(app, show, doc_uid, doc);
-    run_media_cues(app, show, doc_uid, doc);
+    show.sync_media(&mut app.media, doc_uid, doc);
 }
 
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {

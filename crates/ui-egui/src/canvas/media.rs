@@ -51,6 +51,7 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     let Some(shape) = d.doc.slides[d.selection.slide].shape(id) else { return };
     let name = shape.name.clone();
     let (uid, doc) = (d.uid, d.doc.clone());
+    let selected = d.selection.shapes.contains(&id);
     let r = screen_rect(space, &x);
     let width = r.width().max(230.0);
     let top = r.max.y + 6.0;
@@ -75,6 +76,12 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
         .inner;
     // Hover is a held fact used only for visibility. Actions come from this pass's control output,
     // so a second pass with no input cannot replay a toggle, nudge or seek.
+    let used = toggle || nudge.is_some() || seek.is_some();
+    // The bar of a clip under the pointer works without selecting it first: using it selects the
+    // clip, so clicking off it then stops it as it does a selected clip (#2328).
+    if used && !selected {
+        let _ = app.run("edit.select", json!({"ids": [id.0]}));
+    }
     if toggle {
         app.media.toggle(uid, &doc, id, &clip, crate::media::Owner::Editor);
     }
@@ -83,6 +90,11 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
     }
     if let Some(t) = seek {
         app.media.seek(uid, &doc, id, &clip, t, crate::media::Owner::Editor);
+    }
+    // A voice the bar just started is measured from this slide and selection, not from wherever
+    // the editor is by the next tick.
+    if used && let Some(sel) = app.session.active().map(|d| d.selection.clone()) {
+        app.note_editor_media(id, &sel);
     }
 }
 
