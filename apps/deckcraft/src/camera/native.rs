@@ -353,6 +353,12 @@ fn send_terminal(events: &SyncSender<CameraEvent>, mut event: CameraEvent) {
             _ => return,
         }
     }
+    // The UI may still be paused: keep the terminal event on a helper thread until it drains,
+    // rather than dropping the only failure reason with the worker.
+    let tx = events.clone();
+    thread::spawn(move || {
+        let _ = tx.send(event);
+    });
 }
 
 fn stream_config(request: &CameraRequest) -> cameras::StreamConfig {
