@@ -1531,7 +1531,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         app.set_status("Slide timings recorded.");
     } else {
         app.set_status(format!(
-            "Slide timings saved, but {} could not be written ({})",
+            "Slide timings not saved; {} could not be written ({})",
             if failed.len() == 1 { "1 part".to_string() } else { format!("{} parts", failed.len()) },
             failed[0]
         ));

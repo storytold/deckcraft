@@ -262,9 +262,9 @@ fn a_rehearsal_reports_a_failed_timing_batch() {
     show.rehearse = true;
     show.timings = vec![(0, 1.0)];
     // No open document in `app`: `edit.batch` fails instead of writing the timing.
-    super::save_take(&mut app, &mut show, &doc, 10.0);
+    assert!(!super::save_take(&mut app, &mut show, &doc, 10.0), "the batch wrote nothing");
     let status = app.status.as_ref().map(|s| s.0.clone()).unwrap_or_default();
-    assert!(status.starts_with("Slide timings saved, but"), "the failed batch is reported: {status}");
+    assert!(status.starts_with("Slide timings not saved;"), "the failed batch is reported: {status}");
 }
 
 /// #968: idle hiding also applies to the pointing hand over a clickable link or clip.
