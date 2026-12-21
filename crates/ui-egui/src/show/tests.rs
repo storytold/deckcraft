@@ -123,7 +123,7 @@ fn saving_a_changed_take_refuses_and_reports_the_discard() {
     show.record = true;
     show.record_view.captured = true;
     show.timings = vec![(0, 1.0)];
-    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    app.session.execute("slide.new", &json!({"at": 0})).expect("the deck's slides changed");
     app.show = Some(show);
     assert!(app.commit_take_before_save(Some(uid)).is_err(), "a discarded take refuses the save");
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
@@ -140,7 +140,7 @@ fn close_holds_when_a_staged_take_is_discarded() {
     show.record = true;
     show.record_view.captured = true;
     show.timings = vec![(0, 1.0)];
-    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    app.session.execute("slide.new", &json!({"at": 0})).expect("the deck's slides changed");
     app.show = Some(show);
     assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold);
     assert!(app.show.is_some(), "the show stays open after the discarded take");
@@ -155,9 +155,29 @@ fn same_slide_navigation_keeps_the_takes_narration() {
     let mut show = Show::new(&doc, 0, false, false);
     show.rehearse = true;
     show.current_slide = 0;
+    show.slide_start = 2.0;
     show.narration = vec![(0, 8_000, vec![0.1, 0.2])];
-    assert!(show.apply(ShowAction::Slide(0), &doc, 1.0));
+    assert!(show.apply(ShowAction::Slide(0), &doc, 5.0));
     assert!(show.narration.iter().any(|(slide, _, samples)| *slide == 0 && samples.len() == 2), "the visit's narration stays");
+    assert_eq!(show.slide_start, 2.0, "the narration and timing share one capture interval");
+    assert!(show.timings.is_empty(), "a same-slide jump adds no split timing");
+}
+
+/// Adding a slide after the recorded slide leaves a staged take valid.
+#[test]
+fn an_unrelated_slide_addition_keeps_a_staged_take() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.session.execute("slide.new", &json!({})).expect("append a slide");
+    app.show = Some(show);
+    assert!(app.commit_take_before_save(Some(uid)).is_ok(), "unrelated slide addition does not discard the take");
+    assert_eq!(app.session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms), Some(1000));
 }
 
 #[test]
@@ -170,7 +190,7 @@ fn a_take_with_changed_slides_is_discarded_not_saved() {
     show.record = true;
     show.record_view.captured = true;
     show.timings = vec![(0, 1.0)];
-    app.session.execute("slide.new", &json!({})).expect("the deck's slides changed");
+    app.session.execute("slide.new", &json!({"at": 0})).expect("the deck's slides changed");
     assert_eq!(super::save_take(&mut app, &mut show, 1.0), super::TakeSave::Discarded);
     assert!(!show.record_view.captured, "the take is discarded, not left staged");
     assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "nothing was written to the changed deck");

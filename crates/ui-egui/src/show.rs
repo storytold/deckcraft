@@ -918,14 +918,13 @@ impl Show {
                 if self.capturing {
                     self.bind_take_slide(doc, i);
                 }
-                if self.keeps_recording() {
+                let same_slide_take = self.keeps_recording() && departing == i;
+                if self.keeps_recording() && !same_slide_take {
                     // Entering a slide while recording starts a new visit: drop any earlier
                     // visit's laser trace and narration so a final visit without new samples does
                     // not retain the old one. Stopped/paused navigation keeps the staged take.
                     self.laser_saved.retain(|(s, _)| *s != i);
-                    if departing != i {
-                        self.narration.retain(|(s, _, _)| *s != i);
-                    }
+                    self.narration.retain(|(s, _, _)| *s != i);
                     self.timings.push((departing, now - self.slide_start));
                     if !already_drained {
                         self.pending_departure.get_or_insert(departing);
@@ -957,7 +956,9 @@ impl Show {
                 } else {
                     None
                 };
-                self.slide_start = now;
+                if !same_slide_take {
+                    self.slide_start = now;
+                }
                 self.step_start = now;
                 self.step_end = now;
                 self.media_clock = None;
@@ -1352,9 +1353,6 @@ pub(crate) fn run_pending_media_hidden(app: &mut SlideApp, show: &mut Show, doc_
 /// Whether every slide the staged take writes to still holds the identity it was recorded on.
 fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
     if show.take_slide_mismatch {
-        return false;
-    }
-    if show.take_slides.len() != doc.slides.len() || show.take_slides.iter().zip(&doc.slides).any(|(id, slide)| *id != slide.id) {
         return false;
     }
     if show.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {

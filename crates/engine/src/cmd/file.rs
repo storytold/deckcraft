@@ -509,6 +509,9 @@ pub fn writable_format_for_path(path: &str) -> Option<&'static str> {
 /// before committing a staged recording take.
 pub fn check_save_target(path: &str, format: Option<&str>) -> std::result::Result<(), String> {
     let path_format = writable_format(path).map_err(|e| e.to_string())?;
+    if matches!(path_format, "png" | "jpeg" | "jpg") {
+        return Err("saving a presentation as a single image isn't supported; use file.export".into());
+    }
     let format = format.unwrap_or(path_format);
     if !same_save_format(path, path_format, format) {
         return Err(format!("{path}: format `{format}` does not match the file type; save as {path_format} or choose a matching extension"));

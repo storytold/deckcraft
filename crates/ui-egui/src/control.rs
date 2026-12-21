@@ -339,7 +339,17 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             crate::panels::flush_alt_text(app);
             if p.get("save").and_then(Value::as_bool) == Some(true) {
                 // Save-and-quit commits a staged take into its deck before the document snapshots
-                // are written; a discarded or failed take stops the quit and reports the reason.
+                // are written; establish write authority for the owning deck before releasing it.
+                if let Some(owner) = app
+                    .show
+                    .as_ref()
+                    .filter(|show| show.has_unsaved_take())
+                    .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|d| d.uid)))
+                    && let Err(message) = check_document_save_path(app, owner)
+                {
+                    return err(message);
+                }
+                // A discarded or failed take stops the quit and reports the reason.
                 if app.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
                     match app.commit_open_take() {
                         crate::show::TakeSave::Saved => {}
@@ -779,7 +789,24 @@ fn export_write_paths(params: &Value, path: &str, slides: usize) -> Vec<String> 
     (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
 }
 
-fn command_write_error(id: &str, params: &Value, slides: usize, fallback_path: Option<&str>) -> Option<String> {
+fn resolved_save_target(
+    page_save: bool,
+    explicit: Option<&str>,
+    format: Option<&str>,
+    doc_path: Option<&str>,
+    title: Option<&str>,
+) -> Option<(String, Option<String>)> {
+    if let Some(path) = explicit {
+        return Some((path.to_string(), format.map(str::to_string)));
+    }
+    if page_save && let Some(title) = title {
+        let (name, format, _) = crate::app::files::save_target(doc_path, title);
+        return Some((name, Some(format.to_string())));
+    }
+    doc_path.map(|path| (path.to_string(), format.map(str::to_string)))
+}
+
+fn command_write_error(app: &SlideApp, id: &str, params: &Value, slides: usize, uid: Option<u64>, fallback_path: Option<&str>) -> Option<String> {
     if id == "file.export" {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
             for out in export_write_paths(params, path, slides) {
@@ -789,22 +816,39 @@ fn command_write_error(id: &str, params: &Value, slides: usize, fallback_path: O
             }
         }
     } else if matches!(id, "file.save" | "file.saveAs") {
-        let path = params.get("path").and_then(Value::as_str).or_else(|| (id == "file.save").then_some(fallback_path).flatten())?;
-        if let Err(error) = deckcraft_engine::file_access::check_write(path) {
+        let doc = app.session.documents().iter().find(|d| Some(d.uid) == uid);
+        let title = if id == "file.save" { doc.map(|d| d.title()) } else { None };
+        let (path, format) = resolved_save_target(
+            app.host.files().saves_to_page(),
+            params.get("path").and_then(Value::as_str),
+            params.get("format").and_then(Value::as_str),
+            if id == "file.save" { doc.and_then(|d| d.path.as_deref()).or(fallback_path) } else { None },
+            title.as_deref(),
+        )?;
+        if let Err(error) = deckcraft_engine::file_access::check_write(&path) {
             return Some(error);
         }
-        if let Err(error) = deckcraft_engine::cmd::file::check_save_target(path, params.get("format").and_then(Value::as_str)) {
+        if let Err(error) = deckcraft_engine::cmd::file::check_save_target(&path, format.as_deref()) {
             return Some(error);
         }
     }
     None
 }
 
+fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
+    let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return Ok(()) };
+    if let Some(error) = command_write_error(app, "file.save", &json!({}), doc.doc.slides.len(), Some(uid), doc.path.as_deref()) {
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
     let active = app.session.active();
     let slides = active.map(|d| d.doc.slides.len()).unwrap_or(1);
+    let uid = active.map(|d| d.uid);
     let fallback_path = active.and_then(|d| d.path.as_deref());
-    if let Some(error) = command_write_error(id, params, slides, fallback_path) {
+    if let Some(error) = command_write_error(app, id, params, slides, uid, fallback_path) {
         return Err(error);
     }
     if id == "edit.batch"
@@ -1001,7 +1045,7 @@ fn collect_serializing_targets(
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
-        out.push(PreflightTarget { uid, write_error: command_write_error(id, params, slides, fallback_path) });
+        out.push(PreflightTarget { uid, write_error: command_write_error(app, id, params, slides, uid, fallback_path) });
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
@@ -1935,6 +1979,48 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "a refused save leaves the take staged");
         assert!(!path.exists(), "no file was written");
+        let png = std::env::temp_dir().join(format!("deckcraft-refused-image-{}.png", std::process::id()));
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "file.save", "params": {"path": png.to_string_lossy()}}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "an image save target is refused before settlement");
+        assert!(!png.exists(), "no image file was written");
+        Ok(())
+    }
+
+    #[test]
+    fn page_save_preflight_validates_the_suggested_extension() {
+        assert_eq!(
+            resolved_save_target(true, None, None, Some("deck.pptm"), Some("Deck")),
+            Some(("Deck.pptx".to_string(), Some("pptx".to_string())))
+        );
+        assert_eq!(
+            resolved_save_target(true, None, None, Some("deck.deckcraft"), Some("Deck")),
+            Some(("deck.deckcraft".to_string(), Some("deckcraft".to_string())))
+        );
+    }
+
+    #[test]
+    fn refused_save_and_quit_leaves_the_staged_take_open() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        harness.state_mut().control_roots = Some(deckcraft_engine::file_access::AutomationRoots::none());
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let uid = harness.state().session.active().expect("deck").uid;
+        harness.state_mut().session.active_mut().expect("deck").path = Some("/tmp/deckcraft-refused-quit.deckcraft".into());
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let reply = call(&mut harness, &sender, "app.quit", json!({"save": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "the staged take stays open after a refused quit save");
         Ok(())
     }
 
