@@ -398,6 +398,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
         // Resume reuses the take's identity snapshot: edits made while paused must not re-key it.
         show.start_mic(&mut app.services.mic, rec.mic_enabled());
+        if show.mic_tried && !show.mic_ok {
+            show.mic_off_at = Some(now);
+        }
         if show.mic_tried {
             rec.devices.mic = show.record_view.devices.mic.clone();
         }
@@ -411,6 +414,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
                 show.pad_narration_gap(show.state.slide, now - at);
             }
             show.start_mic(&mut app.services.mic, true);
+            if show.mic_tried && !show.mic_ok {
+                show.mic_off_at = Some(now);
+            }
             if show.mic_tried {
                 rec.devices.mic = show.record_view.devices.mic.clone();
             }

@@ -180,6 +180,13 @@ fn open_capture_into(
         if !current_attempt(&err_live, generation) {
             return;
         }
+        #[cfg(target_os = "windows")]
+        {
+            // WASAPI ends the input loop after one error, so no later callback can raise the streak.
+            if !matches!(e, cpal::StreamError::DeviceNotAvailable) {
+                dead.store(true, Ordering::Relaxed);
+            }
+        }
         if matches!(e, cpal::StreamError::DeviceNotAvailable) || err_errors.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
             dead.store(true, Ordering::Relaxed);
         }
