@@ -478,6 +478,27 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
             "text.move" => {
                 if state.text_editing {
                     let to = params.get("to").and_then(Value::as_str).unwrap_or("right");
+                    let known = matches!(
+                        to,
+                        "right"
+                            | "left"
+                            | "wordRight"
+                            | "wordLeft"
+                            | "up"
+                            | "down"
+                            | "paraUp"
+                            | "paraDown"
+                            | "start"
+                            | "end"
+                            | "lineStart"
+                            | "lineEnd"
+                            | "paraStart"
+                            | "paraEnd"
+                    );
+                    if !known {
+                        // The engine rejects an unknown direction; do not advance the simulated caret.
+                        return false;
+                    }
                     let body = text_body_for_state(&app.session, state);
                     let caret = match to {
                         "end" => state.text_len,
@@ -567,6 +588,13 @@ fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, stat
     if changes_deck_order(id) {
         return true;
     }
+    // A successful shape Delete/Cut removes those shapes from the simulated selection before a
+    // later child is classified: otherwise a second Delete would look like a slide deletion.
+    if matches!(id, "edit.delete" | "edit.cut")
+        && let Some(ids) = params.get("ids").and_then(Value::as_array)
+    {
+        state.shapes.retain(|shape| !ids.iter().filter_map(Value::as_u64).any(|id| u32::try_from(id).ok() == Some(shape.0)));
+    }
     match id {
         "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),
         "edit.paste" | "edit.pasteSpecial" => pastes_slides(&app.session, id, params, state),
@@ -592,6 +620,14 @@ impl SlideApp {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         if id != "shape.altText" {
             crate::panels::flush_alt_text(self);
+        }
+        // A focused Record notes draft is part of the document a direct persistence command writes.
+        if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" | "file.export") {
+            let uid = self.session.active().map(|doc| doc.uid);
+            if let Err(error) = crate::show::flush_record_notes(self, uid) {
+                self.set_status(error.clone());
+                return Err(error);
+            }
         }
         // A direct `file.close` (a control client or script) must not drop a take owned by the
         // document it closes; File ▸ Close and Quit go through the closing guard instead.

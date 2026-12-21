@@ -243,6 +243,15 @@ impl crate::SlideApp {
     /// Starts a show with an explicit presenter mode.
     pub(crate) fn try_start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> Result<(), String> {
         self.refuse_unsaved_show_take()?;
+        // A focused notes draft is not part of `has_unsaved_take`; write it before the old show is
+        // replaced, or its blur-save targets a show that no longer exists.
+        if let Some(mut old) = self.show.take() {
+            let mut rec = std::mem::take(&mut old.record_view);
+            let result = crate::show::record::notes::flush(self, &mut rec, old.state.slide);
+            old.record_view = rec;
+            self.show = Some(old);
+            result?;
+        }
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
         if let Some(d) = self.session.active() {
