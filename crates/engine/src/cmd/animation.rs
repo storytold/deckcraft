@@ -444,7 +444,7 @@ fn move_anim(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
-fn each_target(s: &mut Session, p: &Value, f: impl Fn(&mut Animation)) -> Result<Value> {
+fn each_target(s: &mut Session, p: &Value, f: impl Fn(&mut Animation) -> Result<()>) -> Result<Value> {
     let index = opt_usize_param(p, "index", "animation")?;
     let ids = if index.is_none() { targets(s, p)? } else { vec![] };
     s.edit(|doc, sel| {
@@ -452,7 +452,7 @@ fn each_target(s: &mut Session, p: &Value, f: impl Fn(&mut Animation)) -> Result
         let mut n = 0;
         for (k, a) in sl.animations.iter_mut().enumerate() {
             if index == Some(k) || (index.is_none() && ids.contains(&a.shape)) {
-                f(a);
+                f(a)?;
                 n += 1;
             }
         }
@@ -473,6 +473,7 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
     let smooth_start = easing_fraction(p, "smoothStart", "animation.timing")?;
     let smooth_end = easing_fraction(p, "smoothEnd", "animation.timing")?;
     let bounce_end = easing_fraction(p, "bounceEnd", "animation.timing")?;
+    let (sw, sh) = slide_extent(s)?;
     each_target(s, p, |a| {
         if let Some(x) = start {
             a.start = x;
@@ -489,15 +490,21 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
                 for key in a.keyframes.drain(..) {
                     match merged.last_mut() {
                         Some(last) if last.at_ms == key.at_ms => {
+                            if last.actions.len() + key.actions.len() > MAX_KEY_ACTIONS {
+                                return Err(bad(
+                                    "animation.timing",
+                                    format!("this duration puts more than {MAX_KEY_ACTIONS} actions on the keyframe at {} ms", key.at_ms),
+                                ));
+                            }
                             let mut actions = std::mem::take(&mut last.actions);
                             actions.extend(key.actions.iter().cloned());
-                            actions.truncate(MAX_KEY_ACTIONS);
                             *last = Keyframe { actions, ..key };
                         }
                         _ => merged.push(key),
                     }
                 }
                 a.keyframes = merged;
+                a.path = Some(keyframes_path(&a.keyframes, sw, sh));
             }
             a.duration_ms = x;
         }
@@ -522,6 +529,7 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(x) = bounce_end {
             a.bounce_end = x;
         }
+        Ok(())
     })
 }
 
@@ -552,6 +560,7 @@ fn options(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(b) = build_mode {
             a.text_build = b;
         }
+        Ok(())
     })
 }
 
@@ -989,6 +998,35 @@ mod tests {
         let last = k.last().map(|k| k.at_ms).unwrap_or_default();
         assert!(last <= 1000, "the last key moves inside the shorter effect: {last}");
         assert_eq!(deckcraft_anim::keyframe_state(&k, f64::from(last)).offset_x, end_before, "the motion still ends where it did");
+        Ok(())
+    }
+
+    #[test]
+    fn retiming_that_merges_keys_redraws_the_motion_path_through_the_kept_ones() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.keyframe", &json!({"index": 0, "at": 1, "x": 100}))?;
+        s.execute("animation.keyframe", &json!({"index": 0, "at": 2000, "x": 200}))?;
+        s.execute("animation.timing", &json!({"index": 0, "duration": 500}))?;
+        let doc = s.doc()?;
+        let size = &doc.doc.slide_size;
+        let a = &doc.current_slide().ok_or_else(|| bad("test", "no slide"))?.animations[0];
+        assert!(a.keyframes.len() < 3, "the two first keys fell on one time");
+        assert_eq!(a.path, Some(keyframes_path(&a.keyframes, size.width, size.height)), "the exported path goes through the kept keys");
+        Ok(())
+    }
+
+    #[test]
+    fn retiming_that_would_overfill_a_merged_key_is_refused_and_changes_nothing() -> crate::Result<()> {
+        let mut s = keyframed()?;
+        s.execute("animation.keyframe", &json!({"index": 0, "at": 1}))?;
+        for at in [0, 1] {
+            for _ in 0..=MAX_KEY_ACTIONS / 2 {
+                s.execute("animation.keyframeAction", &json!({"index": 0, "at": at, "effect": "pulse"}))?;
+            }
+        }
+        let before = keys(&s);
+        assert!(s.execute("animation.timing", &json!({"index": 0, "duration": 500})).is_err(), "no action is dropped");
+        assert_eq!(keys(&s), before, "the effect keeps its keys and actions");
         Ok(())
     }
 

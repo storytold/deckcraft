@@ -27,8 +27,13 @@ use crate::SlideApp;
 /// The keyframe timeline's own state: its playhead (in the effect's time), key selection and zoom.
 #[derive(Default)]
 pub struct KeyTimeline {
-    /// `(document, slide, effect)` the state belongs to; another effect starts afresh.
-    owner: Option<(u64, usize, usize)>,
+    /// `(document, slide, effect, its shape)` the state belongs to; another effect (or another
+    /// one moved into the same place) starts afresh.
+    owner: Option<(u64, usize, usize, ShapeId)>,
+    /// The key times last shown, to notice keys that moved outside this timeline.
+    seen: Vec<u32>,
+    /// This timeline moved or removed keys itself, so its selection already follows them.
+    own_edit: bool,
     playhead: Tick,
     selection: Vec<KeyframeId>,
     view: Option<TimeView>,
@@ -123,7 +128,7 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
     let Some(st) = app.session.active() else { return };
     let Some(slide) = st.current_slide() else { return };
     let Some(effect) = slide.animations.get(index).filter(|a| a.effect == KEYFRAMES_EFFECT) else { return };
-    let owner = (st.uid, st.selection.slide, index);
+    let owner = (st.uid, st.selection.slide, index, effect.shape);
     let name = st
         .shapes()
         .iter()
@@ -155,6 +160,17 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
     if state.owner != Some(owner) {
         *state = KeyTimeline { owner: Some(owner), height: state.height, copied: state.copied.take(), ..Default::default() };
     }
+    // Keys retimed, undone or merged elsewhere: a kept time could name another key now.
+    let times: Vec<u32> = keys.iter().map(|k| k.at_ms).collect();
+    if state.seen != times {
+        if state.own_edit {
+            state.selection.retain(|id| u32::try_from(id.get()).is_ok_and(|ms| times.contains(&ms)));
+        } else {
+            state.selection.clear();
+        }
+        state.seen = times;
+    }
+    state.own_edit = false;
     let copied = state.copied.clone();
     let end_ms = keys.last().map_or(0, |k| k.at_ms);
     let end = Tick::from_seconds_f64(f64::from(end_ms) / 1000.0 + TAIL_SECS);
@@ -339,12 +355,14 @@ pub(crate) fn keyframes(app: &mut SlideApp, ui: &mut Ui, index: usize) {
                     commands.push(("animation.keyframeMove", json!({"index": index, "at": ms, "to": shift(ms)})));
                 }
                 app.anim_pane.keys.selection = moving.iter().map(|ms| KeyframeId::new(u64::from(shift(*ms)))).collect();
+                app.anim_pane.keys.own_edit = true;
             }
             if lane.delete {
                 for ms in &moving {
                     commands.push(("animation.keyframeRemove", json!({"index": index, "at": ms})));
                 }
                 app.anim_pane.keys.selection.clear();
+                app.anim_pane.keys.own_edit = true;
             }
             if let Some(id) = lane.double_clicked {
                 playhead = Tick::from_seconds_f64(id.get() as f64 / 1000.0);

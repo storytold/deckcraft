@@ -1755,3 +1755,20 @@ fn a_key_action_starts_at_its_key_even_after_a_long_delay() {
     let ev = key_action_animation(&a, &k, &act).expect("pulse is an effect");
     assert!(ev.delay_ms > a.delay_ms, "the key's second is kept: {}", ev.delay_ms);
 }
+
+#[test]
+fn a_repeating_keyframes_effect_applies_its_actions_in_the_order_they_are_reached() {
+    use deckcraft_model::anim::{KEYFRAMES_EFFECT, KeyAction, KeyEase::Linear};
+    let act = |effect: &str| KeyAction { shape: Some(ShapeId(2)), effect: effect.into(), duration_ms: Some(100) };
+    let mut a = anim(1, AnimClass::Path, KEYFRAMES_EFFECT, AnimStart::OnClick);
+    a.duration_ms = 2000;
+    a.repeat = 2;
+    let mut show = key(500, 50.0, Linear);
+    show.actions = vec![act("appear")];
+    let mut hide = key(1500, 150.0, Linear);
+    hide.actions = vec![act("disappear")];
+    a.keyframes = vec![key(0, 0.0, Linear), show, hide, key(2000, 200.0, Linear)];
+    let tl = Timeline::new(&slide_with(vec![a]), W, H);
+    assert!(!tl.state(ShapeId(2), None, 0, 1.8).visible, "gone after the first pass's disappear");
+    assert!(tl.state(ShapeId(2), None, 0, 3.0).visible, "back after the second pass's appear");
+}

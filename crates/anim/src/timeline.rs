@@ -699,24 +699,25 @@ fn push_key_actions(
     (sw, sh): (f64, f64),
     resolve: &dyn Fn(&deckcraft_model::ColorRef) -> Rgba,
 ) {
-    for key in &a.keyframes {
+    // Every arrival of every action, then in time order: the timeline applies effects of one
+    // animation in the order they were pushed, so a later arrival must not come before an
+    // earlier one (a repeat's disappear and appear on one shape).
+    let mut pending: Vec<Effect> = Vec::new();
+    'keys: for key in &a.keyframes {
         for action in &key.actions {
-            if effects.len() >= MAX_EFFECTS {
-                return;
-            }
             let Some(ev) = key_action_animation(a, key, action) else { continue };
             let t = target_of(ev.shape);
             let spec = Arc::new(build_spec(&ev, t.xf, sw, sh, t.has_text, t.grays_own_fill, resolve));
             let duration = secs(ev.duration_ms);
             for arrival in key_arrivals(secs(key.at_ms), secs(a.duration_ms), &at) {
-                if effects.len() >= MAX_EFFECTS {
-                    return;
+                if effects.len() + pending.len() >= MAX_EFFECTS {
+                    break 'keys;
                 }
                 let start = at.start + arrival;
                 if let Some(s) = step_info.as_deref_mut() {
                     s.duration = s.duration.max(start + duration);
                 }
-                effects.push(Effect {
+                pending.push(Effect {
                     timing: EffectTiming {
                         anim: at.anim,
                         shape: ev.shape,
@@ -738,6 +739,8 @@ fn push_key_actions(
             }
         }
     }
+    pending.sort_by(|x, y| x.timing.start.total_cmp(&y.timing.start));
+    effects.append(&mut pending);
 }
 
 /// Does the shape show text? A text box, or any shape whose text body has content (a title or body
