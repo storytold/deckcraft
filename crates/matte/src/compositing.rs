@@ -8,7 +8,7 @@
 use deckcraft_model::CameraBackgroundMode;
 
 use crate::MatteError;
-use crate::frame::{Matte, RgbaFrame, box_blur, lerp};
+use crate::frame::{Matte, RgbaFrame, lerp};
 
 /// How a frame should be composited.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,50 +167,77 @@ fn blur_frame(frame: &RgbaFrame, radius: u32) -> Result<RgbaFrame, MatteError> {
         return Ok(frame.clone());
     }
     let (w, h) = (frame.width(), frame.height());
-    let mut planes: [Vec<u8>; 4] = Default::default();
+    let len = w as usize * h as usize;
+    // Fractional planes: rounding a sparse alpha to u8 after each pass turns a tiny coverage into
+    // zero, which would then restore the original alpha and paint opaque black.
+    let mut planes: [Vec<f64>; 4] = Default::default();
     for (i, plane) in planes.iter_mut().enumerate() {
         let mut v = Vec::new();
-        v.try_reserve_exact(w as usize * h as usize).map_err(|_| MatteError::TooLarge { width: w, height: h, limit: crate::MAX_PIXELS })?;
+        v.try_reserve_exact(len).map_err(|_| MatteError::TooLarge { width: w, height: h, limit: crate::MAX_PIXELS })?;
         for y in 0..h {
             for x in 0..w {
-                v.push(frame.at(x, y)[i]);
+                v.push(f64::from(frame.at(x, y)[i]));
             }
         }
         *plane = v;
     }
     // Filter premultiplied colour: a transparent pixel's hidden RGB must not bleed into its
     // visible neighbours. Alpha itself stays unpremultiplied.
-    let len = w as usize * h as usize;
     for i in 0..len {
-        let a = planes[3].get(i).copied().unwrap_or(255);
+        let a = planes[3].get(i).copied().unwrap_or(255.0);
         for plane in &mut planes[..3] {
             if let Some(v) = plane.get_mut(i) {
-                *v = ((u32::from(*v) * u32::from(a)) / 255) as u8;
+                *v = *v * a / 255.0;
             }
         }
     }
-    let mut scratch = vec![0u8; w as usize * h as usize];
+    let mut scratch = vec![0.0f64; len];
     // Alpha is filtered with the colour: the unpremultiply below must use the filtered coverage,
     // or a transparent pixel's zero colour would be given full weight in the average.
     for plane in &mut planes[..4] {
         for _ in 0..2 {
-            box_blur(plane, &mut scratch, w, h, radius, true);
-            box_blur(&scratch, plane, w, h, radius, false);
+            box_blur_f64(plane, &mut scratch, w, h, radius, true);
+            box_blur_f64(&scratch, plane, w, h, radius, false);
         }
     }
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(len * 4).map_err(|_| MatteError::TooLarge { width: w, height: h, limit: crate::MAX_PIXELS })?;
     for i in 0..len {
-        let a = planes[3].get(i).copied().unwrap_or(255);
+        let a = planes[3].get(i).copied().unwrap_or(255.0).clamp(0.0, 255.0);
         for plane in &planes[..3] {
-            let v = plane.get(i).copied().unwrap_or(0);
-            pixels.push(if a > 0 { ((u32::from(v) * 255) / u32::from(a)).min(255) as u8 } else { 0 });
+            let v = plane.get(i).copied().unwrap_or(0.0);
+            pixels.push(if a > 0.0 { (v * 255.0 / a).round().clamp(0.0, 255.0) as u8 } else { 0 });
         }
-        pixels.push(a);
+        pixels.push(a.round() as u8);
     }
     RgbaFrame::new(w, h, pixels)
 }
 
+/// A separable box blur on fractional planes; the sliding window matches [`crate::frame::box_blur`]
+/// but keeps the average in `f64` so repeated passes do not truncate sparse coverage to zero.
+fn box_blur_f64(src: &[f64], dst: &mut [f64], width: u32, height: u32, radius: u32, horizontal: bool) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let r = radius as isize;
+    let n = f64::from(2 * radius + 1);
+    let (lines, len, line_stride, item_stride) = if horizontal { (h, w, w, 1) } else { (w, h, 1, w) };
+    for line in 0..lines {
+        let base = line * line_stride;
+        let at = |i: isize| -> f64 {
+            let c = i.clamp(0, len as isize - 1) as usize;
+            src.get(base + c * item_stride).copied().unwrap_or(0.0)
+        };
+        let mut sum: f64 = (-r..=r).map(at).sum();
+        for i in 0..len {
+            if let Some(v) = dst.get_mut(base + i * item_stride) {
+                *v = sum / n;
+            }
+            sum = sum + at(i as isize + r + 1) - at(i as isize - r);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,5 +369,20 @@ mod tests {
         let out = composite(&f, Some(&small), &CompositeOptions { feather: 0, ..CompositeOptions::new(CameraBackgroundMode::Custom) }, None)
             .expect("custom");
         assert_eq!(out.at(3, 0), [0, 0, 0, 255], "the transparent side takes the replacement");
+    }
+    /// A sparse opaque pixel keeps its colour through the blur: truncating premultiplied red to
+    /// `u8` per pass turns 255 -> 5 -> 0 and restores opaque black.
+    #[test]
+    fn a_sparse_alpha_pixel_keeps_its_colour() {
+        let (w, h) = (9u32, 9u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let i = ((h / 2 * w + w / 2) * 4) as usize;
+        px[i..i + 4].copy_from_slice(&[255, 0, 0, 255]);
+        let f = RgbaFrame::new(w, h, px).expect("frame");
+        let out = blur_frame(&f, 8).expect("blur");
+        let mid = out.at(w / 2, h / 2);
+        assert!(mid[3] > 0, "sparse coverage survives: {mid:?}");
+        assert!(mid[0] > 200, "the covered colour stays red, not black: {mid:?}");
+        assert!(out.pixels().iter().skip(3).step_by(4).any(|a| *a > 0));
     }
 }

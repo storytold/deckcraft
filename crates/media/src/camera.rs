@@ -312,6 +312,9 @@ pub mod testing {
         starts: usize,
         stops: usize,
         sender: Option<SyncSender<CameraEvent>>,
+        /// The running session's terminal slot, so a failure that finds the bounded queue full is
+        /// still reported instead of vanishing with the sender.
+        terminal: Option<Arc<Mutex<Option<CameraError>>>>,
         /// Events delivered as soon as a session starts.
         script: Vec<CameraEvent>,
         /// Camera frames delivered as soon as a session starts.
@@ -329,6 +332,7 @@ pub mod testing {
                 starts: 0,
                 stops: 0,
                 sender: None,
+                terminal: None,
                 script: Vec::new(),
                 frames_on_start: 1,
                 width: 320,
@@ -409,6 +413,11 @@ pub mod testing {
         /// Report a terminal failure and end the session.
         pub fn fail(&self, error: CameraError) {
             let mut st = self.lock();
+            // Record the terminal error before the bounded send: a full queue drops `Failed`, and
+            // the host reads this slot after `Disconnected` to report why the session ended.
+            if let Some(terminal) = &st.terminal {
+                *terminal.lock().unwrap_or_else(PoisonError::into_inner) = Some(error.clone());
+            }
             if let Some(tx) = st.sender.take() {
                 let _ = tx.try_send(CameraEvent::Failed(error));
             }
@@ -479,7 +488,12 @@ pub mod testing {
             // usual capacity of two as the floor. Later `push_frame`/`emit` calls stay bounded
             // and latest-wins, as before.
             let (tx, rx) = mpsc::sync_channel((1 + script.len() + frames as usize).max(2));
-            self.lock().sender = Some(tx.clone());
+            let terminal = Arc::new(Mutex::new(None));
+            {
+                let mut st = self.lock();
+                st.sender = Some(tx.clone());
+                st.terminal = Some(terminal.clone());
+            }
             let _ = tx.try_send(CameraEvent::Opened(info_for(&device, width, height)));
             for event in script {
                 let _ = tx.try_send(event);
@@ -489,7 +503,7 @@ pub mod testing {
                 seq = seq.wrapping_add(1);
             }
             self.lock().seq = seq;
-            Ok(CameraSession { started_at: Instant::now(), events: rx, terminal: std::sync::Arc::new(std::sync::Mutex::new(None)) })
+            Ok(CameraSession { started_at: Instant::now(), events: rx, terminal })
         }
 
         fn stop(&mut self) {

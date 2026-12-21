@@ -47,8 +47,15 @@ pub(super) fn background_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         // retried. Synchronize on a real readiness/generation change, not on every `Ready` draw:
         // an unusable but expected-size model stays `Ready` while its loader failure is cached.
         if app.camera_background_ready != Some(ready) || app.camera_background_generation != generation {
+            let generation_changed = app.camera_background_generation != generation;
             app.camera_background_ready = Some(ready);
             app.camera_background_generation = generation;
+            // A replacement file keeps `Ready` but invalidates the loaded worker: drop the
+            // segmenter so the next preview validates the new bytes instead of reusing the old
+            // model's cached matte.
+            if generation_changed {
+                app.session.clear_segmenter();
+            }
             app.session.sync_segmenter(ready);
         }
         let can_edit = commands::resolve(ui.ctx(), "cameo.background").enabled;
@@ -330,7 +337,7 @@ mod tests {
     fn states() -> Vec<(&'static str, Option<ModelState>)> {
         vec![
             ("no host", None),
-            ("ready", Some(ModelState::Ready { path: "model.onnx".into(), bytes: 1 })),
+            ("ready", Some(ModelState::Ready { path: "model.onnx".into(), root: std::path::PathBuf::new(), bytes: 1 })),
             (
                 "missing",
                 Some(ModelState::Missing {

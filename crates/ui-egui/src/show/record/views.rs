@@ -53,6 +53,9 @@ pub(super) fn ui(ui: &mut Ui, rec: &mut RecordView, layout: &Layout) {
     let r = layout.views;
     let resp = ui.interact(r, ui.scope_id().with("record_views"), Sense::click());
     painter.rect_filled(r, CornerRadius::same(5), if resp.hovered() { Color32::from_gray(58) } else { Color32::from_gray(38) });
+    if resp.has_focus() {
+        painter.rect_stroke(r, CornerRadius::same(5), egui::Stroke::new(1.5, Color32::from_rgb(120, 170, 255)), egui::StrokeKind::Inside);
+    }
     let label = format!("Views: {}", rec.view.label());
     painter.text(pos2(r.min.x + 10.0, r.center().y), egui::Align2::LEFT_CENTER, &label, theme::font(12.0), Color32::from_gray(220));
     painter.text(pos2(r.max.x - 10.0, r.center().y), egui::Align2::RIGHT_CENTER, "▾", theme::font(12.0), Color32::from_gray(200));

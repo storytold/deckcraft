@@ -984,14 +984,68 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
     xml.into_bytes()
 }
 
+/// Namespace declarations in a part, as `(prefix, uri)`; the empty prefix is the default
+/// namespace. The whole part is scanned because a declaration may sit on any ancestor.
+fn xml_namespaces(xml: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (i, _) in xml.match_indices("xmlns") {
+        let rest = &xml[i + 5..];
+        let (prefix, rest) = if let Some(rest) = rest.strip_prefix(':') {
+            let Some(eq) = rest.find('=') else { continue };
+            (rest[..eq].trim().to_string(), &rest[eq + 1..])
+        } else if rest.starts_with('=') {
+            (String::new(), &rest[1..])
+        } else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(rest) = rest.strip_prefix('"') else { continue };
+        let Some(end) = rest.find('"') else { continue };
+        out.push((prefix, rest[..end].to_string()));
+    }
+    out
+}
+
+/// Find the first start tag whose local name is `local` and whose prefix resolves to `ns`.
+/// Returns `(start, tag_end, prefix)` where `tag_end` is the index of the closing `>`.
+fn find_ns_tag(xml: &str, local: &str, ns: &str) -> Option<(usize, usize, String)> {
+    let namespaces = xml_namespaces(xml);
+    let mut from = 0;
+    while let Some(i) = xml[from..].find('<') {
+        let start = from + i;
+        let rest = &xml[start + 1..];
+        if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
+            from = start + 1;
+            continue;
+        }
+        let name_end = rest.find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/').unwrap_or(rest.len());
+        let qname = &rest[..name_end];
+        let (prefix, name) = qname.split_once(':').map_or(("", qname), |(p, n)| (p, n));
+        if name == local {
+            let uri = if prefix.is_empty() {
+                namespaces.iter().rev().find(|(p, _)| p.is_empty()).map(|(_, u)| u.as_str())
+            } else {
+                namespaces.iter().rev().find(|(p, _)| p.as_str() == prefix).map(|(_, u)| u.as_str())
+            };
+            if uri == Some(ns) {
+                let tag_end = start + 1 + rest.find('>')?;
+                return Some((start, tag_end, prefix.to_string()));
+            }
+        }
+        from = start + 1;
+    }
+    None
+}
+
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let xml = String::from_utf8_lossy(bytes);
-    let at = xml.find("<dc:laser")?;
-    let tag_end = xml[at..].find('>')? + at;
-    let tag = &xml[at..=tag_end];
+    // Match by namespace, not by the `dc` prefix: a processor may rename the prefix and keep the
+    // extension's namespace URI. The writer still emits `dc`, which resolves the same way.
+    let (_, tag_end, prefix) = find_ns_tag(&xml, "laser", NS_DC)?;
+    let tag = &xml[..=tag_end];
     let attr = |name: &str| -> u8 {
         let marker = format!("{name}=\"");
-        tag.find(&marker)
+        tag.rfind(&marker)
             .and_then(|i| tag[i + marker.len()..].find('"').map(|j| &tag[i + marker.len()..i + marker.len() + j]))
             .and_then(|v| v.parse::<u16>().ok())
             .map(|v| v.min(255) as u8)
@@ -1000,11 +1054,21 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
     let mut points = Vec::new();
     let scan = &xml[tag_end..];
-    let bound = scan.find("</dc:laser>").unwrap_or(scan.len());
+    let close = format!("</{prefix}:laser>");
+    let bound = scan.find(&close).unwrap_or(scan.len());
     let mut rest = &scan[..bound];
-    while let Some(i) = rest.find("<dc:pt") {
-        let Some(end) = rest[i..].find("/>") else { break };
-        let pt = &rest[i..i + end];
+    let point_open = format!("<{prefix}:pt");
+    while let Some(i) = rest.find(&point_open) {
+        // The point slice no longer carries the root's namespace declarations; the laser's own
+        // prefix is already resolved, so its `pt` children use that same binding.
+        let after = &rest[i + point_open.len()..];
+        if !after.starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>') {
+            rest = &rest[i + point_open.len()..];
+            continue;
+        }
+        let Some(rel_end) = rest[i..].find('>') else { break };
+        let end = i + rel_end;
+        let pt = &rest[i..end];
         let number = |name: &str| -> Option<f64> {
             let marker = format!("{name}=\"");
             pt.find(&marker)
@@ -1015,12 +1079,29 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
             let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
             points.push(deckcraft_model::LaserSample { x, y, t_ms });
         }
-        rest = &rest[i + end + 2..];
+        rest = &rest[end + 1..];
     }
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })
 }
 
+#[cfg(test)]
+mod laser_read_tests {
+    use super::*;
+
+    /// A renamed namespace prefix keeps the stored recording readable; matching the literal `dc`
+    /// prefix would silently drop the laser trace on import.
+    #[test]
+    fn the_laser_reader_matches_the_namespace_not_the_prefix() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:zz=\"{NS_DC}\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><zz:laser r=\"12\" g=\"34\" b=\"56\"><zz:pt x=\"10.0\" y=\"20.0\" t=\"500\"/><zz:pt x=\"11.0\" y=\"21.0\" t=\"600\"/></zz:laser></p:ext></p:extLst></p:cSld></p:sld>"
+        );
+        let trace = read_slide_laser(xml.as_bytes()).expect("renamed prefix still imports");
+        assert_eq!(trace.color, deckcraft_model::Rgba::rgb(12, 34, 56));
+        assert_eq!(trace.points.len(), 2);
+        assert_eq!(trace.points[1].t_ms, 600);
+    }
+}
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let need_builds = has_unfolded_paragraph_builds(pres);
     let need_media = pres.slides.iter().any(|s| has_media_shapes(&s.shapes));
