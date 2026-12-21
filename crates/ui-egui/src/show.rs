@@ -815,17 +815,30 @@ impl Show {
     pub(crate) fn stop_recording_at(&mut self, now: f64) {
         if let Some(at) = self.record_paused_at.take() {
             let dt = (now - at).max(0.0);
-            if dt.is_finite() {
+            let moved_slide = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
+            let moved_visit = self.pause_visit.take().is_some_and(|visit| visit != self.slide_visit);
+            if moved_slide || moved_visit {
+                // A slide entered during the pause already has its origins on the new slide:
+                // reset them to the Stop instant and rebuild its delayed media instead of
+                // shifting them by the whole pause as well.
+                self.step_start = now;
+                self.slide_start = now;
+                self.step_end = now;
+                self.media_slide = None;
+                self.pending_media.clear();
+            } else if dt.is_finite() {
                 // Stop leaves the release holding the held clock: shift playback origins past the
                 // pause so the next tick does not complete running animations or overdue media.
                 self.step_start += dt;
                 self.slide_start += dt;
                 self.step_end += dt;
-                self.show_start += dt;
-                self.last_move += dt;
                 for (_, due) in &mut self.pending_media {
                     *due += dt;
                 }
+            }
+            if dt.is_finite() {
+                self.show_start += dt;
+                self.last_move += dt;
             }
             self.state.reset_trigger_clock(now);
             self.record_paused_at = None;

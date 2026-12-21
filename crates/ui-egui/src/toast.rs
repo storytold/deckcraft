@@ -53,20 +53,23 @@ pub fn note(app: &mut SlideApp, text: impl Into<String>) {
     app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false });
 }
 
-/// Show the notice that waited behind a sticky one, oldest first.
-pub(crate) fn show_queued(app: &mut SlideApp) {
+/// Show the notice that waited behind a sticky one, oldest first. Returns whether a toast
+/// became active (so the caller only requests a repaint when there is something to draw).
+pub(crate) fn show_queued(app: &mut SlideApp) -> bool {
     if app.toast.is_some() || app.toast_queue.is_empty() {
-        return;
+        return false;
     }
     let text = app.toast_queue.remove(0);
     app.toast = Some(Toast { text, at: crate::now_ms(), sticky: false });
+    true
 }
 
 /// Render and dismiss the active toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = &app.toast else {
-        show_queued(app);
-        ctx.request_repaint();
+        if show_queued(app) {
+            ctx.request_repaint();
+        }
         return;
     };
     if !toast.sticky && crate::now_ms() - toast.at > SHOW_MS {
@@ -113,5 +116,20 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         ctx.request_repaint();
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn show_queued_reports_only_when_a_toast_becomes_active() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        assert!(!show_queued(&mut app), "nothing queued: no toast to install or repaint");
+        app.toast_queue.push("Waiting".into());
+        assert!(show_queued(&mut app), "the queued toast becomes active");
+        assert!(app.toast.is_some());
+        assert!(!show_queued(&mut app), "an active toast is not replaced");
     }
 }

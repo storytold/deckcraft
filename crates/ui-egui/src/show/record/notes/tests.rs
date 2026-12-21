@@ -190,7 +190,7 @@ fn leaving_the_pane_saves_an_edit() {
     notes_editor(&h).type_text(" edit");
     h.run_steps(2);
     // Slide view hides the pane; the draft must be flushed before it disappears.
-    h.get_by_role_and_label(Role::ComboBox, "Views").click();
+    h.get_by_role_and_label(Role::ComboBox, "Views: Teleprompter").click();
     h.run_steps(2);
     h.get_by_role_and_label(Role::Button, "Slide").click();
     h.run_steps(3);

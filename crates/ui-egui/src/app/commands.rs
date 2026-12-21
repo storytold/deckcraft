@@ -345,6 +345,11 @@ impl SlideApp {
                 return Err("no retained recording to discard".into());
             }
             "show.end" => {
+                // Generic control dispatch can reach this command as an automation caller; it
+                // must not commit a user's pending take. The window keeps finalization available.
+                if !self.session.ui_caller() && self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.awaiting_retry) {
+                    return Err("End the show from the DeckCraft window to save its recording".into());
+                }
                 if let Some(mut show) = self.show.take() {
                     let now = show.end_time();
                     match crate::show::save_take(self, &mut show, now) {

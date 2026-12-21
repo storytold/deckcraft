@@ -2551,6 +2551,34 @@ fn returning_to_the_same_slide_during_a_pause_counts_as_a_new_visit_on_resume() 
     assert!((secs - 2.0).abs() < 1e-9, "the timing is measured from resume, not negative: {secs}");
 }
 
+/// Stopping after entering a slide during a pause resets that new slide's origins to the Stop
+/// instant instead of shifting them by the whole pause again; an unchanged visit keeps the shift.
+#[test]
+fn stopping_after_a_paused_slide_change_rebases_the_new_slide_to_stop() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    show.pause_recording(10.0);
+    assert!(show.apply(ShowAction::Slide(1), &doc, 12.0));
+    show.media_slide = Some(1);
+    show.pending_media.push((doc.slides[1].shapes[0].id, 14.0));
+    show.stop_recording_at(20.0);
+    assert_eq!(show.step_start, 20.0, "the slide entered during pause is rebased to Stop, not shifted twice");
+    assert_eq!(show.slide_start, 20.0);
+    assert_eq!(show.media_slide, None, "the next dispatch rebuilds the new slide's delayed media");
+    assert!(show.pending_media.is_empty(), "the paused slide's stale pending media is discarded");
+
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    show.pause_recording(12.0);
+    show.pending_media.push((doc.slides[0].shapes[0].id, 14.0));
+    show.stop_recording_at(20.0);
+    assert!((show.step_start - 18.0).abs() < 1e-9, "an unchanged visit keeps the full-pause shift");
+    assert!((show.pending_media[0].1 - 22.0).abs() < 1e-9, "its delayed media shifts by the pause");
+}
+
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide
 /// before live ink is cleared.
 #[test]

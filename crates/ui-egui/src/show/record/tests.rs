@@ -357,7 +357,7 @@ fn the_views_menu_switches_layouts() {
     let mut h = harness(app_with(2));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
-    h.get_by_label("Views").click();
+    h.get_by_label("Views: Teleprompter").click();
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Slide").click();
     h.run_steps(2);
@@ -509,18 +509,18 @@ fn a_retained_rejected_take_cannot_be_overwritten_by_record() {
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording, "a new take can start after discard");
 }
 
-/// Pen points carry their capture membership while they are collected: points drawn while paused
-/// stay out of the take and points drawn while recording survive a pause before release.
-#[test]
-fn pen_strokes_track_capture_membership_through_pause_and_resume() {
-    fn move_to(h: &mut Harness<'static, SlideApp>, at: egui::Pos2) {
-        h.event(egui::Event::PointerMoved(at));
-        h.step();
-    }
-    fn button(h: &mut Harness<'static, SlideApp>, at: egui::Pos2, pressed: bool) {
-        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-        h.step();
-    }
+fn move_pen(h: &mut Harness<'static, SlideApp>, at: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(at));
+    h.step();
+}
+
+fn pen_button(h: &mut Harness<'static, SlideApp>, at: egui::Pos2, pressed: bool) {
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+    h.step();
+}
+
+/// Open a recording take with the pen tool active and return the canvas centre.
+fn pen_harness() -> (Harness<'static, SlideApp>, egui::Pos2) {
     let mut h = harness(app_with(1));
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
@@ -533,36 +533,114 @@ fn pen_strokes_track_capture_membership_through_pause_and_resume() {
         let show = h.state().show.as_ref().unwrap();
         show.view.to_screen(craft::behavior::kurbo::Point::new(doc.slide_size.width / 2.0, doc.slide_size.height / 2.0))
     };
+    (h, center)
+}
+
+/// Pen points carry their capture membership while they are collected: points drawn while paused
+/// stay out of the take and points drawn while recording survive a pause before release.
+#[test]
+fn pen_stroke_released_while_paused_keeps_only_the_captured_points() {
+    let (mut h, center) = pen_harness();
     let pause = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
-    // Start capturing, then pause while holding the pointer and release while paused.
     let (a, b, c) = (center + vec2(-60.0, -30.0), center + vec2(-20.0, -30.0), center + vec2(20.0, -30.0));
-    move_to(&mut h, a);
-    button(&mut h, a, true);
-    move_to(&mut h, b);
+    move_pen(&mut h, a);
+    pen_button(&mut h, a, true);
+    move_pen(&mut h, b);
     h.key_press_modifiers(pause, egui::Key::P);
     h.run_steps(1);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Paused);
-    move_to(&mut h, c);
-    button(&mut h, c, false);
+    move_pen(&mut h, c);
+    pen_button(&mut h, c, false);
     h.run_steps(1);
     let show = h.state().show.as_ref().unwrap();
     assert_eq!(show.ink_strokes.len(), 1, "the captured part is kept even though release happened while paused");
     assert!(show.ink_strokes[0].in_take);
     assert_eq!(show.ink_strokes[0].points.len(), 2, "only the points drawn while capturing are recorded");
-    // Start while paused, resume while holding the pointer, then draw and release while capturing.
-    let (d, e, f, g) = (center + vec2(-60.0, 30.0), center + vec2(-20.0, 30.0), center + vec2(20.0, 30.0), center + vec2(60.0, 30.0));
-    move_to(&mut h, d);
-    button(&mut h, d, true);
-    move_to(&mut h, e);
+}
+
+#[test]
+fn pen_stroke_split_across_pause_and_resume_records_each_captured_run_once() {
+    let (mut h, center) = pen_harness();
+    let pause = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+    let (a, b, c, d, e) =
+        (center + vec2(-80.0, 30.0), center + vec2(-40.0, 30.0), center + vec2(0.0, 30.0), center + vec2(40.0, 30.0), center + vec2(80.0, 30.0));
+    move_pen(&mut h, a);
+    pen_button(&mut h, a, true);
+    move_pen(&mut h, b);
     h.key_press_modifiers(pause, egui::Key::P);
     h.run_steps(1);
-    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Recording);
-    move_to(&mut h, f);
-    move_to(&mut h, g);
-    button(&mut h, g, false);
+    assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Paused);
+    move_pen(&mut h, c);
+    h.key_press_modifiers(pause, egui::Key::P);
     h.run_steps(1);
     let show = h.state().show.as_ref().unwrap();
-    assert_eq!(show.ink_strokes.len(), 2, "the resumed part joins the take");
-    assert_eq!(show.ink_strokes[1].points.len(), 2, "the points drawn while paused stay out");
-    assert!(show.ink_strokes[1].in_take);
+    assert_eq!(show.record_view.status, RecordStatus::Recording);
+    assert!(show.pen, "the record shortcut leaves the show's ink tool alone");
+    move_pen(&mut h, d);
+    move_pen(&mut h, e);
+    pen_button(&mut h, e, false);
+    h.run_steps(1);
+    let show = h.state().show.as_ref().unwrap();
+    assert_eq!(
+        show.ink_strokes.len(),
+        2,
+        "the captured runs on both sides of the paused point join the take (pen={}, status={:?}, strokes={:?})",
+        show.pen,
+        show.record_view.status,
+        show.strokes.iter().map(|s| (s.points.len(), s.in_take.clone(), s.recorded)).collect::<Vec<_>>()
+    );
+    assert!(show.ink_strokes.iter().all(|stroke| stroke.in_take));
+    assert_eq!(
+        show.ink_strokes.iter().map(|stroke| stroke.points.len()).collect::<Vec<_>>(),
+        vec![2, 2],
+        "the points drawn while paused stay out and the resumed part is recorded once"
+    );
+}
+
+/// Automation cannot pause, resume, stop or toggle a user-owned take with a live microphone
+/// segment: Pause would finalize the speech segment and Resume would run the clock with
+/// microphone authorization off.
+#[test]
+fn automation_cannot_interrupt_a_users_live_microphone_take() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    let doc = app.session.active().unwrap().doc.clone();
+    let uid = app.session.active().unwrap().uid;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = Some(uid);
+    show.record = true;
+    show.slide_id = Some(doc.slides[0].id);
+    show.record_view.devices.mic.status = devices::DeviceStatus::On;
+    let mut rec = std::mem::take(&mut show.record_view);
+    rec.start(&mut show, 0.0);
+    show.record_view = rec;
+    show.record_view.mic_authorized = true;
+    show.mic_ok = true;
+    show.mic_tried = true;
+    let err = super::control_now(&mut app, &mut show, super::RecordControl::Pause, 2.0).unwrap_err();
+    assert!(err.contains("DeckCraft window"), "{err}");
+    assert_eq!(show.record_view.status, RecordStatus::Recording, "the user's take keeps recording");
+    assert!(show.timings.is_empty(), "the live segment was not finalized");
+    assert!(show.mic_ok, "the microphone stays open");
+    // The window may pause its own take; automation still cannot resume it without authority.
+    app.session.set_ui_caller(true);
+    super::control_now(&mut app, &mut show, super::RecordControl::Pause, 3.0).unwrap();
+    app.session.set_ui_caller(false);
+    let err = super::control_now(&mut app, &mut show, super::RecordControl::Resume, 4.0).unwrap_err();
+    assert!(err.contains("DeckCraft window"), "{err}");
+    assert_eq!(show.record_view.status, RecordStatus::Paused, "automation cannot restart the paused user take");
+}
+
+/// Generic control dispatch (`engine.execute` → `app.run("show.end")`) must apply the same
+/// automation refusal as the dedicated show.end method, while the window can still finalize.
+#[test]
+fn generic_show_end_keeps_an_unsaved_take_for_the_window() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut app = crate::test_harness::test_app(session, crate::Services::default());
+    app.run("record.start", json!({})).expect("automation starts a take");
+    let err = app.run("show.end", json!({})).unwrap_err();
+    assert!(err.contains("End the show from the DeckCraft window"), "{err}");
+    assert!(app.show.is_some(), "the unsaved take stays open");
+    app.session.set_ui_caller(true);
+    app.run("show.end", json!({})).expect("the window ends its take");
 }

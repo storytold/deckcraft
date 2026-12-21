@@ -419,6 +419,20 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
         }
         devices::connect_screen(&mut show.record_view, &app.session.screen);
     }
+    let ui_caller = app.session.ui_caller();
+    // A user-owned take with a live microphone segment cannot be paused, resumed, stopped or
+    // toggled by automation: Pause finalizes the live speech buffer, and an automation Resume
+    // would run the clock with microphone authorization off. Require window authority for any
+    // transition of that take.
+    let protected_user_take =
+        show.record_view.mic_authorized && (show.mic_ok || show.mic_tried || show.record_view.devices.mic.status == devices::DeviceStatus::On);
+    if !ui_caller
+        && show.record_view.status != RecordStatus::Idle
+        && protected_user_take
+        && matches!(cmd, RecordControl::Pause | RecordControl::Resume | RecordControl::Stop | RecordControl::Toggle)
+    {
+        return Err("The DeckCraft window must pause, resume or stop its own recording take".into());
+    }
     let doc = show
         .doc_uid
         .and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid))
@@ -443,7 +457,6 @@ pub(crate) fn control_now(app: &mut SlideApp, show: &mut Show, cmd: RecordContro
             rec.undo(now);
         }
     }
-    let ui_caller = app.session.ui_caller();
     // Only a transition into Recording changes the microphone authorization; a no-op Resume on
     // an already Recording user take must not revoke it.
     if rec.status == RecordStatus::Recording && !was_recording {
