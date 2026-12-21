@@ -30,7 +30,7 @@ pub(super) struct Out {
 
 const FG: Color32 = Color32::from_gray(226);
 const DIM: Color32 = Color32::from_gray(150);
-const RED: Color32 = Color32::from_rgb(224, 62, 62);
+const RED: Color32 = Color32::from_rgb(255, 110, 110);
 
 /// What a top-bar shortcut asks for. Kept apart from the widgets so the mapping is testable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

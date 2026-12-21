@@ -526,8 +526,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         show.cue_media(doc, step, now - show.step_start);
     }
     show_media(app, show, doc_uid, doc, now);
-    run_pending_media(app, show, doc_uid, doc, now);
-    run_media_cues(app, show, doc_uid, doc);
+    crate::show::media::run_ordered_media(app, show, doc_uid, doc, now);
 }
 
 fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {

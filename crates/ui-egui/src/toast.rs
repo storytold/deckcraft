@@ -96,6 +96,9 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
                     if resp.hovered() {
                         ui.painter().rect_filled(r, CornerRadius::same(4), t.hover);
                     }
+                    if resp.has_focus() {
+                        ui.painter().rect_stroke(r, CornerRadius::same(4), Stroke::new(2.0, t.accent), egui::StrokeKind::Inside);
+                    }
                     icons::paint(ui.painter(), r.shrink(3.0), Icon::Close, t.text_dim, false);
                     if resp.on_hover_text("Close").clicked() {
                         close = true;

@@ -168,6 +168,9 @@ impl RecordView {
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
+        // A fresh take starts at the top of the script; Resume deliberately does not.
+        self.teleprompter.rewind();
+        self.notes_scroll = 0.0;
         show.begin_recording(now);
     }
 

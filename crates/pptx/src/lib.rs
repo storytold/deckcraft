@@ -977,7 +977,7 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
             let close = tail[i..].find("</p:extLst>").map(|j| i + j).unwrap_or(tail.len());
             (after + close, ext)
         }
-        None => (after, format!("<p:extLst>{ext}</p:extLst>")),
+        None => (csld_end, format!("<p:extLst>{ext}</p:extLst>")),
     };
     xml.insert_str(insert_at, &text);
     xml.into_bytes()

@@ -184,7 +184,7 @@ pub struct Show {
     /// their action, so this lags one change and the departing slide receives its take.
     pub(crate) narration_slide: usize,
     /// The take was stashed by `save_take`; closing later must not stash it again.
-    take_saved: bool,
+    pub(crate) take_saved: bool,
     /// The document this show started in; a take is saved only while it is still active.
     pub(crate) doc_uid: u64,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
@@ -1186,6 +1186,11 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
+        return;
+    }
+    // Save only into the deck the show started in; an index-based command would otherwise
+    // clear another deck's recordings when a control client switched documents mid-show.
+    if show.doc_uid != 0 && app.session.active().is_none_or(|d| d.uid != show.doc_uid) {
         return;
     }
     show.take_saved = true;

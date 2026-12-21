@@ -240,13 +240,8 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
-            if let Some(mut show) = app.show.take() {
-                if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                    let now = ctx.input(|input| input.time);
-                    crate::show::save_take(app, &mut show, &doc, now);
-                }
-                app.show = Some(show);
-            }
+            // Escape may only clear a pending slide number and keep the show; the actual finish
+            // path saves the take, so do not save before knowing the show ended.
             if app.show.is_some() {
                 host.inject_key(egui::ViewportId::ROOT, craft::keymap::Key::Escape, craft::keymap::Mods::default(), false);
                 app.note_injected(ctx);
@@ -551,6 +546,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     }
 
     let reading = flag("reading")? || preview;
+    if app.show.as_ref().is_some_and(|s| s.record_view.captured && !s.take_saved) {
+        return Err("a captured take is still open: end or discard that show before starting another".into());
+    }
     let from = app.show_from(params)?;
     if app.session.active().is_none() {
         return Err("no presentation open".into());
