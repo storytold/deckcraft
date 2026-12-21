@@ -1395,6 +1395,12 @@ fn clear_narration(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(sl) = doc.slides.get_mut(*i) else { continue };
             let sl = Arc::make_mut(sl);
             remove_shapes_and_animations(sl, &ids);
+            if let Some(raw) = sl.raw_ext.as_mut() {
+                strip_narration_ext(raw);
+                if raw.trim().is_empty() {
+                    sl.raw_ext = None;
+                }
+            }
         }
         media.sort_by_key(|m| m.0);
         media.dedup();
@@ -1403,6 +1409,18 @@ fn clear_narration(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(n)
     })?;
     Ok(json!({"cleared": n}))
+}
+
+/// PowerPoint narration marker written by the exporter; clearing the clips must also drop the
+/// root extension or a later reopen reclassifies ordinary audio at ordinal 0.
+const NARRATION_EXT_URI: &str = "{D3C4A571-1A5E-4E01-9C11-DEC0A7710003}";
+
+fn strip_narration_ext(raw: &mut String) {
+    while let Some(uri) = raw.find(NARRATION_EXT_URI) {
+        let Some(start) = raw[..uri].rfind("<p:ext") else { break };
+        let Some(end) = raw[uri..].find("</p:ext>").map(|i| uri + i + "</p:ext>".len()) else { break };
+        raw.replace_range(start..end, "");
+    }
 }
 
 fn narration_ids(shapes: &[Shape]) -> Vec<(ShapeId, deckcraft_model::MediaId, Option<deckcraft_model::MediaId>)> {
@@ -2178,6 +2196,16 @@ mod tests {
         assert!(s.execute("show.clearTiming", &json!({"index": 99})).is_err());
         assert_eq!(s.execute("show.clearTiming", &json!({"index": 1})).unwrap()["cleared"], 1);
         assert_eq!(s.execute("show.clearTiming", &json!({"index": 1})).unwrap()["cleared"], 0);
+    }
+
+    #[test]
+    fn clear_narration_drops_the_stale_marker_extension() {
+        let mut raw = format!(
+            "<p:extLst><p:ext uri=\"{NARRATION_EXT_URI}\"><dc:narration xmlns:dc=\"x\">7</dc:narration></p:ext><p:ext uri=\"x\"/></p:extLst>"
+        );
+        strip_narration_ext(&mut raw);
+        assert!(!raw.contains(NARRATION_EXT_URI), "{raw}");
+        assert!(raw.contains("uri=\"x\""), "other extensions survive: {raw}");
     }
 
     #[test]
