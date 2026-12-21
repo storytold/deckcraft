@@ -274,6 +274,12 @@ impl Subtitles {
     }
 
     /// A direct command carries the authority it ran with into the later startup pass.
+    /// Whether the current start carries a restricted command grant; its diagnostics stay out of
+    /// the shared status bar.
+    pub(crate) fn has_restricted_start(&self) -> bool {
+        self.start_roots.is_some()
+    }
+
     /// Remember a grant for the specific show instance the command started.
     pub(crate) fn remember_start_grant_for(&mut self, roots: Option<Arc<file_access::AutomationRoots>>, show: Option<u64>) {
         self.start_roots = roots;
@@ -684,6 +690,11 @@ impl Subtitles {
     pub fn sync(&mut self, settings: &SubtitleSettings, show_active: bool) -> Option<String> {
         self.poll_download();
         self.poll_verification();
+        // A preference changed with no active show must not lend its grant to a later desktop
+        // start: only a grant bound to this show instance survives.
+        if show_active && self.start_roots_show.is_none() {
+            self.start_roots = None;
+        }
         if !(settings.on && show_active) {
             self.stop();
             self.caption = None;
@@ -902,7 +913,7 @@ impl SlideApp {
         let show_active = instance.is_some() && !self.show.as_ref().is_some_and(|show| show.ended);
         let message = self.subtitles.sync(&settings, show_active);
         if let Some(text) = message {
-            self.set_status(text);
+            self.set_status(if self.subtitles.has_restricted_start() { "Subtitles unavailable".to_string() } else { text });
         }
         let status = self.subtitles.status();
         if status.state.is_active() || self.subtitles.caption.is_some() || self.subtitles.download.is_some() || self.subtitles.is_verifying() {
