@@ -768,8 +768,13 @@ impl Show {
                 if self.mic_off_at.is_some() {
                     self.mic_off_at = Some(now);
                 }
-            } else if let Some(at) = self.mic_off_at.as_mut() {
-                *at += dt;
+            } else {
+                if let Some(at) = self.mic_off_at.as_mut() {
+                    *at += dt;
+                }
+                for (_, due) in &mut self.pending_media {
+                    *due += dt;
+                }
             }
         }
     }
@@ -1420,7 +1425,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         show.stash_ink(doc, show.state.slide, live, now);
         show.stash_laser(show.state.slide, live);
-        if live && !show.timings.iter().any(|(index, _)| *index == show.state.slide) {
+        // A stopped take's final timing was captured at Stop; an active finalization may have
+        // left an earlier visit/partial timing and must still append this visit's duration.
+        let stopped_timing = show.take_save_failed && show.timings.iter().any(|(index, _)| *index == show.state.slide);
+        if live && !stopped_timing {
             show.timings.push((show.state.slide, now - show.slide_start));
         }
         show.take_sealed = true;
