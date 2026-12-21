@@ -589,9 +589,10 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         return err("camera preview can only be enabled locally");
     }
     if serializing_command(id, &params) {
-        let uid = app.session.active().map(|d| d.uid);
-        if let Err(message) = app.commit_take_before_save(uid) {
-            return err(message);
+        for uid in serializing_targets(app, id, &params) {
+            if let Err(message) = app.commit_take_before_save(uid) {
+                return err(message);
+            }
         }
     }
     let starts_show = show_start_command(id, &params);
@@ -625,7 +626,7 @@ fn preview_command_changes_capture(params: &Value) -> bool {
 }
 
 fn serializing_command(id: &str, params: &Value) -> bool {
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes") {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") {
         return true;
     }
     id == "edit.batch"
@@ -636,6 +637,39 @@ fn serializing_command(id: &str, params: &Value) -> bool {
                 serializing_command(id, &params)
             })
         })
+}
+
+/// Document uids whose take must be settled before this command (including batch commands)
+/// writes or closes them; `window.next` entries advance the simulated active document.
+fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Option<u64>> {
+    let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
+    let mut active = app.session.active_index().unwrap_or(0);
+    let mut out = Vec::new();
+    collect_serializing_targets(id, params, &uids, &mut active, &mut out);
+    out
+}
+
+fn collect_serializing_targets(id: &str, params: &Value, uids: &[u64], active: &mut usize, out: &mut Vec<Option<u64>>) {
+    if id == "window.next" {
+        if uids.is_empty() {
+            return;
+        }
+        let next = params.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or_else(|| (*active + 1) % uids.len());
+        *active = next.min(uids.len() - 1);
+        return;
+    }
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") {
+        out.push(uids.get(*active).copied());
+    }
+    if id == "edit.batch"
+        && let Some(commands) = batch_commands(params)
+    {
+        for command in commands {
+            let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+            let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
+            collect_serializing_targets(id, &params, uids, active, out);
+        }
+    }
 }
 
 fn camera_preview_command_starts(id: &str, params: &Value) -> bool {

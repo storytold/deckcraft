@@ -105,6 +105,7 @@ fn info(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(i) => (probe_json(&i), i.playable()),
         Err(e) => (json!({"error": e.to_string()}), false),
     };
+    let status = s.media_status.get(&id).filter(|st| st.media.is_none_or(|media| media == m.media));
     Ok(json!({
         "id": id,
         "name": item.name,
@@ -122,7 +123,7 @@ fn info(s: &mut Session, p: &Value) -> Result<Value> {
             "hide": m.hide_while_not_playing, "fullScreen": m.full_screen, "volume": m.volume,
             "trimStart": m.trim_start_ms, "trimEnd": m.trim_end_ms, "fadeIn": m.fade_in_ms, "fadeOut": m.fade_out_ms,
         },
-        "status": s.media_status.get(&id),
+        "status": status,
     }))
 }
 
@@ -142,7 +143,8 @@ fn poster_frame(s: &mut Session, p: &Value) -> Result<Value> {
     if !m.video {
         return Err(bad("media.posterFrame", "only videos have poster frames"));
     }
-    let ms = ms_param(p, "ms").or_else(|| s.media_status.get(&id).map(|st: &MediaStatus| st.position_ms)).unwrap_or(0);
+    let status = s.media_status.get(&id).filter(|st| st.media.is_none_or(|media| media == m.media));
+    let ms = ms_param(p, "ms").or_else(|| status.map(|st: &MediaStatus| st.position_ms)).unwrap_or(0);
     let data = s.doc()?.doc.media(m.media).map(|i| i.data.clone()).ok_or_else(|| EngineError::Other("the media data is missing".into()))?;
     let png = poster_png(&data, ms).ok_or_else(|| EngineError::Other("no frame could be decoded there".into()))?;
     let name = format!("poster{id}.png");
@@ -233,7 +235,8 @@ mod tests {
         s.execute("media.seek", &json!({"id": id, "ms": 250})).expect("seek");
         assert!(s.execute("media.seek", &json!({"id": id})).is_err());
         // The host reports state; media.info returns it with the probe.
-        s.media_status.insert(ShapeId(id as u32), MediaStatus { state: "playing".into(), position_ms: 250, duration_ms: 500, error: None });
+        s.media_status
+            .insert(ShapeId(id as u32), MediaStatus { state: "playing".into(), position_ms: 250, duration_ms: 500, error: None, media: None });
         let i = s.execute("media.info", &json!({})).expect("info");
         assert_eq!(i["probe"]["audio"]["sampleRate"], 8000);
         assert_eq!(i["probe"]["container"], "wav");

@@ -374,7 +374,7 @@ impl MediaHost {
             .owners
             .iter()
             .filter(|(_, owned)| owned.slide.is_none_or(|s| Some(s) == active_slide))
-            .filter_map(|(id, _)| {
+            .filter_map(|(id, owned)| {
                 self.player.status(key(*id)).map(|s| {
                     (
                         *id,
@@ -383,6 +383,7 @@ impl MediaHost {
                             position_ms: (s.position.max(0.0) * 1000.0).round() as u64,
                             duration_ms: (s.duration.max(0.0) * 1000.0).round() as u64,
                             error: s.error,
+                            media: Some(owned.clip.media),
                         },
                     )
                 })

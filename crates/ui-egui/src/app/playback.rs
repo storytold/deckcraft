@@ -159,6 +159,14 @@ impl SlideApp {
         {
             self.session.set_active(i);
         }
+        let owner_missing =
+            self.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).is_some_and(|uid| self.session.active().is_none_or(|d| d.uid != uid));
+        if owner_missing {
+            if let Some(show) = self.show.as_mut() {
+                show.pending_media.clear();
+            }
+            return;
+        }
         let Some((doc_uid, doc)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
         let Some(mut show) = self.show.take() else { return };
         if show.presenter_grid && self.services.presenter.as_ref().is_some_and(|host| !matches!(host.state(), LinkState::Open | LinkState::Opening)) {

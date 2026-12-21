@@ -479,6 +479,9 @@ pub struct MediaStatus {
     pub duration_ms: u64,
     /// Why the media is silent / blank, when it can't be decoded.
     pub error: Option<String>,
+    /// Source media this status belongs to; older/unknown statuses omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<deckcraft_model::MediaId>,
 }
 
 /// Clipboard contents copied within the app.
