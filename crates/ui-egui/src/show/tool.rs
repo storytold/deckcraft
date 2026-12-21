@@ -376,6 +376,9 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.record && !self.show.recording_preview && !self.show.ink_display.is_empty() {
             let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
             for stroke in &self.show.ink_display {
+                if stroke.slide != self.show.state.slide {
+                    continue;
+                }
                 if stroke.points.len() > 1 {
                     let points = stroke.points.iter().map(|p| self.show.view.to_screen(Point::new(f64::from(p.x) * w, f64::from(p.y) * h))).collect();
                     let ink = DataColor::new(data_color(stroke.color));

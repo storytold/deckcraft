@@ -699,7 +699,8 @@ impl Session {
                 self.segmenter_failed = None;
                 self.segmenter_failed_probe = None;
                 self.segmenter_failed_identity = None;
-                self.segmenter_identity = self.probe_identity();
+                // The identity captured before the load: the file may be replaced while it runs.
+                self.segmenter_identity = identity;
                 Ok(())
             }
             Err(detail) => {

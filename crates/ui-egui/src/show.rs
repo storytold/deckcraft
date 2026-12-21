@@ -1162,6 +1162,25 @@ struct NarrationWav {
     cut: bool,
 }
 
+/// Linear resampling for a take whose microphone rate changed between segments.
+fn resample_linear(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if samples.is_empty() || from == to || from == 0 {
+        return samples.to_vec();
+    }
+    let n = ((samples.len() as u64 * u64::from(to)) / u64::from(from)) as usize;
+    let n = n.min(narration_sample_cap());
+    (0..n)
+        .map(|i| {
+            let src = i as f64 * f64::from(from) / f64::from(to);
+            let i0 = src.floor() as usize;
+            let frac = (src - i0 as f64) as f32;
+            let a = samples.get(i0).copied().unwrap_or(0.0);
+            let b = samples.get(i0 + 1).copied().unwrap_or(a);
+            a + (b - a) * frac
+        })
+        .collect()
+}
+
 fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     if !(8_000..=192_000).contains(&rate) {
         return None;
@@ -1257,10 +1276,15 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             // Preserve the muted duration by converting that synthetic silence to this rate.
             let synthetic = entry.2.iter().all(|v| *v == 0.0);
             let mut head = Vec::new();
-            if synthetic && entry.1 != rate {
+            if entry.1 != rate {
                 let secs = entry.2.len() as f64 / f64::from(entry.1.max(1));
-                let want = ((secs * f64::from(rate)) as usize).min(narration_sample_cap());
-                head.resize(want, 0.0);
+                if synthetic {
+                    let want = ((secs * f64::from(rate)) as usize).min(narration_sample_cap());
+                    head.resize(want, 0.0);
+                } else {
+                    // Retained speech must play at the same speed under the incoming rate.
+                    head = resample_linear(&entry.2, entry.1, rate);
+                }
             } else {
                 head = std::mem::take(&mut entry.2);
             }

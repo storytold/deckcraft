@@ -53,7 +53,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     };
     let Some(mut show) = app.show.take() else { return };
-    let now = show.clock(frame::clock(&ctx));
+    let raw_now = frame::clock(&ctx);
+    let now = show.clock(raw_now);
     show.observe_visible_frame(now, web_time::Instant::now());
     if !show.started {
         show.presenter = match show.presenter_start {
@@ -110,7 +111,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.last_now = now;
     if show.record && !show.recording_preview {
         let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
-        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, raw_now, &layout);
     }
     finish(app, show, now, out.keep);
 }

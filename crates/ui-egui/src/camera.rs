@@ -54,6 +54,10 @@ pub struct CameraHost {
     /// The master behind the cached overlays: a theme or colour edit changes only the master, so
     /// its pointer identity must invalidate the cache even when the slide `Arc` is unchanged.
     over_master: Option<usize>,
+    /// The show demand last acted on, so a failed open is not retried for unchanged content.
+    attempted: Option<(u64, usize, usize)>,
+    /// The current show demand key: show, slide and a hash of the slide's camera content.
+    demand: Option<(u64, usize, usize)>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -73,6 +77,8 @@ impl Default for CameraHost {
             wanted: false,
             over: vec![],
             over_master: None,
+            attempted: None,
+            demand: None,
             notice: None,
         }
     }
@@ -193,6 +199,20 @@ impl CameraHost {
         // Recompute the demand even for the same (show, slide): a control client can insert or
         // remove a Cameo without navigating, and the camera must follow the slide's content.
         self.show_instance = instance;
+        let content = match (instance, doc) {
+            (Some((_, slide)), Some(doc)) => doc.slides.get(slide).map_or(0, |s| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                s.shapes.len().hash(&mut h);
+                for sh in &s.shapes {
+                    sh.id.hash(&mut h);
+                    sh.cameo.is_some().hash(&mut h);
+                }
+                h.finish() as usize
+            }),
+            _ => 0,
+        };
+        self.demand = instance.map(|(uid, slide)| (uid, slide, content));
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
@@ -859,6 +879,15 @@ pub(crate) struct CameoFill {
     pub(crate) even_odd: bool,
 }
 
+/// The effective alpha of a live Cameo: picture transparency times any animation opacity applied
+/// by the caller. A zero-alpha Cameo must not join the live layer list.
+pub(crate) fn live_alpha(shape: &Shape) -> f64 {
+    match &shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+        _ => 1.0,
+    }
+}
+
 /// The Camera Shape's filled outline, flattened and grouped by fill rule, so a curved or holed
 /// preset masks the frame instead of showing its box's corners or filling its opening.
 pub(crate) fn cameo_fills(shape: &Shape, w: f64, h: f64) -> Vec<CameoFill> {
@@ -932,12 +961,15 @@ fn cameo_mesh(
     let cropped = crop.iter().any(|v| *v != 0.0);
     // Negative crop values are padding: the picture occupies an inset rectangle and the rest of
     // the Camera Shape stays transparent. Positive values keep selecting a rectangle of the frame.
-    let pad = (l < 0.0 || t < 0.0 || r < 0.0 || b < 0.0).then_some([
-        f64::from(-l) * x.w,
-        f64::from(-t) * x.h,
-        f64::from(1.0 - r) * x.w,
-        f64::from(1.0 - b) * x.h,
-    ]);
+    let pad = (l < 0.0 || t < 0.0 || r < 0.0 || b < 0.0).then_some({
+        let l = f64::from(l);
+        let t = f64::from(t);
+        let r = f64::from(r);
+        let b = f64::from(b);
+        let fw = x.w / (1.0 - l - r).max(1e-6);
+        let fh = x.h / (1.0 - t - b).max(1e-6);
+        [-l * fw, -t * fh, -l * fw + fw, -t * fh + fh]
+    });
     let uv_at = |p: Point| {
         let u = (p.x / x.w).clamp(0.0, 1.0) as f32;
         let v = (p.y / x.h).clamp(0.0, 1.0) as f32;
@@ -976,8 +1008,20 @@ fn cameo_mesh(
             }
             for [a, b, c] in triangulate_polygon(points) {
                 let corner = |idx: u32| Corner { screen: points[idx as usize], local: local[idx as usize] };
-                let mut emit = |tri: [Corner; 3]| emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, pad, &uv_at);
-                emit([corner(a), corner(b), corner(c)]);
+                let tri = [corner(a), corner(b), corner(c)];
+                if let Some(rect) = pad {
+                    // Clip the geometry to the picture rectangle: interpolating vertex alpha would
+                    // smear transparency across the image instead of cutting the padding off.
+                    let poly: Vec<Point> = clip_to_rect(&tri.map(|c| c.local), rect);
+                    if poly.len() >= 3 {
+                        let corners: Vec<Corner> = poly.iter().map(|p| Corner { screen: to_screen(*p), local: *p }).collect();
+                        for k in 1..corners.len() - 1 {
+                            emit_filled(&mut mesh, [corners[0], corners[k], corners[k + 1]], &screen, ci, fill.even_odd, DEPTH, tint, None, &uv_at);
+                        }
+                    }
+                } else {
+                    emit_filled(&mut mesh, tri, &screen, ci, fill.even_odd, DEPTH, tint, None, &uv_at);
+                }
             }
         }
     }
@@ -1052,6 +1096,31 @@ fn emit_filled(
             emit_filled(mesh, tri, screen, source, even_odd, next, tint, pad, uv_at);
         }
     }
+}
+
+/// Sutherland-Hodgman clip of a polygon to an axis-aligned rectangle in shape-local space.
+fn clip_to_rect(points: &[Point], [x0, y0, x1, y1]: [f64; 4]) -> Vec<Point> {
+    fn edge(poly: &[Point], inside: impl Fn(Point) -> bool, cross: impl Fn(Point, Point) -> Point) -> Vec<Point> {
+        let mut out = Vec::with_capacity(poly.len() + 1);
+        for (i, &cur) in poly.iter().enumerate() {
+            let prev = poly[(i + poly.len() - 1) % poly.len()];
+            if inside(cur) {
+                if !inside(prev) {
+                    out.push(cross(prev, cur));
+                }
+                out.push(cur);
+            } else if inside(prev) {
+                out.push(cross(prev, cur));
+            }
+        }
+        out
+    }
+    let mut poly = points.to_vec();
+    poly = edge(&poly, |p| p.x >= x0, |a, b| Point::new(x0, a.y + (b.y - a.y) * (x0 - a.x) / (b.x - a.x)));
+    poly = edge(&poly, |p| p.x <= x1, |a, b| Point::new(x1, a.y + (b.y - a.y) * (x1 - a.x) / (b.x - a.x)));
+    poly = edge(&poly, |p| p.y >= y0, |a, b| Point::new(a.x + (b.x - a.x) * (y0 - a.y) / (b.y - a.y), y0));
+    poly = edge(&poly, |p| p.y <= y1, |a, b| Point::new(a.x + (b.x - a.x) * (y1 - a.y) / (b.y - a.y), y1));
+    poly
 }
 
 /// A vertex inside the picture rectangle keeps the tint; a padding vertex is transparent.

@@ -1066,23 +1066,42 @@ fn take_ns_decls(tag: &str, out: &mut Vec<(String, String)>) -> usize {
 
 /// One XML attribute value, accepting whitespace around `=` and either quote style.
 fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let bytes = tag.as_bytes();
     let mut i = 0;
-    while let Some(rel) = tag[i..].find(name) {
-        let at = i + rel;
-        let boundary = at == 0 || tag.as_bytes()[at - 1].is_ascii_whitespace();
-        let after = &tag[at + name.len()..];
-        let after_ws = after.trim_start();
-        if boundary && let Some(after) = after_ws.strip_prefix('=') {
-            let value = after.trim_start();
-            for quote in ['"', '\''] {
-                if let Some(v) = value.strip_prefix(quote) {
-                    if let Some(end) = v.find(quote) {
-                        return Some(&v[..end]);
-                    }
-                }
-            }
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
         }
-        i = at + name.len();
+        if i < bytes.len() && bytes[i] == b'<' {
+            i += 1;
+            continue;
+        }
+        let name_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let attr = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let Some(quote) = bytes.get(i).copied().filter(|b| *b == b'"' || *b == b'\'') else { continue };
+        i += 1;
+        let value_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let value = &tag[value_start..i];
+        i = (i + 1).min(bytes.len());
+        if attr == name {
+            return Some(value);
+        }
     }
     None
 }

@@ -206,7 +206,8 @@ impl Service {
                 ModelState::Ready { root, .. } => Some(deckcraft_matte::manifest::MANIFEST.path_in(root).to_string_lossy().into_owned()),
                 _ => None,
             };
-            if self.worker_path != desired {
+            let identity = desired.as_deref().and_then(|p| Self::file_identity(std::path::Path::new(p)));
+            if self.worker_path != desired || (desired.is_some() && self.worker_identity != identity) {
                 self.worker = None;
                 self.worker_path = None;
                 self.worker_identity = None;

@@ -612,6 +612,7 @@ pub(crate) fn prepare(
     } else {
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
             .into_iter()
+            .filter(|b| crate::camera::live_alpha(b.shape) > 0.0)
             .filter_map(|b| {
                 let mut state = anim(b.shape.id);
                 for ancestor in &b.ancestors {
