@@ -331,6 +331,32 @@ fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
+/// Pack RGB8/RGBA8 rows at the reported stride into the tightly packed RGBA the preview needs.
+/// The pinned `cameras` converter copies the plane verbatim for these formats and ignores stride.
+fn compact_rgba(width: usize, height: usize, stride: usize, format: cameras::PixelFormat, data: &[u8]) -> Option<Vec<u8>> {
+    let (pixel, row) = match format {
+        cameras::PixelFormat::Rgb8 => (3, width.checked_mul(3)?),
+        cameras::PixelFormat::Rgba8 => (4, width.checked_mul(4)?),
+        _ => return None,
+    };
+    let stride = if stride == 0 { row } else { stride };
+    if stride < row || data.len() < stride.checked_mul(height)? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(width.checked_mul(height)?.checked_mul(4)?);
+    for y in 0..height {
+        let line = &data[y * stride..y * stride + row];
+        if pixel == 3 {
+            for px in line.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+        } else {
+            out.extend_from_slice(line);
+        }
+    }
+    Some(out)
+}
+
 /// Convert and forward one frame. Returns false when the UI dropped the session.
 fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     let (width, height) = (frame.width, frame.height);
@@ -345,8 +371,15 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
         return true;
     }
     let Some(pixels) = frame_pixels(width, height) else { return true };
-    // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
-    let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
+    // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going. RGB/RGBA
+    // rows are compacted here so a padded stride does not produce a length mismatch.
+    let rgba = match compact_rgba(width as usize, height as usize, frame.stride as usize, frame.pixel_format, &frame.plane_primary) {
+        Some(v) => v,
+        None => match cameras::to_rgba8(&frame) {
+            Ok(v) => v,
+            Err(_) => return true,
+        },
+    };
     if rgba.len() != pixels * 4 {
         return true;
     }
@@ -490,6 +523,14 @@ mod tests {
 
     /// A header's declared size is what the decoder would allocate; it must be readable before
     /// the frame reaches `to_rgba8`.
+    /// A padded RGB stride must be compacted, not rejected as a malformed frame.
+    #[test]
+    fn rgb_rows_are_compacted_at_the_reported_stride() {
+        let data = [1, 2, 3, 9, 9, 9, 4, 5, 6, 9, 9, 9];
+        let rgba = compact_rgba(2, 2, 6, cameras::PixelFormat::Rgb8, &data).expect("packed");
+        assert_eq!(rgba, vec![1, 2, 3, 255, 4, 5, 6, 255, 1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
     #[test]
     fn jpeg_header_dimensions_are_read_before_decode() {
         let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08];

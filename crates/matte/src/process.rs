@@ -21,7 +21,7 @@ pub const fn input_shape(size: u32) -> [usize; 4] {
 /// Resize `frame` to `size` x `size` and return normalised NCHW RGB planes (3 * size * size f32).
 /// Alpha is dropped: the model sees the picture the camera produced, not its transparency.
 pub fn preprocess(frame: &RgbaFrame, size: u32) -> Result<Vec<f32>, MatteError> {
-    let resized = frame.resize(size, size)?;
+    let resized = frame.resize_rgb(size, size)?;
     let plane = (size as usize).checked_mul(size as usize).ok_or(MatteError::TooLarge { width: size, height: size, limit: crate::MAX_PIXELS })?;
     let total = plane.checked_mul(3).ok_or(MatteError::TooLarge { width: size, height: size, limit: crate::MAX_PIXELS })?;
     let mut out = Vec::new();

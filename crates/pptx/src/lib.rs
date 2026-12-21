@@ -1001,65 +1001,60 @@ fn xml_tag_end(xml: &str, start: usize) -> Option<usize> {
 
 /// Record the `xmlns` declarations written on one start tag, returning how many were appended.
 fn take_ns_decls(tag: &str, out: &mut Vec<(String, String)>) -> usize {
+    let bytes = tag.as_bytes();
     let mut added = 0;
     let mut i = 0;
-    while i < tag.len() {
-        // Advance by whole characters: an attribute value such as `Café` must never leave `i`
-        // inside a multi-byte character for the next slice.
-        let Some(ch) = tag[i..].chars().next() else { break };
-        let boundary = i == 0 || tag.as_bytes()[i - 1].is_ascii_whitespace();
-        let rest = &tag[i..];
-        if !(boundary && rest.starts_with("xmlns")) {
-            i += ch.len_utf8();
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] == b'>' {
+            break;
+        }
+        if bytes[i] == b'/' {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        if i == name_start {
+            i += 1;
             continue;
         }
-        let after = &rest[5..];
-        let (prefix, after) = if let Some(after) = after.strip_prefix(' ') {
-            let trimmed = after.trim_start();
-            match trimmed.strip_prefix(':') {
-                Some(after) => {
-                    let Some(eq) = after.find('=') else {
-                        i += ch.len_utf8();
-                        continue;
-                    };
-                    (after[..eq].trim().to_string(), &after[eq + 1..])
-                }
-                None => match trimmed.strip_prefix('=') {
-                    Some(after) => (String::new(), after),
-                    None => {
-                        i += ch.len_utf8();
-                        continue;
-                    }
-                },
+        let attr = &tag[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            if i < bytes.len() && bytes[i] == b'>' {
+                break;
             }
-        } else if let Some(after) = after.strip_prefix(':') {
-            let Some(eq) = after.find('=') else {
-                i += ch.len_utf8();
-                continue;
-            };
-            (after[..eq].trim().to_string(), &after[eq + 1..])
-        } else if let Some(after) = after.trim_start().strip_prefix('=') {
-            (String::new(), after)
-        } else {
-            i += ch.len_utf8();
+            i = i.max(name_start + 1);
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let Some(quote) = bytes.get(i).copied().filter(|b| *b == b'"' || *b == b'\'') else {
+            i = i.max(name_start + 1);
             continue;
         };
-        let after = after.trim_start();
-        let (quote, after) = if let Some(after) = after.strip_prefix('"') {
-            ('"', after)
-        } else if let Some(after) = after.strip_prefix('\'') {
-            ('\'', after)
-        } else {
-            i += ch.len_utf8();
-            continue;
-        };
-        let Some(end) = after.find(quote) else {
-            i += ch.len_utf8();
-            continue;
-        };
-        out.push((prefix, after[..end].to_string()));
-        added += 1;
-        i += ch.len_utf8();
+        i += 1;
+        let value_start = i;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        let value = &tag[value_start..i];
+        i = (i + 1).min(bytes.len());
+        if let Some(prefix) = attr.strip_prefix("xmlns:") {
+            out.push((prefix.to_string(), value.to_string()));
+            added += 1;
+        } else if attr == "xmlns" {
+            out.push((String::new(), value.to_string()));
+            added += 1;
+        }
     }
     added
 }

@@ -245,6 +245,10 @@ fn model_panel(app: &mut SlideApp, ui: &mut Ui, state: Option<ModelState>, job_e
             if timings.runs > 0 {
                 ui.label(format!("Last matte {} ms; {} reused frames", timings.last_ms, timings.reused));
             }
+            // The service can be Ready while the engine rejects the same file; keep the repair
+            // actions reachable instead of forcing a file change outside the panel.
+            import_button(app, ui);
+            download_button(app, ui, deckcraft_matte::manifest::MODEL_BYTES);
         }
         ModelState::Downloading { received, total } => {
             let fraction = if *total == 0 { 0.0 } else { *received as f32 / *total as f32 };

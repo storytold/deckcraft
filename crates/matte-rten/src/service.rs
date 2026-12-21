@@ -61,7 +61,7 @@ pub struct Service {
     /// The model path whose worker load failed, so `refresh` only starts a new load when the
     /// ready path actually changed: re-hashing 191 MB every probe interval would be worse than
     /// the cached failure.
-    failed_load_path: Option<String>,
+    failed_load_path: Option<std::path::PathBuf>,
     /// The file identity the failure belongs to: replacing the model in place at the same path
     /// must clear the cached failure so the new bytes are tried, including a copy that preserves
     /// size and modification time.
@@ -152,8 +152,8 @@ impl Service {
         // replaced in place (same path, new bytes — including a wrong-size replacement that a
         // later correct file must be allowed to replace), forget the failure and try again.
         if let Some(failed_path) = self.failed_load_path.clone() {
-            if self.failed_load_identity != Self::file_identity(std::path::Path::new(&failed_path)) {
-                if self.worker_path.as_deref() == Some(failed_path.as_str()) {
+            if self.failed_load_identity != Self::file_identity(&failed_path) {
+                if self.worker_path.as_deref() == Some(failed_path.to_string_lossy().as_ref()) {
                     self.worker = None;
                     self.worker_path = None;
                     self.worker_identity = None;
@@ -180,7 +180,7 @@ impl Service {
                 if let Some(detail) = load_failure {
                     self.state = ModelState::Failed { detail };
                 }
-                self.failed_load_path = Some(path.to_string_lossy().into_owned());
+                self.failed_load_path = Some(path);
                 self.failed_load_identity = self.worker_identity;
                 return;
             }
@@ -436,7 +436,7 @@ impl MatteService for Service {
         // worker so the 191 MB file is not re-verified on every frame.
         if let Err(MatteError::Unavailable(detail)) = &result {
             if let ModelState::Ready { root, .. } = &self.state {
-                self.failed_load_path = Some(deckcraft_matte::manifest::MANIFEST.path_in(root).to_string_lossy().into_owned());
+                self.failed_load_path = Some(deckcraft_matte::manifest::MANIFEST.path_in(root));
                 self.failed_load_identity = self.worker_identity;
             }
             self.state = ModelState::Failed { detail: detail.clone() };

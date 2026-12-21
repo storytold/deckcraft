@@ -73,6 +73,46 @@ impl RgbaFrame {
 
     /// Scale to `width` x `height` with bilinear sampling (edge-clamped). Alpha is resampled with
     /// the colour channels.
+    /// Resize RGB independently of alpha: the model input contract says alpha is dropped, so a
+    /// transparent neighbour must not reweight the visible colour.
+    pub fn resize_rgb(&self, width: u32, height: u32) -> Result<RgbaFrame, MatteError> {
+        if (width, height) == (self.width, self.height) {
+            return Ok(self.clone());
+        }
+        let len = rgba_len(width, height)?;
+        if width == 0 || height == 0 {
+            return Err(MatteError::InvalidImage("zero-sized image".into()));
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).map_err(|_| MatteError::TooLarge { width, height, limit: MAX_PIXELS })?;
+        let sx = self.width as f64 / width as f64;
+        let sy = self.height as f64 / height as f64;
+        for y in 0..height {
+            let fy = ((y as f64 + 0.5) * sy - 0.5).clamp(0.0, (self.height - 1) as f64);
+            let y0 = fy.floor() as u32;
+            let y1 = (y0 + 1).min(self.height - 1);
+            let wy = fy - fy.floor();
+            for x in 0..width {
+                let fx = ((x as f64 + 0.5) * sx - 0.5).clamp(0.0, (self.width - 1) as f64);
+                let x0 = fx.floor() as u32;
+                let x1 = (x0 + 1).min(self.width - 1);
+                let wx = fx - fx.floor();
+                let a = self.at(x0, y0);
+                let b = self.at(x1, y0);
+                let c = self.at(x0, y1);
+                let d = self.at(x1, y1);
+                let mut px = [0u8; 4];
+                for i in 0..4 {
+                    let top = lerp(f64::from(a[i]), f64::from(b[i]), wx);
+                    let bottom = lerp(f64::from(c[i]), f64::from(d[i]), wx);
+                    px[i] = lerp(top, bottom, wy).round().clamp(0.0, 255.0) as u8;
+                }
+                out.extend_from_slice(&px);
+            }
+        }
+        RgbaFrame::new(width, height, out)
+    }
+
     pub fn resize(&self, width: u32, height: u32) -> Result<RgbaFrame, MatteError> {
         let len = rgba_len(width, height)?;
         if (width, height) == (self.width, self.height) {

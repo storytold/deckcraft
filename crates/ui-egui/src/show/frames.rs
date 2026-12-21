@@ -543,11 +543,14 @@ pub(crate) fn prepare(
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
+    let doc_ptr = Arc::as_ptr(doc) as usize;
     let key = Key {
         slide,
         step: show.state.step,
         size,
-        doc: Arc::as_ptr(doc) as usize,
+        // Keep filtered preview frames out of the ordinary-show cache: the high bit makes them a
+        // different key, so a later ordinary show cannot reuse an image cut before an ink stamp.
+        doc: if show.recording_preview { doc_ptr | (1usize << (usize::BITS - 1)) } else { doc_ptr },
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
