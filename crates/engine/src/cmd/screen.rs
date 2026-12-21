@@ -353,26 +353,26 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
     // A same-document background insertion must not drop the user's Cancel Text boundary. Rebase
     // the boundary's before-document onto the inserted document with only the edited text body
     // restored, so Cancel Text reverts typing while the inserted take stays in the deck.
-    if let Some(mut boundary) = saved_text {
-        if s.text_target() == Some(boundary.target) {
-            let (_, slide, target, shape, cell, notes) = boundary.target;
-            let text = crate::TextSel { shape, anchor: (0, 0), caret: (0, 0), cell, notes, line_end: None };
-            let sel = crate::Selection { slide, target, text: Some(text.clone()), ..Default::default() };
-            if let Some(st) = s.active_mut() {
-                let mut old_doc = (*boundary.before.doc).clone();
-                let mut new_doc = (*st.doc).clone();
-                if let Some(old_body) = crate::cmd::text::body_mut(&mut old_doc, &sel, &text).cloned()
-                    && let Some(body) = crate::cmd::text::body_mut(&mut new_doc, &sel, &text)
-                {
-                    *body = old_body;
-                }
-                let mut rebased = (*boundary.before).clone();
-                rebased.doc = std::sync::Arc::new(new_doc);
-                boundary.before = std::sync::Arc::new(rebased);
-                boundary.latest = st.doc.clone();
+    if let Some(mut boundary) = saved_text
+        && s.text_target() == Some(boundary.target)
+    {
+        let (_, slide, target, shape, cell, notes) = boundary.target;
+        let text = crate::TextSel { shape, anchor: (0, 0), caret: (0, 0), cell, notes, line_end: None };
+        let sel = crate::Selection { slide, target, text: Some(text.clone()), ..Default::default() };
+        if let Some(st) = s.active_mut() {
+            let mut old_doc = (*boundary.before.doc).clone();
+            let mut new_doc = (*st.doc).clone();
+            if let Some(old_body) = crate::cmd::text::body_mut(&mut old_doc, &sel, &text).cloned()
+                && let Some(body) = crate::cmd::text::body_mut(&mut new_doc, &sel, &text)
+            {
+                *body = old_body;
             }
-            s.text_edit_session = Some(boundary);
+            let mut rebased = (*boundary.before).clone();
+            rebased.doc = std::sync::Arc::new(new_doc);
+            boundary.before = std::sync::Arc::new(rebased);
+            boundary.latest = st.doc.clone();
         }
+        s.text_edit_session = Some(boundary);
     }
     // The insertion's undo entry must restore the editor's original selection, not the
     // temporary destination selection this background insert used.
