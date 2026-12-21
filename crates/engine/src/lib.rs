@@ -680,6 +680,15 @@ impl Session {
         }
         true
     }
+    /// Drop undo entries whose document is not one of `keep`, then prune stale cost keys.
+    pub fn retain_undo_known(&mut self, uid: u64, keep: &[Arc<Presentation>]) {
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid) {
+            st.history.undo.retain(|entry| keep.iter().any(|doc| Arc::ptr_eq(doc, &entry.doc)));
+            let live: std::collections::HashSet<usize> =
+                st.history.undo.iter().chain(st.history.redo.iter()).map(|entry| Arc::as_ptr(&entry.doc) as usize).collect();
+            st.history.costs.retain(|key, _| live.contains(key));
+        }
+    }
     pub fn active_index(&self) -> Option<usize> {
         self.active
     }

@@ -427,6 +427,9 @@ impl SlideApp {
             self.camera.set_device(device);
         }
         let on = on.unwrap_or_else(|| !self.camera.preview_on());
+        if on && self.injected_active {
+            return;
+        }
         self.camera.set_preview(on);
         self.cancel_screenshots_for_live_camera();
     }

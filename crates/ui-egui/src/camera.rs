@@ -1027,11 +1027,17 @@ impl SlideApp {
     }
 
     pub fn set_camera_preview(&mut self, on: bool) {
+        if on && self.injected_active {
+            return;
+        }
         self.camera.set_preview(on);
         self.cancel_screenshots_for_live_camera();
     }
 
     pub fn toggle_camera_preview(&mut self) {
+        if !self.camera.preview_on() && self.injected_active {
+            return;
+        }
         self.camera.toggle_preview();
         self.cancel_screenshots_for_live_camera();
     }
@@ -1507,6 +1513,18 @@ mod tests {
             ..Shape::default()
         };
         assert!(cameo_boxes(std::slice::from_ref(&group)).is_empty(), "a Cameo in a hidden group paints no frame");
+    }
+
+    #[test]
+    fn injected_ui_cannot_enable_live_camera_preview() {
+        let services = crate::Services { camera_in: Some(Box::new(FakeCamera::default().sized(64, 48))), ..crate::Services::default() };
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), services);
+        app.injected_active = true;
+        app.set_camera_preview(true);
+        assert!(!app.camera_preview_on(), "an injected UI action cannot open the live preview");
+        app.injected_active = false;
+        app.set_camera_preview(true);
+        assert!(app.camera_preview_on(), "a local activation can open the live preview");
     }
 
     /// A shape stacked above a Cameo stays visible while the editor preview is on: the canvas

@@ -598,8 +598,16 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let mut undo_prefix: Option<Value> = None;
     let mut prefix_start_error: Option<String> = None;
     let mut split_undo: Option<SplitUndo> = None;
-    let split_snapshot =
-        app.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone(), d.history.undo.len(), app.session.tool.vertex_kind.clone()));
+    let split_snapshot = app.session.active().map(|d| {
+        (
+            d.uid,
+            d.doc.clone(),
+            d.selection.clone(),
+            d.history.undo.len(),
+            app.session.tool.vertex_kind.clone(),
+            d.history.undo.iter().map(|entry| entry.doc.clone()).collect::<Vec<_>>(),
+        )
+    });
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
@@ -619,10 +627,10 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
         prefix_start_error = app.queued_start_error.take();
-        if let Some((uid, before, selection, before_len, vertex_kind)) = split_snapshot {
+        if let Some((uid, before, selection, before_len, vertex_kind, before_undo)) = split_snapshot {
             let current = app.session.documents().iter().find(|d| d.uid == uid);
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
-            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, prefix_changed });
+            split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, before_undo, prefix_changed });
         }
         params["commands"] = json!(commands[split..]);
     }
@@ -699,6 +707,7 @@ struct SplitUndo {
     selection: Selection,
     vertex_kind: Option<(deckcraft_model::ShapeId, usize, usize, String)>,
     before_len: usize,
+    before_undo: Vec<Arc<deckcraft_model::Presentation>>,
     prefix_changed: bool,
 }
 
@@ -706,6 +715,7 @@ fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
     let Some(state) = state else { return };
     if state.prefix_changed {
         if !app.session.truncate_undo_after_doc(state.uid, &state.before) {
+            app.session.retain_undo_known(state.uid, &state.before_undo);
             app.session.push_undo_state(state.uid, state.before, state.selection, state.vertex_kind, "Batch Edit");
         }
         return;
