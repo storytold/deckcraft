@@ -806,7 +806,15 @@ fn resolved_save_target(
     doc_path.map(|path| (path.to_string(), format.map(str::to_string)))
 }
 
-fn command_write_error(app: &SlideApp, id: &str, params: &Value, slides: usize, uid: Option<u64>, fallback_path: Option<&str>) -> Option<String> {
+fn command_write_error(
+    app: &SlideApp,
+    id: &str,
+    params: &Value,
+    slides: usize,
+    uid: Option<u64>,
+    fallback_path: Option<&str>,
+    page_route: bool,
+) -> Option<String> {
     if id == "file.export" {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
             for out in export_write_paths(params, path, slides) {
@@ -819,7 +827,7 @@ fn command_write_error(app: &SlideApp, id: &str, params: &Value, slides: usize, 
         let doc = app.session.documents().iter().find(|d| Some(d.uid) == uid);
         let title = if id == "file.save" { doc.map(|d| d.title()) } else { None };
         let (path, format) = resolved_save_target(
-            app.host.files().saves_to_page(),
+            page_route && app.host.files().saves_to_page(),
             params.get("path").and_then(Value::as_str),
             params.get("format").and_then(Value::as_str),
             if id == "file.save" { doc.and_then(|d| d.path.as_deref()).or(fallback_path) } else { None },
@@ -837,18 +845,26 @@ fn command_write_error(app: &SlideApp, id: &str, params: &Value, slides: usize, 
 
 fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
     let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return Ok(()) };
-    if let Some(error) = command_write_error(app, "file.save", &json!({}), doc.doc.slides.len(), Some(uid), doc.path.as_deref()) {
+    let (name, format, refused) = crate::app::files::save_target(doc.path.as_deref(), &doc.title());
+    if refused.is_some() {
+        return deckcraft_engine::cmd::file::check_save_target(&name, Some(format));
+    }
+    if let Some(error) = command_write_error(app, "file.save", &json!({}), doc.doc.slides.len(), Some(uid), doc.path.as_deref(), false) {
         return Err(error);
     }
     Ok(())
 }
 
 fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
+    check_serializing_write_paths_inner(app, id, params, true)
+}
+
+fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value, top_level: bool) -> Result<(), String> {
     let active = app.session.active();
     let slides = active.map(|d| d.doc.slides.len()).unwrap_or(1);
     let uid = active.map(|d| d.uid);
     let fallback_path = active.and_then(|d| d.path.as_deref());
-    if let Some(error) = command_write_error(app, id, params, slides, uid, fallback_path) {
+    if let Some(error) = command_write_error(app, id, params, slides, uid, fallback_path, top_level && id == "file.save") {
         return Err(error);
     }
     if id == "edit.batch"
@@ -857,7 +873,7 @@ fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Re
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            check_serializing_write_paths(app, id, &params)?;
+            check_serializing_write_paths_inner(app, id, &params, false)?;
         }
     }
     Ok(())
@@ -1045,7 +1061,10 @@ fn collect_serializing_targets(
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
-        out.push(PreflightTarget { uid, write_error: command_write_error(app, id, params, slides, uid, fallback_path) });
+        out.push(PreflightTarget {
+            uid,
+            write_error: command_write_error(app, id, params, slides, uid, fallback_path, !in_batch && id == "file.save"),
+        });
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
@@ -1997,6 +2016,20 @@ mod tests {
             resolved_save_target(true, None, None, Some("deck.deckcraft"), Some("Deck")),
             Some(("deck.deckcraft".to_string(), Some("deckcraft".to_string())))
         );
+        assert_eq!(
+            resolved_save_target(false, None, None, Some("deck.pptm"), Some("Deck")),
+            Some(("deck.pptm".to_string(), None)),
+            "only host-routed saves convert an unwritable extension"
+        );
+        assert!(deckcraft_engine::cmd::file::check_save_target("deck.pptm", None).is_err());
+    }
+
+    #[test]
+    fn desktop_save_copy_target_is_not_blocked_by_the_original_extension() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        let uid = app.session.active().expect("deck").uid;
+        app.session.active_mut().expect("deck").path = Some("/tmp/deck.pptm".into());
+        assert!(check_document_save_path(&app, uid).is_ok(), "save-copy conversion to .pptx is allowed");
     }
 
     #[test]
