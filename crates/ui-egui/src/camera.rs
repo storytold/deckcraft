@@ -707,7 +707,7 @@ fn soften_mesh(mesh: &Mesh, centre: Pos2, radius: f32, soft: f32) -> Mesh {
         return mesh.clone();
     }
     let mut out = Mesh::with_texture(mesh.texture_id);
-    for tri in mesh.indices.chunks_exact(3) {
+    for tri in mesh.indices.as_chunks::<3>().0 {
         let v = [mesh.vertices[tri[0] as usize], mesh.vertices[tri[1] as usize], mesh.vertices[tri[2] as usize]];
         let centre_pos = Pos2::new((v[0].pos.x + v[1].pos.x + v[2].pos.x) / 3.0, (v[0].pos.y + v[1].pos.y + v[2].pos.y) / 3.0);
         let centre_uv = Pos2::new((v[0].uv.x + v[1].uv.x + v[2].uv.x) / 3.0, (v[0].uv.y + v[1].uv.y + v[2].uv.y) / 3.0);

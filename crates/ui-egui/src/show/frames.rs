@@ -14,7 +14,7 @@ use std::time::Duration;
 /// Whether a cached foreground overlay should paint during a live Cameo fade. The base slide
 /// already carries that foreground under the fading camera mesh.
 pub(crate) fn overlay_during_cameo_fade(opacity: f64) -> bool {
-    !(opacity < 0.999)
+    opacity >= 0.999
 }
 
 /// The render identity of a picture owned by the framework store.
