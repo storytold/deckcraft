@@ -9,7 +9,7 @@ use deckcraft_engine::{MediaStatus, Session};
 use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind, SlideId};
-use egui::{Color32, CornerRadius, Rect, pos2, vec2};
+use egui::{Color32, CornerRadius, Pos2, Rect, pos2, vec2};
 
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
@@ -650,6 +650,24 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
         let (tu, tv) = turn((u, v), rect, placement.rot, placement.flip_h, placement.flip_v);
         pos2(rect.min.x + tu * rect.width(), rect.min.y + tv * rect.height())
     };
+    let pad = crop.iter().any(|v| v.is_finite() && *v < 0.0);
+    if pad {
+        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, w, h), crop);
+        let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
+        let uv_at = |p: Point| {
+            let u = ((p.x - dest.x0) / dw) as f32;
+            let v = ((p.y - dest.y0) / dh) as f32;
+            pos2(region.min.x + u * region.width(), region.min.y + v * region.height())
+        };
+        let mesh = crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, Color32::WHITE, &to_screen, &uv_at);
+        let quad = [
+            to_screen(Point::new(dest.x0, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y1)),
+            to_screen(Point::new(dest.x0, dest.y1)),
+        ];
+        return clip_mesh_to_quad(&mesh, quad);
+    }
     let crop = crop_uv(crop);
     let uv_at = |p: Point| {
         let u = (p.x / w).clamp(0.0, 1.0) as f32;
@@ -659,6 +677,71 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
         pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
     };
     crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, Color32::WHITE, &to_screen, &uv_at)
+}
+
+#[derive(Clone, Copy)]
+struct ClipVertex {
+    pos: Pos2,
+    uv: Pos2,
+    color: Color32,
+}
+
+/// Clip every mesh triangle to the convex quad of the padded picture destination, interpolating
+/// positions and texture coordinates so negative crop stays padding during recorded playback.
+fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mesh {
+    let area = (0..4)
+        .map(|i| {
+            let a = quad[i];
+            let b = quad[(i + 1) % 4];
+            a.x * b.y - b.x * a.y
+        })
+        .sum::<f32>();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let mut out = egui::Mesh::with_texture(mesh.texture_id);
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let mut poly: Vec<ClipVertex> =
+            tri.iter().filter_map(|i| mesh.vertices.get(*i as usize)).map(|v| ClipVertex { pos: v.pos, uv: v.uv, color: v.color }).collect();
+        if poly.len() != 3 {
+            continue;
+        }
+        for edge in 0..4 {
+            let (a, b) = (quad[edge], quad[(edge + 1) % 4]);
+            let side = |p: Pos2| ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) * sign;
+            let mut clipped = Vec::with_capacity(poly.len() + 1);
+            for i in 0..poly.len() {
+                let prev = poly[i];
+                let cur = poly[(i + 1) % poly.len()];
+                let sp = side(prev.pos);
+                let sc = side(cur.pos);
+                let inside = |s: f32| s >= -1e-4;
+                let lerp = |t: f32| ClipVertex { pos: prev.pos + (cur.pos - prev.pos) * t, uv: prev.uv + (cur.uv - prev.uv) * t, color: prev.color };
+                if inside(sc) {
+                    if !inside(sp) {
+                        let t = sp / (sp - sc).max(1e-12);
+                        clipped.push(lerp(t));
+                    }
+                    clipped.push(cur);
+                } else if inside(sp) {
+                    let t = sp / (sp - sc).max(1e-12);
+                    clipped.push(lerp(t));
+                }
+            }
+            poly = clipped;
+            if poly.len() < 3 {
+                break;
+            }
+        }
+        if poly.len() >= 3 {
+            let base = out.vertices.len() as u32;
+            for v in &poly {
+                out.vertices.push(egui::epaint::Vertex { pos: v.pos, uv: v.uv, color: v.color });
+            }
+            for i in 1..poly.len() - 1 {
+                out.add_triangle(base, base + i as u32, base + i as u32 + 1);
+            }
+        }
+    }
+    out
 }
 
 /// The screen-space mesh of a recorded Cameo's playing frame, for masking an overlay to the frame
@@ -771,6 +854,37 @@ mod tests {
         assert!(host.is_playing(id), "stop from another slide's clip must not touch the voice");
         host.request(1, &doc, 0, "stop", (id, None), Owner::Show);
         assert!(!host.is_playing(id));
+    }
+
+    #[test]
+    fn a_recorded_cameos_negative_crop_keeps_padding_like_crop_dest() {
+        let mut doc = Presentation::default();
+        let media = doc.add_media("cameo.mp4", "video/mp4", vec![0u8; 16]).expect("clip");
+        let id = ShapeId(77);
+        let shape = Shape {
+            id,
+            xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Picture { fill: PictureFill::default() },
+            geom: deckcraft_model::Geom::preset("rect"),
+            cameo: Some(deckcraft_model::Cameo::recorded(media)),
+            ..Default::default()
+        };
+        let placement = Xfrm::new(0.0, 0.0, 100.0, 100.0);
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+        let crop = [-0.2, -0.1, -0.2, -0.1];
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let mesh = recorded_clip_mesh(&shape, placement, rect, egui::TextureId::Managed(0), full, crop);
+        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, 100.0, 100.0), crop);
+        assert!(!mesh.vertices.is_empty(), "padded playback still paints the inner picture");
+        let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+        let max_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = mesh.vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+        let max_y = mesh.vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - dest.x0 as f32).abs() < 0.5, "left padding {} vs {}", min_x, dest.x0);
+        assert!((max_x - dest.x1 as f32).abs() < 0.5, "right padding {} vs {}", max_x, dest.x1);
+        assert!((min_y - dest.y0 as f32).abs() < 0.5, "top padding {} vs {}", min_y, dest.y0);
+        assert!((max_y - dest.y1 as f32).abs() < 0.5, "bottom padding {} vs {}", max_y, dest.y1);
+        assert!(mesh.vertices.iter().all(|v| v.uv.x >= -1e-3 && v.uv.x <= 1.001 && v.uv.y >= -1e-3 && v.uv.y <= 1.001));
     }
 
     /// A recorded Cameo's overlay mask follows its Camera Shape instead of its rectangular box.
