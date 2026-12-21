@@ -856,6 +856,11 @@ impl Show {
                 } else {
                     None
                 };
+                // The old slide's structured ink belongs to the old slide: stash it before the
+                // index changes, or it would be painted and saved on the new slide.
+                if self.keeps_recording() {
+                    self.stash_ink(doc, self.state.slide, true, now);
+                }
                 self.slide_start = now;
                 self.step_start = now;
                 self.step_end = now;
@@ -1263,7 +1268,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         return;
     }
     show.take_saved = true;
-    let live = show.rehearse || (show.record && (show.capturing || show.record_view.captured));
+    // `captured` only makes a stopped take save-eligible; active capture decides whether the
+    // final timing and live buffers are still collected.
+    let live = show.rehearse || (show.record && show.capturing);
     if show.mic_tried
         && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
     {

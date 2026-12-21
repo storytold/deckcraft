@@ -554,7 +554,10 @@ pub(crate) fn prepare(
     };
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
-    let mut texture = (!animating).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
+    // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
+    // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.
+    let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
+    let mut texture = (!animating && ink_until_ms.is_none()).then(|| store.state(ctx, &frame_key, frame_key.revision()).shown()).flatten();
     if texture.is_none()
         && !animating
         && let Some(queues) = &show.frames.queues

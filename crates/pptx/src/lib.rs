@@ -984,65 +984,130 @@ fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u
     xml.into_bytes()
 }
 
-/// Namespace declarations in a part, as `(prefix, uri)`; the empty prefix is the default
-/// namespace. The whole part is scanned because a declaration may sit on any ancestor.
-fn xml_namespaces(xml: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    for (i, _) in xml.match_indices("xmlns") {
-        let rest = &xml[i + 5..];
-        let (prefix, rest) = if let Some(rest) = rest.strip_prefix(':') {
-            let Some(eq) = rest.find('=') else { continue };
-            (rest[..eq].trim().to_string(), &rest[eq + 1..])
-        } else if rest.starts_with('=') {
-            (String::new(), &rest[1..])
-        } else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let Some(rest) = rest.strip_prefix('"') else { continue };
-        let Some(end) = rest.find('"') else { continue };
-        out.push((prefix, rest[..end].to_string()));
+/// The index of the `>` closing the tag that starts at `start`, respecting quoted attribute values.
+fn xml_tag_end(xml: &str, start: usize) -> Option<usize> {
+    let bytes = xml.as_bytes();
+    let mut quote = None;
+    for (i, b) in bytes.iter().enumerate().skip(start + 1) {
+        match *b {
+            b'"' | b'\'' if quote == Some(*b) => quote = None,
+            b'"' | b'\'' if quote.is_none() => quote = Some(*b),
+            b'>' if quote.is_none() => return Some(i),
+            _ => {}
+        }
     }
-    out
+    None
 }
 
-/// Find the first start tag whose local name is `local` and whose prefix resolves to `ns`.
-/// Returns `(start, tag_end, prefix)` where `tag_end` is the index of the closing `>`.
-fn find_ns_tag(xml: &str, local: &str, ns: &str) -> Option<(usize, usize, String)> {
-    let namespaces = xml_namespaces(xml);
+/// Record the `xmlns` declarations written on one start tag, returning how many were appended.
+fn take_ns_decls(tag: &str, out: &mut Vec<(String, String)>) -> usize {
+    let mut added = 0;
+    let mut i = 0;
+    while i < tag.len() {
+        let rest = &tag[i..];
+        let boundary = i == 0 || tag.as_bytes()[i - 1].is_ascii_whitespace();
+        if !(boundary && rest.starts_with("xmlns")) {
+            i += 1;
+            continue;
+        }
+        let after = &rest[5..];
+        let (prefix, after) = if let Some(after) = after.strip_prefix(':') {
+            let Some(eq) = after.find('=') else {
+                i += 5;
+                continue;
+            };
+            (after[..eq].trim().to_string(), &after[eq + 1..])
+        } else if let Some(after) = after.strip_prefix('=') {
+            (String::new(), after)
+        } else {
+            i += 5;
+            continue;
+        };
+        let after = after.trim_start();
+        let Some(after) = after.strip_prefix('"').or_else(|| after.strip_prefix('\'')) else {
+            i += 5;
+            continue;
+        };
+        let Some(end) = after.find(['"', '\'']) else {
+            i += 5;
+            continue;
+        };
+        out.push((prefix, after[..end].to_string()));
+        added += 1;
+        i += 1;
+    }
+    added
+}
+
+fn ns_uri<'a>(scopes: &'a [(String, String)], prefix: &str) -> Option<&'a str> {
+    scopes.iter().rev().find(|(p, _)| p == prefix).map(|(_, u)| u.as_str())
+}
+
+fn split_qname(qname: &str) -> (&str, &str) {
+    qname.split_once(':').map_or(("", qname), |(p, n)| (p, n))
+}
+
+/// Find the first start tag whose local name is `local` and whose in-scope prefix resolves to
+/// `ns`. Declarations are tracked per element, so a later sibling rebinding a prefix cannot change
+/// an earlier element's namespace.
+fn find_ns_tag<'a>(xml: &str, base: &[(String, String)], local: &str, ns: &str) -> Option<(usize, usize, String, Vec<(String, String)>)> {
+    let mut scopes: Vec<(String, String)> = base.to_vec();
+    let mut frames: Vec<usize> = Vec::new();
     let mut from = 0;
     while let Some(i) = xml[from..].find('<') {
         let start = from + i;
         let rest = &xml[start + 1..];
-        if rest.starts_with('/') || rest.starts_with('!') || rest.starts_with('?') {
+        if rest.starts_with('/') {
+            if let Some(n) = frames.pop() {
+                scopes.truncate(scopes.len() - n);
+            }
             from = start + 1;
             continue;
         }
-        let name_end = rest.find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/').unwrap_or(rest.len());
-        let qname = &rest[..name_end];
-        let (prefix, name) = qname.split_once(':').map_or(("", qname), |(p, n)| (p, n));
-        if name == local {
-            let uri = if prefix.is_empty() {
-                namespaces.iter().rev().find(|(p, _)| p.is_empty()).map(|(_, u)| u.as_str())
-            } else {
-                namespaces.iter().rev().find(|(p, _)| p.as_str() == prefix).map(|(_, u)| u.as_str())
-            };
-            if uri == Some(ns) {
-                let tag_end = start + 1 + rest.find('>')?;
-                return Some((start, tag_end, prefix.to_string()));
-            }
+        if !rest.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            from = start + 1;
+            continue;
         }
-        from = start + 1;
+        let end = xml_tag_end(xml, start)?;
+        let inner = &xml[start + 1..end];
+        let self_closing = inner.trim_end().ends_with('/');
+        let qname = inner.split_whitespace().next().unwrap_or("").trim_end_matches('/');
+        let (prefix, name) = split_qname(qname);
+        let added = take_ns_decls(inner, &mut scopes);
+        frames.push(added);
+        if name == local && ns_uri(&scopes, prefix) == Some(ns) {
+            return Some((start, end, prefix.to_string(), scopes.clone()));
+        }
+        if self_closing && let Some(n) = frames.pop() {
+            scopes.truncate(scopes.len() - n);
+        }
+        from = end + 1;
+    }
+    None
+}
+
+/// The start of the end tag for `local` in `ns` at or after `from`.
+fn find_ns_close(xml: &str, from: usize, base: &[(String, String)], local: &str, ns: &str) -> Option<usize> {
+    let mut at = from;
+    while let Some(i) = xml[at..].find("</") {
+        let start = at + i;
+        let end = xml_tag_end(xml, start)?;
+        let qname = xml[start + 2..end].split_whitespace().next().unwrap_or("").trim_end_matches('/');
+        let (prefix, name) = split_qname(qname);
+        if name == local && ns_uri(base, prefix) == Some(ns) {
+            return Some(start);
+        }
+        at = start + 2;
     }
     None
 }
 
 fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     let xml = String::from_utf8_lossy(bytes);
-    // Match by namespace, not by the `dc` prefix: a processor may rename the prefix and keep the
-    // extension's namespace URI. The writer still emits `dc`, which resolves the same way.
-    let (_, tag_end, prefix) = find_ns_tag(&xml, "laser", NS_DC)?;
-    let tag = &xml[..=tag_end];
+    // Match by namespace, not by a literal prefix: a processor may rename the prefix and keep the
+    // extension's namespace URI, and a sibling may rebind `dc` for another URI.
+    let (start, tag_end, _, scope) = find_ns_tag(&xml, &[], "laser", NS_DC)?;
+    let tag = &xml[start..=tag_end];
     let attr = |name: &str| -> u8 {
         let marker = format!("{name}=\"");
         tag.rfind(&marker)
@@ -1053,22 +1118,13 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
     let mut points = Vec::new();
-    let scan = &xml[tag_end..];
-    let close = format!("</{prefix}:laser>");
-    let bound = scan.find(&close).unwrap_or(scan.len());
-    let mut rest = &scan[..bound];
-    let point_open = format!("<{prefix}:pt");
-    while let Some(i) = rest.find(&point_open) {
-        // The point slice no longer carries the root's namespace declarations; the laser's own
-        // prefix is already resolved, so its `pt` children use that same binding.
-        let after = &rest[i + point_open.len()..];
-        if !after.starts_with(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>') {
-            rest = &rest[i + point_open.len()..];
-            continue;
-        }
-        let Some(rel_end) = rest[i..].find('>') else { break };
-        let end = i + rel_end;
-        let pt = &rest[i..end];
+    let body_start = tag_end + 1;
+    let close = find_ns_close(&xml, body_start, &scope, "laser", NS_DC).unwrap_or(xml.len());
+    let mut offset = body_start;
+    while offset < close {
+        let Some((rel_start, rel_end, _, _)) = find_ns_tag(&xml[offset..close], &scope, "pt", NS_DC) else { break };
+        let (start, end) = (offset + rel_start, offset + rel_end);
+        let pt = &xml[start..=end];
         let number = |name: &str| -> Option<f64> {
             let marker = format!("{name}=\"");
             pt.find(&marker)
@@ -1079,7 +1135,7 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
             let t_ms = number("t").unwrap_or(0.0).min(3_600_000.0) as u32;
             points.push(deckcraft_model::LaserSample { x, y, t_ms });
         }
-        rest = &rest[end + 1..];
+        offset = end + 1;
     }
     points.sort_by_key(|p| p.t_ms);
     (!points.is_empty()).then_some(deckcraft_model::LaserTrace { color, points })

@@ -76,6 +76,10 @@ impl ShowTool<'_> {
             && !self.show.zoom_arm
     }
 
+    fn recording_active(&self) -> bool {
+        matches!(self.show.record_view.status, crate::show::record::RecordStatus::Recording | crate::show::record::RecordStatus::Paused)
+    }
+
     fn slide_point(&self, at: Point) -> bool {
         at.x >= 0.0 && at.y >= 0.0 && at.x <= self.doc.slide_size.width && at.y <= self.doc.slide_size.height
     }
@@ -171,7 +175,7 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.push(vec![at]);
             // The recording's ink buffer is separate from the visible stroke list; a pen press
             // during a take must feed both, or the saved take has no stroke.
-            if self.show.record && !self.show.recording_preview && self.show.capturing {
+            if self.show.record && !self.show.recording_preview && self.recording_active() {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 let now = self.time(cx);
                 let mode = self.show.ink_mode();
@@ -181,7 +185,7 @@ impl CanvasTool for ShowTool<'_> {
                     color: self.show.ink_color(),
                     width: ink_width(mode),
                     at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
-                    in_take: true,
+                    in_take: self.show.capturing && self.show.record_paused_at.is_none(),
                 });
             }
             cx.request_repaint();
@@ -199,7 +203,7 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
-            if self.show.record && !self.show.recording_preview && self.show.capturing {
+            if self.show.record && !self.show.recording_preview && self.recording_active() {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 if let Some(stroke) = self.show.ink_strokes.last_mut() {
                     let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
@@ -440,13 +444,9 @@ fn ink_width(mode: crate::show::InkMode) -> f64 {
 /// the recording's buffer.
 fn ctx_erase_ink(show: &mut crate::show::Show, at: Point, doc: &deckcraft_model::Presentation) {
     let (w, h) = (doc.slide_size.width.max(1.0), doc.slide_size.height.max(1.0));
-    let target = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
     show.ink_strokes.retain(|stroke| {
-        !stroke.points.iter().any(|p| {
-            let dx = f64::from(p.x - target.x) * w;
-            let dy = f64::from(p.y - target.y) * h;
-            dx.hypot(dy) <= 8.0
-        })
+        let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(f64::from(p.x) * w, f64::from(p.y) * h)).collect();
+        !stroke_near(&points, at, 8.0)
     });
 }
 

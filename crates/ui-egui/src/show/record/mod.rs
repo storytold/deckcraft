@@ -174,7 +174,7 @@ impl RecordView {
         show.begin_recording(now);
         // A take that starts with the microphone off is muted from its first active second.
         if !self.devices.mic.is_on() {
-            show.mute_narration(self.elapsed(now));
+            show.mute_narration(0.0);
         }
     }
 
@@ -184,7 +184,7 @@ impl RecordView {
             // Close the muted interval on the pause boundary: the take is not recording while
             // held, so that time must not become silence when the microphone returns.
             if !self.devices.mic.is_on() {
-                show.unmute_narration(show.state.slide, self.elapsed(now));
+                show.unmute_narration(show.state.slide, now - show.slide_start);
             }
             self.timer.toggle(now);
             self.status = RecordStatus::Paused;
@@ -199,10 +199,11 @@ impl RecordView {
             self.timer.toggle(now);
             self.status = RecordStatus::Recording;
             show.mic_tried = false;
-            if !self.devices.mic.is_on() {
-                show.mute_narration(self.elapsed(now));
-            }
             show.resume_recording(now);
+            if !self.devices.mic.is_on() {
+                // Resume resets the active slide clock, so the interval starts at zero.
+                show.mute_narration(0.0);
+            }
         }
     }
 
