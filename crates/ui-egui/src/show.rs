@@ -678,6 +678,11 @@ impl Show {
 
     /// Move recorded ink and laser to the slide they were drawn on before navigation replaces
     /// the logical index.
+    /// Take the slide index recorded by the last navigation action, for a caller that owns the mic.
+    pub(crate) fn take_narration_source(&mut self) -> Option<usize> {
+        self.narration_source.take()
+    }
+
     pub(crate) fn stash_annotations(&mut self, doc: &Presentation, now: f64) {
         if self.capturing {
             let slide = self.logical_slide;

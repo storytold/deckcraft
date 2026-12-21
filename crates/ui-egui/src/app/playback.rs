@@ -169,6 +169,9 @@ impl SlideApp {
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
         let keep = show.advance_hidden(&doc, show_time);
+        if let Some(source) = show.take_narration_source() {
+            crate::show::take_narration(self.services.mic.as_deref_mut(), &mut show, source);
+        }
         let effective = show.clock(show_time);
         show.last_now = effective;
         if !keep {
