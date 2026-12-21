@@ -869,8 +869,16 @@ impl SlideApp {
             && let Some(mut show) = self.show.take()
         {
             let doc = d.doc.clone();
+            let previous = self.session.active_index();
+            let target = self.session.documents().iter().position(|d| d.uid == uid);
+            if let Some(target) = target {
+                self.session.set_active(target);
+            }
             let slide = self.session.active().map_or(0, |active| active.selection.slide);
             show.record_view.flush_notes(self, &doc, slide);
+            if let Some(previous) = previous {
+                self.session.set_active(previous);
+            }
             self.show = Some(show);
         }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {

@@ -1024,7 +1024,11 @@ impl Show {
                 } else {
                     None
                 };
-                self.slide_start = now;
+                // A typed jump back to the same slide keeps the visit's clock; only a real
+                // slide change starts a new visit.
+                if !(self.record && self.capturing && i == source) {
+                    self.slide_start = now;
+                }
                 self.step_start = now;
                 self.step_end = now;
                 self.media_clock = None;
@@ -1326,19 +1330,25 @@ fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
     let cut = samples.len() > max;
     let samples = &samples[..samples.len().min(max)];
-    let mut sum = 0.0f64;
     let mut n = 0u64;
+    let mut active_sum = 0.0f64;
+    let mut active_n = 0u64;
     for s in samples {
         if s.is_finite() {
             let v = *s as f64;
-            sum += v * v;
             n += 1;
+            if v.abs() > 1e-4 {
+                active_sum += v * v;
+                active_n += 1;
+            }
         }
     }
     if n < min_n.max(1) {
         return None;
     }
-    let rms = (sum / n as f64).sqrt();
+    // Audibility is measured on captured non-silent samples: synthetic mute padding must not
+    // make real speech look inaudible.
+    let rms = if active_n == 0 { 0.0 } else { (active_sum / active_n as f64).sqrt() };
     if !rms.is_finite() || rms < 0.008 {
         return None;
     }
