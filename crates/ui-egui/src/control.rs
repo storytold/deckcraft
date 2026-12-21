@@ -677,7 +677,7 @@ fn open_request(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
         Some(value) => value.as_bool().ok_or("`background` must be true or false")?,
     };
     if background {
-        app.open_path_in_background(path);
+        app.try_open_path_in_background(path)?;
         Ok(json!({"opening": app.opening.as_ref().map(|opening| &opening.path)}))
     } else {
         app.open_path(path).map(|()| Value::Null)

@@ -46,17 +46,23 @@ impl SlideApp {
     /// Open `path` through the host's queue while showing progress.
     /// The browser opens through its host bytes immediately.
     pub fn open_path_in_background(&mut self, path: &str) {
+        if let Err(error) = self.try_open_path_in_background(path) {
+            self.notify(error);
+        }
+    }
+
+    /// Open `path` in the background, returning a refusal to the caller.
+    pub fn try_open_path_in_background(&mut self, path: &str) -> Result<(), String> {
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.has_pending_notes()) {
-            self.set_status("finish the recorded take or notes edit before opening another presentation");
-            return;
+            return Err("finish the recorded take or notes edit before opening another presentation".into());
         }
         if self.show_if_open(path) {
-            return;
+            return Ok(());
         }
         if let Some(o) = &self.opening {
             let name = o.name();
             self.set_status(format!("Still opening {name}"));
-            return;
+            return Ok(());
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -71,6 +77,7 @@ impl SlideApp {
             }
             Err(error) => self.notify(error),
         }
+        Ok(())
     }
 
     /// When the presentation at `path` is already open, bring it forward instead of reading the
