@@ -715,14 +715,14 @@ fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mesh {
                 let sc = side(cur.pos);
                 let inside = |s: f32| s >= -1e-4;
                 let lerp = |t: f32| ClipVertex { pos: prev.pos + (cur.pos - prev.pos) * t, uv: prev.uv + (cur.uv - prev.uv) * t, color: prev.color };
+                let denom = sp - sc;
+                let t = if denom.abs() < 1e-12 { 0.0 } else { (sp / denom).clamp(0.0, 1.0) };
                 if inside(sc) {
                     if !inside(sp) {
-                        let t = sp / (sp - sc).max(1e-12);
                         clipped.push(lerp(t));
                     }
                     clipped.push(cur);
                 } else if inside(sp) {
-                    let t = sp / (sp - sc).max(1e-12);
                     clipped.push(lerp(t));
                 }
             }
@@ -746,10 +746,10 @@ fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mesh {
 
 /// The screen-space mesh of a recorded Cameo's playing frame, for masking an overlay to the frame
 /// it actually painted: its Camera Shape outline under the same composed placement.
-pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, placement: Xfrm, rect: Rect) -> Option<egui::Mesh> {
+pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, placement: Xfrm, rect: Rect, crop: [f64; 4]) -> Option<egui::Mesh> {
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some())?;
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    Some(recorded_clip_mesh(shape, placement, rect, egui::TextureId::Managed(0), full, [0.0; 4]))
+    Some(recorded_clip_mesh(shape, placement, rect, egui::TextureId::Managed(0), full, crop))
 }
 
 /// A point in 0–1 of a picture's box after the picture's own turn: mirror the flips, then rotate
@@ -869,6 +869,7 @@ mod tests {
             cameo: Some(deckcraft_model::Cameo::recorded(media)),
             ..Default::default()
         };
+        Arc::make_mut(&mut doc.slides[0]).shapes.push(shape.clone());
         let placement = Xfrm::new(0.0, 0.0, 100.0, 100.0);
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
         let crop = [-0.2, -0.1, -0.2, -0.1];
@@ -885,6 +886,10 @@ mod tests {
         assert!((min_y - dest.y0 as f32).abs() < 0.5, "top padding {} vs {}", min_y, dest.y0);
         assert!((max_y - dest.y1 as f32).abs() < 0.5, "bottom padding {} vs {}", max_y, dest.y1);
         assert!(mesh.vertices.iter().all(|v| v.uv.x >= -1e-3 && v.uv.x <= 1.001 && v.uv.y >= -1e-3 && v.uv.y <= 1.001));
+        let mask = cameo_clip_mask(&doc, 0, id, placement, rect, crop).expect("a padded Cameo has a mask");
+        let mask_min_x = mask.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+        let mask_max_x = mask.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+        assert!((mask_min_x - dest.x0 as f32).abs() < 0.5 && (mask_max_x - dest.x1 as f32).abs() < 0.5, "mask uses padded coverage");
     }
 
     /// A recorded Cameo's overlay mask follows its Camera Shape instead of its rectangular box.
@@ -903,7 +908,7 @@ mod tests {
         };
         Arc::make_mut(&mut doc.slides[0]).shapes.push(shape);
         let rect = Rect::from_min_size(pos2(10.0, 20.0), vec2(100.0, 100.0));
-        let mask = cameo_clip_mask(&doc, 0, id, Xfrm::new(0.0, 0.0, 100.0, 100.0), rect).expect("a recorded Cameo has a mask");
+        let mask = cameo_clip_mask(&doc, 0, id, Xfrm::new(0.0, 0.0, 100.0, 100.0), rect, [0.0; 4]).expect("a recorded Cameo has a mask");
         let centre = rect.center();
         assert!(mask.vertices.iter().all(|v| v.pos.distance(centre) <= 50.5), "the mask stays inside the round Camera Shape, not its box corners");
     }
@@ -1161,7 +1166,7 @@ mod tests {
         assert_eq!(clip.duration_ms, 2_500, "the accepted length limits playback");
         assert_eq!(find_clip(&doc, id, None).map(|c| c.media), Some(media), "a media cue finds it too");
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
-        let mask = cameo_clip_mask(&doc, 0, id, *x, rect).expect("a round Camera Shape clips its playing frame");
+        let mask = cameo_clip_mask(&doc, 0, id, *x, rect, [0.0; 4]).expect("a round Camera Shape clips its playing frame");
         assert!(
             mask.vertices.iter().all(|v| {
                 let d = v.pos - rect.center();
@@ -1223,7 +1228,7 @@ mod tests {
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
         let (round, id, _) = cameo_deck(true, true);
         let (_, placement, _) = slide_media(&round, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
-        let ellipse = cameo_clip_mask(&round, 0, id, placement, rect).expect("a round Cameo has a mask");
+        let ellipse = cameo_clip_mask(&round, 0, id, placement, rect, [0.0; 4]).expect("a round Cameo has a mask");
         assert!(ellipse.vertices.len() > 4, "the curve is flattened, not four corners");
         assert!(
             ellipse.vertices.iter().all(|v| {
@@ -1235,7 +1240,7 @@ mod tests {
 
         let (square, id, _) = cameo_deck(false, true);
         let (_, placement, _) = slide_media(&square, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
-        let box_mask = cameo_clip_mask(&square, 0, id, placement, rect).expect("a rectangle has a mask");
+        let box_mask = cameo_clip_mask(&square, 0, id, placement, rect, [0.0; 4]).expect("a rectangle has a mask");
         assert!(box_mask.vertices.iter().any(|v| v.pos.distance(rect.center()) > 60.0), "the rectangular mask reaches the box corners");
     }
 
@@ -1310,7 +1315,7 @@ mod tests {
         shape.geom = deckcraft_model::Geom::preset("star5");
         let (_, placement, _) = slide_media(&doc, 0).into_iter().find(|(i, _, _)| *i == id).expect("the Cameo is listed");
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
-        let mask = cameo_clip_mask(&doc, 0, id, placement, rect).expect("a concave Cameo has a mask");
+        let mask = cameo_clip_mask(&doc, 0, id, placement, rect, [0.0; 4]).expect("a concave Cameo has a mask");
         assert!(mask.indices.len() > 6, "a star is tessellated beyond a rectangle's two triangles: {} indices", mask.indices.len());
     }
 

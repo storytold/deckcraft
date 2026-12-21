@@ -66,7 +66,7 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
             let (id, x, clip, rect) = &videos[*i];
             let mut frame = Vec::new();
             if crate::media::paint_clip(&mut frame, &app.media, &doc, slide, *id, (*x, *rect), clip) {
-                if let Some(mask) = crate::media::cameo_clip_mask(&doc, slide, *id, *x, *rect) {
+                if let Some(mask) = crate::media::cameo_clip_mask(&doc, slide, *id, *x, *rect, clip.crop) {
                     meshes.push(mask);
                 } else {
                     rects.push(*rect);

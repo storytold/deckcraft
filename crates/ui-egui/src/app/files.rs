@@ -457,6 +457,9 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
+        if let Err(message) = self.commit_take_before_save() {
+            return self.file_failure(message);
+        }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -475,6 +478,10 @@ impl SlideApp {
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
         crate::panels::flush_alt_text(self);
+        if let Err(message) = self.commit_take_before_save() {
+            self.set_status(message);
+            return false;
+        }
         let dirty: Vec<u64> = self.session.documents().iter().filter(|d| d.is_dirty()).map(|d| d.uid).collect();
         let mut complete = !self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some()));
         for uid in dirty {
@@ -873,11 +880,32 @@ impl SlideApp {
         }
     }
 
+    /// Commit a staged take into its document before any save snapshots the deck. Active capture
+    /// is refused rather than silently losing the take; a failed commit refuses the save.
+    fn commit_take_before_save(&mut self) -> Result<(), String> {
+        if self.show.as_ref().is_some_and(|show| show.capture_active()) {
+            let message = "Stop the recording before saving the presentation";
+            self.set_status(message);
+            return Err(message.into());
+        }
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() == crate::show::TakeSave::Failed {
+            let message = "Recording not saved; the presentation was not saved";
+            self.set_status(message);
+            return Err(message.into());
+        }
+        Ok(())
+    }
+
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
+        if let Err(message) = self.commit_take_before_save() {
+            let outcome = SaveOutcome::Failed(message);
+            self.save_settled(uid, outcome.clone());
+            return outcome;
+        }
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }

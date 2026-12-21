@@ -687,7 +687,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             let (_, id, x, rect, clip) = &videos[*i];
             let mut video_shapes = Vec::new();
             if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (*x, *rect), clip) {
-                if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect) {
+                if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect, clip.crop) {
                     meshes.push(mask);
                 } else {
                     rects.push(*rect);

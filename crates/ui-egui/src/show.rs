@@ -615,6 +615,11 @@ impl Show {
         self.rehearse || (self.record && (self.capturing || self.record_view.captured))
     }
 
+    /// Whether a recording take is still actively capturing.
+    pub(crate) fn capture_active(&self) -> bool {
+        self.record_view.status == record::RecordStatus::Recording
+    }
+
     /// Whether the last save of this take failed; a close request holds instead of retrying.
     pub(crate) fn take_save_failed(&self) -> bool {
         self.take_save_failed

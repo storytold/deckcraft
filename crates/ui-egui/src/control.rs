@@ -591,16 +591,19 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     app.queued_start_error = None;
     let result = app.run(id, params);
     app.next_show_from_control = false;
-    if let Some(message) = app.queued_start_error.take() {
-        return err(message);
-    }
     let created = starts_show && direct_show && app.show_instance != previous_instance;
     let edited = app.session.active().map(|d| d.revision) != previous_revision;
-    if result.is_ok()
-        && (created || edited)
+    if (created || edited)
         && let Some(show) = app.show.as_mut()
     {
         show.agent_started = true;
+    }
+    if let Some(message) = app.queued_start_error.take() {
+        let detail = match &result {
+            Ok(value) => value.to_string(),
+            Err(error) => error.clone(),
+        };
+        return err(format!("{message} (command result: {detail})"));
     }
     wrap(result)
 }
