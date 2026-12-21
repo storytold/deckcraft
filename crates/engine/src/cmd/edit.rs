@@ -916,6 +916,8 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let outcome = s.execute(id, &params);
         panicked |= s.panics_caught != panics_before;
         if let Some(st) = s.active_mut() {
+            // The batch is the one undo step; a deferred AutoCorrect entry would add a second.
+            st.autocorrected = None;
             if let Some((limit, byte_limit)) = limits {
                 st.history.limit = limit;
                 st.history.byte_limit = byte_limit;

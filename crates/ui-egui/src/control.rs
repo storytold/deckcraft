@@ -563,6 +563,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if record && rehearse {
         return Err("`record` cannot be combined with `rehearse`".into());
     }
+    if record && any_preview {
+        return Err("`record` cannot be combined with `preview` or `transitionPreview`".into());
+    }
     if (record || any_preview) && app.audio_recording() {
         return Err("stop or cancel the audio recording first: it owns the microphone".into());
     }

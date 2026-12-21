@@ -175,7 +175,8 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
-    if !show.pen && !show.zoomed {
+    let over_canvas = ctx.pointer_hover_pos().is_some_and(|pos| room.contains(pos));
+    if !show.pen && !show.zoomed && over_canvas {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
