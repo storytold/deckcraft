@@ -468,7 +468,7 @@ impl SlideApp {
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid)) {
             return self.file_failure("Finish or discard the recording before Save As".into());
         }
         if let Err(message) = self.commit_take_before_save(Some(uid)) {
@@ -600,7 +600,7 @@ impl SlideApp {
                         self.save_as_dialog("deckcraft");
                     }
                 }
-                UiRequest::Media { action, shape, ms, uid: request_uid, slide } => {
+                UiRequest::Media { action, shape, media, ms, uid: request_uid, slide } => {
                     // The command resolved `shape` on its recorded document and slide; use that
                     // document even if a later batch entry switched the active window.
                     let document = self.session.documents().iter().find(|d| d.uid == request_uid).map(|d| (d.uid, d.doc.clone()));
@@ -625,6 +625,12 @@ impl SlideApp {
                     }
                     let owner = if self.show.is_some() { media::Owner::Show } else { media::Owner::Editor };
                     let target = crate::media::media_shape_clip_on(&doc, index, shape);
+                    if target.as_ref().is_none_or(|t| t.media != media) {
+                        let message = "The media shape changed before its queued action could run";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    }
                     let existing_same = self.media.clip(shape).is_some_and(|c| target.as_ref().is_some_and(|t| c.media == t.media));
                     if self.media.request(uid, &doc, index, &action, (shape, ms), owner) {
                         let show_owns = self.show.as_ref().is_some_and(|show| show.doc_uid == 0 || show.doc_uid == uid);

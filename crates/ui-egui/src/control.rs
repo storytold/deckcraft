@@ -594,6 +594,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
+    let mut prefix_start_error: Option<String> = None;
     if id == "edit.batch"
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
@@ -611,6 +612,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             Err(error) => return err(error.to_string()),
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
+        prefix_start_error = app.queued_start_error.take();
         params["commands"] = json!(commands[split..]);
     }
     if serializing_command(id, &params) {
@@ -619,13 +621,13 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             if let Some(message) = target.write_error {
                 if !top_batch {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
-                    return err(message);
+                    return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
                 }
                 continue;
             }
             if let Err(message) = app.commit_take_before_save(target.uid) {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
-                return err(message);
+                return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
             }
         }
     }
@@ -661,6 +663,9 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         result
     };
     app.next_show_from_control = false;
+    if prefix_start_error.is_some() {
+        app.queued_start_error = prefix_start_error;
+    }
     let created = starts_show && direct_show && app.show_instance != previous_instance;
     apply_show_provenance(app, created, owner_uid, previous_revision);
     if let Some(message) = app.queued_start_error.take() {
@@ -777,12 +782,13 @@ fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Prefligh
     let slide_counts: std::collections::HashMap<u64, usize> = app.session.documents().iter().map(|d| (d.uid, d.doc.slides.len())).collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
-    collect_serializing_targets(id, params, &uids, &mut slide_counts.clone(), &mut active, &mut out, false);
+    collect_serializing_targets(app, id, params, &uids, &mut slide_counts.clone(), &mut active, &mut out, false);
     out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn collect_serializing_targets(
+    app: &SlideApp,
     id: &str,
     params: &Value,
     uids: &[u64],
@@ -802,14 +808,27 @@ fn collect_serializing_targets(
     if id == "slide.new"
         && let Some(uid) = uids.get(*active)
     {
-        *slide_counts.entry(*uid).or_insert(0) += 1;
+        let layout_ok = params.get("layout").is_none_or(|layout| {
+            app.session
+                .documents()
+                .iter()
+                .find(|d| d.uid == *uid)
+                .and_then(|d| deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, 0))
+                .is_some()
+        });
+        if layout_ok {
+            *slide_counts.entry(*uid).or_insert(0) += 1;
+        }
         return;
     }
     if id == "slide.delete"
         && let Some(uid) = uids.get(*active)
     {
-        let removed = params.get("ids").and_then(Value::as_array).map(|ids| ids.len()).unwrap_or(1);
         let count = slide_counts.entry(*uid).or_insert(0);
+        let removed = match params.get("index").and_then(Value::as_u64) {
+            Some(index) => usize::from(index < *count as u64),
+            None => params.get("ids").and_then(Value::as_array).map(|ids| ids.len()).unwrap_or(usize::from(*count > 0)).min(*count),
+        };
         *count = count.saturating_sub(removed);
         return;
     }
@@ -825,7 +844,7 @@ fn collect_serializing_targets(
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            collect_serializing_targets(id, &params, uids, slide_counts, active, out, true);
+            collect_serializing_targets(app, id, &params, uids, slide_counts, active, out, true);
         }
     }
 }

@@ -456,6 +456,7 @@ pub enum UiRequest {
     Media {
         action: String,
         shape: ShapeId,
+        media: deckcraft_model::MediaId,
         ms: Option<u64>,
         uid: u64,
         slide: deckcraft_model::SlideId,
