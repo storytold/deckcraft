@@ -607,6 +607,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         && split > 0
         && commands[..split].iter().any(command_has_undo)
     {
+        app.queued_start_error = None;
         match app.run("edit.batch", json!({"commands": &commands[..split]})) {
             Ok(value) => undo_prefix = Some(value),
             Err(error) => return err(error.to_string()),
@@ -717,7 +718,7 @@ fn export_write_paths(params: &Value, path: &str, slides: usize) -> Vec<String> 
     (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
 }
 
-fn command_write_error(id: &str, params: &Value, slides: usize) -> Option<String> {
+fn command_write_error(id: &str, params: &Value, slides: usize, fallback_path: Option<&str>) -> Option<String> {
     if id == "file.export" {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
             for out in export_write_paths(params, path, slides) {
@@ -727,7 +728,7 @@ fn command_write_error(id: &str, params: &Value, slides: usize) -> Option<String
             }
         }
     } else if matches!(id, "file.save" | "file.saveAs")
-        && let Some(path) = params.get("path").and_then(Value::as_str)
+        && let Some(path) = params.get("path").and_then(Value::as_str).or_else(|| (id == "file.save").then_some(fallback_path).flatten())
         && let Err(error) = deckcraft_engine::file_access::check_write(path)
     {
         return Some(error);
@@ -736,8 +737,10 @@ fn command_write_error(id: &str, params: &Value, slides: usize) -> Option<String
 }
 
 fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
-    let slides = app.session.active().map(|d| d.doc.slides.len()).unwrap_or(1);
-    if let Some(error) = command_write_error(id, params, slides) {
+    let active = app.session.active();
+    let slides = active.map(|d| d.doc.slides.len()).unwrap_or(1);
+    let fallback_path = active.and_then(|d| d.path.as_deref());
+    if let Some(error) = command_write_error(id, params, slides, fallback_path) {
         return Err(error);
     }
     if id == "edit.batch"
@@ -813,7 +816,15 @@ fn collect_serializing_targets(
                 .documents()
                 .iter()
                 .find(|d| d.uid == *uid)
-                .and_then(|d| deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, 0))
+                .and_then(|d| {
+                    let master = d
+                        .doc
+                        .slides
+                        .get(d.selection.slide)
+                        .and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()))
+                        .unwrap_or(0);
+                    deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master)
+                })
                 .is_some()
         });
         if layout_ok {
@@ -835,7 +846,8 @@ fn collect_serializing_targets(
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| slide_counts.get(&uid).copied()).unwrap_or(1);
-        out.push(PreflightTarget { uid, write_error: command_write_error(id, params, slides) });
+        let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
+        out.push(PreflightTarget { uid, write_error: command_write_error(id, params, slides, fallback_path) });
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
