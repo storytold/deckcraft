@@ -60,9 +60,11 @@ impl SlideApp {
             return Ok(());
         }
         if let Some(o) = &self.opening {
+            if o.path == path {
+                return Ok(());
+            }
             let name = o.name();
-            self.set_status(format!("Still opening {name}"));
-            return Ok(());
+            return Err(format!("Still opening {name}"));
         }
         #[cfg(target_arch = "wasm32")]
         {
