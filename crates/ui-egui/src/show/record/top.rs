@@ -75,6 +75,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     painter.rect_stroke(rect, CornerRadius::same(10), egui::Stroke::new(1.0, Color32::from_gray(64)), egui::StrokeKind::Inside);
 
     let mut out = Out { close: false };
+    let injected = !WindowHost::of(ui.ctx()).injected_idle();
     // Shortcuts are read before the widgets so a focused button does not also act on the key.
     // While the close confirmation is up the modal owns Escape.
     let mut close_requested = false;
@@ -106,8 +107,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 }
                 Shortcut::Pause => match rec.status {
                     RecordStatus::Recording => rec.pause(show, now),
-                    RecordStatus::Paused => rec.resume(show, now),
-                    RecordStatus::Idle => {}
+                    RecordStatus::Paused if !injected => rec.resume(show, now),
+                    RecordStatus::Paused | RecordStatus::Idle => {}
                 },
                 Shortcut::UndoReset => {
                     rec.undo(now);
@@ -157,9 +158,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if devices::camera_button(&mut right_ui, rec, now) {
         rec.camera_bubble = rec.devices.camera.is_on();
     }
-    pause::ui(&mut right_ui, show, rec, now);
+    pause::ui(&mut right_ui, show, rec, now, !injected);
     let was_idle = rec.status == RecordStatus::Idle;
-    let injected = !WindowHost::of(ui.ctx()).injected_idle();
     let started = record::ui(&mut right_ui, show, rec, now, !injected);
     if started && was_idle && rec.status == RecordStatus::Recording {
         show.refresh_take_slides(doc);

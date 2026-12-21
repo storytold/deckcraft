@@ -576,18 +576,17 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     }
     let starts_show = show_start_command(id, &params);
     let previous_instance = app.show_instance;
-    let queued = app.session.ui_requests.len();
+    // app.run drains queued StartShow requests, so queued-show provenance must be set first.
+    app.next_show_from_control = starts_show && id != "show.start";
     let result = app.run(id, params);
-    if starts_show && result.is_ok() {
-        if id == "show.start" {
-            if app.show_instance != previous_instance
-                && let Some(show) = app.show.as_mut()
-            {
-                show.agent_started = true;
-            }
-        } else if app.session.ui_requests.iter().skip(queued).any(|r| matches!(r, deckcraft_engine::UiRequest::StartShow { .. })) {
-            app.next_show_from_control = true;
-        }
+    app.next_show_from_control = false;
+    if starts_show
+        && result.is_ok()
+        && id == "show.start"
+        && app.show_instance != previous_instance
+        && let Some(show) = app.show.as_mut()
+    {
+        show.agent_started = true;
     }
     wrap(result)
 }

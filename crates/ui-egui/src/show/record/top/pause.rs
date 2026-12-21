@@ -18,15 +18,15 @@ pub(super) fn enabled(status: RecordStatus) -> bool {
 }
 
 /// Draw Pause/Resume. Returns whether the take changed state this frame.
-pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64) -> bool {
+pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, allow_resume: bool) -> bool {
     let button = ui.add_enabled(enabled(rec.status), egui::Button::new(RichText::new(label(rec.status)).size(13.0)).frame(false));
     if !button.clicked() {
         return false;
     }
     match rec.status {
         RecordStatus::Recording => rec.pause(show, now),
-        RecordStatus::Paused => rec.resume(show, now),
-        RecordStatus::Idle => return false,
+        RecordStatus::Paused if allow_resume => rec.resume(show, now),
+        RecordStatus::Paused | RecordStatus::Idle => return false,
     }
     true
 }
