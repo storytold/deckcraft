@@ -457,7 +457,10 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
-        if let Err(message) = self.commit_take_before_save() {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
+        if let Err(message) = self.commit_take_before_save(Some(uid)) {
             return self.file_failure(message);
         }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
@@ -478,7 +481,7 @@ impl SlideApp {
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
         crate::panels::flush_alt_text(self);
-        if let Err(message) = self.commit_take_before_save() {
+        if let Err(message) = self.commit_take_before_save(None) {
             self.set_status(message);
             return false;
         }
@@ -882,7 +885,17 @@ impl SlideApp {
 
     /// Commit a staged take into its document before any save snapshots the deck. Active capture
     /// is refused rather than silently losing the take; a failed commit refuses the save.
-    fn commit_take_before_save(&mut self) -> Result<(), String> {
+    pub(crate) fn commit_take_before_save(&mut self, uid: Option<u64>) -> Result<(), String> {
+        if let Some(uid) = uid
+            && let Some(show) = self.show.as_ref()
+        {
+            let owner = show.doc_uid;
+            let active = self.session.active().map(|d| d.uid);
+            let belongs = if owner != 0 { owner == uid } else { active == Some(uid) };
+            if !belongs {
+                return Ok(());
+            }
+        }
         if self.show.as_ref().is_some_and(|show| show.capture_active()) {
             let message = "Stop the recording before saving the presentation";
             self.set_status(message);
@@ -901,7 +914,7 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
-        if let Err(message) = self.commit_take_before_save() {
+        if let Err(message) = self.commit_take_before_save(Some(uid)) {
             let outcome = SaveOutcome::Failed(message);
             self.save_settled(uid, outcome.clone());
             return outcome;

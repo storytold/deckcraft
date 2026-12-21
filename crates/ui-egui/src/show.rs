@@ -204,8 +204,8 @@ pub struct Show {
     pub(crate) media_origin: std::collections::HashMap<ShapeId, SlideId>,
     /// The slide the camera logic last observed for this show, to detect injected navigation.
     pub(crate) camera_slide: usize,
-    /// Automatic clips waiting for their slide-start delay: (shape, due time, scheduled slide id).
-    pub(crate) pending_media: Vec<(ShapeId, f64, SlideId)>,
+    /// Automatic clips waiting for their slide-start delay: (shape, due time, slide id, media id).
+    pub(crate) pending_media: Vec<(ShapeId, f64, SlideId, deckcraft_model::MediaId)>,
     /// A show started through the external control channel (agent/automation) must not open the
     /// local camera or start recording without a local user action.
     pub(crate) agent_started: bool,
@@ -652,7 +652,7 @@ impl Show {
 
     /// Cancel a delayed automatic start for one shape on the given slide.
     pub(crate) fn cancel_pending_media(&mut self, id: ShapeId, slide_id: Option<SlideId>) {
-        self.pending_media.retain(|(pending, _, scheduled)| *pending != id || slide_id != Some(*scheduled));
+        self.pending_media.retain(|(pending, _, scheduled, _)| *pending != id || slide_id != Some(*scheduled));
     }
 
     /// Open the microphone for a take. A failed start is remembered for the status line and
@@ -915,6 +915,9 @@ impl Show {
                 let departing = self.current_slide;
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
+                if self.capturing {
+                    self.bind_take_slide(doc, i);
+                }
                 if self.keeps_recording() {
                     // Entering a slide while recording starts a new visit: drop any earlier
                     // visit's laser trace and narration so a final visit without new samples does

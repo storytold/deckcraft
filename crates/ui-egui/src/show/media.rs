@@ -62,7 +62,7 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             show.media_origin.insert(id, doc.slides[i].id);
             match clip.start_delay_ms.unwrap_or(0) {
                 // A delayed automatic clip starts that long after the slide, as in PowerPoint.
-                delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id)),
+                delay if delay > 0 => show.pending_media.push((id, now + f64::from(delay) / 1000.0, doc.slides[i].id, clip.media)),
                 _ => {
                     app.media.play(doc_uid, doc, id, &clip, None, crate::media::Owner::Show);
                     app.media.mark_voice_slide(id, doc.slides[i].id);
@@ -79,7 +79,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
     let slide = show.state.slide;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
     let without_narration = show.without_narration(doc);
-    show.pending_media.retain(|(id, due, scheduled_slide)| {
+    show.pending_media.retain(|(id, due, scheduled_slide, scheduled_media)| {
         if *due > now {
             return true;
         }
@@ -87,7 +87,7 @@ pub(super) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
             return false;
         }
         let Some(clip) = crate::media::clip_on(doc, slide, *id) else { return false };
-        if !super::play_on_enter(&clip, without_narration) {
+        if clip.media != *scheduled_media || !super::play_on_enter(&clip, without_narration) {
             return false;
         }
         show.media_origin.insert(*id, *scheduled_slide);

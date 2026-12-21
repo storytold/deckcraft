@@ -318,8 +318,14 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "ui.iconSheet" => wrap(icon_sheet(app, ctx, p)),
         "ui.contextMenu" => wrap(open_context_menu(app, ctx, p)),
         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
-        "app.save" => wrap(app.run("file.save", p.clone())),
-        "app.export" => wrap(app.run("file.export", p.clone())),
+        "app.save" | "app.export" => {
+            let uid = app.session.active().map(|d| d.uid);
+            if let Err(message) = app.commit_take_before_save(uid) {
+                return err(message);
+            }
+            let command = if req.method.as_str() == "app.save" { "file.save" } else { "file.export" };
+            wrap(app.run(command, p.clone()))
+        }
         "app.quit" => {
             // A description typed into the Alt Text pane is written before the quit saves.
             crate::panels::flush_alt_text(app);
