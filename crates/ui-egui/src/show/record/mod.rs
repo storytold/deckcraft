@@ -155,6 +155,7 @@ impl RecordView {
         self.status = RecordStatus::Recording;
         self.timer = PresenterTimer::start(now);
         self.captured = true;
+        self.teleprompter.rewind();
     }
 
     /// A control `show.end` has already saved the take: leave the Record view so the Escape
@@ -198,6 +199,7 @@ impl RecordView {
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
+        self.teleprompter.rewind();
         show.begin_recording(now);
     }
 
