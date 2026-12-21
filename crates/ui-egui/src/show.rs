@@ -1295,6 +1295,7 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
+        show.drain_pending_narration(mic.as_deref_mut());
         take_narration(mic.as_deref_mut(), show, show.current_slide);
         show.drained_departure = Some(show.current_slide);
     }

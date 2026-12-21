@@ -639,7 +639,14 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
-                if !top_batch || app.show.as_ref().is_some_and(|show| show.capture_active() || show.has_unsaved_take()) {
+                let owns_take = target.uid.is_some_and(|uid| {
+                    app.show.as_ref().is_some_and(|show| {
+                        let owner = show.doc_uid;
+                        let active = app.session.active().map(|d| d.uid);
+                        (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
+                    })
+                });
+                if !top_batch || owns_take {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
                     collapse_split_undo(app, split_undo.take());
                     return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
@@ -804,7 +811,7 @@ fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Re
 }
 
 fn serializing_command(id: &str, params: &Value) -> bool {
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") {
         return true;
     }
     id == "edit.batch"
@@ -981,7 +988,7 @@ fn collect_serializing_targets(
         }
         return;
     }
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") && !(in_batch && id == "file.close") {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
@@ -1827,9 +1834,10 @@ mod tests {
             session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 80, 40]})).expect("shape");
             crate::test_harness::test_app(session, crate::Services::default())
         };
+        let save_path = std::env::temp_dir().join(format!("deckcraft-split-batch-{}.deckcraft", std::process::id()));
         let batch = json!({"command": "edit.batch", "params": {"commands": [
             {"id": "edit.undo"},
-            {"id": "file.saveBytes"},
+            {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
             {"id": "slide.new", "params": {}}
         ]}});
         let mut plain = setup();
@@ -1862,6 +1870,7 @@ mod tests {
         assert_eq!(empty.session.active().expect("deck").history.undo.len(), 1, "the batch leaves one undo step");
         empty.session.execute("edit.undo", &json!({})).expect("undo");
         assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 1, "one undo restores the pre-batch presentation");
+        let _ = std::fs::remove_file(save_path);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

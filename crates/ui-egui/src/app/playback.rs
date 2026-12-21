@@ -242,6 +242,7 @@ impl crate::SlideApp {
         }
         self.anim_preview = None;
         self.media.stop_owned(media::Owner::Editor);
+        self.media.stop_owned(media::Owner::Show);
         if self.show.take().is_some_and(|old| old.mic_tried) {
             self.stop_mic();
         }
