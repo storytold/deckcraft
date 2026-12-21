@@ -1,4 +1,6 @@
-use super::{BackKey, Color32, Key, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, Show, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
+use super::{
+    BackKey, Color32, Key, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, Show, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for,
+};
 use std::sync::Arc;
 
 /// Playback inputs shared by GPU frame preparation and CPU-only presenter previews.
@@ -219,13 +221,8 @@ pub(super) fn render_preview(doc: &Presentation, next: usize, size: (u32, u32)) 
     let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
     let hidden = hidden_on_entry(doc, next);
     let state = |id| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
-    let opts = RenderOpts {
-        scale: f64::from(size.0) / doc.slide_size.width.max(1.0),
-        size: Some(size),
-        threads,
-        state: Some(&state),
-        ..Default::default()
-    };
+    let opts =
+        RenderOpts { scale: f64::from(size.0) / doc.slide_size.width.max(1.0), size: Some(size), threads, state: Some(&state), ..Default::default() };
     crate::textures::to_color_image(&deckcraft_render::render_slide(doc, next, &opts), false)
 }
 

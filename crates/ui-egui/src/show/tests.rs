@@ -2033,9 +2033,7 @@ fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() 
     let visible_time = ctx.input(|input| input.time);
     h.state_mut().show.as_mut().unwrap().observe_visible_frame(visible_time, anchor);
     let frame = ctx.cumulative_frame_nr();
-    let textures = || {
-        ctx.tex_manager().read().allocated().map(|(id, meta)| (*id, meta.clone())).collect::<std::collections::HashMap<_, _>>()
-    };
+    let textures = || ctx.tex_manager().read().allocated().map(|(id, meta)| (*id, meta.clone())).collect::<std::collections::HashMap<_, _>>();
     let visible_textures = textures();
     let mut raw = egui::RawInput::default();
     raw.viewports.insert(

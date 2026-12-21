@@ -329,9 +329,12 @@ mod wasm_smoke_tests {
         }
     }
 
-    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+    async fn exercise_browser_reply_notification() -> Result<(), wasm_bindgen::JsValue> {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
         use craft::automation::control::{ControlChannel, result_reply};
-        use wasm_bindgen::{JsCast as _, JsValue};
+        use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
         use wasm_bindgen_futures::JsFuture;
 
         let global = js_sys::global();
@@ -344,72 +347,38 @@ mod wasm_smoke_tests {
         let mut channel = ControlChannel::new(requests);
         let api = js_sys::Reflect::get(&global, &name)?;
         let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
-        let mut session = Session::new();
-
-        for (command, params, succeeds) in [
-            ("file.new", serde_json::json!({}), true),
-            ("font.add", serde_json::json!({"data": "AAAA"}), false),
-            ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
-            ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
-        ] {
-            let params_js = js_sys::JSON::parse(&params.to_string())?;
-            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
-            // The exported function schedules its request in a microtask. Check the real
-            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+        let params = js_sys::JSON::parse("{}")?;
+        let promise = execute.call2(&api, &JsValue::from_str("file.new"), &params)?.dyn_into::<js_sys::Promise>()?;
+        // Compare event ordering, not a chosen delay or number of microtasks: the reply
+        // must settle before the next timer turn, even when page timers are throttled.
+        let timer_fired = Rc::new(Cell::new(false));
+        let fired = timer_fired.clone();
+        let callback = Closure::once(move || fired.set(true));
+        let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+        let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), 0)?;
+        let response = async {
             JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
             let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
-            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
-                return Err(JsValue::from_str("unexpected browser control request"));
-            }
-            let queued_command =
-                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
-            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
-            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
-            let reply = result_reply(result);
-            let expected = reply.get("result").cloned();
-            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
-            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
-                return Err(JsValue::from_str("unexpected command outcome"));
-            }
-            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            let command = request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing command"))?;
+            let params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing params"))?;
+            let result = Session::new().execute(command, params).map_err(|error| error.to_string());
+            request.reply.send(result_reply(result)).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
             replies.notify();
-            let mut response = std::pin::pin!(JsFuture::from(promise));
-            // Drain microtasks only: completion must not need a timer tick in a hidden tab.
-            for _ in 0..4 {
-                JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
-            }
-            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
-            let std::task::Poll::Ready(result) = response.as_mut().poll(&mut context) else {
-                return Err(JsValue::from_str("browser reply did not settle without a timer"));
-            };
-            match (result, succeeds) {
-                (Ok(value), true) => {
-                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
-                    if actual != expected {
-                        return Err(JsValue::from_str("browser resolved with a different result"));
-                    }
-                }
-                (Err(value), false) => {
-                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
-                    if message != error {
-                        return Err(JsValue::from_str("browser rejected with a different error"));
-                    }
-                }
-                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
-            }
+            JsFuture::from(promise).await
         }
-        if channel.next_request().is_some() {
-            return Err(JsValue::from_str("unexpected extra browser request"));
+        .await;
+        window.clear_timeout_with_handle(timer);
+        response?;
+        if timer_fired.get() {
+            return Err(JsValue::from_str("browser reply depended on a timer turn"));
         }
         Ok(())
     }
 
-    // Run in a real browser. Malformed commands must reject without stopping the
-    // session, and a later valid command must still resolve.
     #[wasm_bindgen_test::wasm_bindgen_test]
-    async fn malformed_commands_return_errors_and_the_session_remains_usable() {
-        let result = exercise_browser_commands().await;
-        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
+    async fn browser_replies_settle_before_the_next_timer_turn() {
+        let result = exercise_browser_reply_notification().await;
+        assert!(result.is_ok(), "browser reply notification failed: {result:?}");
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]

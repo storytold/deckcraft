@@ -172,8 +172,8 @@ impl SlideApp {
         let input_time = frame::clock(ctx);
         let show_time = show.clock(show.hidden_logic_time(input_time, now));
         let remote = show.remote_presenter_active();
-        let commands_keep = !remote
-            || self.services.presenter.as_mut().is_none_or(|link| show.hidden_presenter_commands(ctx, &doc, show_time, link.as_mut()));
+        let commands_keep =
+            !remote || self.services.presenter.as_mut().is_none_or(|link| show.hidden_presenter_commands(ctx, &doc, show_time, link.as_mut()));
         let keep = commands_keep && show.advance_hidden(&doc, &self.media, show_time);
         if !keep {
             self.show = None;
