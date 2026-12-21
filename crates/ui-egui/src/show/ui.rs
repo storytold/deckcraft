@@ -46,11 +46,19 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     // Capture navigation stays on the deck the show was started on even if another document
     // became active while the show was open.
-    if let Some(uid) = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0)
-        && app.session.active().is_some_and(|d| d.uid != uid)
-        && let Some(i) = app.session.documents().iter().position(|d| d.uid == uid)
-    {
-        app.session.set_active(i);
+    if let Some(uid) = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0) {
+        if let Some(i) = app.session.documents().iter().position(|d| d.uid == uid) {
+            if app.session.active().is_some_and(|d| d.uid != uid) {
+                app.session.set_active(i);
+            }
+        } else {
+            app.show = None;
+            app.media.stop_owned(crate::media::Owner::Show);
+            if let Some(host) = app.services.presenter.as_mut() {
+                host.close();
+            }
+            return;
+        }
     }
     let Some((doc_uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else {
         if app.show.as_ref().is_some_and(|show| show.mic_tried) {

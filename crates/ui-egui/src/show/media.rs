@@ -134,7 +134,10 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
         cancel_pending_media(show, id, slide_id);
         show.media_origin.insert(id, cue_slide);
         match effect.as_str() {
-            "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
+            "pause" => {
+                app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show);
+                app.media.mark_voice_slide_in(doc_uid, id, cue_slide);
+            }
             // Already playing (it also starts automatically): leave it running.
             _ if app.media.is_playing_in(doc_uid, id) => {}
             _ => {
