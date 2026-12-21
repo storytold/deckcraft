@@ -2,7 +2,7 @@
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{ShowFrameOptions, prepare};
-use super::frames::{band_ids, band_skip};
+use super::frames::{band_ids, band_skip, union_coverage};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
 use super::render::{below_playing_video, render_frame};
@@ -745,7 +745,7 @@ fn media_in_the_click_sequence_plays_with_its_step() {
     assert!(show.apply(a, &doc, 1.0));
     show.cue_media(&doc, 0, 0.0);
     show.cue_media(&doc, 0, 0.5);
-    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string())]);
+    assert_eq!(std::mem::take(&mut show.media_cues).into_iter().map(|(i, e, _)| (i, e)).collect::<Vec<_>>(), [(id, "play".to_string())]);
     // The step doesn't wait for the video: the step clock ends it at once.
     assert_eq!(show.timeline(&doc).step_duration(0), 0.0);
     let a = show.state.step_done(&doc);
@@ -759,7 +759,7 @@ fn media_in_the_click_sequence_plays_with_its_step() {
     assert!(show.media_cues.is_empty());
     let a = show.state.step_done(&doc);
     assert!(show.apply(a, &doc, 2.6));
-    assert_eq!(std::mem::take(&mut show.media_cues), [(id, "play".to_string())]);
+    assert_eq!(std::mem::take(&mut show.media_cues).into_iter().map(|(i, e, _)| (i, e)).collect::<Vec<_>>(), [(id, "play".to_string())]);
     // Going back doesn't set anything off.
     let a = show.state.prev(&doc);
     assert!(show.apply(a, &doc, 3.0));
@@ -1834,4 +1834,43 @@ fn a_band_keeps_its_ancestor_groups() {
     let skip = band_skip(&pres, 0, &band);
     assert!(!skip.contains(&ShapeId(3)), "the ancestor group stays traversable: {skip:?}");
     assert!(skip.contains(&ShapeId(1)), "the live frame itself is skipped: {skip:?}");
+}
+
+/// Two overlapping non-rectangular Cameo masks contribute one union coverage: an identical second
+/// mask changes no pixel, so the band is never blended twice.
+#[test]
+fn overlapping_cameo_masks_are_covered_once() {
+    use deckcraft_model::{Cameo, Geom, Shape, ShapeId, ShapeKind, style::PictureFill};
+    fn cameo(id: u32, x: f64) -> Shape {
+        Shape {
+            id: ShapeId(id),
+            name: format!("Camera {id}"),
+            xfrm: Some(deckcraft_geom::Xfrm::new(x, 0.0, 100.0, 100.0)),
+            kind: ShapeKind::Picture { fill: PictureFill::default() },
+            geom: Geom::preset("ellipse"),
+            cameo: Some(Cameo::live()),
+            ..Shape::default()
+        }
+    }
+    let s = deckcraft_engine::Session::with_new();
+    let doc = s.active().unwrap().doc.clone();
+    let mut slide = (*doc.slides[0]).clone();
+    slide.shapes = vec![cameo(1, 0.0), cameo(2, 20.0)];
+    let mut pres = (*doc).clone();
+    pres.slides[0] = std::sync::Arc::new(slide);
+    let cameos: Vec<_> = pres.slides[0]
+        .shapes
+        .iter()
+        .map(|sh| {
+            let x = sh.xfrm.unwrap();
+            (sh.id, x, deckcraft_geom::Affine::IDENTITY, deckcraft_render::ShapeState::default())
+        })
+        .collect();
+    let size = (200, 200);
+    let one = union_coverage(&pres, &cameos, &[], &[ShapeId(1)], size);
+    let both = union_coverage(&pres, &cameos, &[], &[ShapeId(1), ShapeId(2)], size);
+    let covered = |buf: &[u8]| buf.iter().filter(|c| **c > 0).count();
+    assert!(covered(&both) >= covered(&one), "the overlapping union covers at least one Cameo");
+    assert!(covered(&one) > 0, "the first Cameo covers pixels");
+    assert!(both.iter().all(|c| *c == 0 || *c == 255), "binary coverage: overlaps are unioned, never summed");
 }

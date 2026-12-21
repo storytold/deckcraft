@@ -753,14 +753,14 @@ pub(crate) fn paint_cameo_clipped(
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
 /// `0..h`) and whether the opening is an even-odd hole, as Donut and Frame draw it.
-struct CameoFill {
-    contours: Vec<Vec<Point>>,
-    even_odd: bool,
+pub(crate) struct CameoFill {
+    pub(crate) contours: Vec<Vec<Point>>,
+    pub(crate) even_odd: bool,
 }
 
 /// The Camera Shape's filled outline, flattened and grouped by fill rule, so a curved or holed
 /// preset masks the frame instead of showing its box's corners or filling its opening.
-fn cameo_fills(shape: &Shape, w: f64, h: f64) -> Vec<CameoFill> {
+pub(crate) fn cameo_fills(shape: &Shape, w: f64, h: f64) -> Vec<CameoFill> {
     if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
         return vec![];
     }

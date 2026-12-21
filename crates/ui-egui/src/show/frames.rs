@@ -382,6 +382,124 @@ fn has_gifs(doc: &Presentation, slide: usize) -> bool {
 
 /// Prepares this pass's frame at `room_px` device pixels and returns seconds until the earliest media wake.
 #[allow(clippy::too_many_arguments)] // camera joins the backdrop/content/overlay inputs
+/// Union coverage of the live layers painted so far, in the overlay image's pixel grid: 255 where
+/// any Cameo mask or video rectangle covers the pixel, 0 elsewhere. Overlapping masks are unioned
+/// once, so a band is never blended twice over the same pixel.
+pub(super) fn union_coverage(
+    doc: &Presentation,
+    cameos: &[(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)],
+    videos: &[(ShapeId, deckcraft_geom::Xfrm)],
+    ids: &[ShapeId],
+    size: (u32, u32),
+) -> Vec<u8> {
+    let (w, h) = (size.0 as usize, size.1 as usize);
+    let mut cov = vec![0u8; w * h];
+    let Some(slide) = doc.slides.first() else { return cov };
+    let _ = slide;
+    let sx = w as f64 / doc.slide_size.width.max(1.0);
+    let sy = h as f64 / doc.slide_size.height.max(1.0);
+    fn fill_rows(cov: &mut [u8], w: usize, h: usize, edges: &[(f64, f64, f64, f64)]) {
+        for y in 0..h {
+            let yc = y as f64 + 0.5;
+            let mut xs: Vec<f64> = Vec::new();
+            for &(x0, y0, x1, y1) in edges {
+                if (y0 <= yc && y1 > yc) || (y1 <= yc && y0 > yc) {
+                    xs.push(x0 + (yc - y0) * (x1 - x0) / (y1 - y0));
+                }
+            }
+            xs.sort_by(f64::total_cmp);
+            for pair in xs.chunks_exact(2) {
+                let a = pair[0].max(0.0).floor() as usize;
+                let b = pair[1].min(w as f64).ceil() as usize;
+                for x in a..b.min(w) {
+                    cov[y * w + x] = 255;
+                }
+            }
+        }
+    }
+    for id in ids {
+        if let Some((_, x, parent, st)) = cameos.iter().find(|c| c.0 == *id) {
+            let Some(shape) = doc.slides.iter().find_map(|s| s.shape(*id)) else { continue };
+            let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
+            for fill_ in crate::camera::cameo_fills(shape, x.w, x.h) {
+                let mut edges = Vec::new();
+                for contour in &fill_.contours {
+                    let mut points: Vec<deckcraft_geom::Point> = contour
+                        .iter()
+                        .map(|p| {
+                            let q = *parent * (x.affine() * crate::camera::animated(*p, centre, st) + st.offset);
+                            deckcraft_geom::Point::new(q.x * sx, q.y * sy)
+                        })
+                        .collect();
+                    if let Some(clip) = st.clip {
+                        points = clip_polygon(&points, x.w * sx, x.h * sy, clip);
+                    }
+                    for i in 0..points.len() {
+                        let a = points[i];
+                        let b = points[(i + 1) % points.len()];
+                        edges.push((a.x, a.y, b.x, b.y));
+                    }
+                }
+                fill_rows(&mut cov, w, h, &edges);
+            }
+        } else if let Some((_, x)) = videos.iter().find(|v| v.0 == *id) {
+            let x0 = (x.x * sx).max(0.0).floor() as usize;
+            let y0 = (x.y * sy).max(0.0).floor() as usize;
+            let x1 = ((x.x + x.w) * sx).min(w as f64).ceil() as usize;
+            let y1 = ((x.y + x.h) * sy).min(h as f64).ceil() as usize;
+            for y in y0..y1.min(h) {
+                for x in x0..x1.min(w) {
+                    cov[y * w + x] = 255;
+                }
+            }
+        }
+    }
+    cov
+}
+
+fn clip_polygon(points: &[deckcraft_geom::Point], w: f64, h: f64, clip: [f64; 4]) -> Vec<deckcraft_geom::Point> {
+    let rect = (clip[0] * w, clip[1] * h, clip[2] * w, clip[3] * h);
+    let mut poly = points.to_vec();
+    let edges = [(rect.0, 0u8), (rect.2, 1u8), (rect.1, 2u8), (rect.3, 3u8)];
+    for (value, side) in edges {
+        if poly.is_empty() {
+            break;
+        }
+        let inside = |p: &deckcraft_geom::Point| match side {
+            0 => p.x >= value,
+            1 => p.x <= value,
+            2 => p.y >= value,
+            _ => p.y <= value,
+        };
+        let cross = |a: &deckcraft_geom::Point, b: &deckcraft_geom::Point| match side {
+            0 | 1 => {
+                let t = (value - a.x) / (b.x - a.x).max(f64::EPSILON);
+                deckcraft_geom::Point::new(value, a.y + (b.y - a.y) * t)
+            }
+            _ => {
+                let t = (value - a.y) / (b.y - a.y).max(f64::EPSILON);
+                deckcraft_geom::Point::new(a.x + (b.x - a.x) * t, value)
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let cur = poly[i];
+            let prev = poly[(i + poly.len() - 1) % poly.len()];
+            match (inside(&prev), inside(&cur)) {
+                (true, true) => out.push(cur),
+                (true, false) => out.push(cross(&prev, &cur)),
+                (false, true) => {
+                    out.push(cross(&prev, &cur));
+                    out.push(cur);
+                }
+                (false, false) => {}
+            }
+        }
+        poly = out;
+    }
+    poly
+}
+
 pub(crate) fn prepare(
     show: &mut Show,
     doc: &Arc<Presentation>,
@@ -478,6 +596,8 @@ pub(crate) fn prepare(
             })
             .collect()
     };
+    let videos_geo: Vec<(ShapeId, deckcraft_geom::Xfrm)> =
+        crate::media::slide_media(doc, slide).into_iter().filter(|(id, _, _)| framed.contains(id)).map(|(id, x, _)| (id, x)).collect();
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
@@ -509,8 +629,14 @@ pub(crate) fn prepare(
             let skip = band_skip(doc, slide, &band);
             let overlay = FrameKey::Overlay(key.clone(), skip.clone());
             if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-                let image =
+                let mut image =
                     render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+                let cover = union_coverage(doc, &cameos, &videos_geo, &live_order[..k], size);
+                for (px, c) in image.pixels.iter_mut().zip(cover) {
+                    if c == 0 {
+                        *px = Color32::TRANSPARENT;
+                    }
+                }
                 put_picture(&store, ctx, overlay.clone(), doc, image);
             }
             overlays.push(Some(overlay));
@@ -676,19 +802,25 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         .collect();
     layers.sort();
     let slide_rect = Rect::from_points(&view.quad(kurbo::Rect::new(0.0, 0.0, doc.slide_size.width, doc.slide_size.height)));
-    let mut meshes: Vec<egui::Mesh> = Vec::new();
-    let mut rects: Vec<Rect> = Vec::new();
-    // The overlay for the frames painted so far, masked to them: outside their area the base
-    // slide already draws the same shapes, and a second translucent pass would darken it.
-    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+    // Overlay alpha is already multiplied by the union coverage of the live frames below it
+    // during preparation; painting the whole slide quad cannot double-blend any pixel.
+    let over = |k: usize, painter: &egui::Painter| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
-        if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            painter.add(shape);
+        let mut mesh = egui::Mesh::with_texture(tex.id);
+        for (p, uv) in [
+            (slide_rect.min, egui::pos2(0.0, 0.0)),
+            (egui::pos2(slide_rect.max.x, slide_rect.min.y), egui::pos2(1.0, 0.0)),
+            (slide_rect.max, egui::pos2(1.0, 1.0)),
+            (egui::pos2(slide_rect.min.x, slide_rect.max.y), egui::pos2(0.0, 1.0)),
+        ] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: Color32::WHITE });
         }
+        mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        painter.add(egui::Shape::mesh(mesh));
     };
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        over(k, &cx.painter, &meshes, &rects);
+        over(k, &cx.painter);
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, parent, st) = &live.cameos[*i];
@@ -706,12 +838,6 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
                 Rect::from_two_pos(a, b).intersect(slide_rect)
             });
-            if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
-                match reveal {
-                    Some(rect) => meshes.push(crate::camera::clip_mask_rect(&mask, rect)),
-                    None => meshes.push(mask),
-                }
-            }
             let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
@@ -720,12 +846,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             let (_, id, rect, crop) = videos[*i];
             let mut video_shapes = Vec::new();
             if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
-                rects.push(rect);
                 cx.painter.extend(video_shapes);
             }
         }
     }
-    over(layers.len(), &cx.painter, &meshes, &rects);
+    over(layers.len(), &cx.painter);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {
