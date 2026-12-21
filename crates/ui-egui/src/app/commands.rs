@@ -100,12 +100,13 @@ impl SlideApp {
             self.set_status(error.clone());
             return Err(error);
         }
-        let pastes_slides = id == "edit.paste"
+        let pastes_slides = matches!(id, "edit.paste" | "edit.pasteSpecial")
             || (id == "edit.batch"
-                && params
-                    .get("commands")
-                    .and_then(Value::as_array)
-                    .is_some_and(|commands| commands.iter().any(|c| c.get("id").and_then(Value::as_str) == Some("edit.paste"))));
+                && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+                    let paste = commands.iter().any(|c| matches!(c.get("id").and_then(Value::as_str), Some("edit.paste" | "edit.pasteSpecial")));
+                    let copy = commands.iter().any(|c| matches!(c.get("id").and_then(Value::as_str), Some("edit.copy" | "edit.cut")));
+                    paste && copy
+                }));
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && pastes_slides && !self.session.clipboard.slides.is_empty() {
             let error = "finish or cancel the recorded take before pasting slides".to_string();
             self.set_status(error.clone());

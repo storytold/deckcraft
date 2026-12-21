@@ -165,7 +165,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let following = rec.view == ViewKind::Teleprompter && (!rec.teleprompter.overlay || !overlay_available);
     let start = if following { rec.teleprompter.offset } else { rec.notes_scroll };
     rec.notes_scroll = scroll::pane(&mut body, start, body_rect, |ui| {
-        edit::ui(app, ui, rec, doc, slide);
+        if draft_elsewhere {
+            // The retained draft belongs to another document; show it but do not let the active
+            // document's editor mutate or replace it.
+            ui.add_enabled_ui(false, |ui| edit::ui(app, ui, rec, doc, slide));
+        } else {
+            edit::ui(app, ui, rec, doc, slide);
+        }
     });
     if following {
         // The pane hands back the offset it could actually show; the take's offset follows it, so
