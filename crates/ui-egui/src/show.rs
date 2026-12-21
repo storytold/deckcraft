@@ -216,6 +216,8 @@ struct Key {
     doc: usize,
     /// Master allocation: a theme edit changes the master without replacing the slide.
     master: usize,
+    /// Recording preview reveals ink only up to this slide-entry time.
+    ink_until_ms: Option<u32>,
     /// Media hidden while not playing.
     hidden: Vec<ShapeId>,
     /// Clicks played of each triggered animation (what the shapes look like when none is running).

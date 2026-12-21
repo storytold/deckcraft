@@ -375,6 +375,7 @@ fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
         size,
         doc: Arc::as_ptr(doc) as usize,
         master: master_ptr(doc, slide),
+        ink_until_ms: None,
         hidden: hidden_on_entry(doc, slide),
         plays: vec![],
         gif: 0,
@@ -439,6 +440,7 @@ pub(crate) fn prepare(
         size,
         doc: Arc::as_ptr(doc) as usize,
         master: master_ptr(doc, slide),
+        ink_until_ms: show.preview_only.then_some(((now - show.slide_start).max(0.0) * 1000.0) as u32),
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
@@ -461,8 +463,21 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image =
-            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            key.ink_until_ms,
+            backdrop.as_deref(),
+        );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -632,7 +647,7 @@ fn prepare_transition(
             key.hidden.clear();
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);
