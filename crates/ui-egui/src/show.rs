@@ -957,6 +957,11 @@ impl Show {
                     self.narration.retain(|(index, _, _)| *index != i);
                     self.recorded.retain(|(index, ..)| *index != i);
                     self.laser_saved.retain(|(index, _)| *index != i);
+                    // A mute opened on the outgoing slide belongs to that visit; the destination
+                    // starts its own interval at entry.
+                    if self.mic_off_at.is_some() {
+                        self.mic_off_at = Some(now);
+                    }
                 }
                 self.narration_source = Some(source);
                 self.logical_slide = i;
@@ -1323,7 +1328,9 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 pub(crate) fn before_slide_change_with(mic: &mut MicSlot, show: &mut Show, action: &ShowAction) {
     if show.keeps_recording() && matches!(action, ShowAction::Slide(_)) {
-        let source = show.narration_source.take().or_else(|| show.frames.shown_slide()).or(show.last_viewed).unwrap_or(show.state.slide);
+        // The pre-navigation buffer belongs to the slide being left, not a stale notification
+        // from an earlier chevron.
+        let source = show.logical_slide;
         take_narration(mic.as_deref_mut(), show, source);
     }
 }
@@ -1420,6 +1427,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         // Stop clears the microphone buffer; drain the current slide's narration first.
         if show.record {
             take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+            if show.capturing && !show.timings.iter().any(|(index, _)| *index == show.state.slide) {
+                show.timings.push((show.state.slide, now - show.slide_start));
+            }
         }
         if show.mic_tried {
             app.stop_mic();

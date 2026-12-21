@@ -224,6 +224,7 @@ pub(super) fn ui(
         }
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
+        show.take_narration_source();
     }
     if next.clicked() && next_on && !show.finish_transition(now) {
         let action = show.state.next(doc);
@@ -232,6 +233,7 @@ pub(super) fn ui(
         }
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
+        show.take_narration_source();
     }
     for (tool, resp) in &tools {
         if resp.clicked() {
