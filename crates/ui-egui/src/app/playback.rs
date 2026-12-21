@@ -184,6 +184,7 @@ impl SlideApp {
             if show.mic_tried {
                 self.stop_mic();
             }
+            show.pending_media.clear();
             self.show = None;
             return;
         }

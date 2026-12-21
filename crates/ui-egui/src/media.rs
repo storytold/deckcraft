@@ -430,8 +430,10 @@ impl MediaHost {
                 self.mark_voice_slide(id, slide_id);
                 true
             }
-            "pause" if live_matches => {
-                self.pause(id);
+            "pause" => {
+                if live_matches {
+                    self.pause(id);
+                }
                 true
             }
             "toggle" => {
@@ -439,8 +441,10 @@ impl MediaHost {
                 self.mark_voice_slide(id, slide_id);
                 true
             }
-            "stop" if live_matches => {
-                self.stop(id);
+            "stop" => {
+                if live_matches {
+                    self.stop(id);
+                }
                 true
             }
             "seek" => {

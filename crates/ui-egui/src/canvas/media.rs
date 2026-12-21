@@ -134,14 +134,24 @@ pub(crate) fn show_controls(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace
         .inner;
     // Hover is a held fact used only for visibility. Actions come from this pass's control output,
     // so a second pass with no input cannot replay a toggle, nudge or seek.
+    let slide_id = doc.slides.get(d.selection.slide).map(|s| s.id);
     if toggle {
         app.media.toggle(uid, &doc, id, &clip, crate::media::Owner::Editor);
+        if let Some(slide_id) = slide_id {
+            app.media.mark_voice_slide(id, slide_id);
+        }
     }
     if let Some(dt) = nudge {
         app.media.seek(uid, &doc, id, &clip, (position + dt).max(0.0), crate::media::Owner::Editor);
+        if let Some(slide_id) = slide_id {
+            app.media.mark_voice_slide(id, slide_id);
+        }
     }
     if let Some(t) = seek {
         app.media.seek(uid, &doc, id, &clip, t, crate::media::Owner::Editor);
+        if let Some(slide_id) = slide_id {
+            app.media.mark_voice_slide(id, slide_id);
+        }
     }
 }
 
