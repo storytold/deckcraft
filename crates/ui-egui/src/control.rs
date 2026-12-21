@@ -1052,9 +1052,39 @@ fn collect_serializing_targets(
         if !targets.is_empty() {
             let first = targets.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).min().unwrap_or(0);
             sim.ids.retain(|id| !targets.contains(id));
-            sim.selected.retain(|id| !targets.contains(id));
             sim.current = first.min(sim.ids.len().saturating_sub(1));
+            sim.selected = sim.ids.get(sim.current).copied().into_iter().collect();
         }
+        return;
+    }
+    if id == "slide.duplicate"
+        && let Some(uid) = uids.get(*active)
+        && let Some(sim) = sims.get_mut(uid)
+    {
+        let indices: Vec<usize> = match params.get("index").and_then(Value::as_u64).map(|i| i as usize) {
+            Some(i) => vec![i],
+            None => {
+                let mut v: Vec<usize> = sim.selected.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).collect();
+                if v.is_empty() {
+                    v.push(sim.current);
+                }
+                v.sort_unstable();
+                v
+            }
+        };
+        let last = *indices.last().unwrap_or(&0);
+        let mut new_ids = Vec::new();
+        for (k, i) in indices.iter().enumerate() {
+            if *i >= sim.ids.len() {
+                continue;
+            }
+            let next_id = sim.ids.iter().copied().max().map_or(0, |id| id.saturating_add(1));
+            let at = (last + 1 + k).min(sim.ids.len());
+            sim.ids.insert(at, next_id);
+            new_ids.push(next_id);
+        }
+        sim.current = (last + new_ids.len()).min(sim.ids.len().saturating_sub(1));
+        sim.selected = new_ids;
         return;
     }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") && !(in_batch && id == "file.close") {

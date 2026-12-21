@@ -31,7 +31,7 @@ impl SlideApp {
         let before = self.session.active().map(current);
         let r = if is_ui_command(id) {
             self.run_ui(id, &params)
-        } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
+        } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none_or(Value::is_null) {
             match self.session.active() {
                 Some(d) => {
                     let uid = d.uid;
