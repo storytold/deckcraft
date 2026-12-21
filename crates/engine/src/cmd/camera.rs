@@ -315,6 +315,9 @@ fn copy_format(from: &Shape, to: &mut Shape) {
     to.geom = from.geom.clone();
     to.line = from.line.clone();
     to.effects = from.effects.clone();
+    // The frame/effects may be absent overrides supplied by this style reference; copy it so a
+    // destination with its own style does not keep different visible formatting.
+    to.style = from.style.clone();
 }
 
 fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
