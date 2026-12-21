@@ -125,6 +125,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 app.drain_audio_recording();
                 app.stop_mic();
                 closing.orphan_discarded = true;
+                closing.orphan_audio_version = Some(app.record.generation());
                 step = closing.guard.discarded();
                 continue;
             }
@@ -209,9 +210,8 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 break;
             }
             GuardStep::Cancelled => {
-                if closing.orphan_discarded {
-                    // The user explicitly discarded this orphan; cancelling the Quit must not
-                    // resurrect a take that may be too short to finish.
+                if closing.orphan_discarded && closing.orphan_audio_version == Some(app.record.generation()) {
+                    // Clear only the take the orphan prompt answered; a newer standalone take stays.
                     app.cancel_audio_recording();
                 }
                 if let Some((uid, version)) = closing.paused_capture.take() {
@@ -307,6 +307,8 @@ pub(crate) struct Closing {
     stale_pending: bool,
     /// The orphaned recording was answered Don't Save; it is cancelled when Quit is confirmed.
     orphan_discarded: bool,
+    /// Recorder generation answered by the orphan Discard.
+    orphan_audio_version: Option<u64>,
     /// A live show take answered Don't Save was paused for the wait: (owner uid, take version).
     paused_capture: Option<(u64, u64)>,
     /// A completed save: the document, the snapshot it actually wrote (when it serialized one), and
@@ -348,6 +350,7 @@ impl SlideApp {
             pending_snapshot: None,
             stale_pending: false,
             orphan_discarded: false,
+            orphan_audio_version: None,
             paused_capture: None,
             completion: None,
             reason: None,

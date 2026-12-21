@@ -818,8 +818,11 @@ impl SlideApp {
             Ok(_) => {}
             Err(e) => self.set_status(e.clone()),
         }
-        if id == "file.revert" && r.is_ok() {
-            self.record.detach_target();
+        if id == "file.revert"
+            && r.is_ok()
+            && let Some(uid) = self.session.active().map(|doc| doc.uid)
+        {
+            self.record.detach_target_for(uid);
         }
         self.drain_requests();
         if let Some(d) = self.session.active()
