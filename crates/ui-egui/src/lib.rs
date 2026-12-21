@@ -232,6 +232,8 @@ pub struct SlideApp {
     pub media: media::MediaHost,
     /// Live camera preview behind the Camera Format tab's Preview control.
     pub camera: camera::CameraHost,
+    /// Screenshot tokens whose admitted viewport carries no camera pixels.
+    pub(crate) camera_free_shots: std::collections::HashSet<u64>,
     /// Record ▸ Audio: the take in progress and its elapsed time.
     pub(crate) record: record::Recorder,
     /// A transient status message and its monotonic timestamp in milliseconds.

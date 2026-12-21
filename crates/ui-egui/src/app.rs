@@ -190,6 +190,7 @@ impl SlideApp {
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             camera: camera::CameraHost::new(camera_in),
+            camera_free_shots: std::collections::HashSet::new(),
             record: crate::record::Recorder::default(),
             status: None,
             toast: None,

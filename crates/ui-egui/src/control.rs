@@ -441,6 +441,12 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };
+        if camera_blocks_screenshot(app) {
+            let presenter = app.show.as_ref().and_then(|show| show.presenter_viewport);
+            if viewport != egui::ViewportId::ROOT && Some(viewport) != presenter {
+                app.camera_free_shots.insert(token);
+            }
+        }
         return Some(Reply::screenshot(token, params, viewport));
     }
     let map = |page: usize, point: egui::Pos2| {
@@ -513,13 +519,15 @@ pub(crate) fn document_id(app: &SlideApp) -> Option<DocumentId> {
 }
 
 /// Writes through the installed host while the library owns encoding and reply settlement.
-pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
-    channel.finish_captures(finished, &mut |path, bytes| {
-        // The camera can start after admission; refuse at delivery as well so a deferred
-        // capture cannot carry camera pixels into automation.
-        if camera_blocks_screenshot(app) {
-            return Err("camera-bearing window pixels are not available through automation".into());
+pub(crate) fn finish_captures(app: &mut SlideApp, channel: &mut ControlChannel, mut finished: Vec<Finished>) {
+    if camera_blocks_screenshot(app) {
+        for item in &mut finished {
+            if !app.camera_free_shots.remove(&item.token) {
+                item.result = Err("camera-bearing window pixels are not available through automation".into());
+            }
         }
+    }
+    channel.finish_captures(finished, &mut |path, bytes| {
         app.host.files().write(Path::new(path), bytes, craft::host::WriteIntent::SaveAs).map(|_| ()).map_err(|error| error.to_string())
     });
 }
