@@ -111,6 +111,8 @@ pub struct Show {
     pub(crate) last_now: f64,
     /// Why the microphone stopped on its own during the take.
     pub(crate) mic_error: Option<String>,
+    /// When the presenter switched the microphone Off, so the next On can pad the narration gap.
+    mic_off_at: Option<f64>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -328,6 +330,7 @@ impl Show {
             logical_slide: from,
             last_now: 0.0,
             mic_error: None,
+            mic_off_at: None,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -629,6 +632,7 @@ impl Show {
         self.pause_clock = None;
         self.mic_tried = false;
         self.mic_error = None;
+        self.mic_off_at = None;
         self.capturing = true;
         self.take_sealed = false;
         self.take_save_failed = false;
@@ -639,6 +643,18 @@ impl Show {
         self.narration_cut = false;
         self.ink_strokes.clear();
         self.laser_live.clear();
+    }
+
+    /// Pad the current slide's narration with the time the microphone was switched off, so the
+    /// next captured segment plays at the slide time it was actually spoken.
+    pub(crate) fn pad_narration_gap(&mut self, slide: usize, secs: f64) {
+        if !secs.is_finite() || secs <= 0.0 {
+            return;
+        }
+        let Some((_, rate, samples)) = self.narration.iter_mut().find(|(index, _, _)| *index == slide) else { return };
+        let room = narration_room(*rate, samples.len());
+        let n = ((*rate as f64 * secs / 1000.0) as usize).min(room);
+        samples.extend(std::iter::repeat_n(0.0, n));
     }
 
     /// Open the microphone for the take when the host supplies one and the control is on.

@@ -395,6 +395,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // A device toggle is independent of the take clock: drain and stop on Off, restart on On.
     if was_status == RecordStatus::Recording && rec.status == RecordStatus::Recording && was_mic_on != rec.mic_enabled() {
         if rec.mic_enabled() {
+            if let Some(at) = show.mic_off_at.take() {
+                show.pad_narration_gap(show.state.slide, now - at);
+            }
             show.start_mic(&mut app.services.mic, true);
             if show.mic_tried {
                 rec.devices.mic = show.record_view.devices.mic.clone();
@@ -406,6 +409,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
                 show.mic_error = Some(e);
             }
             take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+            show.mic_off_at = Some(now);
             app.stop_mic();
             show.mic_ok = false;
         }
