@@ -2686,3 +2686,24 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-21 — acceptance refresh at truth ef3cd2a9
+
+- **Audit.** TASK §2/§9 re-checked on truth `ef3cd2a9` (docs above merge head `47bc020a`,
+  which merged `origin/main` `3551bfe1` onto `75675b63`). All ten acceptance criteria stay
+  met; every TASK §2 surface maps to an adapter operation (increments 1–8).
+  `docs/collab/acceptance.md` refreshed: test line references re-read on `ef3cd2a9`
+  (`conformance.rs` 4 373 lines; lines shifted after the merge), criterion 9 gate anchor
+  updated to `47bc020a`/`ef3cd2a9`, #2791 cited at head `ef3cd2a9` (`OPEN`, `MERGEABLE`,
+  live read 2026-12-21), §2 boundaries and "Next" kept (only the four-crate re-pin open).
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on the `ef3cd2a9` tree — fmt, pdf-deps,
+  clippy, test **2830 tests run: 2830 passed, 2 skipped**, doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261221/deckcraft-gate-acceptance-ef3cd2a9-rerun.log` (a first
+  run failed the flaky `the_adapter_uploads_a_new_picture_and_the_room_keeps_it_by_id`
+  with a foreign-ticket `Connection reset by peer`; 5/5 single-test reruns and the full
+  rerun passed; first log `.../deckcraft-gate-acceptance-ef3cd2a9.log`).
+- **Agent config.** `.opencode/agents/deckcraft-envoy.md` records this acceptance refresh
+  and the Phase 1 / no Phase 0 state (ADR-0021 §7).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. No `.github`, no crate pins
+  (`83724dbd`/`c87184c6`), no `Cargo.lock` touched.
