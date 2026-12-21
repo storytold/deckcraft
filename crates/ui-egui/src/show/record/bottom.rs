@@ -199,11 +199,13 @@ pub(super) fn ui(
         // being left, exactly as the keyboard and the reading bar do it.
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
+        show.narration_slide = show.state.slide;
     }
     if next.clicked() && next_on {
         let action = show.state.next(doc);
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
+        show.narration_slide = show.state.slide;
     }
     for (tool, resp) in &tools {
         if resp.clicked() {

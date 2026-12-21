@@ -1121,6 +1121,7 @@ pub(crate) fn queue_entry_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 /// The same navigation hook for a section that holds the microphone rather than the app.
 /// Advance delayed media without a paint pass (a hidden window still plays its show).
 pub(crate) fn run_pending_media_hidden(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    media::run_media_cues(app, show, doc_uid, doc);
     media::run_pending_media(app, show, doc_uid, doc, now);
 }
 

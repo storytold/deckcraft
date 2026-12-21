@@ -680,15 +680,16 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
     let mut rects: Vec<Rect> = Vec::new();
     // The overlay for the frames painted so far, masked to them: outside their area the base
     // slide already draws the same shapes, and a second translucent pass would darken it.
-    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect], clip: Rect| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
         if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            painter.add(shape);
+            painter.with_clip_rect(clip).add(shape);
         }
     };
+    let mut overlay_clip = slide_rect;
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        over(k, &cx.painter, &meshes, &rects);
+        over(k, &cx.painter, &meshes, &rects, overlay_clip);
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, parent, st) = &live.cameos[*i];
@@ -708,7 +709,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
                 Rect::from_two_pos(a, b).intersect(slide_rect)
             });
-            let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
+            overlay_clip = reveal.unwrap_or(slide_rect);
+            let clipped = cx.painter.with_clip_rect(overlay_clip);
             crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
@@ -718,10 +720,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             if crate::media::paint_frame(&mut video_shapes, media, id, rect, crop) {
                 rects.push(rect);
                 cx.painter.extend(video_shapes);
+                overlay_clip = slide_rect;
             }
         }
     }
-    over(layers.len(), &cx.painter, &meshes, &rects);
+    over(layers.len(), &cx.painter, &meshes, &rects, overlay_clip);
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);
     } else {

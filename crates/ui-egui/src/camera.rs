@@ -548,13 +548,27 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
             mesh.indices.push(base + i);
         }
     }
-    for r in rects {
-        let base = mesh.vertices.len() as u32;
-        for p in [r.min, pos2(r.max.x, r.min.y), r.max, pos2(r.min.x, r.max.y)] {
-            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: Color32::WHITE });
-        }
-        for i in [0, 1, 2, 0, 2, 3] {
-            mesh.indices.push(base + i);
+    // Video rectangles can overlap. Split the union into disjoint cells and add each covered
+    // cell once, or a translucent band would be blended twice over the shared area.
+    let mut xs: Vec<f32> = rects.iter().flat_map(|r| [r.min.x, r.max.x]).collect();
+    let mut ys: Vec<f32> = rects.iter().flat_map(|r| [r.min.y, r.max.y]).collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    for wx in xs.windows(2) {
+        for wy in ys.windows(2) {
+            let cell = Rect::from_min_max(pos2(wx[0], wy[0]), pos2(wx[1], wy[1]));
+            if cell.width() <= 0.0 || cell.height() <= 0.0 || !rects.iter().any(|r| r.contains(cell.center())) {
+                continue;
+            }
+            let base = mesh.vertices.len() as u32;
+            for p in [cell.min, pos2(cell.max.x, cell.min.y), cell.max, pos2(cell.min.x, cell.max.y)] {
+                mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: Color32::WHITE });
+            }
+            for i in [0, 1, 2, 0, 2, 3] {
+                mesh.indices.push(base + i);
+            }
         }
     }
     (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh))
@@ -1394,6 +1408,18 @@ mod tests {
         let ex = m * Point::new(1.0, 0.0) - origin;
         let ey = m * Point::new(0.0, 1.0) - origin;
         assert!((ex.x * ey.x + ex.y * ey.y).abs() > 1e-3, "the non-uniform group scale skews the child: ex={ex:?} ey={ey:?}");
+    }
+
+    /// Overlapping video rectangles mask the band once: the union is split into disjoint cells.
+    #[test]
+    fn overlapping_overlay_rects_are_masked_once() {
+        let a = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
+        let b = egui::Rect::from_min_max(pos2(50.0, 50.0), pos2(150.0, 150.0));
+        let mesh =
+            masked_overlay(egui::TextureId::Managed(0), &[], &[a, b], egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0))).expect("a mask");
+        let egui::Shape::Mesh(mesh) = mesh else { panic!("a mesh") };
+        assert_eq!(mesh.vertices.len(), 28, "seven disjoint union cells, four vertices each: {:?}", mesh.vertices);
+        assert_eq!(mesh.indices.len(), 42, "each cell is two triangles");
     }
 
     /// The Cameo's box appears once in the ids the show's overlay is built from, so shapes stacked
