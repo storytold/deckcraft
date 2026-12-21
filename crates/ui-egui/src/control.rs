@@ -587,16 +587,39 @@ fn hold_show(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
 
 fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let Some(id) = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str) else { return err("missing `command`") };
-    let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+    let mut params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
-    if let Err(message) = check_serializing_write_paths(app, id, &params) {
-        return err(message);
+    let mut undo_prefix: Option<Value> = None;
+    if id == "edit.batch"
+        && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
+        && let Some(commands) = batch_commands(&params).cloned()
+        && valid_batch_commands(&commands)
+        && let Some(split) = commands.iter().position(|command| {
+            let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
+            let cparams = command.get("params").cloned().unwrap_or_else(|| json!({}));
+            serializing_command(cid, &cparams)
+        })
+        && split > 0
+        && commands[..split].iter().any(|command| command.get("id").and_then(Value::as_str) == Some("edit.undo"))
+    {
+        match app.run("edit.batch", json!({"commands": &commands[..split]})) {
+            Ok(value) => undo_prefix = Some(value),
+            Err(error) => return err(error.to_string()),
+        }
+        params["commands"] = json!(commands[split..]);
     }
     if serializing_command(id, &params) {
-        for uid in serializing_targets(app, id, &params) {
-            if let Err(message) = app.commit_take_before_save(uid) {
+        let top_batch = id == "edit.batch";
+        for target in serializing_targets(app, id, &params) {
+            if let Some(message) = target.write_error {
+                if !top_batch {
+                    return err(message);
+                }
+                continue;
+            }
+            if let Err(message) = app.commit_take_before_save(target.uid) {
                 return err(message);
             }
         }
@@ -610,6 +633,30 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     app.next_show_from_control = starts_show && !direct_show;
     app.queued_start_error = None;
     let result = app.run(id, params);
+    let result = if let Some(prefix) = undo_prefix {
+        match result {
+            Ok(Value::Object(mut map)) => {
+                let mut ran = map.get("ran").and_then(Value::as_u64).unwrap_or(0);
+                let mut failed = match map.remove("failed") {
+                    Some(Value::Array(items)) => items,
+                    _ => vec![],
+                };
+                if let Value::Object(mut prefix_map) = prefix {
+                    ran += prefix_map.get("ran").and_then(Value::as_u64).unwrap_or(0);
+                    if let Some(Value::Array(mut prefix_failed)) = prefix_map.remove("failed") {
+                        prefix_failed.append(&mut failed);
+                        failed = prefix_failed;
+                    }
+                }
+                map.insert("ran".into(), json!(ran));
+                map.insert("failed".into(), Value::Array(failed));
+                Ok(Value::Object(map))
+            }
+            other => other,
+        }
+    } else {
+        result
+    };
     app.next_show_from_control = false;
     let created = starts_show && direct_show && app.show_instance != previous_instance;
     let edited = session_revision(app, owner_uid) != previous_revision;
@@ -651,17 +698,27 @@ fn export_write_paths(app: &SlideApp, params: &Value, path: &str) -> Vec<String>
     (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
 }
 
-fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
+fn command_write_error(app: &SlideApp, id: &str, params: &Value) -> Option<String> {
     if id == "file.export" {
         if let Some(path) = params.get("path").and_then(Value::as_str) {
             for out in export_write_paths(app, params, path) {
-                deckcraft_engine::file_access::check_write(&out)?;
+                if let Err(error) = deckcraft_engine::file_access::check_write(&out) {
+                    return Some(error);
+                }
             }
         }
     } else if matches!(id, "file.save" | "file.saveAs")
         && let Some(path) = params.get("path").and_then(Value::as_str)
+        && let Err(error) = deckcraft_engine::file_access::check_write(path)
     {
-        deckcraft_engine::file_access::check_write(path)?;
+        return Some(error);
+    }
+    None
+}
+
+fn check_serializing_write_paths(app: &SlideApp, id: &str, params: &Value) -> Result<(), String> {
+    if let Some(error) = command_write_error(app, id, params) {
+        return Err(error);
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
@@ -689,17 +746,34 @@ fn serializing_command(id: &str, params: &Value) -> bool {
         })
 }
 
+struct PreflightTarget {
+    uid: Option<u64>,
+    write_error: Option<String>,
+}
+
+fn valid_batch_commands(commands: &[Value]) -> bool {
+    commands.len() <= 10_000 && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
+}
+
 /// Document uids whose take must be settled before this command (including batch commands)
 /// writes or closes them; `window.next` entries advance the simulated active document.
-fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Option<u64>> {
+fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<PreflightTarget> {
     let uids: Vec<u64> = app.session.documents().iter().map(|d| d.uid).collect();
     let mut active = app.session.active_index().unwrap_or(0);
     let mut out = Vec::new();
-    collect_serializing_targets(id, params, &uids, &mut active, &mut out);
+    collect_serializing_targets(app, id, params, &uids, &mut active, &mut out, false);
     out
 }
 
-fn collect_serializing_targets(id: &str, params: &Value, uids: &[u64], active: &mut usize, out: &mut Vec<Option<u64>>) {
+fn collect_serializing_targets(
+    app: &SlideApp,
+    id: &str,
+    params: &Value,
+    uids: &[u64],
+    active: &mut usize,
+    out: &mut Vec<PreflightTarget>,
+    in_batch: bool,
+) {
     if id == "window.next" {
         if uids.is_empty() {
             return;
@@ -708,18 +782,17 @@ fn collect_serializing_targets(id: &str, params: &Value, uids: &[u64], active: &
         *active = next.min(uids.len() - 1);
         return;
     }
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") {
-        out.push(uids.get(*active).copied());
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveBytes" | "file.close") && !(in_batch && id == "file.close") {
+        out.push(PreflightTarget { uid: uids.get(*active).copied(), write_error: command_write_error(app, id, params) });
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
-        && commands.len() <= 10_000
-        && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
+        && valid_batch_commands(commands)
     {
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            collect_serializing_targets(id, &params, uids, active, out);
+            collect_serializing_targets(app, id, &params, uids, active, out, true);
         }
     }
 }
