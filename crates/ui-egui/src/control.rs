@@ -598,14 +598,15 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let starts_show = show_start_command(id, &params);
     let direct_show = id == "show.start" || id == "view.reading";
     let previous_instance = app.show_instance;
-    let previous_revision = app.session.active().map(|d| d.revision);
+    let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
+    let previous_revision = session_revision(app, owner_uid);
     // app.run drains queued StartShow requests, so queued-show provenance must be set first.
     app.next_show_from_control = starts_show && !direct_show;
     app.queued_start_error = None;
     let result = app.run(id, params);
     app.next_show_from_control = false;
     let created = starts_show && direct_show && app.show_instance != previous_instance;
-    let edited = app.session.active().map(|d| d.revision) != previous_revision;
+    let edited = session_revision(app, owner_uid) != previous_revision;
     if (created || edited)
         && let Some(show) = app.show.as_mut()
     {
@@ -663,6 +664,8 @@ fn collect_serializing_targets(id: &str, params: &Value, uids: &[u64], active: &
     }
     if id == "edit.batch"
         && let Some(commands) = batch_commands(params)
+        && commands.len() <= 10_000
+        && commands.iter().all(|command| command.get("id").and_then(Value::as_str).is_some())
     {
         for command in commands {
             let id = command.get("id").and_then(Value::as_str).unwrap_or("");
@@ -670,6 +673,10 @@ fn collect_serializing_targets(id: &str, params: &Value, uids: &[u64], active: &
             collect_serializing_targets(id, &params, uids, active, out);
         }
     }
+}
+
+fn session_revision(app: &SlideApp, uid: Option<u64>) -> Option<u64> {
+    uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid).map(|d| d.revision))
 }
 
 fn camera_preview_command_starts(id: &str, params: &Value) -> bool {
