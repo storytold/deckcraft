@@ -239,10 +239,19 @@ impl SlideApp {
         }
         // A staged take is part of the document's unsaved state: commit it before the close
         // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
+        // An unsavable take (over the command limit) cannot be committed; let the normal
+        // Save/Don't Save prompt decide instead of holding every close forever.
+        let unsavable_take = self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && show.take_save_failed());
+        if !unsavable_take && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && !self.commit_open_take() {
             return embed::CloseDecision::Hold;
         }
-        let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
+        let mut dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
+        if unsavable_take
+            && let Some(uid) = self.session.active().map(|doc| doc.uid)
+            && !dirty.contains(&uid)
+        {
+            dirty.push(uid);
+        }
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
                 self.show = None;

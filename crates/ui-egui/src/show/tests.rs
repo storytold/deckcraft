@@ -195,6 +195,23 @@ fn closing_commits_a_staged_take_before_the_dirty_guard() {
     assert!(harness.state().show.is_none(), "the committed show leaves the closing guard to the document");
 }
 
+/// An unsavable take cannot be committed, so it must reach the usual dirty-document prompt
+/// instead of holding every close forever.
+#[test]
+fn closing_an_unsavable_take_reaches_the_document_prompt() {
+    let mut harness = harness(deckcraft_engine::Session::with_new(), Services::default());
+    let doc = harness.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.take_save_failed = true;
+    harness.state_mut().show = Some(show);
+    let decision = harness.state_mut().close_decision();
+    assert_eq!(decision, craft::ui::shell::embed::CloseDecision::Hold);
+    assert!(harness.state().show.is_some(), "the failed take is not silently dropped");
+    assert!(harness.state().dialogs.closing.is_some(), "Save/Don't Save is offered");
+}
+
 struct ClosingMic(Arc<AtomicBool>);
 
 impl MicIn for ClosingMic {
