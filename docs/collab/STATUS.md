@@ -2666,3 +2666,23 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-21 — drift: origin/main 3551bfe1 merged into collab/integration
+
+- **Drift.** `origin/main` `3551bfe1` (+26 commits after `6651d57b`: PR #3156 slide placeholder
+  formatting when grouping, `slide.new` text/layout display checks, #3137 chart series labels
+  kept on embed, #2932 split macOS builds, #2330/#2328/#2329 media playback bar clip
+  measurement and clip lifetime) merged cleanly into truth `75675b63` as `47bc020a`
+  (`--no-ff`). Twenty-two files changed (+658/−71) across `crates/engine`, `crates/pptx`,
+  `crates/ui-egui`, docs, packaging and the upstream `release.yml` change that arrived from
+  `origin/main` itself; our merge commit touches no `.github`, no crate pins
+  (`craft-live`/`craft-crdt`/`craft-live-relay` `83724dbd`, `craft-structure` `c87184c6`),
+  no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `47bc020a` — fmt, pdf-deps,
+  clippy, test **2830 tests run: 2830 passed, 2 skipped**, doctest, assets, layers, wasm —
+  log `../.craft/artifacts/20261221/deckcraft-gate-drift-3551bfe1.log`.
+- **Agent config.** `.opencode/agents/deckcraft-envoy.md` already states Phase 1 / no Phase 0
+  (ADR-0021 §7); the drift list now names `3551bfe1`/`47bc020a` and the 2830-test gate.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
+  of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
