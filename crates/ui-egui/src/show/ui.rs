@@ -534,6 +534,10 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
+        // Closing the Record view (Edit, Escape) saves the captured take before the Show drops.
+        if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+            crate::show::save_take(app, &mut show, &doc, now);
+        }
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }

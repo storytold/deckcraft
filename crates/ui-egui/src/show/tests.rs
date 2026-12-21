@@ -5,7 +5,7 @@ use super::frames::{ShowFrameOptions, prepare};
 use super::frames::{band_ids, band_skip, union_coverage};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
-use super::render::{below_playing_video, render_frame};
+use super::render::{below_live, below_playing_video, render_frame};
 use super::tool::{Out, ShowTool};
 use super::zoom::GOTO_DIGITS;
 use super::{BackKey, Blank, Show, ShowZoomInputs, state_for};
@@ -1873,4 +1873,28 @@ fn overlapping_cameo_masks_are_covered_once() {
     assert!(covered(&both) >= covered(&one), "the overlapping union covers at least one Cameo");
     assert!(covered(&one) > 0, "the first Cameo covers pixels");
     assert!(both.iter().all(|c| *c == 0 || *c == 255), "binary coverage: overlaps are unioned, never summed");
+}
+
+/// A shape between two live frames is not overlay content for the final overlay: it belongs to
+/// the prefix overlay after the lower live frame and must not paint over the upper one.
+#[test]
+fn a_shape_between_two_live_frames_is_not_in_the_final_overlay_skip() {
+    use serde_json::json;
+    let mut session = deckcraft_engine::Session::with_new();
+    for _ in 0..3 {
+        session.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).unwrap();
+    }
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    let keep = slide.shapes.len() - 3;
+    slide.shapes.drain(..keep);
+    let ids: Vec<ShapeId> = slide.shapes.iter().map(|s| s.id).collect();
+    slide.shapes[0].kind = deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
+    slide.shapes[2].kind = deckcraft_model::ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() });
+    // Nothing is above the topmost live frame, so the final overlay is empty: T belongs to the
+    // prefix overlay after A and must not be painted over B.
+    assert!(below_live(&doc, 0, &[ids[0], ids[2]]).is_empty(), "no content above the topmost live frame");
+    let prefix = below_live(&doc, 0, &[ids[0]]);
+    assert!(prefix.contains(&ids[0]), "the live frame is UI-painted");
+    assert!(!prefix.contains(&ids[1]), "T is overlay content after A: {prefix:?}");
 }

@@ -183,6 +183,8 @@ pub struct Show {
     /// The slide narration still belongs to. Producers move `state.slide` before `advance` sees
     /// their action, so this lags one change and the departing slide receives its take.
     pub(crate) narration_slide: usize,
+    /// The take was stashed by `save_take`; closing later must not stash it again.
+    take_saved: bool,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -351,6 +353,7 @@ impl Show {
             media_cues: vec![],
             pending_media: vec![],
             narration_slide: from,
+            take_saved: false,
             hidden_anchor: None,
         }
     }
@@ -1179,9 +1182,10 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
-    if !(show.rehearse || (show.record && show.record_view.captured)) {
+    if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
         return;
     }
+    show.take_saved = true;
     let live = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
     if show.mic_tried
         && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())

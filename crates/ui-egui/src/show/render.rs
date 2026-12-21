@@ -149,8 +149,8 @@ pub(crate) fn below_live(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Ve
 /// child: the children at and below it are left to the live layer, while children above it stay
 /// out of the skip list and so paint over the frame.
 fn marked_below(shapes: &[deckcraft_model::Shape], live: &[ShapeId], out: &mut Vec<ShapeId>) -> bool {
-    let Some(first_live) = shapes.iter().position(|s| subtree_live(s, live)) else { return false };
-    for (i, s) in shapes.iter().enumerate() {
+    let Some(top) = shapes.iter().rposition(|s| subtree_live(s, live)) else { return false };
+    for s in &shapes[..=top] {
         if live.contains(&s.id) {
             // Every live frame comes from the UI layer.
             out.push(s.id);
@@ -160,12 +160,10 @@ fn marked_below(shapes: &[deckcraft_model::Shape], live: &[ShapeId], out: &mut V
             } else {
                 out.push(s.id);
             }
-        } else if i < first_live {
-            // Below the lowest live shape: the live frame covers it when painted.
+        } else {
+            // At or below the topmost live shape: painted by the live layer or covered by it.
             out.push(s.id);
         }
-        // A non-live shape between live frames is overlay content: the single overlay paints it
-        // over the frames, as the renderer cannot interleave one layer per frame.
     }
     true
 }
@@ -182,27 +180,13 @@ fn subtree_live(s: &deckcraft_model::Shape, live: &[ShapeId]) -> bool {
 /// part of `live` itself (so a second live frame above the first is not overlay content). Within a
 /// live-bearing group, a sibling above the live child counts.
 fn live_above(shapes: &[deckcraft_model::Shape], live: &[ShapeId]) -> bool {
-    let Some(first) = shapes.iter().position(|s| subtree_live(s, live)) else { return false };
-    if let deckcraft_model::ShapeKind::Group { children, .. } = &shapes[first].kind
+    let Some(top) = shapes.iter().rposition(|s| subtree_live(s, live)) else { return false };
+    if let deckcraft_model::ShapeKind::Group { children, .. } = &shapes[top].kind
         && live_above(children, live)
     {
         return true;
     }
-    for s in &shapes[first + 1..] {
-        if live.contains(&s.id) {
-            continue;
-        }
-        if subtree_live(s, live) {
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind
-                && live_above(children, live)
-            {
-                return true;
-            }
-            continue;
-        }
-        return true;
-    }
-    false
+    shapes[top + 1..].iter().any(|s| !live.contains(&s.id))
 }
 
 /// Media on slide `idx` hidden until it plays, as it is when the slide is entered.

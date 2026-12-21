@@ -112,7 +112,7 @@ pub(super) fn run_ordered_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
         let cue = show.media_cues.iter().enumerate().filter(|(_, c)| c.2 <= now).map(|(i, c)| (c.2, i)).min_by(|a, b| a.0.total_cmp(&b.0));
         let pending = show.pending_media.iter().enumerate().filter(|(_, p)| p.1 <= now).map(|(i, p)| (p.1, i)).min_by(|a, b| a.0.total_cmp(&b.0));
         match (cue, pending) {
-            (Some((ct, i)), Some((pt, _))) if ct <= pt => {
+            (Some((ct, i)), Some((pt, _))) if ct < pt => {
                 let (id, effect, _) = show.media_cues.remove(i);
                 apply_cue(app, show, doc_uid, doc, id, &effect);
             }
@@ -122,6 +122,10 @@ pub(super) fn run_ordered_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
             }
             (_, Some((_, j))) => {
                 let (id, _) = show.pending_media.remove(j);
+                // A start queued on another slide must not fire here under a same-id clip.
+                if !crate::media::slide_media(doc, show.state.slide).iter().any(|(sid, _, _)| *sid == id) {
+                    continue;
+                }
                 let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };
                 app.media.play(doc_uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
             }
