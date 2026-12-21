@@ -27,6 +27,18 @@ const MU: f64 = 8.0;
 /// EMUs per point.
 const EMU: f64 = 12700.0;
 
+/// Characters of outline-derived text one document may copy into shapes. Outline text is stored
+/// once in the slide list, but the model's text is owned, so each shape referencing a block gets
+/// its own full copy: many shapes pointing at one outline would hold shapes × paragraphs. A real
+/// deck's outline text is far below this; past it, later shapes keep no outline text (one warning
+/// is logged).
+pub(crate) const OUTLINE_TEXT_BUDGET: usize = 1_000_000;
+
+/// Masters expanded at most, main and title ones together. Each listing becomes a full master
+/// with eleven layouts ([`defaults::build_master`]), so thousands of tiny master records would
+/// otherwise make thousands of masters. Real decks have a handful.
+pub(crate) const MAX_MASTERS: usize = 64;
+
 /// The eight colours of a `.ppt` colour scheme: background, text, shadow, title text, fill,
 /// accent, accent and hyperlink, accent and followed hyperlink.
 type Scheme = [Rgba; 8];
@@ -79,6 +91,10 @@ struct Ctx<'a> {
     /// The slides' outline numbering, by slide id and text type ([`doc::outline_numbering`]).
     numbering: HashMap<(u32, u32), Vec<Vec<text::Pf9>>>,
     defaults: Props<'a>,
+    /// Characters of outline-derived text left to copy ([`OUTLINE_TEXT_BUDGET`]).
+    outline_budget: usize,
+    /// Whether the over-budget outline warning was logged.
+    outline_warned: bool,
     /// Master shapes by master slide id and shape id, for slide shapes that inherit from one
     /// (`hspMaster`). Keyed by master too, so a shape id repeated in another master can't replace
     /// this master's shape.
@@ -103,6 +119,8 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         inline_media: HashMap::new(),
         numbering: doc::outline_numbering(&d.document),
         defaults: draw::default_props(dgg),
+        outline_budget: OUTLINE_TEXT_BUDGET,
+        outline_warned: false,
         master_props: HashMap::new(),
     };
     let environment = d.document.child(rt::ENVIRONMENT);
@@ -118,11 +136,18 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         };
     }
 
-    // Main masters first, then title masters as layouts of theirs.
+    // Main masters first, then title masters as layouts of theirs. Both expand to full masters,
+    // so a file listing thousands of tiny ones is expanded only up to MAX_MASTERS.
     let mut masters: HashMap<u32, MasterInfo> = HashMap::new();
+    let mut expanded = 0usize;
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::MAIN_MASTER) {
+        if expanded == MAX_MASTERS {
+            log::warn!("ppt: the file lists more than {MAX_MASTERS} masters; the rest are skipped");
+            break;
+        }
         if let Some(info) = cx.main_master(m, environment, size) {
             masters.insert(m.slide_id, info);
+            expanded += 1;
         }
     }
     if cx.p.masters.is_empty() {
@@ -131,7 +156,14 @@ pub fn convert<'a>(d: &Doc<'a>, pictures: &'a [u8]) -> Presentation {
         cx.p.masters.push(Arc::new(m));
     }
     for m in d.masters.iter().filter(|m| m.rec.kind == rt::SLIDE) {
-        cx.title_master(m, &mut masters);
+        if expanded == MAX_MASTERS {
+            log::warn!("ppt: the file lists more than {MAX_MASTERS} masters; the rest are skipped");
+            break;
+        }
+        // A title master of a main master the cap dropped is skipped: its parent isn't there.
+        if cx.title_master(m, &mut masters) {
+            expanded += 1;
+        }
     }
 
     // Each slide's notes page, by the slide id its NotesAtom names (the first one wins), built once:
@@ -232,12 +264,13 @@ impl<'a> Ctx<'a> {
         Some(MasterInfo { index, scheme, styles, layout: None, ids })
     }
 
-    /// A title master: a layout of its main master holding its background and shapes.
-    fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo>) {
+    /// A title master: a layout of its main master holding its background and shapes. Returns
+    /// whether it was expanded (its main master may have been dropped).
+    fn title_master(&mut self, m: &Listed<'a>, masters: &mut HashMap<u32, MasterInfo>) -> bool {
         let atom = doc::slide_atom(&m.rec);
-        let Some(parent) = masters.get(&atom.master_id).cloned() else { return };
+        let Some(parent) = masters.get(&atom.master_id).cloned() else { return false };
         let scheme = if atom.follow_master_scheme { parent.scheme } else { scheme_of(&m.rec).unwrap_or(parent.scheme) };
-        let Some(id) = self.alloc() else { return };
+        let Some(id) = self.alloc() else { return false };
         let drawing = draw::drawing(&m.rec);
         self.remember_master_props(m.slide_id, &drawing.shapes, 0);
         let ids = [Some(m.slide_id), parent.ids[0]];
@@ -259,7 +292,7 @@ impl<'a> Ctx<'a> {
             s.id = ShapeId(id);
             placeholders.push(s);
         }
-        let Some(master) = self.p.masters.get_mut(parent.index) else { return };
+        let Some(master) = self.p.masters.get_mut(parent.index) else { return false };
         Arc::make_mut(master).layouts.push(Layout {
             id: LayoutId(id),
             name: "Title Master".into(),
@@ -270,6 +303,7 @@ impl<'a> Ctx<'a> {
             ..Default::default()
         });
         masters.insert(m.slide_id, MasterInfo { layout: Some(LayoutId(id)), scheme, ids, ..parent });
+        true
     }
 
     fn remember_master_props(&mut self, master: u32, shapes: &[RawShape<'a>], depth: usize) {
@@ -682,20 +716,29 @@ impl<'a> Ctx<'a> {
         })
     }
 
-    /// The text block of a shape: its own, or the slide list's outline block it points at.
-    fn text_block(&self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
+    /// The text block of a shape: its own, or the slide list's outline block it points at. The
+    /// outline block is copied into every shape that references it, so the copies share the
+    /// document's [`OUTLINE_TEXT_BUDGET`]; past it, shapes keep no outline text.
+    fn text_block(&mut self, raw: &RawShape<'a>, scope: &Scope) -> Option<TextBlock> {
         let tb = raw.text?;
         let own = text::read_block(tb.children())?;
         match own.outline_ref {
-            Some(i) if own.chars.is_empty() => scope
-                .outline
-                .get(i as usize)
-                .and_then(|r| text::read_block(r.clone()))
-                .map(|mut b| {
-                    b.outline_index = Some(i as usize);
-                    b
-                })
-                .or(Some(own)),
+            Some(i) if own.chars.is_empty() => {
+                // The budget only shrinks, so once spent no block is read (or copied) again.
+                let block = if self.outline_budget == 0 { None } else { scope.outline.get(i as usize).and_then(|r| text::read_block(r.clone())) };
+                let Some(mut b) = block else { return Some(own) };
+                if b.chars.len() > self.outline_budget {
+                    self.outline_budget = 0;
+                    if !self.outline_warned {
+                        self.outline_warned = true;
+                        log::warn!("ppt: the outline text is over its {OUTLINE_TEXT_BUDGET}-character budget; later shapes keep no outline text");
+                    }
+                    return Some(own);
+                }
+                self.outline_budget -= b.chars.len();
+                b.outline_index = Some(i as usize);
+                Some(b)
+            }
             _ => Some(own),
         }
     }

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use deckcraft_model::text::{Align, Bullet, RunKind};
-use deckcraft_model::{Background, Fill, PhType, Presentation, Rgba, ShapeKind, Slide};
+use deckcraft_model::{Background, Fill, PhType, Presentation, Rgba, ShapeKind, Slide, TextBody};
 
 use crate::doc::rt;
 use crate::draw::prop;
@@ -674,6 +674,47 @@ fn placeholder_text_can_come_from_the_slide_list() {
     assert_eq!(body.paragraphs[0].runs[0].text, "Second block");
 }
 
+/// A shape copies the outline block it references (the model's text is owned), so N shapes
+/// pointing at one K-paragraph block would hold N × K paragraphs. The copies share a per-document
+/// character budget, so a hostile file stays bounded while the first shape keeps the whole block.
+#[test]
+fn outline_text_is_copied_within_a_budget() {
+    const SHAPES: usize = 100;
+    const PARAGRAPHS: usize = 1000;
+    // Paragraphs long enough that the budget, not the shape count, is the limit.
+    let line = format!("{}\r", "x".repeat(63));
+    let outline = [atom(rt::TEXT_HEADER, 0, &1u32.to_le_bytes()), atom(rt::TEXT_CHARS, 0, &utf16(&line.repeat(PARAGRAPHS)))];
+    let reference = atom(rt::OUTLINE_TEXT_REF, 0, &0u32.to_le_bytes());
+    let shapes: Vec<Vec<u8>> = (0..SHAPES)
+        .map(|i| {
+            container(
+                rt::SP_CONTAINER,
+                0,
+                &[
+                    fsp(1, 2049 + i as u32, 0xA00),
+                    anchor(0, 0, 1000, 1000),
+                    placeholder(0x0E),
+                    container(rt::CLIENT_TEXTBOX, 0, std::slice::from_ref(&reference)),
+                ],
+            )
+        })
+        .collect();
+    let slide = container(rt::SLIDE, 0, &[slide_atom(1, MASTER_ID, 0x7), drawing(None, &shapes)]);
+    let p = open_streams(streams_with_outline(0xE391_C05F, 1, slide, None, &outline));
+    let bodies: Vec<&TextBody> = p.slides[0].shapes.iter().filter_map(|s| s.text.as_ref()).collect();
+    let paras: usize = bodies.iter().map(|t| t.paragraphs.len()).sum();
+    // Without the budget this is SHAPES × (PARAGRAPHS + 1). The budget allows at most
+    // OUTLINE_TEXT_BUDGET worth of whole-block copies, each ending with an empty paragraph, and
+    // every shape still has at least one paragraph of its own.
+    let per_copy = PARAGRAPHS * line.chars().count();
+    let allowed = crate::convert::OUTLINE_TEXT_BUDGET / per_copy + 1;
+    assert!(paras <= allowed * (PARAGRAPHS + 1) + SHAPES, "{paras} paragraphs from {SHAPES} shapes");
+    // The first shape still takes the whole block: real text is not cut.
+    assert_eq!(bodies[0].paragraphs.len(), PARAGRAPHS + 1);
+    // And the last shape gets none of it.
+    assert!(bodies[SHAPES - 1].paragraphs.iter().all(|p| p.runs.is_empty()));
+}
+
 /// The newest edit wins: a later edit's persist directory that gives the slide's persist id a new
 /// slide replaces the old one.
 #[test]
@@ -827,6 +868,43 @@ fn title_masters_and_slides_that_dont_follow_the_master() {
     assert_eq!(s.background, Some(Background::Fill { fill: Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0xFF, 0, 0))) }));
     assert!(!s.show_master_shapes);
     assert_eq!(s.shapes[0].fill, Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::rgb(0x11, 0x22, 0xCC)))), "the slide's own scheme");
+}
+
+/// The test document with `n` main masters listed, each a distinct empty master.
+fn streams_with_masters(n: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut doc_atom = le32(&[5760, 4320, 4320, 5760, 1, 2, 0, 0]);
+    doc_atom.extend_from_slice(&1u16.to_le_bytes());
+    doc_atom.resize(40, 0);
+    let persist = |id: u32| atom(rt::SLIDE_PERSIST_ATOM, 0, &le32(&[id, 0, 0, 0x8000_0000 + id, 0]));
+    // Persist id 1 is the document, 2.. are the masters.
+    let list = container(rt::SLIDE_LIST_WITH_TEXT, 1, &(0..n).map(|i| persist(i as u32 + 2)).collect::<Vec<_>>());
+    let document = container(rt::DOCUMENT, 0, &[atom(rt::DOCUMENT_ATOM, 0, &doc_atom), list]);
+    let mut stream = document;
+    let mut offsets = vec![];
+    for _ in 0..n {
+        offsets.push(stream.len() as u32);
+        stream.extend_from_slice(&container(rt::MAIN_MASTER, 0, &[]));
+    }
+    let dir_at = stream.len() as u32;
+    let mut dir = vec![1u32 | (((n + 1) as u32) << 20), 0];
+    dir.extend_from_slice(&offsets);
+    stream.extend_from_slice(&atom(rt::PERSIST_DIRECTORY, 0, &le32(&dir)));
+    let edit_at = stream.len() as u32;
+    let mut edit = le32(&[0, 0x0300_03F4, 0, dir_at, 1, 5]);
+    edit.extend_from_slice(&[0; 4]);
+    stream.extend_from_slice(&atom(rt::USER_EDIT, 0, &edit));
+    let current_user = atom(rt::CURRENT_USER, 0, &le32(&[0x14, 0xE391_C05F, edit_at, 0, 0]));
+    (current_user, stream, vec![])
+}
+
+/// Every listed master expands to a full master with eleven layouts, so a file listing many tiny
+/// masters is expanded only up to MAX_MASTERS.
+#[test]
+fn listed_masters_are_expanded_up_to_the_cap() {
+    let n = crate::convert::MAX_MASTERS * 2;
+    let (cu, doc, _) = streams_with_masters(n);
+    let p = crate::import(&crate::cfb::build(&[("Current User", &cu), ("PowerPoint Document", &doc)])).unwrap();
+    assert_eq!(p.masters.len(), crate::convert::MAX_MASTERS);
 }
 
 fn open_streams((cu, doc, pics): (Vec<u8>, Vec<u8>, Vec<u8>)) -> Presentation {
