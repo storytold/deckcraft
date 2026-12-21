@@ -873,12 +873,13 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
         }
-        if matches!(id, "edit.undo" | "edit.redo") {
-            failed.push(format!("{id}: a batch cannot undo or redo"));
+        if matches!(id, "edit.undo" | "edit.redo" | "window.next") {
+            failed.push(format!("{id}: a batch cannot undo, redo or switch the open document"));
             continue;
         }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
+        let vertex_kind = s.tool.vertex_kind.clone();
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
@@ -897,6 +898,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
                     st.selection = sel;
                     st.revision += 1;
                 }
+                s.tool.vertex_kind = vertex_kind;
                 failed.push(format!("{id}: {e}"));
             }
         }
