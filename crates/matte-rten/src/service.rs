@@ -93,9 +93,11 @@ impl Service {
     pub fn with_root(root: PathBuf, interval_ms: u64) -> Self {
         let path = deckcraft_matte::manifest::MANIFEST.path_in(&root);
         let state = match std::fs::metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.len() == deckcraft_matte::manifest::MODEL_BYTES => {
-                ModelState::Ready { path: path.display().to_string(), bytes: deckcraft_matte::manifest::MODEL_BYTES }
-            }
+            Ok(meta) if meta.is_file() && meta.len() == deckcraft_matte::manifest::MODEL_BYTES => ModelState::Ready {
+                path: path.display().to_string(),
+                root: path.parent().unwrap_or(&path).to_path_buf(),
+                bytes: deckcraft_matte::manifest::MODEL_BYTES,
+            },
             _ => model::missing_state(&root),
         };
         Self::with_state(root, state, interval_ms, true)
@@ -134,7 +136,7 @@ impl Service {
         let (root, state) = if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
         self.root = root;
         let identity = match &state {
-            ModelState::Ready { path, .. } => Self::file_identity(path),
+            ModelState::Ready { root, .. } => Self::file_identity(&root.join(deckcraft_matte::manifest::MANIFEST.file)),
             _ => None,
         };
         if identity != self.last_model_identity {
@@ -152,7 +154,7 @@ impl Service {
         // replaced in place (same path, new bytes — including a wrong-size replacement that a
         // later correct file must be allowed to replace), forget the failure and try again.
         if let Some(failed_path) = self.failed_load_path.clone() {
-            if self.failed_load_identity != Self::file_identity(&failed_path) {
+            if self.failed_load_identity != Self::file_identity(std::path::Path::new(&failed_path)) {
                 if self.worker_path.as_deref() == Some(failed_path.as_str()) {
                     self.worker = None;
                     self.worker_path = None;
@@ -171,15 +173,16 @@ impl Service {
             _ => None,
         });
         let load_failed = load_failure.is_some();
-        if let ModelState::Ready { path, .. } = &state {
-            if self.worker_path.as_deref() == Some(path.as_str()) && load_failed {
+        if let ModelState::Ready { root, .. } = &state {
+            let path = root.join(deckcraft_matte::manifest::MANIFEST.file);
+            if self.worker_path.as_deref() == Some(path.to_string_lossy().as_ref()) && load_failed {
                 // A worker that already failed to load this path is the current answer even before
                 // a frame consumes its error: publish that failure now, keep the worker (so the
                 // file is not hashed again), and remember the path.
                 if let Some(detail) = load_failure {
                     self.state = ModelState::Failed { detail };
                 }
-                self.failed_load_path = Some(path.clone());
+                self.failed_load_path = Some(path.to_string_lossy().into_owned());
                 self.failed_load_identity = self.worker_identity;
                 return;
             }
@@ -203,11 +206,11 @@ impl Service {
 
     /// The identity of the file a worker loads: replacement detection needs more than the path,
     /// and more than size + modification time (a metadata-preserving copy keeps both).
-    fn file_identity(path: &str) -> Option<FileIdentity> {
+    fn file_identity(path: &std::path::Path) -> Option<FileIdentity> {
         let meta = std::fs::metadata(path).ok()?;
         let modified = meta.modified().ok()?;
         let size = meta.len();
-        let sampled = crate::model::RtenSegmenter::sampled_identity(std::path::Path::new(path)).rotate_left(41);
+        let sampled = crate::model::RtenSegmenter::sampled_identity(path).rotate_left(41);
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -232,13 +235,13 @@ impl Service {
             return Ok(());
         }
         let path = match &self.state {
-            ModelState::Ready { path, .. } => path.clone(),
+            ModelState::Ready { root, .. } => root.join(deckcraft_matte::manifest::MANIFEST.file),
             other => return Err(MatteError::Unavailable(other.message())),
         };
-        let worker_path = path.clone();
         // Snapshot the file before the load starts: a replacement that lands while the worker is
         // reading must not be recorded as the identity of the old bytes' failure.
         let worker_identity = Self::file_identity(&path);
+        let worker_path = path.to_string_lossy().into_owned();
         let target = PathBuf::from(path);
         let worker = MatteWorker::with_loader(
             Box::new(move || RtenSegmenter::load(&target).map(|s| Box::new(s) as Box<dyn Segmenter>).map_err(MatteError::Unavailable)),
@@ -334,7 +337,11 @@ impl MatteService for Service {
             .name("deckcraft-matte-install".into())
             .spawn(move || {
                 let outcome = match model::install_from(Path::new(&path), &root) {
-                    Ok(target) => ModelState::Ready { path: target.display().to_string(), bytes: deckcraft_matte::manifest::MODEL_BYTES },
+                    Ok(target) => ModelState::Ready {
+                        path: target.display().to_string(),
+                        root: target.parent().unwrap_or(&target).to_path_buf(),
+                        bytes: deckcraft_matte::manifest::MODEL_BYTES,
+                    },
                     Err(e) => ModelState::Failed { detail: e },
                 };
                 if let Ok(mut s) = progress.lock() {
@@ -411,8 +418,8 @@ impl MatteService for Service {
         // The worker's own load failed: say so in the model state, and keep the error on the
         // worker so the 191 MB file is not re-verified on every frame.
         if let Err(MatteError::Unavailable(detail)) = &result {
-            if let ModelState::Ready { path, .. } = &self.state {
-                self.failed_load_path = Some(path.clone());
+            if let ModelState::Ready { root, .. } = &self.state {
+                self.failed_load_path = Some(root.join(deckcraft_matte::manifest::MANIFEST.file).to_string_lossy().into_owned());
                 self.failed_load_identity = self.worker_identity;
             }
             self.state = ModelState::Failed { detail: detail.clone() };
@@ -754,7 +761,7 @@ mod tests {
         let dir = crate::test_temp::TempDir::new("replace-worker");
         let mut s = Service::with_root(dir.path().to_path_buf(), 0);
         s.worker = Some(MatteWorker::new(Box::new(deckcraft_matte::EllipseSegmenter::default()), Duration::from_millis(0)).expect("worker"));
-        let shared = Arc::new(Mutex::new(ModelState::Ready { path: "model.onnx".into(), bytes: 1 }));
+        let shared = Arc::new(Mutex::new(ModelState::Ready { path: "model.onnx".into(), root: std::path::PathBuf::new(), bytes: 1 }));
         s.job = Some(std::thread::spawn(|| {}));
         s.job_state = Some(Arc::clone(&shared));
         for _ in 0..400 {
@@ -779,7 +786,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         std::fs::write(&path, b"not the model").expect("file");
         let mut s = Service::with_root(root, 0);
-        s.state = ModelState::Ready { path: path.display().to_string(), bytes: 13 };
+        s.state = ModelState::Ready { path: path.display().to_string(), root: path.parent().unwrap_or(&path).to_path_buf(), bytes: 13 };
         let f = RgbaFrame::solid(8, 8, [1, 2, 3, 255]).expect("frame");
         let opts = CompositeOptions::new(deckcraft_model::CameraBackgroundMode::Removed);
         let mut first = None;

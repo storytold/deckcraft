@@ -86,6 +86,7 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("insert.cameo", "a Cameo goes on a slide: switch to Normal view first"));
     }
     let (target, ids, id) = s.edit(|doc, sel| {
+        let previous_slide = sel.slide;
         let n = doc.slides.len();
         if n == 0 {
             return Err(bad("insert.cameo", "no slides"));
@@ -117,6 +118,12 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
             ids.push(id);
         }
         sel.slide = target;
+        if target != previous_slide {
+            // Thumbnail selection belongs to the old slide; a moved current slide keeps only a
+            // selection on the new one (normally empty) and drops the shift range.
+            sel.slides.retain(|id| doc.slides.get(target).is_some_and(|s| s.id == *id));
+            sel.range_anchor = None;
+        }
         sel.text = None;
         let Some(first) = on_target.or_else(|| ids.first().copied()) else {
             return Err(bad("insert.cameo", "no slide"));

@@ -801,8 +801,9 @@ fn merge_background(feed: String, background: Option<&deckcraft_model::CameraBac
         return format!("{}{}><{mode_name}/></{bp_name}>{}", &feed[..start], open, &feed[start + tag_end + 1..]);
     }
     let inner_start = start + tag_end + 1;
-    let close = format!("</{bp_name}>");
-    let Some(inner_end) = feed[inner_start..].find(&close).map(|o| inner_start + o) else { return feed };
+    let Some(end) = balanced_element_end(&feed[inner_start..], 0, &bp_name) else { return feed };
+    let close_len = bp_name.len() + 3; // `</` + name + `>`
+    let inner_end = inner_start + end.saturating_sub(close_len);
     let inner = replace_mode_child(&feed, inner_start, inner_end, bp_prefix, mode);
     format!("{}{}{}", &feed[..inner_start], inner, &feed[inner_end..])
 }

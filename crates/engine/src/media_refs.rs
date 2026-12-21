@@ -175,11 +175,15 @@ macro_rules! walkers {
                     }
                 }
             }
-            if let Some(cameo) = &$($m)? s.cameo
-                && let Some(background) = &$($m)? cameo.background
-                && let Some(image) = &$($m)? background.image
-            {
-                f(image);
+            if let Some(cameo) = &$($m)? s.cameo {
+                if let Some(background) = &$($m)? cameo.background
+                    && let Some(image) = &$($m)? background.image
+                {
+                    f(image);
+                }
+                if let Some(recorded) = &$($m)? cameo.recorded {
+                    f(recorded);
+                }
             }
             opt_fill(&$($m)? s.fill, f);
             opt_line(&$($m)? s.line, f);

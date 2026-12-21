@@ -11,7 +11,7 @@ use crate::manifest::{ACCELERATOR_UNAVAILABLE, Accelerator};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ModelState {
     /// The file is installed and verified.
-    Ready { path: String, bytes: u64 },
+    Ready { path: String, root: std::path::PathBuf, bytes: u64 },
     /// No usable file. `root` is the first model directory searched; the rest is what the
     /// install panel shows.
     Missing { root: String, url: String, bytes: u64, sha256: String, license: String },
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn states_read_as_sentences_and_only_ready_is_ready() {
-        let ready = ModelState::Ready { path: "m.onnx".into(), bytes: 191_877_254 };
+        let ready = ModelState::Ready { path: "m.onnx".into(), root: std::path::PathBuf::new(), bytes: 191_877_254 };
         assert!(ready.is_ready());
         assert!(ready.message().contains("191.9 MB"), "{}", ready.message());
         let missing =

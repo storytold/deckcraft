@@ -67,7 +67,10 @@ pub(crate) fn probe_roots(roots: &[PathBuf]) -> (PathBuf, ModelState) {
         // before it parses them, `install_from` and `download_to` before they rename a file into
         // place. Hashing here would read 191 MB twice before the first frame on every start.
         if meta.len() == manifest::MODEL_BYTES {
-            return (candidate.clone(), ModelState::Ready { path: path.display().to_string(), bytes: manifest::MODEL_BYTES });
+            return (
+                candidate.clone(),
+                ModelState::Ready { path: path.display().to_string(), root: candidate.clone(), bytes: manifest::MODEL_BYTES },
+            );
         }
         // A wrong-size file in a high-priority root must not hide a valid install further down, and
         // `installed_name` (which scans every root) must not disagree with this answer: remember the
