@@ -2614,6 +2614,85 @@ fn stopping_after_a_paused_slide_change_rebases_the_new_slide_to_stop() {
     assert!((skipped.step_start - 14.0).abs() < 1e-9, "a skipped transition no longer delays the animation: {}", skipped.step_start);
 }
 
+/// Transition scheduling origins and initialized render clocks stay aligned across pause
+/// resume/stop, preserving held progress instead of jumping when wall time resumes.
+#[test]
+fn transition_clocks_rebase_with_held_progress_across_pause_resume_and_stop() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("transition.set", &json!({"kind": "fade", "index": 1, "duration": 5000})).unwrap();
+    let id = s.active().unwrap().doc.slides[1].shapes[0].id;
+    s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [id.0], "start": "withPrevious", "duration": 500})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let enter = |show: &mut Show, now: f64| {
+        let action = show.state.next(&doc);
+        assert_eq!(action, ShowAction::Slide(1));
+        assert!(show.apply(action, &doc, now));
+    };
+    let prime = |show: &mut Show, playback: f64| {
+        let trans = show.trans.as_mut().expect("transition");
+        assert_eq!(trans.progress(playback), 0.0, "the first render primes the transition");
+        assert_eq!(trans.progress(playback), 0.0, "the next render starts its clock at held playback");
+    };
+
+    // Unchanged visit Resume: paused at 12 after 2 s of a 5 s transition; resume at 20 keeps 40%.
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    enter(&mut show, 10.0);
+    prime(&mut show, 10.0);
+    show.pause_recording(12.0);
+    show.resume_recording(20.0);
+    assert!((show.slide_start - 18.0).abs() < 1e-9);
+    assert!((show.step_start - 23.0).abs() < 1e-9);
+    let trans = show.trans.as_mut().expect("transition");
+    assert!((trans.start - 18.0).abs() < 1e-9);
+    assert!(trans.clock.is_some_and(|clock| (clock - 18.0).abs() < 1e-9));
+    assert!((trans.progress(20.0) - 0.4).abs() < 1e-9, "Resume preserves the held 40% progress");
+
+    // Unchanged visit Stop: paused at 12, stopped at 20 keeps 40% and keeps step_start aligned.
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    enter(&mut show, 10.0);
+    prime(&mut show, 10.0);
+    show.pause_recording(12.0);
+    show.stop_recording_at(20.0);
+    assert!((show.slide_start - 18.0).abs() < 1e-9);
+    assert!((show.step_start - 23.0).abs() < 1e-9);
+    let trans = show.trans.as_mut().expect("transition");
+    assert!((trans.start - 18.0).abs() < 1e-9);
+    assert!(trans.clock.is_some_and(|clock| (clock - 18.0).abs() < 1e-9));
+    assert!((trans.progress(20.0) - 0.4).abs() < 1e-9);
+
+    // Moved-slide Resume: pause at 12, enter B at 14, resume at 20 with the held transition at 0%.
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    show.pause_recording(12.0);
+    enter(&mut show, 14.0);
+    prime(&mut show, 12.0);
+    show.resume_recording(20.0);
+    assert!((show.slide_start - 20.0).abs() < 1e-9);
+    assert!((show.step_start - 25.0).abs() < 1e-9);
+    let trans = show.trans.as_mut().expect("transition");
+    assert!((trans.start - 20.0).abs() < 1e-9);
+    assert!(trans.clock.is_some_and(|clock| (clock - 20.0).abs() < 1e-9));
+    assert_eq!(trans.progress(20.0), 0.0, "the held transition resumes at its preserved progress");
+
+    // Moved-slide Stop: wall time went to 20 while held at 10; the transition must not look
+    // finished just because paused wall time passed.
+    let mut show = Show::new(&doc, 0, false, false);
+    show.begin_recording(10.0);
+    show.pause_recording(10.0);
+    enter(&mut show, 12.0);
+    prime(&mut show, 10.0);
+    show.stop_recording_at(20.0);
+    assert!((show.slide_start - 20.0).abs() < 1e-9);
+    assert!((show.step_start - 25.0).abs() < 1e-9);
+    let trans = show.trans.as_mut().expect("the held transition survives Stop");
+    assert!((trans.start - 20.0).abs() < 1e-9);
+    assert!(trans.clock.is_some_and(|clock| (clock - 20.0).abs() < 1e-9));
+    assert_eq!(trans.progress(20.0), 0.0);
+}
+
 /// A pen drag still held when the slide changes is flushed into the take for the outgoing slide
 /// before live ink is cleared.
 #[test]

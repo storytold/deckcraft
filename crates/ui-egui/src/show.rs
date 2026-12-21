@@ -772,7 +772,39 @@ impl Show {
         }
     }
 
+    /// The transition's elapsed time at `playback`, or `None` when it no longer needs time.
+    fn transition_elapsed(&self, playback: f64) -> Option<f64> {
+        let trans = self.trans.as_ref()?;
+        let dur = trans.dur.max(0.01);
+        if playback >= trans.start + dur {
+            return None;
+        }
+        Some(trans.clock.map_or(0.0, |clock| (playback - clock).clamp(0.0, dur)))
+    }
+
+    /// Shift the transition's scheduling origin and initialized rendering clock together.
+    fn shift_transition(&mut self, shift: f64) {
+        if let Some(trans) = self.trans.as_mut() {
+            trans.start += shift;
+            if let Some(clock) = trans.clock.as_mut() {
+                *clock += shift;
+            }
+        }
+    }
+
+    /// Rebase a transition on a new slide clock at `now`, preserving its held elapsed progress.
+    fn rebase_moved_transition(&mut self, now: f64, elapsed: f64) {
+        if let Some(trans) = self.trans.as_mut() {
+            let base = now - elapsed;
+            trans.start = base;
+            if trans.clock.is_some() {
+                trans.clock = Some(base);
+            }
+        }
+    }
+
     pub(crate) fn resume_recording(&mut self, now: f64) {
+        let held = self.playback_time(now);
         let Some(at) = self.record_paused_at.take() else { return };
         self.capturing = true;
         let dt = (now - at).max(0.0);
@@ -780,7 +812,14 @@ impl Show {
         let moved_visit = self.pause_visit.take().is_some_and(|visit| visit != self.slide_visit);
         let moved = moved_slide || moved_visit;
         if moved {
-            self.step_start = now;
+            let delay = (self.step_start - self.slide_start).max(0.0);
+            if let Some(elapsed) = self.transition_elapsed(held) {
+                self.rebase_moved_transition(now, elapsed);
+                self.step_start = now + (delay - elapsed).max(0.0);
+            } else {
+                self.trans = None;
+                self.step_start = now;
+            }
             self.slide_start = now;
             // The slide entered while paused starts its entry media and delayed starts fresh on
             // resume: clearing `media_slide` makes the next dispatch re-run `show_media` against
@@ -795,6 +834,11 @@ impl Show {
                 self.narration.retain(|n| n.slide != slide || n.visit == visit);
             }
         } else if dt.is_finite() {
+            if self.transition_elapsed(held).is_some() {
+                self.shift_transition(dt);
+            } else {
+                self.trans = None;
+            }
             self.step_start += dt;
             self.slide_start += dt;
             self.step_end += dt;
@@ -813,6 +857,7 @@ impl Show {
     /// Stop after a paused take: rebase the trigger clock so the held pause is not added to a
     /// running triggered animation on the next tick, preserving its elapsed time.
     pub(crate) fn stop_recording_at(&mut self, now: f64) {
+        let held = self.playback_time(now);
         if let Some(at) = self.record_paused_at.take() {
             let dt = (now - at).max(0.0);
             let moved_slide = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
@@ -820,16 +865,13 @@ impl Show {
             if moved_slide || moved_visit {
                 // A slide entered during the pause already has its origins on the new slide:
                 // rebase them to the Stop instant and rebuild its delayed media instead of
-                // shifting them by the whole pause as well. Keep a still-running transition and
-                // the entry animation aligned by shifting both by the same elapsed time; a
-                // transition already skipped or finished no longer delays the animation.
-                let elapsed = (now - self.slide_start).max(0.0);
-                let transition_requires = self.trans.as_ref().is_some_and(|t| t.start + t.dur.max(0.01) > now);
-                if transition_requires {
-                    if let Some(trans) = self.trans.as_mut() {
-                        trans.start += elapsed;
-                    }
-                    self.step_start += elapsed;
+                // shifting them by the whole pause as well. A transition still active in the
+                // held playback keeps its progress and animation alignment; a skipped or
+                // finished transition no longer delays the animation.
+                let delay = (self.step_start - self.slide_start).max(0.0);
+                if let Some(elapsed) = self.transition_elapsed(held) {
+                    self.rebase_moved_transition(now, elapsed);
+                    self.step_start = now + (delay - elapsed).max(0.0);
                 } else {
                     self.trans = None;
                     self.step_start = now;
@@ -841,6 +883,11 @@ impl Show {
             } else if dt.is_finite() {
                 // Stop leaves the release holding the held clock: shift playback origins past the
                 // pause so the next tick does not complete running animations or overdue media.
+                if self.transition_elapsed(held).is_some() {
+                    self.shift_transition(dt);
+                } else {
+                    self.trans = None;
+                }
                 self.step_start += dt;
                 self.slide_start += dt;
                 self.step_end += dt;

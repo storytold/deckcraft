@@ -374,7 +374,8 @@ fn image_px(bytes: &[u8], svg: bool) -> (f64, f64) {
 /// `viewBox`. The XML reader finds the actual document root, so long comments or processing
 /// instructions before it cannot supply fake attributes.
 fn svg_px(bytes: &[u8]) -> Option<(f64, f64)> {
-    let mut events = craft_xml::Options::local().events(bytes);
+    let text = craft_xml::to_utf8(bytes);
+    let mut events = craft_xml::Options::local().events(&text);
     let root = loop {
         match events.next() {
             Ok(Some(craft_xml::Event::Start { name, attrs })) => break craft_xml::El { name, attrs, children: Vec::new() },
@@ -987,6 +988,11 @@ mod tests {
         assert_eq!(image_px(b"<svg width=\"1in\" height=\"2in\"></svg>", true), (96.0, 192.0), "absolute units convert to CSS pixels");
         let nested = format!("<svg width=\"120\" height=\"120\">{}{}</svg>", "<g>".repeat(300), "</g>".repeat(300));
         assert_eq!(image_px(nested.as_bytes(), true), (120.0, 120.0), "deep descendants do not hide the root dimensions");
+        let utf16be: Vec<u8> = std::iter::once(0xFE)
+            .chain(std::iter::once(0xFF))
+            .chain("<svg width=\"64\" height=\"64\"></svg>".encode_utf16().flat_map(u16::to_be_bytes))
+            .collect();
+        assert_eq!(image_px(&utf16be, true), (64.0, 64.0), "a UTF-16BE SVG is normalized before reading");
     }
 }
 

@@ -53,6 +53,9 @@ struct Active {
     stopping: bool,
     /// Why the take is ending, for the message the session shows when it inserts the file.
     reason: String,
+    /// A capture error observed while pausing, finalized on the next tick so the take is kept
+    /// instead of being stranded paused with a consumed host error.
+    deferred_capture_error: Option<ScreenError>,
 }
 
 /// One scheduled picture for the encoder thread.
@@ -624,6 +627,7 @@ impl ScreenState {
             drain_from: None,
             stopping: false,
             reason: String::new(),
+            deferred_capture_error: None,
         });
         Ok(())
     }
@@ -638,7 +642,7 @@ impl ScreenState {
             match host.frame() {
                 Ok(Some(frame)) => active.pending = Some(frame),
                 Ok(None) => {}
-                Err(e) => return Err(e),
+                Err(e) => active.deferred_capture_error = Some(e),
             }
         }
         Ok(())
@@ -782,6 +786,15 @@ impl ScreenState {
         }
         if let Some(f) = active.encoder.failure().map(str::to_string) {
             let why = format!("the screen recording stopped: {f}");
+            return if active.frames > 0 {
+                Some(self.end_keeping(&why, now))
+            } else {
+                self.cancel();
+                Some(why)
+            };
+        }
+        if let Some(e) = active.deferred_capture_error.take() {
+            let why = e.to_string();
             return if active.frames > 0 {
                 Some(self.end_keeping(&why, now))
             } else {
@@ -1191,6 +1204,25 @@ mod tests {
     }
 
     #[test]
+    fn a_capture_error_at_pause_finishes_the_take_on_the_next_tick() {
+        let (host, queue) = FakeScreen::ready((160, 120));
+        let fail = host.fail.clone();
+        let mut s = state_with(host);
+        s.start(CaptureOptions::default(), RecorderConfig::new(30)).expect("start");
+        queue.lock().expect("queue").push_back(deckcraft_screen::ScreenFrame::solid(160, 120, [1, 1, 1, 255]));
+        assert_eq!(s.tick(0.0), None);
+        assert_eq!(s.frames(), 1);
+        fail.store(true, Ordering::Relaxed);
+        s.pause().expect("the pause defers the terminal capture error to the next tick");
+        let why = s.tick(1.0).expect("the deferred capture error is reported");
+        assert!(why.contains("gone") || why.contains("stopped"), "{why}");
+        assert!(s.is_finishing(), "the take finishes with the frames recorded before the failure");
+        let stopped = pump(&mut s);
+        assert_eq!(stopped.frames, 1);
+        let _ = std::fs::remove_file(&stopped.path);
+    }
+
+    #[test]
     fn a_stop_during_a_pause_discards_a_host_frame_retained_after_the_last_tick() {
         let (host, queue) = FakeScreen::ready((160, 120));
         let mut s = state_with(host);
@@ -1585,6 +1617,7 @@ mod tests {
             drain_from: Some(1.0),
             stopping: false,
             reason: String::new(),
+            deferred_capture_error: None,
         };
         assert_eq!(owed_pictures(&active, 1.0), 31);
         assert!(drain_retained(&mut active, 1.0).is_none());
@@ -1630,6 +1663,7 @@ mod tests {
             drain_from: Some(now),
             stopping: false,
             reason: String::new(),
+            deferred_capture_error: None,
         };
         assert_eq!(owed_pictures(&active, now), 31);
         assert!(drain_retained(&mut active, now).is_none());
@@ -1681,6 +1715,7 @@ mod tests {
             drain_from: None,
             stopping: false,
             reason: String::new(),
+            deferred_capture_error: None,
         };
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
         assert!(schedule_owed(&mut active, now, interval).is_none());
@@ -1724,6 +1759,7 @@ mod tests {
             drain_from: Some(f64::from(MAX_CATCH_UP) * interval),
             stopping: false,
             reason: String::new(),
+            deferred_capture_error: None,
         };
         let now = f64::from(MAX_CATCH_UP) * interval;
         assert_eq!(owed_pictures(&active, now), MAX_CATCH_UP + 1);
@@ -1765,6 +1801,7 @@ mod tests {
             drain_from: None,
             stopping: true,
             reason: String::new(),
+            deferred_capture_error: None,
         });
         assert_eq!(s.tick(0.0), None);
         let (rec, why) = s.take_ended_with_reason().expect("the partial take is handed over");
