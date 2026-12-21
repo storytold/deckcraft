@@ -82,7 +82,7 @@ fn the_shell_geometry_matches_the_powerpoint_layout() {
     assert!((layout.bottom.max.y - full.max.y).abs() < 1e-6, "bottom strip reaches the window bottom");
     assert!(layout.slide.width() > 0.0 && layout.slide.height() > 0.0);
     // The right-hand controls need room from the clock to the bar's right edge at 1280 px.
-    let narrow = layout(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 800.0)), &doc, &rec);
+    let narrow = super::layout(Rect::from_min_size(egui::pos2(0.0, 0.0), vec2(1280.0, 800.0)), &doc, &rec);
     assert!(narrow.top.max.x - (narrow.top.center().x + 40.0) >= 520.0, "controls fit right of the clock: {}", narrow.top);
     assert!(layout.slide.contains_rect(layout.camera), "cameo bubble sits on the slide");
     assert!(layout.camera.center().x > layout.slide.center().x && layout.camera.center().y > layout.slide.center().y, "bottom-right");

@@ -401,7 +401,9 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     // same state the slide texture uses, or it would show before an entrance or after an exit.
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
-    for (shape, x) in cameo_boxes(&slide.shapes) {
+    for cameo in cameo_boxes(&slide.shapes) {
+        let shape = cameo.shape;
+        let (x, parent) = (cameo.xfrm, cameo.parent);
         let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
@@ -416,7 +418,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 (
                     s.opacity,
                     Box::new(move |p: Point| {
-                        let q = x.affine() * animated(p, centre, &s) + s.offset;
+                        let q = parent * (x.affine() * animated(p, centre, &s) + s.offset);
                         view.to_screen(kurbo::Point::new(q.x, q.y))
                     }),
                 )
@@ -426,7 +428,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 // No animation: the shape's own box (translation, rotation, flips) still maps the
                 // shape-local mesh into slide space, exactly once, then the canvas view.
                 Box::new(move |p: Point| {
-                    let q = x.affine() * p;
+                    let q = parent * (x.affine() * p);
                     view.to_screen(kurbo::Point::new(q.x, q.y))
                 }),
             ),
@@ -586,7 +588,7 @@ pub(crate) fn live_opacity(hidden: &[ShapeId], id: ShapeId, st: &ShapeState) -> 
 /// stacked above them go into the overlay that is drawn over their frames.
 #[cfg(test)]
 pub(crate) fn cameo_ids(doc: &Presentation, slide: usize) -> Vec<ShapeId> {
-    doc.slides.get(slide).map(|s| cameo_boxes(&s.shapes).into_iter().map(|(shape, _)| shape.id).collect()).unwrap_or_default()
+    doc.slides.get(slide).map(|s| cameo_boxes(&s.shapes).into_iter().map(|b| b.shape.id).collect()).unwrap_or_default()
 }
 
 /// `p` after an animation state in shape-local space: scaled and turned about `centre` (shape
@@ -601,13 +603,42 @@ pub(crate) fn animated(p: Point, centre: Point, st: &ShapeState) -> Point {
     Point::new(centre.x + x * cos - y * sin, centre.y + x * sin + y * cos)
 }
 
-/// Cameos on a slide with their slide-space boxes, including cameos inside groups. Hidden Cameos
-/// and Cameos inside a hidden group are skipped, matching the renderer: a hidden Cameo must not
-/// paint its live frame in the editor or the show (see `placed::place`).
-pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_model::Shape, deckcraft_geom::Xfrm)> {
-    let mut pictures = vec![];
-    crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
-    pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
+/// A Cameo's own box and the full affine of the groups enclosing it. `Xfrm` cannot represent the
+/// skew a rotated child acquires inside a non-uniformly scaled group, so the live frame uses the
+/// group affine exactly as the slide renderer does instead of a flattened `child_to_parent` box.
+pub(crate) struct CameoBox<'a> {
+    pub shape: &'a deckcraft_model::Shape,
+    pub xfrm: deckcraft_geom::Xfrm,
+    pub parent: deckcraft_geom::Affine,
+}
+
+/// Cameos on a slide, including Cameos inside groups, with the full affine chain down to the
+/// slide. Hidden Cameos and Cameos inside a hidden group are skipped, matching the renderer: a
+/// hidden Cameo must not paint its live frame in the editor or the show (see `placed::place`).
+pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>> {
+    fn walk<'a>(shapes: &'a [deckcraft_model::Shape], parent: deckcraft_geom::Affine, hidden: bool, depth: usize, out: &mut Vec<CameoBox<'a>>) {
+        if depth > 32 {
+            return;
+        }
+        for sh in shapes {
+            let hidden = hidden || sh.hidden;
+            let Some(x) = sh.xfrm else { continue };
+            match &sh.kind {
+                deckcraft_model::ShapeKind::Group { children, child } if !hidden => {
+                    let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
+                    let gm = parent * deckcraft_geom::group_child_affine(&x, ch);
+                    walk(children, gm, hidden, depth + 1, out);
+                }
+                deckcraft_model::ShapeKind::Picture { .. } if !hidden && sh.is_cameo() => {
+                    out.push(CameoBox { shape: sh, xfrm: x, parent });
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &mut out);
+    out
 }
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
@@ -1330,6 +1361,39 @@ mod tests {
         plain.flip_h = false;
         let unflipped = plain.affine() * animated(local, shape_centre, &st);
         assert!((frame.x - unflipped.x).abs() > 1.0, "the flip must change the spun position");
+    }
+
+    /// A rotated Cameo inside a non-uniformly scaled group needs the full group affine: the
+    /// flattened `Xfrm` path loses the skew and paints a differently shaped live frame.
+    #[test]
+    fn a_grouped_cameo_keeps_the_group_affine() {
+        use deckcraft_model::{Cameo, Geom, Shape, ShapeId, ShapeKind, style::PictureFill};
+        let mut child_xfrm = Xfrm::new(10.0, 10.0, 50.0, 50.0);
+        child_xfrm.rot = 45.0;
+        let child = Shape {
+            id: ShapeId(1),
+            name: "Camera".into(),
+            xfrm: Some(child_xfrm),
+            kind: ShapeKind::Picture { fill: PictureFill::default() },
+            geom: Geom::preset("ellipse"),
+            cameo: Some(Cameo::live()),
+            ..Shape::default()
+        };
+        let group = Shape {
+            id: ShapeId(2),
+            name: "group".into(),
+            xfrm: Some(Xfrm::new(0.0, 0.0, 200.0, 100.0)),
+            kind: ShapeKind::Group { children: vec![child], child: Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            geom: Geom::preset("rect"),
+            ..Shape::default()
+        };
+        let boxes = cameo_boxes(std::slice::from_ref(&group));
+        assert_eq!(boxes.len(), 1, "the grouped Cameo is found");
+        let m = boxes[0].parent * boxes[0].xfrm.affine();
+        let origin = m * Point::new(0.0, 0.0);
+        let ex = m * Point::new(1.0, 0.0) - origin;
+        let ey = m * Point::new(0.0, 1.0) - origin;
+        assert!((ex.x * ey.x + ex.y * ey.y).abs() > 1e-3, "the non-uniform group scale skews the child: ex={ex:?} ey={ey:?}");
     }
 
     /// The Cameo's box appears once in the ids the show's overlay is built from, so shapes stacked

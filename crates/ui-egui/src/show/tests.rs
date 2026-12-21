@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::commands::{ShowCommands, ShowWindow, run_command};
+use super::frames::overlay_skip;
 use super::frames::{ShowFrameOptions, prepare};
 use super::media::{media_bar_height, slide_media_bars};
 use super::presenter::PresenterTimer;
@@ -1735,4 +1736,24 @@ fn finishing_a_transition_holds_an_elapsed_after_timing_for_that_pass() {
     assert!(actions.is_empty(), "the pass that finished the fade queues no timed step: {actions:?}");
     assert!(show.queue_clock_actions(&doc, now + 0.25, &mut actions));
     assert!(!actions.is_empty(), "a later pass takes the elapsed After timing");
+}
+
+/// A shape between two live frames is one band: after Cameo A it is overlay content, but once
+/// painted it must not be repainted over Cameo B by the later overlay.
+#[test]
+fn overlay_skip_keeps_intermediate_shapes_out_of_later_frames() {
+    use serde_json::json;
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("insert.cameo", &json!({})).expect("cameo A");
+    let a = s.active().expect("doc").selected_shapes().first().expect("A selected").id;
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [0.0, 0.0, 100.0, 100.0]})).expect("shape T");
+    let t = s.active().expect("doc").selected_shapes().first().expect("T selected").id;
+    s.execute("insert.cameo", &json!({})).expect("cameo B");
+    let b = s.active().expect("doc").selected_shapes().first().expect("B selected").id;
+    let doc = s.active().expect("doc").doc.clone();
+    let first = overlay_skip(&doc, 0, &[a], &[]);
+    assert!(!first.contains(&t), "the band between A and B is overlay content after A: {first:?}");
+    let (a, b, t) = (a, b, t);
+    let after_band = overlay_skip(&doc, 0, &[a, b], &[t]);
+    assert!(after_band.contains(&t), "an already painted band is skipped by the next overlay: {after_band:?}");
 }

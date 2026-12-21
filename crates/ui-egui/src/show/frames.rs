@@ -105,7 +105,7 @@ struct WantedPreview {
 /// the show's slide has no visible Cameo.
 pub(crate) struct CameraLayer {
     pub texture: egui::TextureHandle,
-    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)>,
+    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)>,
 }
 
 struct PaintFrame {
@@ -465,18 +465,18 @@ pub(crate) fn prepare(
     // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, ShapeState)> = if full_screen || camera_texture.is_none() {
+    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, ShapeState)> = if full_screen || camera_texture.is_none() {
         vec![]
     } else {
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
             .into_iter()
-            .filter_map(|(shape, x)| {
-                let state = anim(shape.id);
-                crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
+            .filter_map(|b| {
+                let state = anim(b.shape.id);
+                crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, b.parent, state))
             })
             .collect()
     };
-    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _)| *id)).collect();
+    let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, _, _, _)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
             .get(slide)
@@ -491,11 +491,24 @@ pub(crate) fn prepare(
     };
     live_order.sort_by_key(|id| top_order(*id));
     let mut overlays = Vec::with_capacity(live_order.len() + 1);
+    // Content between two live frames is one band, painted once at that stack position. Without
+    // this, the cumulative overlay that clears the lowest live shape repaints every band over
+    // each later frame (a shape between Cameo A and Cameo B would cover B).
+    let mut painted_bands: Vec<ShapeId> = Vec::new();
     for k in 0..=live_order.len() {
-        let skip = if full_screen || k == 0 { vec![] } else { below_playing_video(doc, slide, &live_order[..k]) };
+        let skip = if full_screen || k == 0 { vec![] } else { overlay_skip(doc, slide, &live_order[..k], &painted_bands) };
         if skip.is_empty() {
             overlays.push(None);
             continue;
+        }
+        if let Some(slide_doc) = doc.slides.get(slide) {
+            let mut all = Vec::new();
+            deckcraft_model::walk(&slide_doc.shapes, &mut |sh, _| all.push(sh.id));
+            for id in all {
+                if !skip.contains(&id) && !live_order.contains(&id) && !painted_bands.contains(&id) {
+                    painted_bands.push(id);
+                }
+            }
         }
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
@@ -677,11 +690,11 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         over(k, &cx.painter, &meshes, &rects);
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
-            let (id, x, st) = &live.cameos[*i];
+            let (id, x, parent, st) = &live.cameos[*i];
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let to_screen = |p: deckcraft_geom::Point| {
-                let q = x.affine() * crate::camera::animated(p, centre, st) + st.offset;
+                let q = *parent * (x.affine() * crate::camera::animated(p, centre, st) + st.offset);
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
             if let Some(mask) = crate::camera::cameo_mask(shape, *x, &to_screen) {
@@ -729,6 +742,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
             cx.painter.add(egui::Shape::mesh(quad_mesh(picture.map(|texture| texture.id), rect, layer, color)));
         }
     }
+}
+
+/// The skip list for the overlay painted after `live.len()` live frames, including bands already
+/// painted between earlier frames.
+pub(super) fn overlay_skip(doc: &Presentation, slide: usize, live: &[ShapeId], painted: &[ShapeId]) -> Vec<ShapeId> {
+    let mut skip = below_playing_video(doc, slide, live);
+    skip.extend(painted.iter().copied());
+    skip
 }
 
 /// Transition layers at `p`; going back exchanges sources while running the departed slide's transition backwards.
