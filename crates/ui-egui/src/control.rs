@@ -421,6 +421,9 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(err(error));
     }
     if method == "ui.screenshot" {
+        if app.show.is_some() && app.camera.preview_on() && app.camera.frame().is_some() {
+            return Some(err("camera-bearing show pixels are not available through automation"));
+        }
         let params = match ScreenshotParams::from_params(&params) {
             Ok(params) => params,
             Err(error) => return Some(err(error)),
