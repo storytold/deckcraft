@@ -861,7 +861,7 @@ impl SlideApp {
         };
         // A focused Record notes field may hold the only copy of an edit: flush it before the
         // snapshot, but only for the document whose Record view is open.
-        if self.session.active().is_some_and(|active| active.uid == uid)
+        if self.show.as_ref().and_then(|show| show.take_owner_uid()) == Some(uid)
             && let Some(mut show) = self.show.take()
         {
             let doc = d.doc.clone();

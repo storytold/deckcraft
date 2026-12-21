@@ -265,6 +265,11 @@ impl SlideApp {
                 {
                     dirty.push(uid);
                 }
+                if let Some(uid) = self.show.as_ref().and_then(|show| show.take_owner_uid())
+                    && !dirty.contains(&uid)
+                {
+                    dirty.push(uid);
+                }
                 // `start_closing` clears the Show by design; restore the failed take until the
                 // answer settles so Cancel does not destroy it.
                 let held = self.show.take();

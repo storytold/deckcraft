@@ -107,11 +107,23 @@ impl CameraHost {
         self.texture.as_ref().map(|(_, t)| t)
     }
 
+    /// The fill that carries a Cameo's picture data: the picture shape itself, not a generic
+    /// shape fill that an edit may also set.
+    fn cameo_picture(shape: &deckcraft_model::Shape) -> Option<&deckcraft_model::style::PictureFill> {
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Picture { fill } => Some(fill),
+            _ => match shape.fill.as_ref() {
+                Some(deckcraft_model::style::Fill::Picture(fill)) => Some(fill),
+                _ => None,
+            },
+        }
+    }
+
     /// The frame texture for one Cameo, with its own picture corrections applied. Shared
     /// frames reuse the uncorrected texture; corrected ones are cached per shape and frame.
     pub(crate) fn cameo_texture(&self, shape: &deckcraft_model::Shape, ctx: &egui::Context) -> Option<TextureHandle> {
         let base = self.texture()?.clone();
-        let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() else { return Some(base) };
+        let Some(p) = Self::cameo_picture(shape) else { return Some(base) };
         if p.adjust == deckcraft_model::style::PictureAdjust::default() {
             return Some(base);
         }
@@ -121,7 +133,7 @@ impl CameraHost {
             return Some(tex.clone());
         }
         let rgba = deckcraft_render::adjust_rgba(frame.width, frame.height, &frame.rgba, &p.adjust);
-        let pixels = rgba.as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+        let pixels = rgba.as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect();
         let image = ColorImage::new([frame.width as usize, frame.height as usize], pixels);
         let tex = crate::textures::upload_editor(ctx, "cameo-adjusted", image);
         let mut cache = self.adjusted.borrow_mut();
@@ -305,6 +317,7 @@ impl CameraHost {
     }
 
     fn start(&mut self) {
+        self.adjusted.borrow_mut().clear();
         self.frame = None;
         self.texture = None;
         self.status = CameraStatus::Starting;
@@ -334,6 +347,7 @@ impl CameraHost {
         self.status = CameraStatus::Off;
         self.frame = None;
         self.texture = None;
+        self.adjusted.borrow_mut().clear();
     }
 
     fn upload(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
@@ -383,7 +397,7 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     if count == 0 || frame.rgba.len() < bytes {
         return None;
     }
-    let pixels = frame.rgba[..bytes].as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+    let pixels = frame.rgba[..bytes].as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])).collect();
     Some(ColorImage::new([width, height], pixels))
 }
 
@@ -460,10 +474,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        let picture_alpha = match shape.fill.as_ref() {
-            Some(deckcraft_model::style::Fill::Picture(p)) => p.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
-            _ => 1.0,
-        };
+        let picture_alpha = crate::camera::CameraHost::cameo_picture(shape).and_then(|p| p.alpha).unwrap_or(1.0).clamp(0.0, 1.0);
         if picture_alpha <= 0.0 {
             continue;
         }

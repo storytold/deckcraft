@@ -285,13 +285,14 @@ impl SlideApp {
     /// that target's presentation is gone.
     fn insert_audio(&mut self, wav: Vec<u8>, target: crate::FileTarget) -> Result<(), String> {
         let name = self.next_recording_name(&target);
-        let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
+        let mut params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
         // Inserted where the take started, not where the user happens to be now. When that slide
         // or its presentation has gone the audio is still real, so keep the take on the slide in
         // view; any other failure keeps its own error.
         match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
             Ok(()) => self.set_status("Recording inserted on the slide it was made for"),
             Err(e) if target_gone(&e) => {
+                params["name"] = serde_json::json!(self.next_recording_name_for(None));
                 if let Err(again) = self.session.execute("insert.audio", &params).map(|_| ()) {
                     let text = format!("Couldn't insert the recording: {again}");
                     self.set_status(text.clone());
@@ -316,12 +317,17 @@ impl SlideApp {
 
     /// `Recording 1.wav`, `Recording 2.wav`… avoiding the names already in the presentation.
     fn next_recording_name(&self, target: &crate::FileTarget) -> String {
+        let uid = match target {
+            crate::FileTarget::Document { doc, .. } => Some(*doc),
+            _ => None,
+        };
+        self.next_recording_name_for(uid)
+    }
+
+    fn next_recording_name_for(&self, uid: Option<u64>) -> String {
         // The name must be free in the presentation that receives the take, not whichever deck
         // happens to be active at Stop.
-        let destination = match target {
-            crate::FileTarget::Document { doc, .. } => self.session.documents().iter().find(|d| d.uid == *doc).or_else(|| self.session.active()),
-            _ => self.session.active(),
-        };
+        let destination = uid.and_then(|uid| self.session.documents().iter().find(|d| d.uid == uid)).or_else(|| self.session.active());
         let mut n = 1u32;
         loop {
             let name = format!("Recording {n}.wav");

@@ -828,10 +828,18 @@ impl Show {
 
     /// Erase whole strokes touched by the Eraser pointer, live and staged copies together.
     pub(crate) fn erase_ink_at(&mut self, at: Point, w: f64, h: f64) {
-        let near = |p: &Point| ((p.x - at.x).powi(2) + (p.y - at.y).powi(2)).sqrt() <= 8.0;
+        fn segment_near(p: Point, a: Point, b: Point) -> bool {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((p.x - a.x) * dx + (p.y - a.y) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            ((p.x - (a.x + t * dx)).powi(2) + (p.y - (a.y + t * dy)).powi(2)).sqrt() <= 8.0
+        }
+        let stroke_near = |points: &[Point]| {
+            points.windows(2).any(|pair| segment_near(at, pair[0], pair[1])) || points.first().is_some_and(|p| segment_near(at, *p, *p))
+        };
         let mut i = 0;
         while i < self.strokes.len() {
-            if self.strokes[i].iter().any(near) {
+            if stroke_near(&self.strokes[i]) {
                 self.strokes.remove(i);
                 if i < self.stroke_styles.len() {
                     self.stroke_styles.remove(i);
@@ -841,12 +849,18 @@ impl Show {
             }
         }
         let slide = self.state.slide;
-        self.recorded
-            .retain(|(index, points, ..)| *index != slide || !points.iter().any(|(x, y)| ((x - at.x).powi(2) + (y - at.y).powi(2)).sqrt() <= 8.0));
+        let near_pts = |points: &[(f64, f64)]| {
+            points.windows(2).any(|pair| segment_near(at, Point::new(pair[0].0, pair[0].1), Point::new(pair[1].0, pair[1].1)))
+                || points.first().is_some_and(|(x, y)| segment_near(at, Point::new(*x, *y), Point::new(*x, *y)))
+        };
+        self.recorded.retain(|(index, points, ..)| *index != slide || !near_pts(points));
         if w > 0.0 && h > 0.0 {
-            let (nx, ny, nr) = (at.x / w, at.y / h, 8.0 / w.max(h));
             self.ink_strokes.retain(|stroke| {
-                !stroke.in_take || !stroke.points.iter().any(|p| ((p.x as f64 - nx).powi(2) + (p.y as f64 - ny).powi(2)).sqrt() <= nr)
+                if !stroke.in_take {
+                    return true;
+                }
+                let points: Vec<Point> = stroke.points.iter().map(|p| Point::new(p.x as f64 * w, p.y as f64 * h)).collect();
+                !stroke_near(&points)
             });
         }
     }

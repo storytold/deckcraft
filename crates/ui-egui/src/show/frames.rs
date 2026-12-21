@@ -537,7 +537,14 @@ pub(crate) fn prepare(
                     state.opacity *= parent.opacity;
                     state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
                 }
-                if let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() {
+                let picture = match &shape.kind {
+                    deckcraft_model::ShapeKind::Picture { fill } => Some(fill),
+                    _ => match shape.fill.as_ref() {
+                        Some(deckcraft_model::style::Fill::Picture(fill)) => Some(fill),
+                        _ => None,
+                    },
+                };
+                if let Some(p) = picture {
                     state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
                 }
                 let shape_texture = camera.cameo_texture(shape, ctx).or_else(|| camera_texture.clone())?;
