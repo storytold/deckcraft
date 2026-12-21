@@ -194,51 +194,36 @@ fn apply_command(show: &mut Show, doc: &Arc<Presentation>, now: f64, command: Co
             return show.apply(action, doc, now);
         }
         Command::Resync => show.remote_images.resend(),
+        Command::Poll => show.remote_sent = f64::NEG_INFINITY,
         _ => {}
     }
     true
 }
 
-fn remote_pass(
-    ui: &mut Ui,
-    show: &mut Show,
-    doc: &Arc<Presentation>,
-    now: f64,
-    zoom: &ShowZoomInputs<'_>,
-    link: &mut dyn WindowLink,
-) -> (bool, Option<String>) {
-    let mut message = None;
-    if !show.remote_opened {
-        show.remote_opened = true;
-        if let Err(error) = link.open() {
-            message = Some(link_message(ui, error));
-        }
-    }
+fn remote_commands(show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, link: &mut dyn WindowLink) -> bool {
     for payload in link.take() {
         if let Some(command) = Command::from_payload(&payload)
             && !apply_command(show, doc, now, command, zoom)
         {
-            return (false, message);
+            return false;
         }
     }
     if !matches!(link.state(), LinkState::Opening | LinkState::Open) {
         show.presenter_grid = false;
     }
-    if link.state() == LinkState::Blocked && retry_notice(ui) {
-        // Notice reports activation in this pass, keeping open inside the browser's user activation.
-        if let Err(error) = link.open() {
-            message = Some(link_message(ui, error));
-        }
-    }
+    true
+}
+
+fn remote_snapshot(ctx: &egui::Context, show: &mut Show, doc: &Arc<Presentation>, now: f64, link: &mut dyn WindowLink) -> Result<(), LinkError> {
     let next = show.state.peek_next(doc);
-    show.frames.request_preview(ui.ctx(), Arc::clone(doc), next);
+    show.frames.request_preview(ctx, Arc::clone(doc), next);
     if link.state() == LinkState::Open && now - show.remote_sent >= 0.2 {
         update_remote_grid(show, doc);
         let preview = |source: Option<Arc<super::frames::FrameSource>>| source.and_then(|source| Preview::from_image(&source.image));
-        let current = preview(show.frames.current_source(ui.ctx())).filter(|_| !show.presenter_grid);
-        let next_preview = preview(show.frames.next_source(ui.ctx())).filter(|_| next.is_some() && !show.presenter_grid);
+        let current = preview(show.frames.current_source(ctx)).filter(|_| !show.presenter_grid);
+        let next_preview = preview(show.frames.next_source(ctx)).filter(|_| next.is_some() && !show.presenter_grid);
         let snapshot = Snapshot {
-            aspect: slide_aspect((zoom.size.width / zoom.size.height) as f32),
+            aspect: slide_aspect((doc.slide_size.width / doc.slide_size.height) as f32),
             slide: show.state.slide,
             total: doc.slides.len(),
             ended: show.ended,
@@ -258,14 +243,79 @@ fn remote_pass(
         };
         let refresh = link.take_ready();
         let seq = show.remote_images.seq();
-        if let Err(error) = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
+        let result = show.remote_images.send(snapshot, refresh, |snapshot, current_changed, next_changed| {
             link.post(&SnapshotDelta { snapshot, current_changed, next_changed, seq }.to_payload())
-        }) {
-            message = Some(link_message(ui, error));
-        }
+        });
         show.remote_sent = now;
+        result?;
+    }
+    Ok(())
+}
+
+fn remote_pass(
+    ui: &mut Ui,
+    show: &mut Show,
+    doc: &Arc<Presentation>,
+    now: f64,
+    zoom: &ShowZoomInputs<'_>,
+    link: &mut dyn WindowLink,
+) -> (bool, Option<String>) {
+    let mut message = None;
+    show.remote_zoom = Some(*zoom.scheme);
+    if !show.remote_opened {
+        show.remote_opened = true;
+        if let Err(error) = link.open() {
+            message = Some(link_message(Env::of(ui), error));
+        }
+    }
+    if !remote_commands(show, doc, now, zoom, link) {
+        return (false, message);
+    }
+    if link.state() == LinkState::Blocked && retry_notice(ui) {
+        // Notice reports activation in this pass, keeping open inside the browser's user activation.
+        if let Err(error) = link.open() {
+            message = Some(link_message(Env::of(ui), error));
+        }
+    }
+    if let Err(error) = remote_snapshot(ui.ctx(), show, doc, now, link) {
+        message = Some(link_message(Env::of(ui), error));
     }
     (true, message)
+}
+
+impl Show {
+    pub(crate) fn remote_presenter_active(&self) -> bool {
+        self.presenter && !self.reading && self.remote_opened
+    }
+
+    /// Only service an already-opened presenter: popup creation/retry stays in a visible
+    /// user-activated pass. Commands use the audience's last fitted zoom units.
+    pub(crate) fn hidden_presenter_commands(&mut self, ctx: &egui::Context, doc: &Arc<Presentation>, now: f64, link: &mut dyn WindowLink) -> bool {
+        let Some(scheme) = self.remote_zoom else { return true };
+        let size = Size::new(doc.slide_size.width, doc.slide_size.height);
+        let zoom = ShowZoomInputs { size, pixels_per_point: ctx.pixels_per_point(), scheme: &scheme };
+        remote_commands(self, doc, now, &zoom, link)
+    }
+
+    /// Reuse the actual show renderer, at presenter-preview resolution, without a UI pass.
+    pub(crate) fn prepare_hidden_presenter(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Arc<Presentation>,
+        media: &crate::media::MediaHost,
+        gifs: &[crate::media::Gif],
+        now: f64,
+    ) {
+        self.frames.request_preview(ctx, Arc::clone(doc), self.state.peek_next(doc));
+        let aspect = slide_aspect((doc.slide_size.width / doc.slide_size.height) as f32);
+        let side = crate::presenter::MAX_PREVIEW_SIDE as f32;
+        let room = if aspect >= 1.0 { egui::vec2(side, side / aspect) } else { egui::vec2(side * aspect, side) };
+        let _ = super::frames::prepare(self, doc, media, ctx, now, gifs, room);
+    }
+
+    pub(crate) fn hidden_presenter_snapshot(&mut self, ctx: &egui::Context, doc: &Arc<Presentation>, now: f64, link: &mut dyn WindowLink) -> Option<String> {
+        remote_snapshot(ctx, self, doc, now, link).err().map(|error| link_message(Env::of_root(ctx), error))
+    }
 }
 
 /// Longest side of a thumbnail sent to the presenter popup.
@@ -304,7 +354,7 @@ fn retry_notice(ui: &mut Ui) -> bool {
     notice.show_at(ui, egui::Rect::from_min_size(at, size)).action.is_some()
 }
 
-fn link_message(ui: &Ui, error: LinkError) -> String {
+fn link_message(env: Env, error: LinkError) -> String {
     let text = match error {
         LinkError::Blocked => "Presenter popup was blocked. Use Open presenter window to retry.",
         LinkError::Closed => "Presenter window is closed.",
@@ -312,5 +362,5 @@ fn link_message(ui: &Ui, error: LinkError) -> String {
         LinkError::Failed(message) => return message,
         _ => "Presenter window is unavailable.",
     };
-    Env::of(ui).view().resolve(&Word::plain(text).into()).as_str().to_owned()
+    env.view().resolve(&Word::plain(text).into()).as_str().to_owned()
 }

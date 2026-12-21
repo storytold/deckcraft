@@ -1,6 +1,8 @@
 //! The browser shell: platform services, the embedding page, and the eframe web runner.
 
+use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::automation::control::ControlChannel;
 use craft::host::target::ShellInfo;
@@ -18,6 +20,32 @@ use wasm_bindgen::JsCast as _;
 
 const CANVAS_ID: &str = "deckcraft_canvas";
 const LOADING_ID: &str = "deckcraft_loading";
+
+const LOGIC_EVENT: &str = "deckcraft:logic";
+
+thread_local! {
+    static LOGIC_QUEUED: Cell<bool> = const { Cell::new(false) };
+    static LOGIC_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn hidden() -> bool {
+    web_sys::window().and_then(|window| window.document()).is_some_and(|document| document.hidden())
+}
+
+/// Actual page/file arrivals wake logic independently of the throttled audience timer.
+/// A single microtask coalesces arrivals and cannot reenter a borrowed runner or context.
+pub(crate) fn request_logic() {
+    if !hidden() || LOGIC_QUEUED.replace(true) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        LOGIC_QUEUED.set(false);
+        let Some(window) = web_sys::window() else { return };
+        if let Err(error) = web_sys::Event::new(LOGIC_EVENT).and_then(|event| window.dispatch_event(&event)) {
+            log::error!("couldn't dispatch browser work: {error:?}");
+        }
+    });
+}
 
 /// Start the browser shell: install logging, locate the canvas, launch the eframe runner,
 /// build the sample or blank deck, and replace the loading element when launch finishes.
@@ -53,7 +81,10 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        let result = eframe::WebRunner::new()
+        let alive = Arc::new(AtomicBool::new(true));
+        let app_alive = alive.clone();
+        let runner = eframe::WebRunner::new();
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -71,21 +102,28 @@ pub fn start() {
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
                     let wake = cc.egui_ctx.clone();
-                    let files = BrowserFiles::new(move || wake.request_repaint());
+                    let files = BrowserFiles::new(move || {
+                        wake.request_repaint();
+                        request_logic();
+                    });
                     let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
                         .i18n(deckcraft_ui_egui::i18n::host_i18n())
                         .build();
                     let wake = cc.egui_ctx.clone();
-                    let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
+                    let (intake, drops) = FileIntake::new(Wake::new(move || {
+                        wake.request_repaint();
+                        request_logic();
+                    }));
+                    let (requests, replies) = crate::api::install(cc.egui_ctx.clone());
                     let platform = Platform {
                         install,
                         host,
                         settings: Location::Memory,
                         intake: Some(intake),
                         audio_out: None,
-                        control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
+                        control: Some(ControlChannel::new(requests)),
                         frame: Frame::Native,
                         at_exit: None,
                     };
@@ -122,10 +160,36 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
+                    let observing = app_alive.clone();
+                    cc.egui_ctx.set_repaint_observer(move |info| {
+                        // Observe rather than replace eframe's repaint callback. File/job
+                        // completions use this same path. Requests made by the logic pass
+                        // itself must not turn into a continuously spinning microtask loop.
+                        if observing.load(Ordering::Relaxed) && info.delay.is_zero() && !LOGIC_RUNNING.get() && hidden() {
+                            request_logic();
+                        }
+                    });
+                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops, replies, alive: app_alive }))
                 }),
             )
             .await;
+        let result = result.and_then(|()| {
+            // The runner owns this callback and removes it on destroy or panic. No synthetic
+            // visibility or input: AppRunner takes real raw input and selects its logic-only path.
+            let window = web_sys::window().ok_or_else(|| wasm_bindgen::JsValue::from_str("no window"))?;
+            let listening = alive.clone();
+            runner.add_event_listener::<web_sys::Event>(window.as_ref(), LOGIC_EVENT, move |_, runner| {
+                if listening.load(Ordering::Relaxed) && hidden() {
+                    LOGIC_RUNNING.set(true);
+                    runner.logic();
+                    LOGIC_RUNNING.set(false);
+                }
+            })
+        });
+        if result.is_err() {
+            alive.store(false, Ordering::Relaxed);
+            runner.destroy();
+        }
         // Ready only once the runner is up: starting can still fail after the app is made.
         if let Some(bridge) = &bridge {
             match &result {
@@ -188,6 +252,16 @@ struct WebShell {
     bridge: Option<crate::host::Bridge>,
     /// Feeds the files dropped on the canvas into the app's intake once the browser has read them.
     drops: IntakeSender,
+    /// Dropped after the application, waking calls whose reply senders were torn down with it.
+    replies: crate::api::Replies,
+    /// Invalidates the repaint observer when the runner drops this application.
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for WebShell {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
 }
 
 impl eframe::App for WebShell {
@@ -206,6 +280,7 @@ impl eframe::App for WebShell {
         {
             host.close();
         }
+        self.replies.notify();
     }
 
     /// Delegate only this pass's input to the app's framework hooks. Browsers read dropped files
@@ -264,7 +339,7 @@ mod wasm_smoke_tests {
         if js_sys::Reflect::has(&global, &name)? {
             return Err(JsValue::from_str("window.deckcraft already exists"));
         }
-        let requests = super::super::api::install(egui::Context::default());
+        let (requests, replies) = super::super::api::install(egui::Context::default());
         let _installed = InstalledApi;
         let mut channel = ControlChannel::new(requests);
         let api = js_sys::Reflect::get(&global, &name)?;
@@ -297,7 +372,17 @@ mod wasm_smoke_tests {
                 return Err(JsValue::from_str("unexpected command outcome"));
             }
             request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
-            match (JsFuture::from(promise).await, succeeds) {
+            replies.notify();
+            let mut response = std::pin::pin!(JsFuture::from(promise));
+            // Drain microtasks only: completion must not need a timer tick in a hidden tab.
+            for _ in 0..4 {
+                JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            }
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            let std::task::Poll::Ready(result) = response.as_mut().poll(&mut context) else {
+                return Err(JsValue::from_str("browser reply did not settle without a timer"));
+            };
+            match (result, succeeds) {
                 (Ok(value), true) => {
                     let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
                     if actual != expected {

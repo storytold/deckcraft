@@ -116,6 +116,7 @@ impl Bridge {
             };
             opened.borrow_mut().push((name, array.to_vec()));
             ctx.request_repaint();
+            crate::web::request_logic();
         });
     }
 }

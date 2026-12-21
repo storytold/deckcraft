@@ -2009,6 +2009,67 @@ fn remote_presenter_uses_the_audience_state_and_closes_with_the_show() {
     assert_eq!(h.state().show.as_ref().unwrap().state.slide, 1);
 }
 
+/// Real presenter requests must apply and publish the resulting slide, picture and timer
+/// without a UI frame, even after the audience has spent minutes hidden.
+#[test]
+fn hidden_audience_services_presenter_commands_and_publishes_actual_snapshots() {
+    use craft::ui::runtime::commands::CommandSet;
+
+    let bridge = Rc::new(RefCell::new(PresenterBridge::default()));
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [20.0, 20.0, 200.0, 100.0]})).unwrap();
+    let services = Services { presenter: Some(Box::new(MockPresenterWindow(bridge.clone()))) };
+    let mut h = harness_with(session, services, egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    h.state_mut().ui.presenter_view = true;
+    h.run_steps(3);
+    h.state_mut().start_show(0, false);
+    let ctx = h.ctx.clone();
+    let host = h.state().host.clone();
+    initialize_inline_frames(h.state_mut().show.as_mut().unwrap(), &ctx, &host);
+    h.run_steps(2);
+    let before = bridge.borrow().last.clone().expect("visible audience snapshot");
+    let anchor = web_time::Instant::now();
+    let visible_time = ctx.input(|input| input.time);
+    h.state_mut().show.as_mut().unwrap().observe_visible_frame(visible_time, anchor);
+    let frame = ctx.cumulative_frame_nr();
+    let mut raw = egui::RawInput::default();
+    raw.viewports.insert(
+        egui::ViewportId::ROOT,
+        egui::ViewportInfo { minimized: Some(false), occluded: Some(true), native_pixels_per_point: Some(1.0), ..Default::default() },
+    );
+    let run = |command: ShowCommands| Command::Run { command: command.id().into() };
+    let tick = |app: &mut SlideApp, seconds| {
+        let _ = ctx.run_logic(&raw, |ctx| app.tick_hidden_show(ctx, anchor + std::time::Duration::from_secs(seconds)));
+    };
+
+    bridge.borrow_mut().commands.push(run(ShowCommands::Next));
+    tick(h.state_mut(), 400);
+    let advanced = bridge.borrow().last.clone().unwrap();
+    assert_eq!(advanced.slide, 1, "the response reflects the applied navigation, not a heartbeat");
+    assert!(advanced.elapsed > before.elapsed);
+    assert_eq!(h.state().show.as_ref().unwrap().frames.shown_slide(), Some(advanced.slide));
+    assert!(advanced.current.is_some() && advanced.current != before.current, "the actual new slide was rendered while hidden");
+
+    bridge.borrow_mut().commands.push(run(ShowCommands::Timer));
+    tick(h.state_mut(), 401);
+    let paused = bridge.borrow().last.clone().unwrap();
+    assert!(paused.paused);
+    tick(h.state_mut(), 402);
+    assert_eq!(bridge.borrow().last.as_ref().unwrap().elapsed, paused.elapsed, "the audience applied the timer pause");
+    bridge.borrow_mut().commands.push(run(ShowCommands::TimerReset));
+    tick(h.state_mut(), 403);
+    let reset = bridge.borrow().last.clone().unwrap();
+    assert!(reset.paused && reset.elapsed < paused.elapsed, "reset applies without resuming the timer");
+
+    assert_eq!(ctx.cumulative_frame_nr(), frame, "none of these requests needed a UI frame");
+    bridge.borrow_mut().commands.push(run(ShowCommands::End));
+    tick(h.state_mut(), 404);
+    assert!(h.state().show.is_none());
+    // Let the harness consume texture deltas prepared by logic-only rendering.
+    h.run_steps(1);
+}
+
 /// A preview rendered from a presentation that has since been edited (replaced) is dropped,
 /// and the preview is rendered again from the new one.
 #[test]

@@ -170,18 +170,33 @@ impl SlideApp {
             return;
         }
         let input_time = frame::clock(ctx);
-        let show_time = show.hidden_logic_time(input_time, now);
-        let keep = show.advance_hidden(&doc, &self.media, show_time);
+        let show_time = show.clock(show.hidden_logic_time(input_time, now));
+        let remote = show.remote_presenter_active();
+        let commands_keep = !remote
+            || self.services.presenter.as_mut().is_none_or(|link| show.hidden_presenter_commands(ctx, &doc, show_time, link.as_mut()));
+        let keep = commands_keep && show.advance_hidden(&doc, &self.media, show_time);
         if !keep {
             self.show = None;
             self.media.stop_owned(media::Owner::Show);
             return;
         }
         show.sync_media(&mut self.media, doc_uid, &doc);
+        let mut remote_error = None;
+        if remote
+            && let Some(link) = self.services.presenter.as_mut()
+            && link.state() == LinkState::Open
+        {
+            let gifs = self.media.gifs(doc_uid, &doc, show.state.slide, show_time, &self.session.gif_paused);
+            show.prepare_hidden_presenter(ctx, &doc, &self.media, &gifs, show_time);
+            remote_error = show.hidden_presenter_snapshot(ctx, &doc, show_time, link.as_mut());
+        }
         if let Some(deadline) = show.next_wake(&doc, &self.media, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
+        }
+        if let Some(error) = remote_error {
+            self.set_status(error);
         }
     }
 }
