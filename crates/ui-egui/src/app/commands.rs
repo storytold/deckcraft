@@ -25,12 +25,14 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 /// Commands that can insert, remove or reorder slides, or replace the whole deck. A recording take
 /// is keyed by slide position, so changing the deck order while it is unsaved would move captured
-/// material to another slide or make the take unfinalizable. Undo and Redo stay allowed: restoring
-/// a deleted slide is how a take that cannot finalize becomes saveable again.
+/// material to another slide or make the take unfinalizable. Undo and Redo are refused too: an undo
+/// of an insertion ahead of the recorded slide moves that slide and its captured material.
 fn changes_deck_order(id: &str) -> bool {
     matches!(
         id,
-        "slide.new"
+        "edit.undo"
+            | "edit.redo"
+            | "slide.new"
             | "slide.duplicate"
             | "slide.delete"
             | "slide.move"

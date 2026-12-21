@@ -2145,9 +2145,9 @@ fn record_preview_replays_recorded_timings_with_use_timings_off() {
 
 /// An unsaved take refuses slide deletion through resolved commands (`edit.delete`/`edit.cut`
 /// with slide scope, nested batches), structural review acceptance and slide-clipboard paste,
-/// while shape-only Cut/Delete and Undo stay allowed.
+/// while shape-only Cut/Delete stay allowed; Undo/Redo are refused because they can move the recorded slide.
 #[test]
-fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_undo() {
+fn an_unsaved_take_refuses_slide_mutations_but_allows_shape_edits() {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
@@ -2214,7 +2214,7 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
     app.run("edit.batch", json!({"commands": [{"id": "text.edit", "params": {"id": shape3}}, {"id": "text.exit"}, {"id": "edit.delete"}]}))
         .expect("shape-only text batch");
 
-    // Shape-only Delete and Cut still work, and Undo is not refused by the guard.
+    // Shape-only Delete and Cut still work; Undo can move the recorded slide, so the take refuses it.
     app.run("edit.batch", json!({"commands": [{"id": "edit.select", "params": {"ids": [shape1]}}, {"id": "edit.delete"}]}))
         .expect("shape-only batch");
     app.run("edit.select", json!({"ids": [shape2]})).expect("select shape");
@@ -2224,7 +2224,7 @@ fn an_unsaved_take_refuses_resolved_slide_mutations_but_allows_shape_edits_and_u
         doc.slides[0].shapes.iter().all(|s| s.id.0 != shape1 as u32 && s.id.0 != shape2 as u32 && s.id.0 != shape3 as u32),
         "the shapes were removed"
     );
-    assert!(app.run("edit.undo", json!({})).is_ok(), "Undo stays allowed during an unsaved take");
+    refused(&mut app, "edit.undo", json!({}));
 }
 
 /// Batch resolution follows the selection and clipboard the engine will see, not only the state at

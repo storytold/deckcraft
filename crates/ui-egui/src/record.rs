@@ -220,6 +220,19 @@ impl Recorder {
         }
     }
 
+    /// Encode the samples already collected after the device failed. The failure path still keeps
+    /// the take because it is the only copy of what was recorded before the device went away.
+    pub(crate) fn finish_captured(&mut self) -> Result<(Vec<u8>, crate::FileTarget), String> {
+        let Some(take) = self.take.take() else { return Err("No recording is in progress".into()) };
+        match encode(take.rate, &take.samples) {
+            Ok(wav) => Ok((wav, take.target)),
+            Err(e) => {
+                self.take = Some(take);
+                Err(e)
+            }
+        }
+    }
+
     /// Stop the microphone and throw the take away.
     pub(crate) fn cancel(&mut self, mic: Option<&mut (dyn MicIn + '_)>) {
         self.take = None;
@@ -337,8 +350,13 @@ impl SlideApp {
         // The device opens asynchronously: a refused permission or a lost microphone shows up only
         // here, and the take must not keep a running clock over a stream that recorded nothing.
         if let Some(e) = self.services.mic.as_ref().and_then(|m| m.failure()) {
-            self.cancel_audio_recording();
-            let text = format!("The microphone stopped: {e}. The take was cancelled.");
+            // Keep what was already captured: finishing the take turns the samples collected before
+            // the failure into an audio clip instead of discarding them with the device.
+            let kept = self.stop_audio_recording();
+            let text = match kept {
+                Ok(()) => format!("The microphone stopped: {e}. The take was kept."),
+                Err(err) => format!("The microphone stopped: {e}. {err}"),
+            };
             // The status bar expires and the File tab hides it: keep a notice up until dismissed.
             self.toast = Some(crate::toast::Toast { text: text.clone(), at: crate::now_ms(), sticky: true });
             self.set_status(text);
@@ -356,8 +374,16 @@ impl SlideApp {
             match self.record.finish(self.services.mic.as_deref_mut()) {
                 Ok(done) => done,
                 Err(e) => {
-                    self.set_status(e.clone());
-                    return Err(e);
+                    // A lost device makes `finish` refuse; the samples collected before it failed are
+                    // still in the take, so encode those instead of discarding them.
+                    if self.services.mic.as_ref().and_then(|m| m.failure()).is_some()
+                        && let Ok(done) = self.record.finish_captured()
+                    {
+                        done
+                    } else {
+                        self.set_status(e.clone());
+                        return Err(e);
+                    }
                 }
             }
         };
@@ -399,8 +425,14 @@ impl SlideApp {
             match self.record.finish(self.services.mic.as_deref_mut()) {
                 Ok((wav, _)) => wav,
                 Err(e) => {
-                    self.set_status(e.clone());
-                    return Err(e);
+                    if self.services.mic.as_ref().and_then(|m| m.failure()).is_some()
+                        && let Ok((wav, _)) = self.record.finish_captured()
+                    {
+                        wav
+                    } else {
+                        self.set_status(e.clone());
+                        return Err(e);
+                    }
                 }
             }
         };
