@@ -13,6 +13,10 @@ pub(crate) const TRANSITION_SOUND: ShapeId = ShapeId(u32::MAX);
 /// Start the media of a newly shown slide: media from the previous slide stops unless it plays
 /// across slides; media set to start automatically plays. Everything stops at the end.
 pub(crate) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    if show.scheduled_uid() != Some(doc_uid) {
+        show.clear_pending_media();
+        show.set_scheduled_uid(doc_uid);
+    }
     let cur = if show.ended { None } else { Some(show.state.slide) };
     if show.media_slide == cur {
         return;
@@ -64,6 +68,10 @@ pub(crate) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
 /// left are dropped, so a pending start never fires late on another slide.
 #[allow(dead_code)]
 pub(crate) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64) {
+    if show.scheduled_uid() != Some(doc_uid) {
+        show.clear_pending_media();
+        show.set_scheduled_uid(doc_uid);
+    }
     let current = Some(show.state.slide);
     show.pending_media.retain(|(id, due)| {
         if *due > now {

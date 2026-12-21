@@ -614,6 +614,18 @@ impl Show {
     }
 
     /// The document that owns the staged take, for consent checks.
+    pub(crate) fn scheduled_uid(&self) -> Option<u64> {
+        self.scheduled_uid
+    }
+
+    pub(crate) fn set_scheduled_uid(&mut self, uid: u64) {
+        self.scheduled_uid = Some(uid);
+    }
+
+    pub(crate) fn clear_pending_media(&mut self) {
+        self.pending_media.clear();
+    }
+
     pub(crate) fn take_owner_uid(&self) -> Option<u64> {
         self.take_uid
     }

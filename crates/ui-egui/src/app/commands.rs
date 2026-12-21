@@ -80,7 +80,14 @@ impl SlideApp {
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && changes_slide_layout(id, &params, self.session.active()) {
+        let returning_to_owner = id == "window.next"
+            && self.show.as_ref().and_then(|show| show.take_owner_uid()).is_some_and(|owner| {
+                params.get("index").and_then(Value::as_u64).and_then(|i| self.session.documents().get(i as usize)).is_some_and(|doc| doc.uid == owner)
+            });
+        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take())
+            && !returning_to_owner
+            && changes_slide_layout(id, &params, self.session.active())
+        {
             let error = "finish or cancel the recorded take before changing slides".to_string();
             self.set_status(error.clone());
             return Err(error);
