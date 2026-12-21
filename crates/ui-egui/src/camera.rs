@@ -909,8 +909,23 @@ fn cameo_mesh_clipped(
         return Mesh::default();
     }
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
-    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
-    let cropped = crop.iter().any(|v| *v > 0.0);
+    let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(-10.0, 0.99) as f32 } else { 0.0 });
+    let cropped = crop.iter().any(|v| *v != 0.0);
+    // A negative crop pads the picture box; the image only occupies `crop_dest`, so clip the
+    // live mesh to that rectangle instead of stretching it across the padding.
+    let clip = if crop.iter().any(|v| *v < 0.0) {
+        let dest = deckcraft_render::crop_dest(kurbo::Rect::new(0.0, 0.0, x.w, x.h), crop);
+        let d = [dest.x0, dest.y0, dest.x1, dest.y1];
+        Some(match clip {
+            Some([l, t, r, b]) => [l.max(d[0]), t.max(d[1]), r.min(d[2]), b.min(d[3])],
+            None => d,
+        })
+    } else {
+        clip
+    };
+    if clip.is_some_and(|[l, t, r, b]| r <= l || b <= t) {
+        return Mesh::default();
+    }
     let uv_at = |p: Point| {
         let u = (p.x / x.w).clamp(0.0, 1.0) as f32;
         let v = (p.y / x.h).clamp(0.0, 1.0) as f32;
@@ -1947,6 +1962,16 @@ mod tests {
         // 50% off the left starts at half the source (the whole frame, not a zoom in the cover window).
         assert!((u_cropped - 0.5).abs() < 0.01, "crop starts at half the frame (u={u_cropped})");
         assert!(u_cropped - u_plain > 0.05, "crop shifts the sample right (plain u={u_plain}, cropped u={u_cropped})");
+    }
+
+    #[test]
+    fn a_negative_crop_pads_the_live_picture_box() {
+        let (shape, x) = cameo("rect");
+        let mesh =
+            cameo_mesh(&cameo_fills(&shape, x.w, x.h), x, [-0.1, 0.0, 0.0, 0.0], egui::TextureId::User(1), [640, 480], Color32::WHITE, &placed(x));
+        let min_x = mesh.vertices.iter().map(|v| v.pos.x as f64).fold(f64::INFINITY, f64::min);
+        assert!(min_x > x.x + 1.0, "the image starts inside the padded box (min x={min_x}, box x={})", x.x);
+        assert!(!mesh.is_empty(), "the padded image is painted");
     }
 
     #[test]
