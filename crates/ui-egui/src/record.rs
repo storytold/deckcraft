@@ -220,6 +220,11 @@ impl Recorder {
         }
     }
 
+    /// Whether the take has enough samples for a valid clip.
+    pub(crate) fn take_usable(&self) -> bool {
+        self.take.as_ref().is_some_and(|take| check(take.rate, take.samples.len()).is_ok())
+    }
+
     /// Whether the take has no usable samples yet (for example, the device failed before opening).
     pub(crate) fn take_empty(&self) -> bool {
         self.take.as_ref().is_some_and(|take| take.samples.is_empty() || take.rate == 0)

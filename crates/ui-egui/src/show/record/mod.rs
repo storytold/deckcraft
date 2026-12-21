@@ -363,7 +363,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.mic_ok = false;
         show.mic_tried = false;
     }
-    if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
+    if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried && deckcraft_engine::file_access::current().is_none() {
         super::start_show_mic(&mut app.services.mic, show);
     }
     if rec.status == RecordStatus::Recording && show.mic_tried {
