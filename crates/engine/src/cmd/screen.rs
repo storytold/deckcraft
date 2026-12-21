@@ -363,10 +363,20 @@ fn insert_video(s: &mut Session, slide: Option<usize>, path: &str, file: &std::p
         if let Some(st) = s.active_mut() {
             let mut old_doc = (*boundary.before.doc).clone();
             let mut new_doc = (*st.doc).clone();
+            let old_xfrm = if notes {
+                None
+            } else {
+                crate::shapes_mut(&mut old_doc, &sel).and_then(|list| deckcraft_model::find_shape(list, shape)).map(|sh| sh.xfrm.clone())
+            };
             if let Some(old_body) = crate::cmd::text::body_mut(&mut old_doc, &sel, &text).cloned()
                 && let Some(body) = crate::cmd::text::body_mut(&mut new_doc, &sel, &text)
             {
                 *body = old_body;
+            }
+            if let Some(old_xfrm) = old_xfrm
+                && let Some(new_shape) = crate::shapes_mut(&mut new_doc, &sel).and_then(|list| deckcraft_model::find_shape_mut(list, shape))
+            {
+                new_shape.xfrm = old_xfrm;
             }
             let mut rebased = (*boundary.before).clone();
             rebased.doc = std::sync::Arc::new(new_doc);

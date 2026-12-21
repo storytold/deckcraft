@@ -280,7 +280,7 @@ fn act(app: &mut SlideApp, nav: Nav, current: Page) -> Option<Page> {
             if saved || web { None } else { Some(current) }
         }
         Nav::Close => {
-            app.close_presentation();
+            let _ = app.close_presentation();
             Some(current)
         }
         Nav::Options => {

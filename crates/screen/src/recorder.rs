@@ -15,7 +15,8 @@ use craft_media::isobmff::{AvcConfig, Brand, CodecConfig, FourCc, Mp4Writer, Sam
 
 use crate::{CaptureRegion, ScreenFrame};
 
-/// Longest recording: 2 hours at the fastest capture rate (60 fps). Frames past it are refused.
+/// Longest recording at the recorder's maximum rate (60 fps): 2 hours. Each recorder instead
+/// refuses past 2 hours at its own configured frame rate (see `ScreenRecorder::max_frames`).
 pub const MAX_FRAMES: u64 = 2 * 60 * 60 * 60;
 /// Largest recording file: 1 GiB. The sink refuses a write past it, so a take can never fill the
 /// disk however long the screen changes; two hours at 60 fps of a busy screen reaches it first,
@@ -205,9 +206,13 @@ impl ScreenRecorder {
         self.frames
     }
 
-    /// Encode one captured frame. Frames past [`MAX_FRAMES`] are refused.
+    fn max_frames(&self) -> u64 {
+        2 * 60 * 60 * u64::from(self.cfg.fps.max(1))
+    }
+
+    /// Encode one captured frame. Frames past two hours at the configured rate are refused.
     pub fn push(&mut self, frame: &ScreenFrame) -> Result<(), RecorderError> {
-        if self.frames >= MAX_FRAMES {
+        if self.frames >= self.max_frames() {
             return Err(RecorderError::TooLong);
         }
         if self.over.load(Ordering::Relaxed) {
@@ -259,7 +264,7 @@ impl ScreenRecorder {
     /// macroblock passes. `BadFrame` when a key frame is due (the caller encodes the picture) or
     /// nothing has been encoded yet.
     pub fn push_repeat(&mut self) -> Result<(), RecorderError> {
-        if self.frames >= MAX_FRAMES {
+        if self.frames >= self.max_frames() {
             return Err(RecorderError::TooLong);
         }
         if self.over.load(Ordering::Relaxed) {
@@ -601,9 +606,12 @@ mod tests {
     #[test]
     fn the_frame_limit_refuses_more_pictures() {
         let mut rec = ScreenRecorder::new(Box::new(create(&scratch("long"))), RecorderConfig::new(30)).expect("recorder");
-        rec.frames = MAX_FRAMES;
+        rec.frames = 2 * 60 * 60 * 30;
         assert_eq!(rec.push(&ScreenFrame::solid(64, 64, [0; 4])), Err(RecorderError::TooLong));
         assert_eq!(rec.push_repeat(), Err(RecorderError::TooLong));
+        let mut rec = ScreenRecorder::new(Box::new(create(&scratch("long60"))), RecorderConfig::new(60)).expect("recorder");
+        rec.frames = MAX_FRAMES;
+        assert_eq!(rec.push(&ScreenFrame::solid(64, 64, [0; 4])), Err(RecorderError::TooLong));
     }
 
     /// The sink refuses a write past the configured byte cap, so a take cannot fill the disk; the

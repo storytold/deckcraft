@@ -225,7 +225,7 @@ pub(super) fn ui(
         // being left, exactly as the keyboard and the reading bar do it.
         show.apply_with_mic(action, doc, now, mic);
     }
-    if next.clicked() && next_on {
+    if next.clicked() && next_on && !show.finish_transition(show.clock(now)) {
         let action = show.state.next(doc);
         show.apply_with_mic(action, doc, now, mic);
     }

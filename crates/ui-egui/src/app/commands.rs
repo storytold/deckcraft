@@ -413,7 +413,9 @@ impl SlideApp {
                 }
                 return Ok(json!({"page": page.id()}));
             }
-            "app.closePresentation" => self.close_presentation(),
+            "app.closePresentation" => {
+                self.close_presentation()?;
+            }
             "app.print" => {
                 if self.session.active().is_none() {
                     return Err("nothing to print: no presentation is open".into());

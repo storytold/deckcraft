@@ -629,6 +629,17 @@ fn automation_cannot_interrupt_a_users_live_microphone_take() {
     let err = super::control_now(&mut app, &mut show, super::RecordControl::Resume, 4.0).unwrap_err();
     assert!(err.contains("DeckCraft window"), "{err}");
     assert_eq!(show.record_view.status, RecordStatus::Paused, "automation cannot restart the paused user take");
+    // The window stops the take; automation still cannot toggle an Idle stopped take into a new
+    // recording, which would clear the retained take.
+    app.session.set_ui_caller(true);
+    super::control_now(&mut app, &mut show, super::RecordControl::Stop, 5.0).unwrap();
+    app.session.set_ui_caller(false);
+    let timings = show.timings.len();
+    let err = super::control_now(&mut app, &mut show, super::RecordControl::Toggle, 6.0).unwrap_err();
+    assert!(err.contains("DeckCraft window"), "{err}");
+    assert_eq!(show.record_view.status, RecordStatus::Idle);
+    assert!(show.record_view.captured, "the stopped user take is retained");
+    assert_eq!(show.timings.len(), timings, "automation did not start a new take and clear the retained timing");
 }
 
 /// Generic control dispatch (`engine.execute` → `app.run("show.end")`) must apply the same

@@ -202,6 +202,9 @@ pub(crate) fn run_command(
         EraseInk => {
             show.strokes.clear();
             show.ink_strokes.clear();
+            if let Some(slide) = show.slide_id.or_else(|| doc.slides.get(show.state.slide).map(|s| s.id)) {
+                show.recorded.retain(|(recorded_slide, ..)| *recorded_slide != slide);
+            }
             None
         }
         Grid => {

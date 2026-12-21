@@ -388,16 +388,21 @@ impl Encoder {
     fn level_idc(&self) -> u8 {
         let mbs = (self.mbw * self.mbh) as u64;
         let rate = mbs * u64::from(self.cfg.fps);
+        let fits = |max_fs: u64| {
+            mbs <= max_fs
+                && (self.mbw as u64).saturating_mul(self.mbw as u64) <= max_fs.saturating_mul(8)
+                && (self.mbh as u64).saturating_mul(self.mbh as u64) <= max_fs.saturating_mul(8)
+        };
         match (mbs, rate) {
-            (m, r) if m <= 1620 && r <= 40_500 => 30,
-            (m, r) if m <= 3600 && r <= 108_000 => 31,
-            (m, r) if m <= 8192 && r <= 245_760 => 40,
-            (m, r) if m <= 8704 && r <= 522_240 => 42,
-            (m, r) if m <= 22_080 && r <= 589_824 => 50,
-            (m, r) if m <= 36_864 && r <= 983_040 => 51,
-            (m, r) if m <= 36_864 && r <= 2_073_600 => 52,
-            (m, r) if m <= 139_264 && r <= 4_177_920 => 60,
-            (m, r) if m <= 139_264 && r <= 8_355_840 => 61,
+            (_, r) if fits(1620) && r <= 40_500 => 30,
+            (_, r) if fits(3600) && r <= 108_000 => 31,
+            (_, r) if fits(8192) && r <= 245_760 => 40,
+            (_, r) if fits(8704) && r <= 522_240 => 42,
+            (_, r) if fits(22_080) && r <= 589_824 => 50,
+            (_, r) if fits(36_864) && r <= 983_040 => 51,
+            (_, r) if fits(36_864) && r <= 2_073_600 => 52,
+            (_, r) if fits(139_264) && r <= 4_177_920 => 60,
+            (_, r) if fits(139_264) && r <= 8_355_840 => 61,
             _ => 62,
         }
     }
@@ -1078,6 +1083,8 @@ mod tests {
         assert!(Encoder::new(EncoderConfig { width: 101, height: 16, fps: 30, qp: 26 }).is_err());
         let e = Encoder::new(EncoderConfig { width: 1920, height: 1080, fps: 30, qp: 26 }).unwrap();
         assert_eq!(e.level_idc(), 40);
+        let e = Encoder::new(EncoderConfig { width: 3840, height: 64, fps: 30, qp: 26 }).unwrap();
+        assert_eq!(e.level_idc(), 40, "a wide picture's per-dimension macroblock limit raises the level");
         let e = Encoder::new(EncoderConfig { width: 3840, height: 2160, fps: 30, qp: 26 }).unwrap();
         assert_eq!(e.level_idc(), 51);
         // A frame past level 5.1's 36,864 macroblocks per picture, then past 5.2's rate: the SPS

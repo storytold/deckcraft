@@ -106,27 +106,26 @@ pub(crate) fn flush(app: &mut SlideApp) {
     if current.descr != draft.base || draft.text == draft.base {
         return;
     }
-    let previous_active = app.session.active_index();
     let owner_selection = app.session.documents()[owner_idx].selection.clone();
-    if previous_active != Some(owner_idx) {
-        app.session.set_active(owner_idx);
-    }
-    if let Some(st) = app.session.active_mut() {
-        st.selection.target = target;
-        if let Some(slide) = slide_idx {
-            st.selection.slide = slide;
+    let shape = draft.shape;
+    let text = draft.text;
+    // `with_active` preserves the user's open text-edit session across the temporary activation,
+    // so a background Alt Text flush cannot invalidate Cancel Text.
+    app.session.with_active(owner_idx, |s| {
+        if let Some(st) = s.active_mut() {
+            st.selection.target = target;
+            if let Some(slide) = slide_idx {
+                st.selection.slide = slide;
+            }
+            st.selection.shapes = vec![id];
+            st.selection.text = None;
+            st.selection.cells = None;
         }
-        st.selection.shapes = vec![id];
-        st.selection.text = None;
-        st.selection.cells = None;
-    }
-    run(app, "shape.altText", json!({ "text": draft.text, "ids": [draft.shape] }));
-    if let Some(st) = app.session.active_mut() {
-        st.selection = owner_selection;
-    }
-    if let Some(prev) = previous_active.filter(|p| *p != owner_idx && *p < app.session.documents().len()) {
-        app.session.set_active(prev);
-    }
+        let _ = s.execute("shape.altText", &json!({ "text": text, "ids": [shape] }));
+        if let Some(st) = s.active_mut() {
+            st.selection = owner_selection;
+        }
+    });
 }
 
 pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
