@@ -432,8 +432,10 @@ pub fn write_sidecar(dir: &Path, manifest: &ModelManifest) -> std::io::Result<Pa
     }
     let json = serde_json::to_vec_pretty(manifest).map_err(std::io::Error::other)?;
     let tmp = dir.join(format!("manifest.json.{}.tmp", std::process::id()));
+    // A process killed between creating and renaming its temporary leaves a stale file under
+    // this PID; remove the path (never following a link) so a retry can proceed.
     if std::fs::symlink_metadata(&tmp).is_ok() {
-        return Err(std::io::Error::other("refusing to reuse the sidecar temporary file"));
+        std::fs::remove_file(&tmp)?;
     }
     let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     let written = (|| -> std::io::Result<()> {
@@ -662,6 +664,17 @@ mod tests {
         assert_eq!(check_dir_until(&model, &manifest, &cancel), None, "a cancelled check reports nothing");
         let cancel = std::sync::atomic::AtomicBool::new(false);
         assert_eq!(check_dir_until(&model, &manifest, &cancel).map(|s| s.state), Some(ModelState::Ready));
+    }
+
+    #[test]
+    fn a_stale_sidecar_temporary_from_this_pid_is_replaced() {
+        let manifest = whisper_tiny();
+        let d = dir("sidecar-stale");
+        let tmp = d.join(format!("manifest.json.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, b"partial").unwrap();
+        let path = write_sidecar(&d, &manifest).unwrap();
+        assert!(path.is_file());
+        assert!(!tmp.exists(), "the stale temporary is removed before the retry");
     }
 
     #[cfg(unix)]
