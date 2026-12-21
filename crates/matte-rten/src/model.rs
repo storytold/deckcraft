@@ -421,7 +421,7 @@ impl RtenSegmenter {
     pub fn load_installed() -> Result<Self, String> {
         let (root, state) = probe();
         match state {
-            ModelState::Ready { path, .. } => RtenSegmenter::load(Path::new(&path)),
+            ModelState::Ready { .. } => RtenSegmenter::load(&manifest::MANIFEST.path_in(&root)),
             other => Err(format!("{} (looked in {})", other.message(), root.display())),
         }
     }

@@ -279,8 +279,11 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
         }
         if let Some(c) = &color {
             l.fill = Some(Fill::solid(c.clone()));
-            // A Cameo's outline with no width yet gets PowerPoint's 1 pt, so it is visible.
-            if cameo && l.width.is_none() && !none {
+            // A Cameo's outline with no direct or style-inherited width gets PowerPoint's 1 pt.
+            // A style line reference already supplies a width; replacing it with 1 pt would
+            // discard the theme's value.
+            let inherited_width = sh.style.as_ref().is_some_and(|st| st.line_ref.0 != 0);
+            if cameo && l.width.is_none() && !none && !inherited_width {
                 l.width = Some(1.0);
             }
         }

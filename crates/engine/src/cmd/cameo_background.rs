@@ -344,12 +344,15 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
         check_media_budget(s, CMD, bytes.len())?;
     }
     if all {
+        // Nothing to change: return before `Session::edit`, which would still bump the revision
+        // and add an undo step for an empty result.
+        let doc = s.doc()?;
+        let positions = cameo_positions(&doc.doc);
+        if positions.is_empty() {
+            return Ok(json!({"mode": bg.mode.as_str(), "ids": [], "changed": 0}));
+        }
         let (changed, mut ids) = s.edit(|doc, _| {
             let mut ids: Vec<ShapeId> = Vec::new();
-            let positions = cameo_positions(doc);
-            if positions.is_empty() {
-                return Ok((0usize, ids));
-            }
             let mut bg = bg.clone();
             if let Some((name, mime, bytes)) = data.clone() {
                 bg.image = Some(doc.add_media(&name, &mime, bytes).ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
@@ -462,12 +465,13 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some((_, _, bytes)) = &data {
         check_media_budget(s, CMD, bytes.len())?;
     }
+    let doc = s.doc()?;
+    let positions = cameo_positions(&doc.doc);
+    if positions.is_empty() {
+        return Ok(json!({"mode": bg.mode.as_str(), "ids": [], "changed": 0}));
+    }
     let (changed, mut ids) = s.edit(|doc, _| {
         let mut ids: Vec<ShapeId> = Vec::new();
-        let positions = cameo_positions(doc);
-        if positions.is_empty() {
-            return Ok((0usize, ids));
-        }
         let mut bg = bg.clone();
         if let Some((name, mime, bytes)) = data.clone() {
             bg.image = Some(doc.add_media(&name, &mime, bytes).ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
@@ -557,6 +561,9 @@ fn preview(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let color = parse_color(p, CMD)?;
+    if color.is_some_and(|c| c.a < 255) {
+        return Err(bad(CMD, "a transparent replacement colour is not supported; use an opaque [r, g, b] or #RRGGBB"));
+    }
     let encoded = str_param(p, "frame").ok_or_else(|| bad(CMD, "missing `frame` (base64 PNG or JPEG)"))?;
     if encoded.len() > MAX_PREVIEW_BASE64 {
         return Err(bad(CMD, "`frame` is larger than the preview command accepts"));

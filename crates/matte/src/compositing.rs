@@ -178,6 +178,17 @@ fn blur_frame(frame: &RgbaFrame, radius: u32) -> Result<RgbaFrame, MatteError> {
         }
         *plane = v;
     }
+    // Filter premultiplied colour: a transparent pixel's hidden RGB must not bleed into its
+    // visible neighbours. Alpha itself stays unpremultiplied.
+    let len = w as usize * h as usize;
+    for i in 0..len {
+        let a = planes[3].get(i).copied().unwrap_or(255);
+        for plane in &mut planes[..3] {
+            if let Some(v) = plane.get_mut(i) {
+                *v = ((u32::from(*v) * u32::from(a)) / 255) as u8;
+            }
+        }
+    }
     let mut scratch = vec![0u8; w as usize * h as usize];
     for plane in &mut planes[..3] {
         for _ in 0..2 {
@@ -186,15 +197,14 @@ fn blur_frame(frame: &RgbaFrame, radius: u32) -> Result<RgbaFrame, MatteError> {
         }
     }
     let mut pixels = Vec::new();
-    pixels.try_reserve_exact(w as usize * h as usize * 4).map_err(|_| MatteError::TooLarge { width: w, height: h, limit: crate::MAX_PIXELS })?;
-    for y in 0..h {
-        for x in 0..w {
-            let i = y as usize * w as usize + x as usize;
-            pixels.push(planes[0].get(i).copied().unwrap_or(0));
-            pixels.push(planes[1].get(i).copied().unwrap_or(0));
-            pixels.push(planes[2].get(i).copied().unwrap_or(0));
-            pixels.push(planes[3].get(i).copied().unwrap_or(255));
+    pixels.try_reserve_exact(len * 4).map_err(|_| MatteError::TooLarge { width: w, height: h, limit: crate::MAX_PIXELS })?;
+    for i in 0..len {
+        let a = planes[3].get(i).copied().unwrap_or(255);
+        for plane in &planes[..3] {
+            let v = plane.get(i).copied().unwrap_or(0);
+            pixels.push(if a > 0 { ((u32::from(v) * 255) / u32::from(a)).min(255) as u8 } else { 0 });
         }
+        pixels.push(a);
     }
     RgbaFrame::new(w, h, pixels)
 }
@@ -276,6 +286,17 @@ mod tests {
         )
         .expect("colour");
         assert_eq!(out.at(3, 0), [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn blur_does_not_pull_hidden_rgb_from_transparent_pixels() {
+        let blue = RgbaFrame::new(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 0]).expect("frame");
+        let red = RgbaFrame::new(2, 1, vec![255, 0, 0, 255, 200, 0, 0, 0]).expect("frame");
+        assert_eq!(
+            blur_frame(&blue, 1).expect("blur"),
+            blur_frame(&red, 1).expect("blur"),
+            "a transparent pixel's hidden RGB does not reach the visible result"
+        );
     }
 
     #[test]
