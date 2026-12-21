@@ -219,7 +219,7 @@ impl crate::SlideApp {
     pub(crate) fn start_show_with(&mut self, from: usize, reading: bool, presenter: crate::show::PresenterStart) -> bool {
         // A staged take owns the show until it is saved or explicitly discarded; starting any
         // show would replace the Show and drop it.
-        if self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
+        if self.show.as_ref().is_some_and(|s| s.has_unsaved_take() || s.record_view.has_pending_notes()) {
             self.toast = Some(crate::toast::Toast {
                 text: "Save or discard the staged recording before starting a show".into(),
                 at: crate::now_ms(),
