@@ -161,6 +161,8 @@ pub struct Show {
     strokes: Vec<LiveStroke>,
     /// Index in `ink_strokes` of the stroke currently being drawn, for exact release/cancel pairing.
     ink_active: Option<usize>,
+    /// Previous eraser point, kept across tool/canvas passes within one drag.
+    pub(crate) last_erase: Option<Point>,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -467,6 +469,7 @@ impl Show {
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
             ink_width: 2.25,
             ink_strokes: vec![],
+            last_erase: None,
             recorded: vec![],
             laser_live: vec![],
             laser_saved: vec![],

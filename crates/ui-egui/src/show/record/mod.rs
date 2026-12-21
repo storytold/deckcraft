@@ -394,9 +394,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         {
             show.mic_error = Some(e);
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
-        app.stop_mic();
-        show.mic_ok = false;
+        if show.mic_tried {
+            take_narration(app.services.mic.as_deref_mut(), show, show.state.slide, now);
+            app.stop_mic();
+            show.mic_ok = false;
+        }
         show.stash_ink(doc, show.state.slide, true, now);
         show.stash_laser(show.state.slide, true, now);
         show.end_take_timing(now);

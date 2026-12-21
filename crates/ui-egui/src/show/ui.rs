@@ -419,11 +419,7 @@ fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass:
     };
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(
-            ui,
-            pass,
-            &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out, last_erase: None },
-        )
+        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, mic, under, out: &mut *out })
     });
     if let Some(view) = reply.view {
         show.view = view;

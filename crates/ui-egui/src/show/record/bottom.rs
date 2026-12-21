@@ -216,6 +216,7 @@ pub(super) fn ui(
     for (i, resp) in swatches.iter().enumerate() {
         if resp.clicked() {
             pick_color(rec, i);
+            show.set_ink_mode(ink_mode(rec.ink.tool));
         }
     }
 

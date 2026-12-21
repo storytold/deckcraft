@@ -495,25 +495,25 @@ fn batch_changes_deck_order_in(app: &SlideApp, p: &Value, state: &mut BatchResol
                             | "paraStart"
                             | "paraEnd"
                     );
-                    if !known {
-                        // The engine rejects an unknown direction; do not advance the simulated caret.
-                        return false;
+                    // The engine rejects an unknown direction; skip only this transition and keep
+                    // classifying later children.
+                    if known {
+                        let body = text_body_for_state(&app.session, state);
+                        let caret = match to {
+                            "end" => state.text_len,
+                            "lineEnd" | "paraEnd" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
+                            "start" => 0,
+                            "lineStart" | "paraStart" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
+                            "left" | "wordLeft" | "paraUp" | "up" => state.text_caret.saturating_sub(1),
+                            _ => state.text_caret.saturating_add(1).min(state.text_len),
+                        };
+                        let extend = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
+                        state.text_caret = caret;
+                        if !extend {
+                            state.text_anchor = caret;
+                        }
+                        state.text_range = state.text_anchor != state.text_caret;
                     }
-                    let body = text_body_for_state(&app.session, state);
-                    let caret = match to {
-                        "end" => state.text_len,
-                        "lineEnd" | "paraEnd" => body.map_or(state.text_len, |body| paragraph_end(body, state.text_caret)),
-                        "start" => 0,
-                        "lineStart" | "paraStart" => body.map_or(0, |body| paragraph_start(body, state.text_caret)),
-                        "left" | "wordLeft" | "paraUp" | "up" => state.text_caret.saturating_sub(1),
-                        _ => state.text_caret.saturating_add(1).min(state.text_len),
-                    };
-                    let extend = params.get("extend").and_then(Value::as_bool).unwrap_or(false);
-                    state.text_caret = caret;
-                    if !extend {
-                        state.text_anchor = caret;
-                    }
-                    state.text_range = state.text_anchor != state.text_caret;
                 }
             }
             "edit.copy" | "edit.cut" => {
@@ -593,7 +593,18 @@ fn batch_child_changes_deck_order(app: &SlideApp, id: &str, params: &Value, stat
     if matches!(id, "edit.delete" | "edit.cut")
         && let Some(ids) = params.get("ids").and_then(Value::as_array)
     {
+        if id == "edit.cut" {
+            // The engine copies the selected shapes before removing them; a slide-scope check
+            // after removal must not turn that shape clipboard into a slide clipboard.
+            state.clipboard_slides = false;
+            state.clipboard_text = false;
+            state.clipboard_shapes = !state.shapes.is_empty();
+            state.clipboard_plain = String::new();
+        }
         state.shapes.retain(|shape| !ids.iter().filter_map(Value::as_u64).any(|id| u32::try_from(id).ok() == Some(shape.0)));
+        if id == "edit.cut" {
+            return false;
+        }
     }
     match id {
         "edit.delete" | "edit.cut" => slide_scope && params.get("ids").and_then(Value::as_array).is_none(),

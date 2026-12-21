@@ -780,13 +780,14 @@ fn safe_feed(raw: &str) -> bool {
     if doc.local() != "liveFeedProps" || craft_drawingml::xmlx::has_rel_refs(&doc) {
         return false;
     }
-    fn scoped(e: &craft_xml::El, mut scope: std::collections::HashSet<String>, depth: usize) -> bool {
+    fn scoped(e: &craft_xml::El, scope: &mut std::collections::HashSet<String>, depth: usize) -> bool {
         if depth > 64 {
             return false;
         }
+        let mut added = Vec::new();
         for (k, _) in &e.attrs {
-            if k.starts_with("xmlns:") {
-                scope.insert(k.clone());
+            if k.starts_with("xmlns:") && scope.insert(k.clone()) {
+                added.push(k.clone());
             }
         }
         if let Some((p, _)) = e.name.split_once(':')
@@ -802,9 +803,13 @@ fn safe_feed(raw: &str) -> bool {
                 return false;
             }
         }
-        e.elements().all(|child| scoped(child, scope.clone(), depth + 1))
+        let ok = e.elements().all(|child| scoped(child, scope, depth + 1));
+        for name in added {
+            scope.remove(&name);
+        }
+        ok
     }
-    scoped(&doc, std::collections::HashSet::new(), 0)
+    scoped(&doc, &mut std::collections::HashSet::new(), 0)
 }
 
 /// Add the Cameo extension to the pictures that carry one: the last child of `p:cNvPicPr`, after
