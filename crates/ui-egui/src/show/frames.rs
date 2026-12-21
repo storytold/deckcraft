@@ -509,6 +509,7 @@ pub(crate) fn prepare(
                         return None;
                     }
                     state.opacity *= parent.opacity;
+                    state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
                 }
                 crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
             })

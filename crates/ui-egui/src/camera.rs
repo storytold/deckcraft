@@ -389,16 +389,16 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
-        let clip = st.as_ref().and_then(|s| s.clip);
-        let ancestor_opacity = frame.as_ref().map_or(1.0, |(tl, t)| {
-            cameo_ancestors(&slide.shapes, shape.id).into_iter().fold(1.0, |acc, group| {
+        let (ancestor_opacity, ancestor_clip) = frame.as_ref().map_or((1.0, None), |(tl, t)| {
+            cameo_ancestors(&slide.shapes, shape.id).into_iter().fold((1.0, None), |(acc, clip), group| {
                 let state = crate::canvas::preview::shape_state_at(tl, group, *t);
-                if !state.visible { 0.0 } else { acc * state.opacity }
+                (if state.visible { acc * state.opacity } else { 0.0 }, intersect_clip(clip, state.clip))
             })
         });
         if ancestor_opacity <= 0.0 {
             continue;
         }
+        let clip = intersect_clip(st.as_ref().and_then(|s| s.clip), ancestor_clip);
         let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
             Some(s) => {
                 // Shape-local animation first, then the slide mapping, then the slide-space
@@ -600,6 +600,18 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     let mut pictures = vec![];
     crate::media::collect_pictures(shapes, None, false, 0, &mut pictures);
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo()).collect()
+}
+
+/// Intersect two unit-space reveal clips (`l, t, r, b`), if both are present.
+pub(crate) fn intersect_clip(a: Option<[f64; 4]>, b: Option<[f64; 4]>) -> Option<[f64; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+            (r[2] > r[0] && r[3] > r[1]).then_some(r)
+        }
+        (Some(a), None) => Some(a),
+        (None, b) => b,
+    }
 }
 
 /// The enclosing group ids of `id`, outermost first, so a Cameo follows its group's animation.
@@ -1164,6 +1176,13 @@ mod tests {
         let mut host = CameraHost::new(Some(Box::new(fake.clone())));
         host.set_preview(true);
         host
+    }
+
+    #[test]
+    fn ancestor_clips_intersect() {
+        assert_eq!(intersect_clip(Some([0.0, 0.0, 0.5, 1.0]), Some([0.25, 0.0, 1.0, 1.0])), Some([0.25, 0.0, 0.5, 1.0]));
+        assert_eq!(intersect_clip(None, Some([0.0, 0.0, 1.0, 1.0])), Some([0.0, 0.0, 1.0, 1.0]));
+        assert_eq!(intersect_clip(Some([0.0, 0.0, 0.2, 1.0]), Some([0.3, 0.0, 1.0, 1.0])), None);
     }
 
     #[test]
