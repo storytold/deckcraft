@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 craft-ai-agents.workspace = true
+craft-audio = { workspace = true, features = ["flac-decode"] }
 craft-pptx.workspace = true
 craft-opc.workspace = true
 craft-xml.workspace = true
@@ -23,6 +24,7 @@ serde_json = { workspace = true }
 log.workspace = true
 
 [dev-dependencies]
+craft-audio = { workspace = true, features = ["flac-encode"] }
 deckcraft-engine = { workspace = true }
 deckcraft-color = { workspace = true }
 deckcraft-geom = { workspace = true }
