@@ -24,7 +24,7 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 /// Commands that change which slide is at an index. A captured take stores its timings, ink,
 /// narration and laser by index, so none of these may run until the take has been saved.
-fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
+pub(super) fn changes_slide_layout(id: &str, params: &Value, active: Option<&deckcraft_engine::DocState>) -> bool {
     match id {
         "slide.new"
         | "slide.duplicate"

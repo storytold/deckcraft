@@ -394,9 +394,19 @@ impl SlideApp {
         }
     }
 
+    /// Refuse a file or reuse operation that would change slide ids while a take is staged.
+    fn take_blocks_slide_change(&mut self, id: &str, params: &Value) -> Option<String> {
+        let staged = self.show.as_ref().is_some_and(|show| show.has_unsaved_take());
+        (staged && super::commands::changes_slide_layout(id, params, self.session.active()))
+            .then(|| "finish or cancel the recorded take before changing slides".to_string())
+    }
+
     /// Insert the chosen source slides at the stable place captured by the picker.
     /// An error retains the chosen slides so the form can show the reason and retry.
     pub fn reuse_slides(&mut self, source: &Value, keep: bool, picked: &[usize]) -> Result<(), String> {
+        if let Some(error) = self.take_blocks_slide_change("insert.reuseSlides", &Value::Null) {
+            return Err(error);
+        }
         let mut args = if source.is_object() { source.clone() } else { json!({}) };
         args["keepFormatting"] = json!(keep);
         args["slides"] = json!(picked);
@@ -656,6 +666,10 @@ impl SlideApp {
         params["data"] = json!(deckcraft_engine::cmd::base64_encode(bytes));
         if picture {
             params["picture"] = params["data"].clone();
+        }
+        if let Some(error) = self.take_blocks_slide_change(&cmd, &params) {
+            self.set_status(error.clone());
+            return;
         }
         let result = if cmd == "file.openBytes" || (self.viewing_target(&target) && !captures_shapes(&cmd)) {
             self.session.execute(&cmd, &params).map(|_| ()).map_err(|e| e.to_string())
