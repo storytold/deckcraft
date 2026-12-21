@@ -454,11 +454,14 @@ pub enum UiRequest {
         purpose: String,
     },
     /// Media playback for the UI host (`media.play` / `pause` / `stop` / `seek`): `action` is
-    /// `play`, `pause`, `toggle`, `stop` or `seek`; `ms` the media time to start from / seek to.
+    /// `play`, `pause`, `toggle`, `stop` or `seek`; `ms` the media time to start from / seek to;
+    /// `selection` the editor's selection when the command ran: its slide is where `shape` was
+    /// resolved.
     Media {
         action: String,
         shape: ShapeId,
         ms: Option<u64>,
+        selection: Selection,
     },
 }
 
