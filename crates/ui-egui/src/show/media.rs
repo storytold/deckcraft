@@ -107,6 +107,10 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
             }
             continue;
         }
+        if effect == "pause" && show.media_origin.get(&id) == Some(&cue_slide) {
+            app.media.pause(id);
+            continue;
+        }
         if slide_id != Some(cue_slide) {
             continue;
         }
