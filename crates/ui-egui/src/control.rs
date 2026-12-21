@@ -409,6 +409,12 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         Ok(target) => target,
         Err(error) => return Some(err(error)),
     };
+    if method == "ui.screenshot" && camera_blocks_screenshot(app) {
+        let camera_viewport = app.show.as_ref().and_then(|show| show.presenter_viewport);
+        if viewport == egui::ViewportId::ROOT || Some(viewport) == camera_viewport {
+            return Some(err("camera-bearing window pixels are not available through automation"));
+        }
+    }
     // `active` is the protocol's older name for the preedit's converted segment.
     if method == "ui.ime"
         && let Some(active) = params.as_object_mut().and_then(|fields| fields.remove("active"))
@@ -421,12 +427,6 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         return Some(err(error));
     }
     if method == "ui.screenshot" {
-        // Any camera-bearing viewport is protected: a Show paints Cameos without the editor
-        // preview flag, and editor preview paints them without a Show. Requesting/starting is
-        // refused too, so a first frame cannot arrive before delivery.
-        if camera_blocks_screenshot(app) {
-            return Some(err("camera-bearing window pixels are not available through automation"));
-        }
         let params = match ScreenshotParams::from_params(&params) {
             Ok(params) => params,
             Err(error) => return Some(err(error)),
