@@ -724,7 +724,9 @@ impl SlideApp {
         let order_change = command_changes_deck_order(self, id, &params);
         let active_uid = self.session.active().map(|d| d.uid);
         if order_change
-            && active_uid.is_some_and(|uid| self.show.as_ref().is_some_and(|show| !show.recording_preview && show.has_unsaved_take_for(uid)))
+            && active_uid.is_some_and(|uid| {
+                self.show.as_ref().is_some_and(|show| !show.recording_preview && (show.has_unsaved_take_for(uid) || self.dialogs.closing.is_some()))
+            })
         {
             let message = "finish the recording before changing the slide order".to_string();
             self.set_status(message.clone());
