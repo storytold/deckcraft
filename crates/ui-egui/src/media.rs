@@ -401,6 +401,13 @@ impl MediaHost {
         }
     }
 
+    pub fn stop_owned_in(&mut self, doc_uid: u64, owner: Owner) {
+        let keys: Vec<VoiceKey> = self.owners.iter().filter(|((doc, _), o)| *doc == doc_uid && o.owner == owner).map(|(key, _)| *key).collect();
+        for (doc, id) in keys {
+            self.stop_for(doc, id);
+        }
+    }
+
     /// Move to `t` seconds; a shape that isn't playing, or whose clip changed, is cued there, paused.
     pub fn seek(&mut self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip, t: f64, owner: Owner) {
         let vk = (doc_uid, id);

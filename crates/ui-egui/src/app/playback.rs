@@ -56,6 +56,11 @@ impl SlideApp {
         true
     }
 
+    /// An open remote `show.end` must not settle a presenter-owned recording take.
+    pub(crate) fn remote_show_end_refused(&self) -> bool {
+        self.show.as_ref().is_some_and(|show| show.capture_active() || show.has_unsaved_take())
+    }
+
     /// The current slide's animations are playing on the editor canvas.
     pub fn anim_preview_active(&self) -> bool {
         self.anim_preview.is_some()
@@ -241,7 +246,9 @@ impl crate::SlideApp {
             return false;
         }
         self.anim_preview = None;
-        self.media.stop_owned(media::Owner::Editor);
+        if let Some(uid) = self.session.active().map(|d| d.uid) {
+            self.media.stop_owned_in(uid, media::Owner::Editor);
+        }
         self.media.stop_owned(media::Owner::Show);
         if self.show.take().is_some_and(|old| old.mic_tried) {
             self.stop_mic();

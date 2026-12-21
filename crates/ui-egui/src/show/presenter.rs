@@ -183,7 +183,7 @@ fn apply_command(show: &mut Show, mic: &mut super::MicSlot, doc: &Arc<Presentati
     match command {
         Command::Run { command } => {
             if let Some(command) = ShowCommands::from_ref(&CommandRef::new(command)) {
-                return run_command(show, doc, now, command, ShowWindow::Presenter, zoom);
+                return run_command(show, mic, doc, now, command, ShowWindow::Presenter, zoom);
             }
         }
         Command::Zoom { x, y } if x.is_finite() && y.is_finite() && show.zoom_arm => {

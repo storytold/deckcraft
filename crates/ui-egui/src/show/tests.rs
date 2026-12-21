@@ -1382,13 +1382,22 @@ fn show_keys_move_the_show_state_in_order() {
         .with_hundred(view.zoom * f64::from(pixels_per_point));
     let zoom = ShowZoomInputs { size: Size::new(doc.slide_size.width, doc.slide_size.height), pixels_per_point, scheme: &scheme };
     let digits = [Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let mut mic = None;
     for presenter in [false, true] {
         for (name, before, command, after, keep) in &rows {
             let mut show = Show::new(&doc, before.slide, false, true);
             show.view = view;
             for digit in before.typed.chars() {
                 let command = digits[digit.to_digit(10).unwrap() as usize];
-                assert!(run_command(&mut show, &doc, 0.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+                assert!(run_command(
+                    &mut show,
+                    &mut mic,
+                    &doc,
+                    0.0,
+                    command,
+                    if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                    &zoom
+                ));
             }
             if before.zoomed {
                 show.zoom_at(view.center, &zoom);
@@ -1411,14 +1420,14 @@ fn show_keys_move_the_show_state_in_order() {
             assert_eq!(read(&show), *before, "{name}, presenter={presenter}: premise");
             let mut out = Out { keep: true, actions: vec![] };
             let mut cx = ToolContext::new(view.rect, None);
-            let mut tool = ShowTool { show: &mut show, doc: &doc, under: None, out: &mut out };
+            let mut tool = ShowTool { show: &mut show, mic: &mut mic, doc: &doc, under: None, out: &mut out };
             for key in [ToolKey::Submit, ToolKey::Cancel, ToolKey::delete(false)] {
                 assert!(!tool.key(&key, &mut cx), "the show scope owns {key:?}");
             }
             assert!(out.keep && out.actions.is_empty(), "tool keys cannot enqueue navigation beside the scope's command");
             assert_eq!(read(&show), *before, "tool keys leave command state alone");
             assert_eq!(
-                run_command(&mut show, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom),
+                run_command(&mut show, &mut mic, &doc, 1.0, *command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom),
                 *keep,
                 "{name}, presenter={presenter}"
             );
@@ -1426,7 +1435,15 @@ fn show_keys_move_the_show_state_in_order() {
         }
         for (number, command) in digits.into_iter().enumerate() {
             let mut show = Show::new(&doc, 0, false, true);
-            assert!(run_command(&mut show, &doc, 1.0, command, if presenter { ShowWindow::Presenter } else { ShowWindow::Audience }, &zoom));
+            assert!(run_command(
+                &mut show,
+                &mut mic,
+                &doc,
+                1.0,
+                command,
+                if presenter { ShowWindow::Presenter } else { ShowWindow::Audience },
+                &zoom
+            ));
             assert_eq!(show.goto.parse::<usize>().unwrap(), number, "digit command in either window");
         }
         typed_digits_go_to_a_slide(presenter);

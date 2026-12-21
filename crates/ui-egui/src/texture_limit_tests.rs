@@ -52,7 +52,8 @@ fn a_very_tall_slide_in_the_editor_views_and_presenter_view() {
     let scheme = inherited.with_hundred(view.zoom * f64::from(pixels_per_point));
     let zoom = crate::show::ShowZoomInputs { size, pixels_per_point, scheme: &scheme };
     let show = h.state_mut().show.as_mut().unwrap();
-    assert!(run_command(show, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom));
+    let mut mic = None;
+    assert!(run_command(show, &mut mic, &doc, now, ShowCommands::Grid, ShowWindow::Audience, &zoom));
     h.run_steps(4);
     assert!(h.state().show.as_ref().is_some_and(|show| show.grid));
 }

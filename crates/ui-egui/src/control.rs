@@ -237,6 +237,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         }
         "show.start" => wrap(start_show(app, ctx, p)),
         "show.end" => {
+            if app.remote_show_end_refused() {
+                return err("a recording take is open; save or discard it locally before ending the show");
+            }
             if let Some(mut show) = app.show.take() {
                 let now = show.take_close_time();
                 match crate::show::save_take(app, &mut show, now) {
@@ -1871,6 +1874,29 @@ mod tests {
         empty.session.execute("edit.undo", &json!({})).expect("undo");
         assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 1, "one undo restores the pre-batch presentation");
         let _ = std::fs::remove_file(save_path);
+    }
+
+    #[test]
+    fn remote_show_end_does_not_settle_a_staged_take() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let uid = harness.state().session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let reply = call(&mut harness, &sender, "show.end", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "the staged take stays open");
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]

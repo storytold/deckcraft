@@ -1,6 +1,6 @@
 use super::presenter::NOTES_STEP;
 use super::zoom::toggle_blank;
-use super::{Blank, Show, ShowZoomInputs};
+use super::{Blank, MicSlot, Show, ShowZoomInputs};
 use deckcraft_model::Presentation;
 use std::sync::Arc;
 
@@ -116,6 +116,7 @@ pub(crate) enum ShowCommands {
 /// Run one command in its target window and apply its navigation action before returning.
 pub(crate) fn run_command(
     show: &mut Show,
+    mic: &mut MicSlot,
     doc: &Arc<Presentation>,
     now: f64,
     command: ShowCommands,
@@ -162,7 +163,7 @@ pub(crate) fn run_command(
             if !show.goto.is_empty() {
                 show.take_goto().filter(|i| *i < doc.slides.len()).map(|i| show.state.goto(doc, i))
             } else {
-                return run_command(show, doc, now, Next, window, zoom);
+                return run_command(show, mic, doc, now, Next, window, zoom);
             }
         }
         EraseTyped if !show.goto.is_empty() => {
@@ -238,6 +239,7 @@ pub(crate) fn run_command(
         Digit0 | Digit1 | Digit2 | Digit3 | Digit4 | Digit5 | Digit6 | Digit7 | Digit8 | Digit9 => None,
     };
     if let Some(action) = action {
+        super::before_slide_change_with(mic, show, &action);
         keep &= show.apply(action, doc, now);
     }
     keep

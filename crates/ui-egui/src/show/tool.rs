@@ -30,6 +30,8 @@ craft::ui::words! {
 pub(crate) struct ShowTool<'a> {
     /// Playback state shared with show commands.
     pub show: &'a mut Show,
+    /// Microphone slot for sealing narration on direct slide changes.
+    pub mic: &'a mut super::MicSlot,
     /// Document whose slide the canvas displays.
     pub doc: &'a Arc<Presentation>,
     /// This pass's animated hit targets, also used by the pointer cursor.
@@ -311,7 +313,7 @@ impl CanvasTool for ShowTool<'_> {
             scheme: &scheme,
         };
         let now = self.time(cx);
-        self.out.keep &= run_command(self.show, self.doc, now, command, ShowWindow::Audience, &zoom);
+        self.out.keep &= run_command(self.show, self.mic, self.doc, now, command, ShowWindow::Audience, &zoom);
         cx.request_repaint();
         true
     }
