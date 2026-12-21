@@ -241,6 +241,26 @@ impl SlideApp {
             }
             self.show = Some(show);
         }
+        // A retained notes draft may belong to another deck; flush it against that owner before
+        // the clean-document close path can drop the Show.
+        if let Some(mut show) = self.show.take() {
+            if let Some(owner) = show.record_view.notes_doc_uid()
+                && let (Some(previous), Some(target)) = (self.session.active_index(), self.session.documents().iter().position(|d| d.uid == owner))
+            {
+                self.session.set_active(target);
+                if let Some(doc) = self.session.active().map(|d| d.doc.clone()) {
+                    let slide = self.session.active().map_or(0, |d| d.selection.slide);
+                    show.record_view.flush_notes(self, &doc, slide);
+                }
+                self.session.set_active(previous);
+            }
+            if show.record_view.has_pending_notes() {
+                self.show = Some(show);
+                self.set_status("Save the notes edit before quitting");
+                return embed::CloseDecision::Hold;
+            }
+            self.show = Some(show);
+        }
         // A standalone Audio take lives outside the document until Stop inserts it.
         if (self.audio_recording() || self.record.has_pending()) && self.stop_audio_recording().is_err() {
             self.set_status("The audio recording is still being saved; stop it before quitting");

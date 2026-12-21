@@ -546,15 +546,18 @@ impl SlideApp {
                 UiRequest::Dialog { id, params } => self.open_dialog(&id, params),
                 UiRequest::Pane { id } => self.ui.pane = Some(id),
                 UiRequest::StartShow { from, record, preview } => {
-                    if self.show.as_ref().is_some_and(crate::show::Show::has_unsaved_take) {
-                        self.set_status("Finish or cancel the recorded take before starting another show");
+                    if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() || show.record_view.has_pending_notes()) {
+                        self.set_status("Finish or cancel the recorded take or notes edit before starting another show");
                         continue;
                     }
                     if self.audio_recording() && (record || preview) {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
-                    self.start_show(from, false);
+                    if !self.start_show(from, false) {
+                        self.set_status("Finish or cancel the recorded take or notes edit before starting another show");
+                        continue;
+                    }
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;
                         show.record = record && !preview;
