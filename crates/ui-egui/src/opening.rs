@@ -66,16 +66,14 @@ impl SlideApp {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if let Err(e) = self.open_path(path) {
-                self.notify(e);
-            }
+            return self.open_path(path);
         }
         #[cfg(not(target_arch = "wasm32"))]
         match self.opening_jobs.submit(path, &self.host) {
             Ok(key) => {
                 self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
             }
-            Err(error) => self.notify(error),
+            Err(error) => return Err(error),
         }
         Ok(())
     }
