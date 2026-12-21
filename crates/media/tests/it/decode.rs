@@ -443,7 +443,10 @@ fn wav_mono_round_trips_through_decode() {
     let pcm = audio::decode(&Arc::new(bytes)).expect("decode");
     assert_eq!(pcm.rate, 8000);
     assert_eq!(pcm.channels, 1);
-    assert!(pcm.frames() > 3000, "{}", pcm.frames());
+    assert_eq!(pcm.frames(), samples.len());
+    for (got, want) in pcm.samples.iter().zip(&samples) {
+        assert!((got - want).abs() < 1.0e-4, "{got} vs {want}");
+    }
     assert!(pcm.rms() > 0.05, "{}", pcm.rms());
     assert!(deckcraft_media::wav_mono(1000, &samples).is_err());
 }

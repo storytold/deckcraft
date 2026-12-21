@@ -192,6 +192,11 @@ fn open_capture_into(
         }
         keep_stream_error(&slot, &e);
     };
+    // The rate must be visible before `build_input_stream` can start callbacks.
+    if !current_attempt(&live, generation) {
+        return Err("microphone attempt was cancelled".to_string());
+    }
+    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
@@ -248,10 +253,6 @@ fn open_capture_into(
     if !current_attempt(&live, generation) {
         return Err("microphone attempt was cancelled".to_string());
     }
-    // The rate must be visible before callbacks can publish samples: a callback plus a UI
-    // tick between `play()` and the assignment would hand `take()` samples with rate 0,
-    // which `Recorder::tick` discards and the take loses its beginning.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
@@ -292,11 +293,6 @@ impl WorkerState {
 impl MicIn for CpalIn {
     fn start(&mut self) -> Result<(), String> {
         self.stop();
-        {
-            let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
-            g.rate = 0;
-            g.samples.clear();
-        }
         self.dead.store(false, Ordering::Relaxed);
         self.dropped.store(false, Ordering::Relaxed);
         self.errors.store(0, Ordering::Relaxed);
@@ -305,6 +301,13 @@ impl MicIn for CpalIn {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);
+        // Publish the new generation before clearing shared capture state, so a stale callback
+        // cannot write into the replacement take.
+        {
+            let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+            g.rate = 0;
+            g.samples.clear();
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         let stop = Arc::new((Mutex::new(false), Condvar::new()));
         let worker_stop = stop.clone();
@@ -445,6 +448,11 @@ impl AudioOut for CpalOut {
             }
             keep_stream_error(&slot, &e);
         };
+        // The rate must be visible before `build_input_stream` can start callbacks.
+        if !current_attempt(&live, generation) {
+            return Err("microphone attempt was cancelled".to_string());
+        }
+        rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
         let stream = match cfg.sample_format() {
             cpal::SampleFormat::F32 => dev.build_output_stream(&config, move |buf: &mut [f32], _| fill(buf, channels, rate), err, None),
             cpal::SampleFormat::I16 => {
