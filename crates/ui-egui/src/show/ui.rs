@@ -534,22 +534,28 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
     if keep {
         app.show = Some(show);
     } else {
-        // Closing the Record view (Edit, Escape) saves the captured take before the Show drops.
-        if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-            crate::show::save_take(app, &mut show, &doc, now);
+        // Closing the Record view (Edit, Escape) saves the captured take before the Show drops,
+        // but only into the deck the show started in: a control-channel `file.new` can make a
+        // different deck active without ending the show.
+        let same_doc = app.session.active().is_some_and(|d| d.uid == show.doc_uid);
+        if same_doc {
+            if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+                crate::show::save_take(app, &mut show, &doc, now);
+            }
+        } else {
+            app.set_status("The recording was not saved: its presentation is no longer active.");
         }
         if let Some(host) = app.services.presenter.as_mut() {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse {
-            show.timings.push((show.state.slide, now - show.slide_start));
-            for (i, secs) in show.timings.clone() {
-                let _ = app.run("transition.timing", json!({"index": i, "after": (secs * 1000.0).round() as u64}));
-            }
+        if show.rehearse && same_doc {
+            // `save_take` already wrote every timing in one batch; only the status remains.
             app.set_status("Slide timings recorded.");
         }
-        let last = show.state.slide;
-        let _ = app.run("slide.go", json!({"index": last}));
+        if same_doc {
+            let last = show.state.slide;
+            let _ = app.run("slide.go", json!({"index": last}));
+        }
     }
 }

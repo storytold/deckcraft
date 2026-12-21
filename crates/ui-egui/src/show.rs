@@ -185,6 +185,8 @@ pub struct Show {
     pub(crate) narration_slide: usize,
     /// The take was stashed by `save_take`; closing later must not stash it again.
     take_saved: bool,
+    /// The document this show started in; a take is saved only while it is still active.
+    pub(crate) doc_uid: u64,
     /// Hidden-logic time anchor: the last visible egui time and the monotonic instant of that
     /// visible frame. `run_logic` does not refresh `InputState::time`, so this lets a hidden show
     /// keep playing from wall time without a draw.
@@ -354,6 +356,7 @@ impl Show {
             pending_media: vec![],
             narration_slide: from,
             take_saved: false,
+            doc_uid: 0,
             hidden_anchor: None,
         }
     }

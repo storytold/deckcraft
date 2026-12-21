@@ -150,18 +150,16 @@ pub(crate) fn below_live(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Ve
 /// out of the skip list and so paint over the frame.
 fn marked_below(shapes: &[deckcraft_model::Shape], live: &[ShapeId], out: &mut Vec<ShapeId>) -> bool {
     let Some(top) = shapes.iter().rposition(|s| subtree_live(s, live)) else { return false };
-    for s in &shapes[..=top] {
-        if live.contains(&s.id) {
-            // Every live frame comes from the UI layer.
+    for (i, s) in shapes[..=top].iter().enumerate() {
+        if i < top {
+            // Whole sibling below the topmost live-bearing one is part of the live layer or
+            // covered by it; do not split it, or its above-live children join the final overlay.
             out.push(s.id);
-        } else if subtree_live(s, live) {
-            if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
-                marked_below(children, live, out);
-            } else {
-                out.push(s.id);
-            }
+        } else if live.contains(&s.id) {
+            out.push(s.id);
+        } else if let deckcraft_model::ShapeKind::Group { children, .. } = &s.kind {
+            marked_below(children, live, out);
         } else {
-            // At or below the topmost live shape: painted by the live layer or covered by it.
             out.push(s.id);
         }
     }

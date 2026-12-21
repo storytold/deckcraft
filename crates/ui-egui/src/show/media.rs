@@ -122,8 +122,8 @@ pub(super) fn run_ordered_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
             }
             (_, Some((_, j))) => {
                 let (id, _) = show.pending_media.remove(j);
-                // A start queued on another slide must not fire here under a same-id clip.
-                if !crate::media::slide_media(doc, show.state.slide).iter().any(|(sid, _, _)| *sid == id) {
+                // A start queued on another slide, or after the show ended, must not fire here.
+                if show.ended || !crate::media::slide_media(doc, show.state.slide).iter().any(|(sid, _, _)| *sid == id) {
                     continue;
                 }
                 let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { continue };

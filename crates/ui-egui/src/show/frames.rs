@@ -477,11 +477,13 @@ fn clip_polygon(points: &[deckcraft_geom::Point], w: f64, h: f64, clip: [f64; 4]
         };
         let cross = |a: &deckcraft_geom::Point, b: &deckcraft_geom::Point| match side {
             0 | 1 => {
-                let t = (value - a.x) / (b.x - a.x).max(f64::EPSILON);
+                let d = b.x - a.x;
+                let t = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.x) / d };
                 deckcraft_geom::Point::new(value, a.y + (b.y - a.y) * t)
             }
             _ => {
-                let t = (value - a.y) / (b.y - a.y).max(f64::EPSILON);
+                let d = b.y - a.y;
+                let t = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.y) / d };
                 deckcraft_geom::Point::new(a.x + (b.x - a.x) * t, value)
             }
         };
@@ -834,16 +836,12 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 let q = *parent * (x.affine() * crate::camera::animated(p, centre, st) + st.offset);
                 view.to_screen(kurbo::Point::new(q.x, q.y))
             };
-            // A wipe reveal clips the slide's Cameo; the live layer must use the same region or it
-            // covers the still-hidden part of the shape. The overlay mask uses the reveal region
-            // for this Cameo only: earlier Cameos keep their own full masks.
-            let reveal = st.clip.map(|c| {
-                let a = to_screen(deckcraft_geom::Point::new(x.w * c[0], x.h * c[1]));
-                let b = to_screen(deckcraft_geom::Point::new(x.w * c[2], x.h * c[3]));
-                Rect::from_two_pos(a, b).intersect(slide_rect)
-            });
-            let clipped = cx.painter.with_clip_rect(reveal.unwrap_or(slide_rect));
-            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, &to_screen);
+            // A wipe reveal clips the slide's Cameo geometry in shape-local space, matching the
+            // coverage baked into the band overlay.
+            // Clip the geometry itself in shape-local space: an axis-aligned scissor would not
+            // match the reveal polygon of a rotated Cameo.
+            let clipped = cx.painter.with_clip_rect(slide_rect);
+            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, st.clip, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

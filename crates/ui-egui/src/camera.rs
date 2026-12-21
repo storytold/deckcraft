@@ -433,7 +433,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, st.as_ref().and_then(|s| s.clip), &to_screen)));
     }
     let _ = (ptr, editing);
     layers
@@ -577,7 +577,7 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
 /// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
 pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
     let fills = cameo_fills(shape, x.w, x.h);
-    let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
+    let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, None, to_screen);
     (!mesh.is_empty()).then_some(mesh)
 }
 
@@ -629,6 +629,51 @@ fn lerp_x(a: Pos2, b: Pos2, y: f32) -> f32 {
 }
 fn lerp_y(a: Pos2, b: Pos2, x: f32) -> f32 {
     if (b.x - a.x).abs() < 1e-6 { a.y } else { a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x) }
+}
+
+/// Clip a shape-local contour to a unit reveal rectangle.
+fn clip_contour(points: &[Point], w: f64, h: f64, clip: [f64; 4]) -> Vec<Point> {
+    let (l, t, r, b) = (clip[0] * w, clip[1] * h, clip[2] * w, clip[3] * h);
+    let mut poly = points.to_vec();
+    for (value, side) in [(l, 0u8), (r, 1u8), (t, 2u8), (b, 3u8)] {
+        if poly.is_empty() {
+            break;
+        }
+        let inside = |p: &Point| match side {
+            0 => p.x >= value,
+            1 => p.x <= value,
+            2 => p.y >= value,
+            _ => p.y <= value,
+        };
+        let cross = |a: &Point, b: &Point| match side {
+            0 | 1 => {
+                let d = b.x - a.x;
+                let q = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.x) / d };
+                Point::new(value, a.y + (b.y - a.y) * q)
+            }
+            _ => {
+                let d = b.y - a.y;
+                let q = if d.abs() < f64::EPSILON { 0.0 } else { (value - a.y) / d };
+                Point::new(a.x + (b.x - a.x) * q, value)
+            }
+        };
+        let mut out = Vec::new();
+        for i in 0..poly.len() {
+            let cur = poly[i];
+            let prev = poly[(i + poly.len() - 1) % poly.len()];
+            match (inside(&prev), inside(&cur)) {
+                (true, true) => out.push(cur),
+                (true, false) => out.push(cross(&prev, &cur)),
+                (false, true) => {
+                    out.push(cross(&prev, &cur));
+                    out.push(cur);
+                }
+                (false, false) => {}
+            }
+        }
+        poly = out;
+    }
+    poly
 }
 
 /// The first mesh among paint shapes (a Cameo's backing), used as overlay mask geometry.
@@ -708,13 +753,20 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
 fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, to_screen));
+    painter.extend(cameo_shapes(texture, shape, x, opacity, None, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
-fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Vec<egui::Shape> {
+fn cameo_shapes(
+    texture: &TextureHandle,
+    shape: &Shape,
+    x: Xfrm,
+    opacity: f64,
+    reveal: Option<[f64; 4]>,
+    to_screen: &dyn Fn(Point) -> Pos2,
+) -> Vec<egui::Shape> {
     let fills = cameo_fills(shape, x.w, x.h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
@@ -724,7 +776,7 @@ fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, t
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, reveal, to_screen);
     if mesh.is_empty() {
         return vec![];
     }
@@ -746,9 +798,10 @@ pub(crate) fn paint_cameo_clipped(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    reveal: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, to_screen);
+    painter.extend(cameo_shapes(texture, shape, x, opacity, reveal, to_screen));
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
@@ -823,6 +876,7 @@ fn cameo_mesh(
     tex: egui::TextureId,
     tex_size: [usize; 2],
     tint: Color32,
+    reveal: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
@@ -841,7 +895,17 @@ fn cameo_mesh(
     };
     let mut mesh = Mesh::with_texture(tex);
     for fill in fills {
-        let screen: Vec<Vec<Pos2>> = fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect()).collect();
+        let screen: Vec<Vec<Pos2>> = fill
+            .contours
+            .iter()
+            .map(|contour| {
+                let local = match reveal {
+                    Some(clip) => clip_contour(contour, x.w, x.h, clip),
+                    None => contour.clone(),
+                };
+                local.iter().map(|p| to_screen(*p)).collect()
+            })
+            .collect();
         // A triangle whose samples straddle a hole boundary is split until it is wholly inside or
         // outside the fill: an outer triangle covering a small opening is cut out instead of being
         // kept because its centre happens to lie in the ring.
