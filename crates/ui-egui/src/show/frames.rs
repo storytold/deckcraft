@@ -109,10 +109,17 @@ struct WantedPreview {
 /// state, painted over the slide texture in stack order. `None` while the camera has no frame or
 /// the show's slide has no visible Cameo.
 pub(crate) struct CameraLayer {
-    pub texture: egui::TextureHandle,
     /// The frame carries no transparency, so its Cameo mesh needs no black backing.
     pub opaque: bool,
-    pub cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, deckcraft_geom::Affine, ShapeState, Option<deckcraft_geom::Affine>)>,
+    pub cameos: Vec<(
+        ShapeId,
+        deckcraft_geom::Xfrm,
+        deckcraft_geom::Affine,
+        deckcraft_geom::Affine,
+        ShapeState,
+        Option<deckcraft_geom::Affine>,
+        egui::TextureHandle,
+    )>,
 }
 
 struct PaintFrame {
@@ -504,33 +511,40 @@ pub(crate) fn prepare(
     let camera_texture = camera.texture().cloned();
     let camera_opaque = camera.frame().is_none_or(|f| f.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
-    let cameos: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine, deckcraft_geom::Affine, ShapeState, Option<deckcraft_geom::Affine>)> =
-        if full_screen || camera_texture.is_none() {
-            vec![]
-        } else {
-            crate::camera::cameo_placements(&doc.slides[slide].shapes)
-                .into_iter()
-                .filter_map(|placement| {
-                    let shape = placement.shape;
-                    let (x, parent, affine) = (placement.x, placement.parent, placement.affine);
-                    let turn =
-                        shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
-                    let mut state = anim(shape.id);
-                    for group in crate::camera::cameo_ancestors(&doc.slides[slide].shapes, shape.id) {
-                        let parent = anim(group);
-                        if !parent.visible {
-                            return None;
-                        }
-                        state.opacity *= parent.opacity;
-                        state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
+    let cameos: Vec<(
+        ShapeId,
+        deckcraft_geom::Xfrm,
+        deckcraft_geom::Affine,
+        deckcraft_geom::Affine,
+        ShapeState,
+        Option<deckcraft_geom::Affine>,
+        egui::TextureHandle,
+    )> = if full_screen || camera_texture.is_none() {
+        vec![]
+    } else {
+        crate::camera::cameo_placements(&doc.slides[slide].shapes)
+            .into_iter()
+            .filter_map(|placement| {
+                let shape = placement.shape;
+                let (x, parent, affine) = (placement.x, placement.parent, placement.affine);
+                let turn = shape.effects.as_ref().and_then(|e| e.raw3d.as_deref()).and_then(|raw| deckcraft_render::camera_rotation(raw, x.w, x.h));
+                let mut state = anim(shape.id);
+                for group in crate::camera::cameo_ancestors(&doc.slides[slide].shapes, shape.id) {
+                    let parent = anim(group);
+                    if !parent.visible {
+                        return None;
                     }
-                    if let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() {
-                        state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
-                    }
-                    crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, parent, affine, state, turn))
-                })
-                .collect()
-        };
+                    state.opacity *= parent.opacity;
+                    state.clip = crate::camera::intersect_clip(state.clip, parent.clip);
+                }
+                if let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() {
+                    state.opacity *= p.alpha.unwrap_or(1.0).clamp(0.0, 1.0);
+                }
+                let shape_texture = camera.cameo_texture(shape, ctx).or_else(|| camera_texture.clone())?;
+                crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, parent, affine, state, turn, shape_texture))
+            })
+            .collect()
+    };
     let mut live_order: Vec<ShapeId> = framed.iter().copied().chain(cameos.iter().map(|(id, ..)| *id)).collect();
     let top_order = |id: ShapeId| {
         doc.slides
@@ -573,7 +587,7 @@ pub(crate) fn prepare(
         }
         overlays.push(Some(overlay));
     }
-    let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, opaque: camera_opaque, cameos });
+    let live = camera_texture.filter(|_| !cameos.is_empty()).map(|_| CameraLayer { opaque: camera_opaque, cameos });
     let mut prepared =
         PaintFrame { key: key.clone(), hidden, live, overlays, morph: None, old: None, parts: [None, None, None, None], layers: vec![] };
     prepare_transition(show, doc, ctx, now, &tl, &store, &mut prepared);
@@ -758,7 +772,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
         let mut rects: Vec<Rect> = Vec::new();
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
-            let (id, x, parent, _affine, st, turn) = &live.cameos[*i];
+            let (id, x, parent, _affine, st, turn, texture) = &live.cameos[*i];
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let shape_affine = x.affine();
@@ -771,7 +785,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, 
                 meshes.push(mask);
             }
             let clipped = cx.painter.with_clip_rect(slide_rect);
-            crate::camera::paint_cameo_clipped(&clipped, &live.texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen);
+            crate::camera::paint_cameo_clipped(&clipped, texture, shape, *x, st.opacity, live.opaque, st.clip, &to_screen);
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.

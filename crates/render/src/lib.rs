@@ -76,6 +76,14 @@ pub use geometry::{camera_turn, crop_dest, parse_path, shape_geometry};
 pub fn camera_rotation(raw: &str, w: f64, h: f64) -> Option<kurbo::Affine> {
     camera::from_raw(raw).and_then(|c| camera::affine(&c, w, h))
 }
+
+/// Apply a picture's colour corrections to RGBA bytes, for callers that paint a live texture
+/// outside the slide renderer.
+pub fn adjust_rgba(width: u32, height: u32, rgba: &[u8], adjust: &deckcraft_model::style::PictureAdjust) -> Vec<u8> {
+    let Some(mut img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else { return rgba.to_vec() };
+    images::apply_adjust(&mut img, adjust);
+    img.into_raw()
+}
 pub(crate) use geometry::{color, scale_of};
 use opts::SlideFields;
 pub use opts::{ParaState, RenderOpts, ShapeState};

@@ -53,6 +53,8 @@ pub struct CameraHost {
     /// grayscale, GIF frames, edited shape, texture, and whether the animation preview moved them.
     #[allow(clippy::type_complexity)]
     over: Vec<(usize, (u32, u32), Vec<ShapeId>, bool, u64, Option<ShapeId>, TextureHandle, bool)>,
+    /// Per-Cameo corrected frames, keyed by shape and camera frame sequence.
+    adjusted: std::cell::RefCell<Vec<(ShapeId, u64, TextureHandle)>>,
     /// A one-shot explanation for the status bar, taken by the logic pass.
     notice: Option<String>,
 }
@@ -72,6 +74,7 @@ impl Default for CameraHost {
             show_wants: false,
             wanted: false,
             over: vec![],
+            adjusted: std::cell::RefCell::new(vec![]),
             notice: None,
         }
     }
@@ -102,6 +105,29 @@ impl CameraHost {
 
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
+    }
+
+    /// The frame texture for one Cameo, with its own picture corrections applied. Shared
+    /// frames reuse the uncorrected texture; corrected ones are cached per shape and frame.
+    pub(crate) fn cameo_texture(&self, shape: &deckcraft_model::Shape, ctx: &egui::Context) -> Option<TextureHandle> {
+        let base = self.texture()?.clone();
+        let Some(deckcraft_model::style::Fill::Picture(p)) = shape.fill.as_ref() else { return Some(base) };
+        if p.adjust == deckcraft_model::style::PictureAdjust::default() {
+            return Some(base);
+        }
+        let frame = self.frame.as_ref()?;
+        let seq = frame.seq;
+        if let Some((_, _, tex)) = self.adjusted.borrow().iter().find(|(id, s, _)| *id == shape.id && *s == seq) {
+            return Some(tex.clone());
+        }
+        let rgba = deckcraft_render::adjust_rgba(frame.width, frame.height, &frame.rgba, &p.adjust);
+        let pixels = rgba.as_chunks::<4>().0.iter().map(|c| Color32::from_rgba_premultiplied(c[0], c[1], c[2], c[3])).collect();
+        let image = ColorImage::new([frame.width as usize, frame.height as usize], pixels);
+        let tex = crate::textures::upload_editor(ctx, "cameo-adjusted", image);
+        let mut cache = self.adjusted.borrow_mut();
+        cache.retain(|(id, s, _)| *id != shape.id || *s == seq);
+        cache.push((shape.id, seq, tex.clone()));
+        Some(tex)
     }
 
     /// A sentence for a tooltip or the status bar.
@@ -364,7 +390,7 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
-pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
+pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context) -> Vec<(ShapeId, Vec<egui::Shape>)> {
     if !app.camera.preview_on() {
         app.camera.over.clear();
         return vec![];
@@ -441,6 +467,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if picture_alpha <= 0.0 {
             continue;
         }
+        let texture = app.camera.cameo_texture(shape, ctx).unwrap_or_else(|| texture.clone());
         layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity * ancestor_opacity * picture_alpha, opaque, clip, &to_screen)));
     }
     layers
@@ -1751,7 +1778,8 @@ mod tests {
             view.to_screen(Point::new(x.x + x.w, x.y + x.h)),
         ];
         let (want_min, want_max) = expected.iter().fold((expected[0], expected[0]), |(mn, mx), p| (mn.min(*p), mx.max(*p)));
-        let layers = preview_layers(h.state_mut(), &view);
+        let ctx = h.ctx.clone();
+        let layers = preview_layers(h.state_mut(), &view, &ctx);
         assert_eq!(layers.len(), 1, "one live layer for the Cameo");
         let mesh = mask_of(&layers[0].1).expect("the preview layer has a mask mesh");
         let (got_min, got_max) =
@@ -1965,6 +1993,32 @@ mod tests {
         // 50% off the left starts at half the source (the whole frame, not a zoom in the cover window).
         assert!((u_cropped - 0.5).abs() < 0.01, "crop starts at half the frame (u={u_cropped})");
         assert!(u_cropped - u_plain > 0.05, "crop shifts the sample right (plain u={u_plain}, cropped u={u_cropped})");
+    }
+
+    #[test]
+    fn two_cameos_with_different_corrections_get_distinct_live_textures() {
+        use deckcraft_model::style::{Fill, PictureAdjust, PictureFill};
+        let ctx = egui::Context::default();
+        let image = ColorImage::new([2, 1], vec![Color32::from_rgb(200, 30, 30); 2]);
+        let base = ctx.load_texture("live", image, egui::TextureOptions::NEAREST);
+        let mut host = CameraHost::default();
+        host.texture = Some((1, base.clone()));
+        host.frame = Some(std::sync::Arc::new(CameraFrame {
+            seq: 1,
+            at: web_time::Instant::now(),
+            source_t: None,
+            width: 2,
+            height: 1,
+            rgba: std::sync::Arc::from(vec![200u8, 30, 30, 255, 200, 30, 30, 255]),
+        }));
+        let shape =
+            |id, adjust| Shape { id: ShapeId(id), fill: Some(Fill::Picture(PictureFill { adjust, ..Default::default() })), ..Default::default() };
+        let gray = shape(1, PictureAdjust { grayscale: true, ..Default::default() });
+        let plain = shape(2, PictureAdjust::default());
+        let gray_tex = host.cameo_texture(&gray, &ctx).expect("corrected texture");
+        let plain_tex = host.cameo_texture(&plain, &ctx).expect("base texture");
+        assert_ne!(gray_tex.id(), base.id(), "the corrected Cameo gets its own texture");
+        assert_eq!(plain_tex.id(), base.id(), "uncorrected Cameo keeps the shared texture");
     }
 
     #[test]

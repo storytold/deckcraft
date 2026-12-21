@@ -27,7 +27,7 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     if target != Target::Slides {
         return;
     }
-    let cameos = crate::camera::preview_layers(app, &space.view);
+    let cameos = crate::camera::preview_layers(app, &space.view, ui.ctx());
     let cameo_ids: Vec<deckcraft_model::ShapeId> = cameos.iter().map(|(id, _)| *id).collect();
     let mut cameo_layers: Vec<Vec<egui::Shape>> = cameos.into_iter().map(|(_, shapes)| shapes).collect();
     let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect)> = Vec::new();
