@@ -440,7 +440,7 @@ impl SlideApp {
         // has answered; ⌘Q asks each unsaved presentation in its own window.
         if let Some(mut windows) = self.doc_windows.take() {
             craft::quit::set_peer_windows(ctx, true);
-            if craft::quit::take_quit_asked(ctx) && self.dialogs.closing.is_none() {
+            if craft::ui::runtime::windows::take_peer_quit(ctx) && self.dialogs.closing.is_none() {
                 windows.start_quit();
             }
             windows.step_quit(self, ctx);
