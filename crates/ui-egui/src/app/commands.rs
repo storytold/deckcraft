@@ -124,7 +124,9 @@ impl SlideApp {
                 && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
                     let paste = commands.iter().any(|c| matches!(c.get("id").and_then(Value::as_str), Some("edit.paste" | "edit.pasteSpecial")));
                     let copy = commands.iter().any(|c| matches!(c.get("id").and_then(Value::as_str), Some("edit.copy" | "edit.cut")));
-                    paste && copy
+                    // A paste-only batch changes slides when slides are already on the clipboard; a
+                    // copy-then-paste batch cannot be decided before execution.
+                    paste && (copy || !self.session.clipboard.slides.is_empty())
                 }));
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && pastes_slides && !self.session.clipboard.slides.is_empty() {
             let error = "finish or cancel the recorded take before pasting slides".to_string();
