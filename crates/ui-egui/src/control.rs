@@ -107,7 +107,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "view.reading") {
                 let after_show = app.show.as_ref().map(|show| show.instance);
                 let changed = match id {
-                    "show.subtitles" => app.session.prefs.subtitles != before_prefs,
+                    "show.subtitles" => !app.session.prefs.subtitles.provider_equivalent(&before_prefs),
                     _ => after_show != before_show,
                 };
                 if changed {
