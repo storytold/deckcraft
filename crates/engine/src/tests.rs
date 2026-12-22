@@ -2524,7 +2524,8 @@ fn named_table_cell_formatting_ignores_another_tables_range_or_caret() {
     use deckcraft_model::text::{Align, Anchor};
     for caret in [false, true] {
         let mut s = session();
-        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+        // A real soft wrap gives Line End an upstream affinity; a short final line does not.
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source ".repeat(80)]]));
         let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
         if caret {
             s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
