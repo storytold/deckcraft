@@ -421,7 +421,7 @@ fn open_bytes(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Tell the user which pictures, media and slides a damaged file lost, and mark the copy repaired.
-fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
+pub(crate) fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     if damaged.is_empty() {
         return Ok(());
     }
@@ -946,7 +946,7 @@ fn recovery_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn recovery_open(s: &mut Session, _p: &Value) -> Result<Value> {
     let dir = recovery_dir(s)?;
-    Ok(json!({"opened": crate::recovery::open(s, &dir)?}))
+    Ok(json!(crate::recovery::open(s, &dir)?))
 }
 
 fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {

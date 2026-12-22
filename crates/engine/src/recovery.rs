@@ -18,6 +18,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::{DocState, EngineError, Result, Session};
@@ -188,19 +189,36 @@ pub fn list(dir: &Path) -> Vec<(u64, Value)> {
     out
 }
 
+/// Documents opened by recovery, including losses that require saving a repaired copy.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenReport {
+    pub opened: Vec<usize>,
+    pub damaged_documents: Vec<RecoveredDamage>,
+}
+
+/// Damage in an opened checkpoint, identified by its document index.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveredDamage {
+    pub document: usize,
+    pub damaged_media: Vec<String>,
+}
+
 /// Reopen every entry left by an instance that is no longer running as an unsaved presentation.
 /// Entries stay on disk, now owned by this instance: the presentation keeps the entry's uid, so
 /// the next recovery save replaces the snapshot and saving or closing it removes it. Entries of a
 /// running instance, unreadable entries and entries already open here are left alone. Returns the
-/// opened documents' indices. At most [`MAX_REOPEN`] are opened per start, the newest first; the rest
-/// wait for the next one.
-pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
+/// opened documents' indices and damage diagnostics. Damaged checkpoints open as unassociated
+/// repaired copies; healthy checkpoints remember their original save destination. At most
+/// [`MAX_REOPEN`] are opened per start, the newest first; the rest wait for the next one.
+pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
     let me = instance_id();
-    let mut opened = Vec::new();
+    let mut report = OpenReport::default();
     let mut entries = list(dir);
     entries.sort_by_key(|(uid, meta)| std::cmp::Reverse((meta.get("saved").and_then(Value::as_u64).unwrap_or(0), *uid)));
     for (uid, mut meta) in entries {
-        if opened.len() >= MAX_REOPEN {
+        if report.opened.len() >= MAX_REOPEN {
             break;
         }
         if s.documents().iter().any(|d| d.uid == uid) {
@@ -214,9 +232,9 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
         }
         let (doc, meta_path) = files(dir, uid);
         let Some(bytes) = read_regular(&doc, MAX_ENTRY_BYTES) else { continue };
-        let Ok(mut d) = deckcraft_format::load(&bytes) else { continue };
-        deckcraft_format::repair(&mut d);
-        let path = meta.get("path").and_then(Value::as_str).map(str::to_string);
+        let Ok((d, media)) = deckcraft_format::load_checked(&bytes) else { continue };
+        let damaged = crate::cmd::file::Damage { media, ..Default::default() };
+        let path = meta.get("path").and_then(Value::as_str).filter(|_| damaged.is_empty()).map(str::to_string);
         let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
         // Take the entry over (so another instance starting now leaves it alone), keeping its
         // snapshot until this one writes a newer one.
@@ -232,10 +250,15 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
         // Unsaved: the copy on disk (if any) is older than what was recovered.
         st.saved_doc = std::sync::Arc::new((*st.doc).clone());
         st.revision += 1;
-        opened.push(s.add_document(st));
+        let document = s.add_document(st);
+        report.opened.push(document);
+        crate::cmd::file::report_damage(s, &damaged)?;
+        if !damaged.is_empty() {
+            report.damaged_documents.push(RecoveredDamage { document, damaged_media: damaged.media });
+        }
     }
     remove_stale_locks(dir);
-    Ok(opened)
+    Ok(report)
 }
 
 /// Delete the lock files of instances that are no longer running.
@@ -383,7 +406,7 @@ mod tests {
         assert_eq!(list(&dir).len(), 1);
         // "Crash": a new session reopens it, unsaved, with its slides.
         let mut s2 = Session::new();
-        assert_eq!(open(&mut s2, &dir).unwrap().len(), 1);
+        assert_eq!(open(&mut s2, &dir).unwrap().opened.len(), 1);
         let st = s2.doc().unwrap();
         assert!(st.is_dirty());
         assert_eq!(st.doc.slides.len(), 2);
@@ -391,10 +414,10 @@ mod tests {
         assert_eq!(list(&dir).len(), 1, "the snapshot stays until it is replaced or saved");
         // A second "crash" before any checkpoint: the presentation is recovered again.
         let mut s3 = Session::new();
-        assert_eq!(open(&mut s3, &dir).unwrap().len(), 1);
+        assert_eq!(open(&mut s3, &dir).unwrap().opened.len(), 1);
         assert_eq!(s3.doc().unwrap().doc.slides.len(), 2);
         // Opening again in the same session doesn't duplicate it.
-        assert!(open(&mut s3, &dir).unwrap().is_empty());
+        assert!(open(&mut s3, &dir).unwrap().opened.is_empty());
         // Saving the recovered presentation drops the entry.
         s3.recovery_dir = Some(dir.clone());
         let path = dir.join("saved.deckcraft");
@@ -459,7 +482,9 @@ mod tests {
         std::fs::write(dir.join("7.deckcraft"), b"not a presentation").unwrap();
         std::fs::write(dir.join("7.json"), b"[1, 2]").unwrap();
         let mut s = Session::new();
-        assert!(open(&mut s, &dir).unwrap().is_empty());
+        assert!(open(&mut s, &dir).unwrap().opened.is_empty());
+        assert_eq!(std::fs::read(dir.join("7.deckcraft")).unwrap(), b"not a presentation");
+        assert_eq!(std::fs::read(dir.join("7.json")).unwrap(), b"[1, 2]");
         s.recovery_dir = Some(dir.clone());
         let v = s.execute("file.recovery.list", &json!({})).unwrap();
         assert_eq!(v.as_array().map(Vec::len), Some(1));
@@ -511,7 +536,7 @@ mod tests {
         let d = dir.clone();
         std::thread::spawn(move || {
             let mut s2 = Session::new();
-            let _ = tx.send(open(&mut s2, &d).map(|v| v.len()).unwrap_or(0));
+            let _ = tx.send(open(&mut s2, &d).map(|v| v.opened.len()).unwrap_or(0));
         });
         let n = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("recovery hung");
         assert_eq!(n, MAX_REOPEN);
