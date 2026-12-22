@@ -39,6 +39,8 @@ impl InkMode {
 /// One live stroke on the show canvas, in normalized slide coordinates.
 #[derive(Clone, Debug)]
 pub(crate) struct InkStroke {
+    /// Identity shared with the visible stroke and its staged copy in the take.
+    pub id: Option<u64>,
     pub points: Vec<Pos2>,
     pub mode: InkMode,
     pub color: Rgba,
@@ -153,6 +155,10 @@ pub struct Show {
     /// A dot that follows the pointer and leaves no ink (`Cmd/Ctrl+L`).
     laser: bool,
     strokes: Vec<Vec<Point>>,
+    /// Identity of each visible stroke, aligned with `strokes`.
+    stroke_ids: Vec<Option<u64>>,
+    /// Allocator for stroke identities across takes.
+    next_ink_id: u64,
     /// The ink tool selected for the show or the recording toolbar.
     ink_mode: InkMode,
     /// The colour the pen and highlighter draw with.
@@ -162,8 +168,8 @@ pub struct Show {
     ink_width: f64,
     /// Ink with tool, colour and timestamp, kept for a recorded take.
     ink_strokes: Vec<InkStroke>,
-    /// Pen strokes kept while recording, in slide points with the time drawn.
-    recorded: Vec<(usize, Vec<(f64, f64)>, InkMode, Rgba, f64, u32)>,
+    /// Pen strokes kept while recording, in slide points with the time drawn and their identity.
+    recorded: Vec<(usize, Vec<(f64, f64)>, InkMode, Rgba, f64, u32, Option<u64>)>,
     /// Laser samples on the current slide, and the traces saved with a take.
     laser_live: Vec<(f64, f64, u32)>,
     laser_saved: Vec<(usize, Vec<(f64, f64, u32)>)>,
@@ -362,6 +368,8 @@ impl Show {
             pen: false,
             laser: false,
             strokes: vec![],
+            stroke_ids: vec![],
+            next_ink_id: 1,
             ink_mode: InkMode::Arrow,
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
             ink_width: 2.25,
@@ -820,7 +828,7 @@ impl Show {
     }
 
     /// Remove the stroke under `at` (slide points) from the visible and recorded buffers.
-    pub(crate) fn erase_stroke(&mut self, at: (f64, f64), width: f64, height: f64) -> bool {
+    pub(crate) fn erase_stroke(&mut self, at: (f64, f64), _width: f64, _height: f64) -> bool {
         const RADIUS: f64 = 12.0;
         let segment_distance = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
@@ -835,20 +843,13 @@ impl Show {
                 || (pts.len() == 1 && (pts[0].0 - at.0).hypot(pts[0].1 - at.1) <= RADIUS)
         });
         let Some(index) = hit else { return false };
-        let stroke = self.strokes.remove(index);
-        if width > 0.0 && height > 0.0 {
-            let norm: Vec<egui::Pos2> = stroke.iter().map(|p| egui::pos2((p.x / width) as f32, (p.y / height) as f32)).collect();
-            if let Some(ink) = self.ink_strokes.iter().position(|ink| {
-                ink.points.len() == norm.len() && ink.points.iter().zip(&norm).all(|(a, b)| (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3)
-            }) {
+        self.strokes.remove(index);
+        let id = if index < self.stroke_ids.len() { self.stroke_ids.remove(index) } else { None };
+        if let Some(id) = id {
+            if let Some(ink) = self.ink_strokes.iter().position(|ink| ink.id == Some(id)) {
                 self.ink_strokes.remove(ink);
             }
-            let slide = self.state.slide;
-            if let Some(recorded) = self.recorded.iter().position(|(s, pts, ..)| {
-                *s == slide
-                    && pts.len() == stroke.len()
-                    && pts.iter().zip(&stroke).all(|((x, y), p)| (x - p.x).abs() < 1e-3 && (y - p.y).abs() < 1e-3)
-            }) {
+            if let Some(recorded) = self.recorded.iter().position(|(_, _, _, _, _, _, stroke_id)| *stroke_id == Some(id)) {
                 self.recorded.remove(recorded);
             }
         }
@@ -875,7 +876,7 @@ impl Show {
                 }
             }
             if pts.len() >= 2 {
-                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
+                self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms), stroke.id));
             }
         }
     }
@@ -1008,6 +1009,7 @@ impl Show {
                 self.step_end = now;
                 self.media_clock = None;
                 self.strokes.clear();
+                self.stroke_ids.clear();
                 if self.preview_only {
                     return false;
                 }
@@ -1562,7 +1564,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
     let mut cut = 0usize;
     let mut recorded_narration = 0usize;
     if show.record {
-        for (i, pts, mode, color, width, at_ms) in &show.recorded {
+        for (i, pts, mode, color, width, at_ms, _) in &show.recorded {
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
             commands.push(json!({"id": "ink.stroke", "params": {
                 "index": i,

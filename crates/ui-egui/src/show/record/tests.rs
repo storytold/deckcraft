@@ -25,7 +25,9 @@ fn erasing_a_staged_stroke_removes_it_from_the_take() {
     let (w, h) = (doc.slide_size.width, doc.slide_size.height);
     let pts = vec![deckcraft_geom::Point::new(10.0, 10.0), deckcraft_geom::Point::new(50.0, 50.0)];
     show.strokes.push(pts.clone());
+    show.stroke_ids.push(Some(1));
     show.ink_strokes.push(crate::show::InkStroke {
+        id: Some(1),
         points: pts.iter().map(|p| egui::pos2((p.x / w) as f32, (p.y / h) as f32)).collect(),
         mode: crate::show::InkMode::Pen,
         color: deckcraft_color::Rgba::rgb(0, 0, 0),
@@ -37,6 +39,54 @@ fn erasing_a_staged_stroke_removes_it_from_the_take() {
     assert_eq!(show.recorded.len(), 1);
     assert!(show.erase_stroke((30.0, 30.0), w, h));
     assert!(show.recorded.is_empty(), "erasing the visible stroke removes its staged copy too");
+}
+
+#[test]
+fn erasing_an_earlier_stroke_keeps_a_staged_stroke_over_the_same_points() {
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let pts = vec![deckcraft_geom::Point::new(10.0, 10.0), deckcraft_geom::Point::new(50.0, 50.0)];
+    show.strokes.push(pts.clone());
+    show.stroke_ids.push(Some(1));
+    show.strokes.push(pts.clone());
+    show.stroke_ids.push(Some(2));
+    show.ink_strokes.push(crate::show::InkStroke {
+        id: Some(2),
+        points: pts.iter().map(|p| egui::pos2((p.x / w) as f32, (p.y / h) as f32)).collect(),
+        mode: crate::show::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    show.stash_ink(&doc, 0, true, 1.0);
+    assert!(show.erase_stroke((30.0, 30.0), w, h));
+    assert_eq!(show.strokes.len(), 1, "only the first visible stroke is erased");
+    assert_eq!(show.recorded.len(), 1, "the staged stroke at the same points is kept");
+}
+
+#[test]
+fn erasing_a_staged_stroke_whose_stored_points_were_truncated_removes_it() {
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let pts: Vec<deckcraft_geom::Point> = (0..5000).map(|i| deckcraft_geom::Point::new(10.0 + f64::from(i % 40), 10.0)).collect();
+    show.strokes.push(pts.clone());
+    show.stroke_ids.push(Some(1));
+    show.ink_strokes.push(crate::show::InkStroke {
+        id: Some(1),
+        points: pts.iter().take(4096).map(|p| egui::pos2((p.x / w) as f32, (p.y / h) as f32)).collect(),
+        mode: crate::show::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    show.stash_ink(&doc, 0, true, 1.0);
+    assert_eq!(show.recorded.len(), 1);
+    assert!(show.erase_stroke((20.0, 10.0), w, h));
+    assert!(show.recorded.is_empty(), "identity removes the truncated staged copy too");
 }
 
 #[test]

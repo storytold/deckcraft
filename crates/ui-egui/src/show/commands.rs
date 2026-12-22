@@ -201,6 +201,7 @@ pub(crate) fn run_command(
         }
         EraseInk => {
             show.strokes.clear();
+            show.stroke_ids.clear();
             show.ink_strokes.clear();
             show.recorded.retain(|(slide, ..)| *slide != show.state.slide);
             None
