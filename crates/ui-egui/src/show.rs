@@ -635,7 +635,12 @@ impl Show {
     pub(crate) fn unmute_narration(&mut self, slide: usize, elapsed: f64) {
         let Some((muted_slide, start)) = self.narration_muted.take() else { return };
         let end = elapsed.max(0.0);
-        let secs = if muted_slide == slide { (end - start).max(0.0) } else { end }.clamp(0.0, 600.0);
+        let secs = if muted_slide == slide { (end - start).max(0.0) } else { 0.0 }.clamp(0.0, 600.0);
+        self.pad_narration(slide, secs);
+    }
+
+    fn pad_narration(&mut self, slide: usize, secs: f64) {
+        let secs = secs.clamp(0.0, 600.0);
         if secs <= 0.0 {
             return;
         }
@@ -651,6 +656,16 @@ impl Show {
             }
             None => self.narration.push((slide, rate, vec![0.0; want])),
         }
+    }
+
+    /// Close a mute interval at a slide change: pad the departing slide with its muted seconds
+    /// and reopen the interval on the destination when capture remains muted.
+    fn finalize_mute_for_slide_change(&mut self, now: f64, destination: usize) {
+        let Some((muted_slide, start)) = self.narration_muted.take() else { return };
+        let elapsed = (now - self.slide_start).max(0.0);
+        let secs = if muted_slide == self.state.slide { (elapsed - start).max(0.0) } else { elapsed };
+        self.pad_narration(muted_slide, secs);
+        self.narration_muted = Some((destination, 0.0));
     }
 
     /// Open the microphone for a take started by the Record view. The switch may be off; the
@@ -947,6 +962,7 @@ impl Show {
                 // The old slide's structured ink belongs to the old slide: stash it before the
                 // index changes, or it would be painted and saved on the new slide.
                 if self.keeps_recording() {
+                    self.finalize_mute_for_slide_change(now, i);
                     self.stash_ink(doc, self.state.slide, true, now);
                 }
                 self.slide_start = now;

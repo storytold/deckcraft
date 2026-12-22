@@ -1386,14 +1386,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut host = started(&fake);
         host.tick(&ctx);
-        // Ten frames, two buffered slots: the burst cannot grow the backlog.
+        // Ten frames: the shared latest frame wins without a backlog.
         for _ in 0..10 {
             fake.push_frame();
         }
         host.tick(&ctx);
         let shown = host.frame().expect("a frame");
-        assert_eq!(shown.seq, 1, "only the first two frames fit; the newest buffered is seq 1");
-        // Draining makes room for the next two.
+        assert_eq!(shown.seq, 9, "the newest frame is kept");
         fake.push_frame();
         fake.push_frame();
         host.tick(&ctx);

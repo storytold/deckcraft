@@ -318,6 +318,8 @@ pub mod testing {
         /// The running session's terminal slot, so a failure that finds the bounded queue full is
         /// still reported instead of vanishing with the sender.
         terminal: Option<Arc<Mutex<Option<CameraError>>>>,
+        /// The running session's newest-frame mailbox.
+        latest: Option<Arc<Mutex<Option<CameraFrame>>>>,
         /// Events delivered as soon as a session starts.
         script: Vec<CameraEvent>,
         /// Camera frames delivered as soon as a session starts.
@@ -336,6 +338,7 @@ pub mod testing {
                 stops: 0,
                 sender: None,
                 terminal: None,
+                latest: None,
                 script: Vec::new(),
                 frames_on_start: 1,
                 width: 320,
@@ -393,6 +396,18 @@ pub mod testing {
         /// Deliver an event to the running session, if any. A full channel drops it, exactly as
         /// the real preview does.
         pub fn emit(&self, event: CameraEvent) {
+            if let CameraEvent::Frame(frame) = event {
+                let latest = self.lock().latest.clone();
+                if let Some(latest) = latest {
+                    *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame);
+                    return;
+                }
+                let sender = self.lock().sender.clone();
+                if let Some(tx) = sender {
+                    let _ = tx.try_send(CameraEvent::Frame(frame));
+                }
+                return;
+            }
             let sender = self.lock().sender.clone();
             if let Some(tx) = sender {
                 let _ = tx.try_send(event);
@@ -401,13 +416,15 @@ pub mod testing {
 
         /// Deliver one RGBA frame to the running session. Returns it so a test can compare.
         pub fn push_frame(&self) -> CameraFrame {
-            let (frame, sender) = {
+            let (frame, sender, latest) = {
                 let mut st = self.lock();
                 let seq = st.seq;
                 st.seq = st.seq.wrapping_add(1);
-                (make_frame(seq, st.width, st.height), st.sender.clone())
+                (make_frame(seq, st.width, st.height), st.sender.clone(), st.latest.clone())
             };
-            if let Some(tx) = sender {
+            if let Some(latest) = latest {
+                *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(frame.clone());
+            } else if let Some(tx) = sender {
                 let _ = tx.try_send(CameraEvent::Frame(frame.clone()));
             }
             frame
@@ -492,10 +509,12 @@ pub mod testing {
             // and latest-wins, as before.
             let (tx, rx) = mpsc::sync_channel((1 + script.len() + frames as usize).max(2));
             let terminal = Arc::new(Mutex::new(None));
+            let latest = Arc::new(Mutex::new(None));
             {
                 let mut st = self.lock();
                 st.sender = Some(tx.clone());
                 st.terminal = Some(terminal.clone());
+                st.latest = Some(latest.clone());
             }
             let _ = tx.try_send(CameraEvent::Opened(info_for(&device, width, height)));
             for event in script {
@@ -506,13 +525,14 @@ pub mod testing {
                 seq = seq.wrapping_add(1);
             }
             self.lock().seq = seq;
-            Ok(CameraSession { started_at: Instant::now(), events: rx, latest: std::sync::Arc::new(std::sync::Mutex::new(None)), terminal })
+            Ok(CameraSession { started_at: Instant::now(), events: rx, latest, terminal })
         }
 
         fn stop(&mut self) {
             let mut st = self.lock();
             st.stops = st.stops.saturating_add(1);
             st.sender = None;
+            st.latest = None;
         }
     }
 }
