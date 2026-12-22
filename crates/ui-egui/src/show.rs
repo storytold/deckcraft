@@ -93,6 +93,8 @@ pub struct Show {
     pub rehearse: bool,
     /// Preview from the Record tab: plays recorded timings and narration, saving nothing.
     pub recording_preview: bool,
+    /// Transition-only preview requested by the control channel or Transitions ribbon.
+    pub transition_preview: bool,
     /// Record Slide Show: keep timings, narration, ink and laser when the show ends.
     pub record: bool,
     /// The Record view moves its state out while it draws, so capture paths use this flag.
@@ -324,6 +326,7 @@ impl Show {
             rehearse: false,
             keep_cursor: false,
             recording_preview: false,
+            transition_preview: false,
             record: false,
             capturing: false,
             record_view: record::RecordView::default(),
@@ -401,6 +404,7 @@ impl Show {
             None
         };
         self.preview_only = true;
+        self.transition_preview = true;
         self.slide_start = now;
         self.step_start = now;
         self.step_end = now;
@@ -573,7 +577,7 @@ impl Show {
 
     /// A Record preview plays the deck's narration even when Play Narrations is off.
     fn without_narration(&self, doc: &Presentation) -> bool {
-        doc.show.without_narration && !self.recording_preview
+        doc.show.without_narration && !(self.recording_preview && !self.transition_preview)
     }
     /// Whether hidden logic still has time-driven work and should keep requesting wake-ups.
     #[allow(dead_code)]

@@ -213,7 +213,22 @@ impl SlideApp {
     pub fn close_presentation(&mut self) {
         match self.session.active() {
             None => {}
-            Some(d) if d.is_dirty() => self.start_closing(craft::quit::CloseScope::Close, vec![d.uid]),
+            Some(d) if d.is_dirty() => {
+                let uid = d.uid;
+                if let Some(mut show) = self.show.take() {
+                    if show.doc_uid == uid && !show.ended {
+                        let now = show.close_time();
+                        let _ = crate::show::stage_detached_take(self, &mut show, now);
+                    } else {
+                        self.show = Some(show);
+                    }
+                    if self.show.is_none() && show.mic_tried {
+                        self.stop_mic();
+                        self.media.stop_owned(crate::media::Owner::Show);
+                    }
+                }
+                self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
+            }
             Some(_) => {
                 // Closing the deck a running show belongs to must not discard an open take:
                 // stage it as a recovery payload before the document disappears.
