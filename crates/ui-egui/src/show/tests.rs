@@ -223,6 +223,11 @@ fn exporting_a_deckcraft_file_includes_the_committed_take() {
     let written = files.written();
     assert_eq!(written.len(), 1);
     let exported = files.file(&written[0]).unwrap();
+    assert_eq!(
+        h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "export committed the staged take"
+    );
     let expected = deckcraft_engine::cmd::file::save_bytes(&h.state().session.active().unwrap().doc, "deckcraft").unwrap();
     assert_eq!(exported, expected, "the exported package includes the take committed before serialization");
 }
@@ -251,6 +256,31 @@ fn close_dialog_commits_a_staged_take_before_prompting() {
         "the prompt asks about the document holding the take"
     );
     assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the dirty document still prompts");
+}
+
+/// The Quit dialog preserves a staged take before opening its prompt.
+#[test]
+fn quit_dialog_commits_a_staged_take_before_prompting() {
+    let mut h = harness(deckcraft_engine::Session::with_new(), Services::default());
+    h.run_steps(2);
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.slide_start = 0.0;
+    show.last_now = 1.0;
+    h.state_mut().show = Some(show);
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "quit"})).expect("quit dialog").expect("dialog opened");
+    h.run_steps(4);
+    assert!(h.state().show.is_none(), "the staged take was committed, not dropped");
+    assert_eq!(
+        h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the Quit prompt asks about the document holding the take"
+    );
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the take makes the document prompt");
 }
 
 /// Save All refuses to lose a staged take while its document already has a save pending.

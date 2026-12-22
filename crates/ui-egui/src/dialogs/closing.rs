@@ -15,12 +15,11 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
-    if scope == CloseScope::Close
-        && let Some(uid) = app.session.active().map(|doc| doc.uid)
-        && let Err(message) = app.commit_take_before_save(Some(uid))
-    {
-        return Err(message);
-    }
+    let settle = match scope {
+        CloseScope::Close => app.commit_take_before_save(app.session.active().map(|doc| doc.uid)),
+        _ => app.commit_take_before_save(None),
+    };
+    settle?;
     let uids = match scope {
         CloseScope::Close => app.session.active().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).into_iter().collect(),
         _ => app.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect(),
