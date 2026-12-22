@@ -294,12 +294,12 @@ mod tests {
         image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 80, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
         let mut s = Session::with_new();
         s.execute("insert.picture", &json!({"name": "generated.png", "data": crate::cmd::base64_encode(&png.into_inner())})).unwrap();
-        s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 300, 200, 60], "text": "Original generated recovery text"}))
-            .unwrap();
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 300, 200, 60], "text": "Original generated recovery text"})).unwrap();
         if linked_only {
             s.edit(|doc, _| {
                 doc.media[0].link = Some("https://example.invalid/generated.png".into());
                 doc.media[0].data = std::sync::Arc::new(Vec::new());
+                Ok(())
             })
             .unwrap();
         }
