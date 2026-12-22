@@ -391,6 +391,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // Resume starts a fresh capture buffer: pause drained the old one and stopped the device.
     // A failed open is reflected in the control instead of claiming "Microphone on".
     if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
+        // Automatic startup after devices reconnect closes the initial mute interval opened by
+        // `start_take`, so spoken audio is not recorded as silence.
+        if show.narration_muted.is_some() {
+            show.unmute_narration(show.state.slide, now - show.slide_start);
+        }
         show.start_mic_capture(&mut app.services.mic);
     }
     // The native start is asynchronous: an open can fail after `mic_ok` was set for the take.
