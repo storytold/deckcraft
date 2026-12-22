@@ -703,7 +703,7 @@ pub struct Comment {
     pub shape: Option<ShapeId>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Slide {
     pub id: SlideId,
@@ -734,6 +734,43 @@ pub struct Slide {
     /// Laser pointer recorded with the slide. Empty when the show was not recording one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub laser: Option<LaserTrace>,
+    /// In-memory identity of this slide instance; preserved by cloning/editing, fresh for a newly
+    /// created or loaded slide, and never serialized.
+    #[serde(skip, default = "fresh_slide_instance")]
+    pub instance: u64,
+}
+
+fn fresh_slide_instance() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Slide {
+    /// A fresh in-memory slide-instance identity.
+    pub fn fresh_instance() -> u64 {
+        fresh_slide_instance()
+    }
+}
+
+impl PartialEq for Slide {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && self.layout == other.layout
+            && self.name == other.name
+            && self.shapes == other.shapes
+            && self.background == other.background
+            && self.hidden == other.hidden
+            && self.show_master_shapes == other.show_master_shapes
+            && self.transition == other.transition
+            && self.animations == other.animations
+            && self.notes == other.notes
+            && self.has_notes_slide == other.has_notes_slide
+            && self.comments == other.comments
+            && self.color_map == other.color_map
+            && self.tags == other.tags
+            && self.raw_ext == other.raw_ext
+            && self.laser == other.laser
+    }
 }
 
 impl Default for Slide {
@@ -755,6 +792,7 @@ impl Default for Slide {
             tags: vec![],
             raw_ext: None,
             laser: None,
+            instance: fresh_slide_instance(),
         }
     }
 }

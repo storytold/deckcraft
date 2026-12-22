@@ -140,12 +140,14 @@ fn take_binding_rejects_a_replacement_slide_with_a_reused_id() {
     show.record_view.captured = true;
     show.timings = vec![(0, 1.0)];
     show.bind_take_slide(&doc, 0);
-    let mut replacement = (*doc.slides[0]).clone();
-    replacement.id = doc.slides[0].id;
-    replacement.shapes.clear();
+    let mut edited_slide = (*doc.slides[0]).clone();
+    edited_slide.name = "script edit".into();
+    let mut edited = (*doc).clone();
+    edited.slides[0] = std::sync::Arc::new(edited_slide);
+    assert!(super::take_slides_match(&show, &edited), "normal content edits keep the slide identity");
+    let replacement = deckcraft_model::Slide { id: doc.slides[0].id, ..Default::default() };
     let mut changed = (*doc).clone();
     changed.slides[0] = std::sync::Arc::new(replacement);
-    assert!(super::take_slides_match(&show, &doc), "the original instance matches");
     assert!(!super::take_slides_match(&show, &changed), "a replacement slide with the same id does not match");
 }
 
