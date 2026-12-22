@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace",
             ["Home", "Editing"],
             None,
-            "{text, with, matchCase?, wholeWords?, at?: a text.find match (replace just that one; default: replace all)} → {replaced}",
+            "{text, with, matchCase?, wholeWords?, at?: a text.find match (omitted/null: replace all)} → {replaced}. A non-null at must be a valid complete location; malformed or partial targets are refused before any edit.",
             has_doc,
             replace
         ),
@@ -177,15 +177,15 @@ impl Target {
             return Err(bad("text.replace", "`at` must be an object or null"));
         }
         let index = |value: Option<&Value>, key: &str| {
-            value.and_then(Value::as_u64).and_then(|n| usize::try_from(n).ok()).ok_or_else(|| bad("text.replace", format!("`at.{key}` must be a nonnegative integer index")))
+            value
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad("text.replace", format!("`at.{key}` must be a nonnegative integer index")))
         };
         let shape = match v.get("shape") {
             None | Some(Value::Null) => None,
             Some(value) => Some(
-                value
-                    .as_u64()
-                    .filter(|id| u32::try_from(*id).is_ok())
-                    .ok_or_else(|| bad("text.replace", "`at.shape` must be a shape ID or null"))?,
+                value.as_u64().filter(|id| u32::try_from(*id).is_ok()).ok_or_else(|| bad("text.replace", "`at.shape` must be a shape ID or null"))?,
             ),
         };
         let cell = match v.get("cell") {
