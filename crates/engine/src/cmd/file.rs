@@ -72,7 +72,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(query "file.recovery.list", "Recovered Presentations", [], None, "{} → [{uid, path, title, saved}]", always, recovery_list),
         cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index]}", always, recovery_open),
         cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else all)}", always, recovery_discard),
-        cmd!(noundo "file.revert", "Revert", [], None, "{}", has_doc, revert),
+        cmd!(noundo "file.revert", "Revert", [], None, "{}", can_revert, revert),
         cmd!(noundo "window.next", "Next Window", ["Window"], Some("Cmd+`"), "{index?}", has_doc, next_window),
     ]
 }
@@ -902,9 +902,16 @@ fn properties(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(serde_json::to_value(&s.doc()?.doc.props).unwrap_or_default())
 }
 
+const NO_SAVED_BASELINE: &str = "no saved state is available for this recovered presentation; save it first";
+
+fn can_revert(s: &Session) -> std::result::Result<(), String> {
+    let st = s.active().ok_or_else(|| "no presentation open".to_string())?;
+    if st.saved_doc.is_some() { Ok(()) } else { Err(NO_SAVED_BASELINE.into()) }
+}
+
 fn revert(s: &mut Session, _p: &Value) -> Result<Value> {
     let st = s.doc_mut()?;
-    st.doc = st.saved_doc.clone();
+    st.doc = st.saved_doc.as_ref().ok_or_else(|| EngineError::Other(NO_SAVED_BASELINE.into()))?.clone();
     st.history = crate::History { limit: st.history.limit, ..Default::default() };
     st.revision += 1;
     ok()
@@ -1038,7 +1045,7 @@ where
 /// Leaves later edits dirty and never switches or redirects a closed document.
 pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
     let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
-    st.saved_doc = snapshot;
+    st.saved_doc = Some(snapshot);
     if path.is_some() {
         st.path = path;
         st.opened_format = None;

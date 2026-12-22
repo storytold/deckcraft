@@ -222,7 +222,8 @@ pub struct DocState {
     /// Directory of a PowerPoint file opened from disk, used only as a picker hint.
     pub powerpoint_source_directory: Option<std::path::PathBuf>,
     pub revision: u64,
-    pub saved_doc: Arc<Presentation>,
+    /// The pristine opening or most recently saved snapshot; recovery has no saved baseline.
+    pub saved_doc: Option<Arc<Presentation>>,
     /// The themes read when this document opened, keyed by its original masters.
     opened_themes: Vec<cmd::design::OpenedTheme>,
     pub interaction: Option<Interaction>,
@@ -264,7 +265,7 @@ impl DocState {
     pub fn new(doc: Presentation, path: Option<String>, title: String) -> Self {
         let doc = Arc::new(doc);
         DocState {
-            saved_doc: doc.clone(),
+            saved_doc: Some(doc.clone()),
             opened_themes: Vec::new(),
             doc,
             selection: Selection::default(),
@@ -287,7 +288,7 @@ impl DocState {
         }
     }
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.doc, &self.saved_doc)
+        self.saved_doc.as_ref().is_none_or(|saved| !Arc::ptr_eq(&self.doc, saved))
     }
     pub fn title(&self) -> String {
         self.path

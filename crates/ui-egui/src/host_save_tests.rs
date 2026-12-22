@@ -262,7 +262,7 @@ fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
     let original = app.session.documents().iter().find(|d| d.uid == uid).unwrap();
     assert!(original.is_dirty());
     assert!(Arc::ptr_eq(&original.doc, &edited));
-    assert!(Arc::ptr_eq(&original.saved_doc, &serialized));
+    assert!(original.saved_doc.as_ref().is_some_and(|saved| Arc::ptr_eq(saved, &serialized)));
     let written = files.file(Path::new(name)).unwrap();
     let reopened = deckcraft_engine::cmd::file::loaded_file(name, &written).unwrap();
     assert_eq!(reopened.doc.slides.len(), serialized.slides.len());

@@ -229,8 +229,8 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<Vec<usize>> {
         }
         let mut st = DocState::new(d, path, format!("{title} (Recovered)"));
         st.uid = uid;
-        // Unsaved: the copy on disk (if any) is older than what was recovered.
-        st.saved_doc = std::sync::Arc::new((*st.doc).clone());
+        // The checkpoint has no saved baseline, even when its original path still exists.
+        st.saved_doc = None;
         st.revision += 1;
         opened.push(s.add_document(st));
     }
@@ -374,8 +374,14 @@ mod tests {
             assert!(checkpoint.exists(), "{case}");
 
             // A successful presentation save is the first real baseline available to Revert.
-            let destination = base.join("saved.deckcraft");
-            recovered.execute("file.saveAs", &json!({"path": destination.to_string_lossy()})).unwrap();
+            let destination = if case == "named" {
+                recovered.execute("file.save", &json!({})).unwrap();
+                original.clone()
+            } else {
+                let path = base.join("saved.deckcraft");
+                recovered.execute("file.saveAs", &json!({"path": path.to_string_lossy()})).unwrap();
+                path
+            };
             assert!(!recovered.doc().unwrap().is_dirty(), "{case}");
             assert!(!checkpoint.exists(), "{case}");
             let saved = recovered.doc().unwrap().doc.clone();
@@ -410,12 +416,15 @@ mod tests {
         let bytes = deckcraft_format::save(&serialized).unwrap();
         recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
         let newer = recovered.doc().unwrap().doc.clone();
+        recovered.execute("file.recovery.save", &json!({})).unwrap();
+        let checkpoint = files(&dir, uid).0;
+        let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
         let destination = base.join("captured.deckcraft");
         std::fs::write(&destination, bytes).unwrap();
         crate::cmd::file::mark_saved_snapshot(&mut recovered, uid, serialized.clone(), Some(destination.to_string_lossy().into_owned())).unwrap();
         assert!(Arc::ptr_eq(&recovered.doc().unwrap().doc, &newer));
         assert!(recovered.doc().unwrap().is_dirty());
-        assert!(files(&dir, uid).0.exists(), "saving an older snapshot must keep the newer checkpoint");
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes, "saving an older snapshot must keep the newer checkpoint");
         recovered.execute("edit.undo", &json!({})).unwrap();
         assert!(!recovered.doc().unwrap().is_dirty(), "Undo can reach a genuinely saved snapshot");
         recovered.execute("edit.redo", &json!({})).unwrap();
