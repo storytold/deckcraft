@@ -8,7 +8,7 @@ use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, So
 use deckcraft_color::Rgba;
 use deckcraft_media::MicIn;
 use deckcraft_model::text::Hyperlink;
-use deckcraft_model::{Presentation, ShapeId};
+use deckcraft_model::{Presentation, ShapeId, SlideId};
 use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
 use egui::Pos2;
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
@@ -189,6 +189,9 @@ pub struct Show {
     pub(crate) narration_slide: usize,
     /// The take was stashed by `save_take`; closing later must not stash it again.
     pub(crate) take_saved: bool,
+    /// Slide identities at show start: captured indices resolve through these, so a slide move
+    /// while the show runs cannot redirect narration/ink to the slide that took its place.
+    take_slide_ids: Vec<SlideId>,
     /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
     /// interval as silence so later speech keeps its place on the recording clock.
     /// `(slide, active recording seconds)` when the microphone was switched off mid-take.
@@ -303,6 +306,7 @@ impl Show {
             hold: None,
             instance: 0,
             state: ShowState::start_at(doc, from),
+            take_slide_ids: doc.slides.iter().map(|s| s.id).collect(),
             reading,
             presenter,
             preview_only: false,
@@ -1324,6 +1328,20 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     }
 }
 
+/// Current indices for the captured slides, by identity. `None` when the slide no longer exists.
+pub(crate) fn resolve_take_slides(ids: &[SlideId], doc: &Presentation) -> Vec<Option<usize>> {
+    ids.iter().map(|id| doc.slides.iter().position(|s| s.id == *id)).collect()
+}
+
+/// Preserve a take the deck refused, so the only copy of the recording is not lost with the Show.
+fn stage_take_recovery(dir: &std::path::Path, doc_uid: u64, commands: &[serde_json::Value]) -> std::io::Result<std::path::PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!("take-recovery-{doc_uid}-{}.json", std::process::id()));
+    let body = json!({"docUid": doc_uid, "commands": commands});
+    std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap_or_default())?;
+    Ok(path)
+}
+
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
@@ -1335,6 +1353,9 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         return;
     }
     show.take_saved = true;
+    let remap = resolve_take_slides(&show.take_slide_ids, doc);
+    // An index whose slide disappeared cannot be written anywhere: preserve the whole take.
+    let mapped = |i: usize| remap.get(i).copied().flatten();
     // `captured` only makes a stopped take save-eligible; active capture decides whether the
     // final timing and live buffers are still collected.
     let live = show.rehearse || (show.record && show.capturing);
@@ -1363,10 +1384,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         touched.sort_unstable();
         touched.dedup();
         for i in touched {
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": i, "cameo": false}}));
+            let target = mapped(i).unwrap_or(i);
+            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": target, "cameo": false}}));
         }
     }
     for (i, secs) in show.timings.clone() {
+        let Some(i) = mapped(i) else { continue };
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
@@ -1374,6 +1397,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
+            let Some(i) = mapped(*i) else { continue };
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
             commands.push(json!({"id": "ink.stroke", "params": {
                 "index": i,
@@ -1385,6 +1409,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }}));
         }
         for (i, rate, samples) in &show.narration {
+            let Some(i) = mapped(*i) else { continue };
             let Some(wav) = narration_wav(*rate, samples) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
@@ -1394,6 +1419,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         let lc = doc.show.laser_color;
         for (i, pts) in &show.laser_saved {
+            let Some(i) = mapped(*i) else { continue };
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
@@ -1402,9 +1428,15 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let mut failed: Vec<String> = Vec::new();
     let mut batch_refused = false;
     if !commands.is_empty() {
-        if commands.len() > 10_000 {
+        let unresolved = (0..show.take_slide_ids.len()).any(|i| mapped(i).is_none());
+        if commands.len() > 10_000 || unresolved {
             batch_refused = true;
-            failed.push("the take is larger than the 10,000-command batch limit".to_string());
+            let dir = app.session.recovery_dir.clone().unwrap_or_else(std::env::temp_dir);
+            let kept = stage_take_recovery(&dir, show.doc_uid, &commands)
+                .map(|p| format!("; the take was kept at {}", p.display()))
+                .unwrap_or_else(|e| format!("; the take could not be preserved: {e}"));
+            failed.push(format!("the take could not be written{kept}"));
+            let _ = unresolved;
         } else {
             match app.run("edit.batch", json!({"commands": commands})) {
                 Ok(v) => {

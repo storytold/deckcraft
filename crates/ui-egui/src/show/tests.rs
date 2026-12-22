@@ -1917,3 +1917,35 @@ fn unmuting_preserves_the_muted_interval_as_silence() {
     assert!(show.narration[0].2[100..].iter().all(|v| *v == 0.0), "the inserted interval is silence");
     let _ = json!({});
 }
+
+/// A slide move while a take runs must not redirect the take: captured indices resolve through
+/// the slide identities snapshotted at show start.
+#[test]
+fn captured_slides_follow_their_identities_after_a_move() {
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    let before = s.active().unwrap().doc.clone();
+    let ids: Vec<deckcraft_model::SlideId> = before.slides.iter().map(|sl| sl.id).collect();
+    s.execute("slide.move", &json!({"from": 2, "to": 0})).unwrap();
+    let after = s.active().unwrap().doc.clone();
+    let map = super::resolve_take_slides(&ids, &after);
+    assert_eq!(map.len(), 3);
+    assert_eq!(map[2], Some(0), "the moved slide keeps its identity at the new index");
+    assert_eq!(map[0], Some(1), "the old first slide shifted down, not replaced");
+    let mut seen: Vec<usize> = map.iter().flatten().copied().collect();
+    seen.sort_unstable();
+    assert_eq!(seen, vec![0, 1, 2], "every captured slide still resolves uniquely");
+}
+
+/// A refused take keeps a replayable command file instead of vanishing with the Show.
+#[test]
+fn a_refused_take_is_staged_to_a_recovery_file() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-take-recovery-test-{}", std::process::id()));
+    let commands = vec![json!({"id": "ink.stroke", "params": {"index": 0}})];
+    let path = super::stage_take_recovery(&dir, 7, &commands).expect("recovery file");
+    let body = std::fs::read_to_string(&path).expect("kept");
+    assert!(body.contains("\"docUid\": 7"), "deck identity is preserved: {body}");
+    assert!(body.contains("ink.stroke"), "the captured commands are preserved: {body}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
