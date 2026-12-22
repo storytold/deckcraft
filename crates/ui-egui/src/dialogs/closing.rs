@@ -15,6 +15,9 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    if app.dialogs.closing.as_ref().is_some_and(|closing| !closing.guard.is_finished()) {
+        return Ok(host.get::<UnsavedChangesDialog>().map(StackDialog::id));
+    }
     let owner = app
         .show
         .as_ref()
@@ -472,6 +475,31 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a committed take");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the committed take still needs a fresh save");
+    }
+
+    /// A second Close opener cannot settle a take under an existing unfinished guard.
+    #[test]
+    fn a_second_close_opener_does_not_settle_a_take_under_the_active_guard() {
+        let mut h = harness(Session::with_new(), Services::default());
+        h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        let doc = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the first prompt owns the decision");
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        h.state_mut().show = Some(show);
+        let ctx = h.ctx.clone();
+        craft::ui::shell::WindowDialogs::of(&ctx, &craft::ui::runtime::env::WindowKey::main()).with(|host| {
+            super::open(h.state_mut(), &ctx, host, CloseScope::Close).expect("second open");
+        });
+        assert!(h.state().show.is_some(), "the successor take stays staged");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the successor take keeps the document open");
+        assert!(h.state().show.is_some(), "the successor take is not lost");
     }
 
     /// A Close discard revalidates a take started on the document after the prompt opened.

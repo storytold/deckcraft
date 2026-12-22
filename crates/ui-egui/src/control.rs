@@ -342,13 +342,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if p.get("save").and_then(Value::as_bool) == Some(true) {
                 // Save-and-quit commits a staged take into its deck before the document snapshots
                 // are written; establish write authority for the owning deck before releasing it.
-                if let Some(owner) = app
-                    .show
-                    .as_ref()
-                    .filter(|show| show.has_unsaved_take())
-                    .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|d| d.uid)))
-                    && let Err(message) = check_document_save_path(app, owner)
-                {
+                if let Err(message) = check_quit_staged_take(app) {
                     return err(message);
                 }
                 // A discarded or failed take stops the quit and reports the reason.
@@ -860,6 +854,22 @@ pub(crate) fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
         let active = app.session.active().map(|d| d.uid);
         (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
     })
+}
+
+fn check_quit_staged_take(app: &SlideApp) -> Result<(), String> {
+    let Some(owner) = app
+        .show
+        .as_ref()
+        .filter(|show| show.has_unsaved_take())
+        .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|d| d.uid)))
+    else {
+        return Ok(());
+    };
+    check_document_save_path(app, owner)?;
+    if app.document_save_pending(owner) {
+        return Err("A save of this presentation is still waiting".into());
+    }
+    Ok(())
 }
 
 pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
@@ -2189,6 +2199,36 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "the staged take stays open");
         assert!(harness.state().session.active().is_some(), "the presentation stays open");
+        Ok(())
+    }
+
+    #[test]
+    fn pending_save_blocks_quit_without_closing_the_staged_take() -> Result<(), Box<dyn Error>> {
+        let files = std::sync::Arc::new(craft::host::ScriptedFiles::held().in_browser());
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let installed = files.clone();
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            move |platform| {
+                platform.control = Some(channel);
+                platform.host = platform.host.with_files(installed);
+            },
+        );
+        harness.run_steps(2);
+        harness.state_mut().session.execute("slide.new", &json!({})).unwrap();
+        let uid = harness.state().session.active().expect("deck").uid;
+        assert!(matches!(harness.state_mut().save_document(uid), crate::app::files::SaveOutcome::Pending));
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let reply = call(&mut harness, &sender, "app.quit", json!({"save": true}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "a pending save keeps the staged take open");
         Ok(())
     }
 
