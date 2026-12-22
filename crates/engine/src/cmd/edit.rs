@@ -923,6 +923,10 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // A child gesture command must not suppress the batch's own undo entry.
+    if let Some(st) = s.active_mut() {
+        st.interaction = None;
+    }
     Ok(json!({"ran": ran, "failed": failed}))
 }
 

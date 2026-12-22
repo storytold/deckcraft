@@ -113,9 +113,11 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if show.record && !show.recording_preview {
         let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
         out.keep &= super::record::ui(app, ui, &mut show, &doc, raw_now, &layout);
-        // Resume shifts the clock in this pass: the hidden-time anchor must describe the resumed
-        // clock, not the paused value read at the top of the pass.
-        show.observe_visible_frame(show.clock(raw_now), web_time::Instant::now());
+        // Resume shifts the clock in this pass: the last-observed time and hidden-time anchor must
+        // describe the resumed clock, not the paused value read at the top of the pass.
+        let resumed = show.clock(raw_now);
+        show.last_now = resumed;
+        show.observe_visible_frame(resumed, web_time::Instant::now());
     }
     finish(app, show, now, out.keep);
 }

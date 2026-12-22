@@ -261,7 +261,8 @@ fn substitute_effects(effects: &mut Effects, ph: Option<Rgba>) {
 
 fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape) {
     to.geom = from.geom.clone();
-    to.line = Some(line.clone());
+    // An unframed source with no style keeps no line; do not let the target's quickStyle add one.
+    to.line = Some(if from.line.is_none() && from.style.is_none() { Line::none() } else { line.clone() });
     // An explicit empty effect list keeps the target's own style reference from adding a shadow.
     to.effects = Some(effects.cloned().unwrap_or_default());
 }

@@ -1414,7 +1414,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             } else {
                 head = std::mem::take(&mut entry.2);
             }
-            let room = narration_room(rate, head.len());
+            let room = narration_room(rate, head.len()).min(dur_cap.saturating_sub(head.len()));
             if samples.len() > room {
                 show.narration_cut = true;
             }
@@ -1422,10 +1422,11 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             *entry = (slide, rate, head);
         }
         None => {
-            if samples.len() > narration_sample_cap() {
+            let cap = narration_sample_cap().min(dur_cap);
+            if samples.len() > cap {
                 show.narration_cut = true;
             }
-            show.narration.push((slide, rate, samples.into_iter().take(narration_sample_cap()).collect()));
+            show.narration.push((slide, rate, samples.into_iter().take(cap).collect()));
         }
     }
 }
