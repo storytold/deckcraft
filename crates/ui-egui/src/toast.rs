@@ -65,14 +65,20 @@ pub(crate) fn show_queued(app: &mut SlideApp) {
 /// Render and dismiss the active toast without disturbing the document.
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = &app.toast else {
+        if app.toast_queue.is_empty() {
+            return;
+        }
         show_queued(app);
         ctx.request_repaint();
         return;
     };
     if !toast.sticky && crate::now_ms() - toast.at > SHOW_MS {
         app.toast = None;
+        let queued = !app.toast_queue.is_empty();
         show_queued(app);
-        ctx.request_repaint();
+        if queued {
+            ctx.request_repaint();
+        }
         return;
     }
     let t = Tokens::get(ctx);

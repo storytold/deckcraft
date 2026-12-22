@@ -104,23 +104,21 @@ fn view_kind_resizes_the_notes_and_reserves_the_next_strip() {
     assert!(presenter.next.unwrap().max.y <= presenter.notes.max.y);
 }
 
-fn app_with(slides: usize) -> SlideApp {
+fn session_with(slides: usize) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for _ in 1..slides {
         session.execute("slide.new", &json!({})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    app
+    session
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+fn harness(session: deckcraft_engine::Session) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_with_app(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |_| {},
+        |app| app.ui.presenter_view = false,
     )
 }
 
@@ -132,7 +130,7 @@ fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
 
 #[test]
 fn record_and_stop_are_wired_to_show_record() {
-    let mut h = harness(app_with(2));
+    let mut h = harness(session_with(2));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.status, RecordStatus::Idle);
     h.get_by_label("Record").click();
@@ -147,7 +145,7 @@ fn record_and_stop_are_wired_to_show_record() {
 
 #[test]
 fn pause_and_resume_are_buttons_on_the_top_bar() {
-    let mut h = harness(app_with(1));
+    let mut h = harness(session_with(1));
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(3);
@@ -161,7 +159,7 @@ fn pause_and_resume_are_buttons_on_the_top_bar() {
 
 #[test]
 fn the_bottom_chevrons_navigate_the_show() {
-    let mut h = harness(app_with(3));
+    let mut h = harness(session_with(3));
     open_record(&mut h, 0);
     h.get_by_label("Next slide").click();
     h.run_steps(3);
@@ -177,9 +175,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
     session.execute("slide.notes", &json!({"index": 0, "text": "Open with the market chart"})).unwrap();
     session.execute("slide.new", &json!({})).unwrap();
     session.execute("slide.notes", &json!({"index": 1, "text": "Then the roadmap"})).unwrap();
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    let mut h = harness(app);
+    let mut h = harness(session);
     open_record(&mut h, 0);
     // The script is the editor's value; its accessible label is only the empty-state hint.
     let script = |h: &Harness<'static, SlideApp>| h.get_by_role(egui::accesskit::Role::MultilineTextInput).value().unwrap_or_default();
@@ -196,7 +192,7 @@ fn the_notes_pane_shows_the_current_slides_script_and_its_size_controls() {
 
 #[test]
 fn the_ink_bar_selects_tools_and_colours() {
-    let mut h = harness(app_with(1));
+    let mut h = harness(session_with(1));
     open_record(&mut h, 0);
     h.get_by_label("Highlighter").click();
     h.run_steps(2);
@@ -217,7 +213,7 @@ fn the_ink_bar_selects_tools_and_colours() {
 
 #[test]
 fn the_views_menu_switches_layouts() {
-    let mut h = harness(app_with(2));
+    let mut h = harness(session_with(2));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
     h.get_by_label("Views").click();
@@ -231,7 +227,7 @@ fn the_views_menu_switches_layouts() {
 
 #[test]
 fn devices_report_unavailable_instead_of_faking_success() {
-    let mut h = harness(app_with(1));
+    let mut h = harness(session_with(1));
     open_record(&mut h, 0);
     assert_eq!(h.state().show.as_ref().unwrap().record_view.devices.camera.status, devices::DeviceStatus::Unavailable);
     // The buttons are disabled without a host, so a click cannot turn a missing camera on.
@@ -242,7 +238,7 @@ fn devices_report_unavailable_instead_of_faking_success() {
 
 #[test]
 fn a_shell_snapshot() {
-    let mut h = harness(app_with(3));
+    let mut h = harness(session_with(3));
     open_record(&mut h, 0);
     h.snapshot("record_window_shell");
 }

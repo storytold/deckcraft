@@ -81,7 +81,22 @@ pub(crate) fn harness_with(
     builder: egui_kittest::HarnessBuilder<SlideApp>,
     adjust: impl FnOnce(&mut Platform),
 ) -> egui_kittest::Harness<'static, SlideApp> {
-    builder.build_eframe(move |cc| window(cc, session, services, adjust))
+    harness_with_app(session, services, builder, adjust, |_| {})
+}
+
+/// Like [`harness_with`], also adjusting the window before the first pass.
+pub(crate) fn harness_with_app(
+    session: Session,
+    services: Services,
+    builder: egui_kittest::HarnessBuilder<SlideApp>,
+    adjust: impl FnOnce(&mut Platform),
+    adjust_app: impl FnOnce(&mut SlideApp),
+) -> egui_kittest::Harness<'static, SlideApp> {
+    builder.build_eframe(move |cc| {
+        let mut app = window(cc, session, services, adjust);
+        adjust_app(&mut app);
+        app
+    })
 }
 
 fn window(cc: &mut eframe::CreationContext<'_>, session: Session, services: Services, adjust: impl FnOnce(&mut Platform)) -> SlideApp {

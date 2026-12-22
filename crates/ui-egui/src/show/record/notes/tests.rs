@@ -11,7 +11,7 @@ use super::super::RecordStatus;
 use super::super::views;
 use super::*;
 
-fn app_with(notes: &[&str]) -> SlideApp {
+fn session_with(notes: &[&str]) -> deckcraft_engine::Session {
     let mut session = deckcraft_engine::Session::with_new();
     for (i, text) in notes.iter().enumerate() {
         if i > 0 {
@@ -19,18 +19,16 @@ fn app_with(notes: &[&str]) -> SlideApp {
         }
         session.execute("slide.notes", &json!({"index": i, "text": text})).unwrap();
     }
-    let mut app = crate::test_harness::test_app(session, crate::Services::default());
-    app.ui.presenter_view = false;
-    app
+    session
 }
 
-fn harness(app: SlideApp) -> Harness<'static, SlideApp> {
-    Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
+fn harness(session: deckcraft_engine::Session) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_with_app(
+        session,
+        crate::Services::default(),
+        Harness::builder().with_size(egui::vec2(1600.0, 1000.0)).with_step_dt(0.05),
+        |_| {},
+        |app| app.ui.presenter_view = false,
     )
 }
 
@@ -60,7 +58,7 @@ fn press(h: &mut Harness<'static, SlideApp>, key: egui::Key) {
 
 #[test]
 fn the_pane_shows_the_current_slides_script() {
-    let mut h = harness(app_with(&["Open with the market chart", "Then the roadmap"]));
+    let mut h = harness(session_with(&["Open with the market chart", "Then the roadmap"]));
     open_record(&mut h, 0);
     assert_eq!(notes_editor(&h).value().as_deref(), Some("Open with the market chart"));
     h.get_by_label("Next slide").click();
@@ -71,7 +69,7 @@ fn the_pane_shows_the_current_slides_script() {
 #[test]
 fn a_long_script_scrolls_inside_the_pane() {
     let long: Vec<String> = (1..=80).map(|i| format!("Line {i} of a long teleprompter script")).collect();
-    let mut h = harness(app_with(&[&long.join("\n")]));
+    let mut h = harness(session_with(&[&long.join("\n")]));
     open_record(&mut h, 0);
     h.state_mut().show.as_mut().unwrap().record_view.notes_scroll = 30.0;
     h.run_steps(3);
@@ -82,7 +80,7 @@ fn a_long_script_scrolls_inside_the_pane() {
 
 #[test]
 fn size_controls_stop_at_the_limits() {
-    let mut h = harness(app_with(&["Script"]));
+    let mut h = harness(session_with(&["Script"]));
     open_record(&mut h, 0);
     for _ in 0..30 {
         h.get_by_label("A+").click();
@@ -98,7 +96,7 @@ fn size_controls_stop_at_the_limits() {
 
 #[test]
 fn an_edit_while_recording_is_saved_when_the_field_loses_focus() {
-    let mut h = harness(app_with(&["Meet the team"]));
+    let mut h = harness(session_with(&["Meet the team"]));
     open_record(&mut h, 0);
     h.get_by_label("Record").click();
     h.run_steps(2);
@@ -117,7 +115,7 @@ fn an_edit_while_recording_is_saved_when_the_field_loses_focus() {
 
 #[test]
 fn the_editor_keeps_navigation_keys_out_of_the_show() {
-    let mut h = harness(app_with(&["First", "Second"]));
+    let mut h = harness(session_with(&["First", "Second"]));
     open_record(&mut h, 0);
     notes_editor(&h).click();
     h.run_steps(2);
@@ -132,7 +130,7 @@ fn the_editor_keeps_navigation_keys_out_of_the_show() {
 
 #[test]
 fn the_teleprompter_scrolls_only_while_recording() {
-    let mut h = harness(app_with(&["A very long script\nline after line\nfor the teleprompter"]));
+    let mut h = harness(session_with(&["A very long script\nline after line\nfor the teleprompter"]));
     open_record(&mut h, 0);
     assert_eq!(view(&h).view, views::ViewKind::Teleprompter);
     assert_eq!(view(&h).teleprompter.offset, 0.0);
@@ -150,7 +148,7 @@ fn the_teleprompter_scrolls_only_while_recording() {
 
 #[test]
 fn teleprompter_speed_and_overlay_are_controls() {
-    let mut h = harness(app_with(&["Script"]));
+    let mut h = harness(session_with(&["Script"]));
     open_record(&mut h, 0);
     let speed = view(&h).teleprompter.speed;
     h.get_by_label("Teleprompter faster").click();
@@ -166,7 +164,7 @@ fn teleprompter_speed_and_overlay_are_controls() {
 
 #[test]
 fn leaving_the_pane_saves_an_edit() {
-    let mut h = harness(app_with(&["Keep this"]));
+    let mut h = harness(session_with(&["Keep this"]));
     open_record(&mut h, 0);
     notes_editor(&h).click();
     h.run_steps(2);

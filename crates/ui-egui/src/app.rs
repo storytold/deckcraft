@@ -412,31 +412,41 @@ impl SlideApp {
         }
         #[cfg(target_arch = "wasm32")]
         let _ = raw;
+        self.install_frame_input(ctx);
+    }
+
+    /// Builds the frame input (root environment, command catalog and gate) for this pass.
+    fn frame_input(&mut self, ctx: &egui::Context) -> FrameInput {
+        let states = Tracked::new(catalog::command_states(self));
+        let commands = CommandInput::new()
+            .catalog(self.catalog.clone())
+            .states(&states)
+            .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
+                *has_doc
+                    || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
+                    || catalog::START_SCREEN.contains(&command.id.as_str())
+            }))
+            .paste_reads_clipboard(true);
+        // PLAN: plan error: InterfaceScale::apply is absent; runtime::frame::set_input applies this root Scale.
+        let mut root = self.root.clone().scale(Scale::new(self.ui.ui_scale));
+        root.mode = match self.ui.brightness {
+            crate::Brightness::Light => craft::theme::ModeChoice::Light,
+            crate::Brightness::Dark => craft::theme::ModeChoice::Dark,
+        };
+        root.values.set(craft::ui::primitives::FlagMark::Wave);
+        root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
+        let mut input = FrameInput::new(root).commands(commands);
+        input.host = craft::host::Host::try_of_ctx(ctx);
+        input
+    }
+
+    /// Supplies the runtime's frame input for the next pass.
+    fn install_frame_input(&mut self, ctx: &egui::Context) {
         embed::before_input(ctx, |output| {
             for fired in &output.fired {
                 self.fire(ctx, fired);
             }
-            let states = Tracked::new(catalog::command_states(self));
-            let commands = CommandInput::new()
-                .catalog(self.catalog.clone())
-                .states(&states)
-                .gate(CommandGate::new(self.session.active().is_some(), |has_doc, command| {
-                    *has_doc
-                        || *command == craft::ui::runtime::commands::CommandRef::from(craft::menu::ribbon::BackstageCommands::Back)
-                        || catalog::START_SCREEN.contains(&command.id.as_str())
-                }))
-                .paste_reads_clipboard(true);
-            // PLAN: plan error: InterfaceScale::apply is absent; runtime::frame::set_input applies this root Scale.
-            let mut root = self.root.clone().scale(Scale::new(self.ui.ui_scale));
-            root.mode = match self.ui.brightness {
-                crate::Brightness::Light => craft::theme::ModeChoice::Light,
-                crate::Brightness::Dark => craft::theme::ModeChoice::Dark,
-            };
-            root.values.set(craft::ui::primitives::FlagMark::Wave);
-            root.values.set(super::state::editor_zoom_scheme(ctx.pixels_per_point()));
-            let mut input = FrameInput::new(root).commands(commands);
-            input.host = craft::host::Host::try_of_ctx(ctx);
-            input
+            self.frame_input(ctx)
         });
     }
 
@@ -548,7 +558,7 @@ impl SlideApp {
             )
             .page_kind(page_kind)
             .body(|ui, _, app| {
-                if app.session.active().is_some() {
+                if app.show.is_none() && app.session.active().is_some() {
                     match app.ui.view {
                         ViewMode::Sorter => sorter::show(app, ui),
                         ViewMode::NotesPage => sorter::notes_page(app, ui),
