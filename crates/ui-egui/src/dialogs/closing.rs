@@ -15,12 +15,19 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
-    if let Some(owner) = app
+    let owner = app
         .show
         .as_ref()
         .filter(|show| show.has_unsaved_take())
-        .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|doc| doc.uid)))
-    {
+        .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|doc| doc.uid)));
+    let check_owner = match scope {
+        CloseScope::Close => {
+            let active = app.session.active().map(|doc| doc.uid);
+            owner.filter(|uid| Some(*uid) == active)
+        }
+        _ => owner,
+    };
+    if let Some(owner) = check_owner {
         crate::control::check_document_save_path(app, owner)?;
     }
     let settle = match scope {
@@ -271,6 +278,9 @@ fn live_snapshot(app: &SlideApp, uid: u64) -> Option<Arc<Presentation>> {
 }
 
 fn close_document(app: &mut SlideApp, uid: u64) -> Result<(), String> {
+    if crate::control::show_take_on_document(app, uid) {
+        return Err("a recording take is open; save or discard it locally before closing the presentation".into());
+    }
     let Some(index) = app.session.documents().iter().position(|doc| doc.uid == uid) else { return Ok(()) };
     let previous = app.session.active().map(|doc| doc.uid);
     app.session.execute("window.next", &json!({"index": index})).map_err(|error| error.to_string())?;
@@ -462,6 +472,26 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a committed take");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the committed take still needs a fresh save");
+    }
+
+    /// A Close discard revalidates a take started on the document after the prompt opened.
+    #[test]
+    fn close_discard_revalidates_a_take_started_after_the_prompt() {
+        let mut h = harness(Session::with_new(), Services::default());
+        h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        let doc = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the dirty deck asks first");
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        h.state_mut().show = Some(show);
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the document with the new take stays open");
+        assert!(h.state().show.is_some(), "the successor rehearsal keeps its take");
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

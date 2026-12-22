@@ -854,7 +854,7 @@ fn command_write_error(
     None
 }
 
-fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
+pub(crate) fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
     app.show.as_ref().is_some_and(|show| {
         let owner = show.doc_uid;
         let active = app.session.active().map(|d| d.uid);
@@ -864,9 +864,10 @@ fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
 
 pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
     let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return Ok(()) };
-    let (name, format, refused) = crate::app::files::save_target(doc.path.as_deref(), &doc.title());
-    if refused.is_some() {
-        return deckcraft_engine::cmd::file::check_save_target(&name, Some(format));
+    let (name, _format, refused) = crate::app::files::save_target(doc.path.as_deref(), &doc.title());
+    if let Some(original) = refused {
+        let ext = std::path::Path::new(&name).extension().unwrap_or_default().to_string_lossy();
+        return Err(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
     }
     if let Some(error) = command_write_error(app, "file.save", &json!({}), doc.doc.slides.len(), Some(uid), doc.path.as_deref(), false) {
         return Err(error);
@@ -2125,11 +2126,11 @@ mod tests {
     }
 
     #[test]
-    fn desktop_save_copy_target_is_not_blocked_by_the_original_extension() {
+    fn desktop_save_copy_target_is_refused_before_take_settlement() {
         let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
         let uid = app.session.active().expect("deck").uid;
         app.session.active_mut().expect("deck").path = Some("/tmp/deck.pptm".into());
-        assert!(check_document_save_path(&app, uid).is_ok(), "save-copy conversion to .pptx is allowed");
+        assert!(check_document_save_path(&app, uid).is_err(), "a refused original has no authorized destination to settle a take for");
     }
 
     #[test]
