@@ -12,12 +12,36 @@ pub(crate) mod setup_show {
         Value, json,
     };
 
+    const SAVED_RANGE: &str = "range";
+    const NAMED_SHOW: &str = "custom:";
+
     /// Opens show options seeded from the deck and the cursor preference.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        let show = app.session.active().map(|s| s.doc.show.clone()).unwrap_or_default();
-        let mut shows = vec![(String::new(), tl!("All slides").into())];
-        if let Some(active) = app.session.active() {
-            shows.extend(active.doc.custom_shows.iter().map(|show| (show.name.clone(), show.name.clone().into())));
+        let active = app.session.active();
+        let show = active.map(|s| s.doc.show.clone()).unwrap_or_default();
+        let custom_shows = active.map_or(&[][..], |s| s.doc.custom_shows.as_slice());
+        let mut fields = DialogFields::new();
+        let all_label = tl!("All slides");
+        let mut shows = vec![(String::new(), all_label.into())];
+        let mut selected = String::new();
+        let range_label = show.range.map(|(from, to)| {
+            fields.set("rangeFrom", i64::from(from));
+            fields.set("rangeTo", i64::from(to));
+            selected = SAVED_RANGE.into();
+            tl!("Slides {from}–{to}").replace("{from}", &from.to_string()).replace("{to}", &to.to_string())
+        });
+        if let Some(label) = &range_label {
+            shows.push((SAVED_RANGE.into(), label.clone().into()));
+        }
+        // Qualify all custom names in the same list if any would share a built-in label.
+        let qualify_names = custom_shows.iter().any(|named| named.name == all_label || range_label.as_deref() == Some(named.name.as_str()));
+        for named in custom_shows {
+            let id = format!("{NAMED_SHOW}{}", named.name);
+            if show.custom_show.as_deref() == Some(named.name.as_str()) {
+                selected.clone_from(&id);
+            }
+            let label = if qualify_names { tl!("Custom show ({name})").replace("{name}", &named.name) } else { named.name.clone() };
+            shows.push((id, label.into()));
         }
         let rows = vec![
             Param::new(
@@ -37,9 +61,9 @@ pub(crate) mod setup_show {
             Param::new("na", tl!("Show without animation"), ParamKind::bool(show.without_animation)),
             Param::new("ut", tl!("Use timings, if present"), ParamKind::bool(show.use_timings)),
             Param::new("kc", tl!("Keep mouse cursor visible"), ParamKind::bool(app.ui.show_keep_cursor)),
-            Param::new("custom", tl!("Slides"), ParamKind::choice(shows, Some(show.custom_show.unwrap_or_default()))),
+            Param::new("custom", tl!("Slides"), ParamKind::choice(shows, Some(selected))),
         ];
-        HostedParamDialog::new(ctx, "setupShow", DialogFields::new(), move |fields| {
+        HostedParamDialog::new(ctx, "setupShow", fields, move |fields| {
             ParamDialog::new("setupShow", tl!("Set Up Slide Show"), rows.clone())
                 .values(Bind::bound(fields))
                 .layout(ParamLayout::Document)
@@ -52,14 +76,23 @@ pub(crate) mod setup_show {
     /// Applies show configuration and the cursor preference through commands.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         let fields = &result.fields;
-        app.run(
-            "show.setup",
-            json!({
-                "type": fields.text("type"), "loop": fields.bool("loop"),
-                "noNarration": fields.bool("nn"), "noAnimation": fields.bool("na"),
-                "useTimings": fields.bool("ut"), "custom": fields.text("custom"),
-            }),
-        )?;
+        let mut setup = json!({
+            "type": fields.text("type"), "loop": fields.bool("loop"),
+            "noNarration": fields.bool("nn"), "noAnimation": fields.bool("na"),
+            "useTimings": fields.bool("ut"),
+        });
+        let unavailable = || tl!("This slide show selection is unavailable.").to_owned();
+        match fields.text("custom").ok_or_else(unavailable)? {
+            "" => setup["all"] = json!(true),
+            SAVED_RANGE => {
+                let (from, to) = fields.int("rangeFrom").zip(fields.int("rangeTo")).ok_or_else(unavailable)?;
+                setup["from"] = json!(from);
+                setup["to"] = json!(to);
+                setup["custom"] = json!("");
+            }
+            id => setup["custom"] = json!(id.strip_prefix(NAMED_SHOW).ok_or_else(unavailable)?),
+        }
+        app.run("show.setup", setup)?;
         app.run("show.keepCursor", json!({"on": fields.bool("kc")})).map(|_| ())
     }
 }
