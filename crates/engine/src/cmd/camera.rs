@@ -148,7 +148,7 @@ fn style_from(sh: &Shape, line: Option<&Line>, effects: Option<&Effects>) -> Opt
                 Some(w) => line.is_some_and(|l| {
                     matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
                         && l.width.is_some_and(|v| (v - w).abs() < 0.01)
-                        && l.dash.is_none()
+                        && l.dash.as_ref().is_none_or(|d| matches!(d, deckcraft_model::style::Dash::Preset { name } if name == "solid"))
                 }),
                 None => no_line,
             };

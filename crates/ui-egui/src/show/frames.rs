@@ -555,7 +555,7 @@ pub(crate) fn prepare(
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
     };
-    let back_key = BackKey { slide, size, doc: key.doc };
+    let back_key = BackKey { slide, size, doc: doc_ptr };
     let frame_key = FrameKey::Frame(key.clone());
     // Recording preview filters ink by slide time; a frame cached before a stroke boundary must not
     // satisfy a later filtered request, so preview renders bypass the ordinary frame cache.

@@ -309,6 +309,8 @@ impl CanvasTool for ShowTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
+            self.show.ink_strokes.pop();
+            self.show.ink_display.pop();
             cx.request_repaint();
         }
     }

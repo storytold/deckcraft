@@ -620,48 +620,10 @@ fn open_tag_qname(tag: &str) -> (&str, &str) {
 /// The namespace declarations written on one opening tag.
 fn tag_ns_decls(tag: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
-    let bytes = tag.as_bytes();
-    let mut i = 0;
-    while let Some(p) = tag[i..].find("xmlns") {
-        let at = i + p;
-        if at > 0 && !bytes[at - 1].is_ascii_whitespace() {
-            i = at + 5;
-            continue;
-        }
-        let mut j = at + 5;
-        let mut declared = String::new();
-        if bytes.get(j) == Some(&b':') {
-            j += 1;
-            let start = j;
-            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || matches!(bytes[j], b'_' | b'-' | b'.')) {
-                j += 1;
-            }
-            declared = tag[start..j].to_string();
-        }
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        if bytes.get(j) != Some(&b'=') {
-            i = at + 5;
-            continue;
-        }
-        j += 1;
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        let Some(quote) = bytes.get(j).copied().filter(|q| *q == b'"' || *q == b'\'') else {
-            i = at + 5;
-            continue;
-        };
-        j += 1;
-        let Some(rel_end) = tag[j..].find(quote as char) else { break };
-        out.push((declared, tag[j..j + rel_end].to_string()));
-        i = j + rel_end + 1;
-    }
+    take_ns_decls(tag, &mut out);
     out
 }
 
-/// The open elements enclosing `target`, with the namespace declarations each one writes.
 fn feed_ancestors(feed: &str, target: usize) -> Vec<(String, Vec<(String, String)>)> {
     let mut stack: Vec<(String, Vec<(String, String)>)> = Vec::new();
     let mut i = 0;
@@ -1136,6 +1098,14 @@ fn find_ns_tag<'a>(xml: &str, base: &[(String, String)], local: &str, ns: &str) 
     while let Some(i) = xml[from..].find('<') {
         let start = from + i;
         let rest = &xml[start + 1..];
+        if rest.starts_with("!--") {
+            from = xml[start..].find("-->").map_or(xml.len(), |i| start + i + 3);
+            continue;
+        }
+        if rest.starts_with("![CDATA[") {
+            from = xml[start..].find("]]>").map_or(xml.len(), |i| start + i + 3);
+            continue;
+        }
         if rest.starts_with('/') {
             if let Some(n) = frames.pop() {
                 scopes.truncate(scopes.len() - n);
@@ -1170,6 +1140,12 @@ fn find_ns_close(xml: &str, from: usize, base: &[(String, String)], local: &str,
     let mut at = from;
     while let Some(i) = xml[at..].find("</") {
         let start = at + i;
+        if let Some(comment) = xml[at..start].rfind("<!--")
+            && xml[at + comment..start].find("-->").is_none()
+        {
+            at = xml[at + comment..].find("-->").map_or(xml.len(), |i| at + comment + i + 3);
+            continue;
+        }
         let end = xml_tag_end(xml, start)?;
         let qname = xml[start + 2..end].split_whitespace().next().unwrap_or("").trim_end_matches('/');
         let (prefix, name) = split_qname(qname);

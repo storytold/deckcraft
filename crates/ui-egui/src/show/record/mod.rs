@@ -384,6 +384,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && !show.mic_tried {
         show.start_mic_capture(&mut app.services.mic);
     }
+    // The native start is asynchronous: an open can fail after `mic_ok` was set for the take.
+    if rec.status == RecordStatus::Recording
+        && show.mic_ok
+        && let Some(error) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+    {
+        show.mic_ok = false;
+        show.mic_error = Some(error);
+        show.mute_narration(now - show.slide_start);
+        rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
+        rec.devices.mic.failed = true;
+    }
     if rec.status == RecordStatus::Recording && rec.devices.mic.is_on() && show.mic_tried && !show.mic_ok {
         // A failed open starts its silence now: a later successful retry must preserve it.
         show.mute_narration(now - show.slide_start);
