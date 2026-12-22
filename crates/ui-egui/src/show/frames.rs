@@ -588,7 +588,7 @@ pub(crate) fn prepare(
             render_threads(),
             &plays,
             &stamps,
-            show.recording_preview.then(|| (t.max(0.0) * 1000.0) as u32),
+            ink_until_ms,
             backdrop.as_deref(),
         );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)

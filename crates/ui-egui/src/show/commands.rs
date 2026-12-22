@@ -202,6 +202,7 @@ pub(crate) fn run_command(
             show.strokes.clear();
             let slide = show.state.slide;
             show.ink_display.retain(|stroke| stroke.slide != slide);
+            show.ink_strokes.retain(|stroke| stroke.slide != slide);
             None
         }
         Grid => {

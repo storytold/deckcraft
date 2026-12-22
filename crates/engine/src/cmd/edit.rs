@@ -868,7 +868,18 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         // from under the later entries (the outer rollback cannot restore a closed document,
         // and later entries would run against whatever document became active): report such
         // entries and carry on with the still-open document.
-        if matches!(id, "file.close" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert") {
+        if matches!(
+            id,
+            "file.close"
+                | "file.new"
+                | "file.open"
+                | "file.openBytes"
+                | "file.adopt"
+                | "file.recovery.open"
+                | "file.revert"
+                | "window.next"
+                | "window.select"
+        ) {
             failed.push(format!("{id}: a batch cannot change the open document"));
             continue;
         }
