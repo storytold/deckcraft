@@ -164,11 +164,13 @@ fn open_capture_into(
     let is_current = move || live_err.load(Ordering::Relaxed) == generation;
     let live_f32 = live.clone();
     let live_i16 = live.clone();
+    let dead_f32 = dead.clone();
+    let dead_i16 = dead.clone();
     let err = move |e: cpal::StreamError| {
         if !is_current() {
             return;
         }
-        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+        if matches!(e, cpal::StreamError::DeviceNotAvailable | cpal::StreamError::BackendSpecific { .. }) {
             if !is_current() {
                 return;
             }
@@ -189,6 +191,7 @@ fn open_capture_into(
                         spill.clear();
                         return;
                     }
+                    dead_f32.store(false, Ordering::Relaxed);
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         if live_f32.load(Ordering::Relaxed) != generation {
@@ -215,6 +218,7 @@ fn open_capture_into(
                         spill.clear();
                         return;
                     }
+                    dead_i16.store(false, Ordering::Relaxed);
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         if live_i16.load(Ordering::Relaxed) != generation {
