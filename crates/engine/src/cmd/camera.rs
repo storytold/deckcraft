@@ -114,7 +114,9 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         None => Line::none(),
     });
     let fx = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-    sh.effects = (!fx.is_empty()).then_some(fx);
+    // Store an explicit effect list even when empty, or a `quickStyle` reference could put theme
+    // effects back onto a simple-frame preset.
+    sh.effects = Some(fx);
     true
 }
 
@@ -324,7 +326,9 @@ pub fn has_cameo(s: &Session) -> std::result::Result<(), String> {
     }
     // The Camera Format tab stays up for a mixed selection; each command names the Cameos it
     // changes, so one Cameo in the selection is enough here.
-    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err("no Cameo selected".into()) }
+    // A non-Cameo selection still allows explicit `ids`: report the shared sentinel, not a hard
+    // failure, so the engine's explicit-target exemption can pass.
+    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err(super::NOTHING_SELECTED.to_string()) }
 }
 
 /// Enabled state of `cameo.preview`: a Cameo is selected, or a preview is running — a preview can

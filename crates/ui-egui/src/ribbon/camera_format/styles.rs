@@ -21,8 +21,12 @@ use serde_json::json;
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
-    let current: Option<String> =
-        app.session.active().and_then(|d| d.selected_shapes().first().and_then(|sh| style_of_in(&d.doc, d.selection.slide, sh))).map(str::to_owned);
+    let current: Option<String> = app
+        .session
+        .active()
+        .and_then(|d| d.selected_shapes().into_iter().find(|sh| sh.is_cameo()))
+        .and_then(|sh| app.session.active().and_then(|d| style_of_in(&d.doc, d.selection.slide, sh)))
+        .map(str::to_owned);
     row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
