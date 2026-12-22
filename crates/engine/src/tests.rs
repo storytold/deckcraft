@@ -2528,6 +2528,8 @@ fn named_table_cell_formatting_ignores_another_tables_range_or_caret() {
         let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
         if caret {
             s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+            s.execute("text.move", &json!({"to": "lineEnd"})).unwrap();
+            assert!(text_sel(&s).unwrap().at_line_end());
         } else {
             s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
         }
@@ -2586,6 +2588,19 @@ fn named_table_indices_ignore_another_tables_range_or_caret() {
         assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
         assert_eq!(s.doc().unwrap().selection, selection);
     }
+}
+
+#[test]
+fn table_dimension_edits_still_clamp_their_own_caret() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("text.edit", &json!({"id": id, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    s.execute("table.deleteRow", &json!({"id": id, "row": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 1)), (0, 0), (0, 0)));
+    s.execute("table.deleteColumn", &json!({"id": id, "col": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 0)), (0, 0), (0, 0)));
 }
 
 #[test]
