@@ -494,6 +494,15 @@ impl SlideApp {
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
         crate::panels::flush_alt_text(self);
+        let take_doc = self
+            .show
+            .as_ref()
+            .filter(|show| show.has_unsaved_take())
+            .and_then(|show| if show.doc_uid == 0 { self.session.active().map(|doc| doc.uid) } else { Some(show.doc_uid) });
+        if take_doc.is_some_and(|uid| self.document_save_pending(uid)) {
+            self.set_status("A save of this presentation is still waiting");
+            return false;
+        }
         if let Err(message) = self.commit_take_before_save(None) {
             self.set_status(message);
             return false;

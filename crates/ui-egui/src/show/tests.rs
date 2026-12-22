@@ -227,6 +227,57 @@ fn exporting_a_deckcraft_file_includes_the_committed_take() {
     assert_eq!(exported, expected, "the exported package includes the take committed before serialization");
 }
 
+/// The close dialog preserves a staged take before opening its prompt.
+#[test]
+fn close_dialog_commits_a_staged_take_before_prompting() {
+    let mut h = harness(deckcraft_engine::Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.slide_start = 0.0;
+    show.last_now = 1.0;
+    h.state_mut().show = Some(show);
+    let ctx = h.ctx.clone();
+    crate::dialogs::control(h.state_mut(), &ctx, "ui.dialog.open", &json!({"id": "close"})).expect("close dialog").expect("dialog opened");
+    h.run_steps(4);
+    assert!(h.state().show.is_none(), "the staged take was committed, not dropped");
+    assert_eq!(
+        h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+        Some(1000),
+        "the prompt asks about the document holding the take"
+    );
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the dirty document still prompts");
+}
+
+/// Save All refuses to lose a staged take while its document already has a save pending.
+#[test]
+fn save_all_refuses_while_the_take_documents_save_is_pending() {
+    let files = Arc::new(craft::host::ScriptedFiles::held().in_browser());
+    let session = deckcraft_engine::Session::with_new();
+    let mut h = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 900.0)), |platform| {
+        platform.host = platform.host.with_files(files.clone())
+    });
+    h.run_steps(2);
+    h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+    let uid = h.state().session.active().unwrap().uid;
+    assert!(matches!(h.state_mut().save_document(uid), crate::app::files::SaveOutcome::Pending), "the older save waits");
+    let doc = h.state().session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    h.state_mut().show = Some(show);
+    assert!(!h.state_mut().save_all(), "save all refuses while the take owner has a pending save");
+    assert!(h.state().show.is_some(), "the staged take stays open");
+    assert!(h.state().status.as_ref().is_some_and(|status| status.0.contains("still waiting")), "{:?}", h.state().status);
+    assert!(h.state().session.active().unwrap().doc.slides[0].transition.is_none(), "the take was not committed");
+}
+
 /// A completed Quit discard decision drops an active take rather than trying to commit it.
 #[test]
 fn closing_with_a_finished_quit_discard_drops_the_active_take() {
