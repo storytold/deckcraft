@@ -40,12 +40,19 @@ pub struct PlacedHover {
     pub link: Hyperlink,
     pub shape: ShapeId,
     pub span: usize,
+    /// Owning paragraph, retained independently of formatting and line-wrap pieces.
+    pub para: usize,
     inverse: Option<Affine>,
 }
 
 impl PlacedHover {
     pub fn contains(&self, at: Point) -> bool {
         self.inverse.is_some_and(|inverse| self.rect.contains(inverse * at))
+    }
+
+    /// Match the paragraph's drawn visibility, alpha and text-local translation.
+    pub fn contains_with(&self, at: Point, para: crate::ParaState) -> bool {
+        para.visible && para.opacity > 0.001 && self.inverse.is_some_and(|inverse| self.rect.contains(inverse * at - para.offset))
     }
 }
 
@@ -191,12 +198,12 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
         return;
     }
     let m = parent * x.affine();
+    let camera = crate::camera_turn(rctx, s, x.w, x.h).unwrap_or(Affine::IDENTITY);
     let rect = m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h));
     if let Some(link) = &s.click {
         out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
     }
     let me = if own {
-        let camera = crate::camera_turn(rctx, s, x.w, x.h).unwrap_or(Affine::IDENTITY);
         out.shapes.push(PlacedShape {
             id: s.id,
             parent: group,
@@ -208,7 +215,7 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             parent_transform: parent,
             camera,
             bounds: Rect::new(0.0, 0.0, x.w, x.h),
-            geometry: shape_geometry(s, x.w, x.h),
+            geometry: crate::geometry::scaled_geometry(s, m * camera, depth, x.w, x.h),
             inverse: inverse(m * camera),
             stroke_width: resolve::line(rctx, s).0.width.unwrap_or(1.0).max(0.0),
         });
@@ -232,7 +239,7 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
                 let Some(cell) = t.cell(r, c).filter(|cell| !cell.text.is_empty()) else { continue };
                 let body = table::cell_body_with_def(rctx, def, t, r, c, cell);
                 let tmp = Shape::table_cell(body.clone());
-                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m);
+                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, None);
             }
         }
         ShapeKind::Chart(_) | ShapeKind::Ink { .. } => {}
@@ -241,15 +248,22 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             // Placed space is slide points, so `m` is also the shape's transform relative to them.
             let (tw, th, tm) = text_space(m, m, depth, x.w, x.h);
             let tr = shape_geometry(s, tw, th).text_rect;
-            place_text(out, rctx, fields, s.id, s, body, tr, tm);
+            let hovered = m * camera;
+            let (hw, hh, hm) = text_space(hovered, hovered, depth, x.w, x.h);
+            let htr = if (hw, hh) == (tw, th) { tr } else { shape_geometry(s, hw, hh).text_rect };
+            place_text(out, rctx, fields, s.id, s, body, tr, tm, Some((htr, hm)));
         }
     }
 }
 
 /// Lay out `body` in text rect `tr` of shape `s` (text-local → slide `m`) and record it and its hyperlinks.
 #[allow(clippy::too_many_arguments)]
-fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId, s: &Shape, body: &TextBody, tr: Rect, m: Affine) {
+fn place_text(
+    out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId, s: &Shape, body: &TextBody, tr: Rect, m: Affine,
+    hover_space: Option<(Rect, Affine)>,
+) {
     let layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields, prompt_color: None, no_shrink: false });
+    let (hover_rect, hover_m) = hover_space.unwrap_or((tr, m));
     let m = crate::text_transform(m, tr, layout.rotation);
     // Field runs carry their saved text (`‹#›`); the layout drew their values, so the body that
     // goes with it (character offsets, text layer) must hold the same values.
@@ -276,7 +290,20 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
-    place_hovers(out, owner, &placed, &layout, m);
+    if placed.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.props.hover.is_some())) {
+        if hover_rect == tr {
+            place_hovers(out, owner, &placed, &layout, crate::text_transform(hover_m, hover_rect, layout.rotation));
+        } else {
+            // A grouped camera can change the rendered text's point-size box. Keep legacy
+            // click/export placement intact; only this genuinely different hover box needs
+            // another cached layout, never a layout during pointer dispatch.
+            let hover_layout = deckcraft_text::layout(
+                rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false },
+            );
+            let hover_m = crate::text_transform(hover_m, hover_rect, hover_layout.rotation);
+            place_hovers(out, owner, &placed, &hover_layout, hover_m);
+        }
+    }
     out.texts.push(PlacedText { layout, transform: m, body: placed });
 }
 
@@ -304,6 +331,7 @@ fn place_hovers(out: &mut Placed, owner: ShapeId, body: &TextBody, layout: &Text
                                 link: link.clone(),
                                 shape: owner,
                                 span,
+                                para,
                                 inverse,
                             });
                         }

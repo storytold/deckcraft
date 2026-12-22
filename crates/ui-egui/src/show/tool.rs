@@ -132,6 +132,8 @@ impl CanvasTool for ShowTool<'_> {
                 }
             }
         }
+        self.show.hover_at = cx.pointer.filter(|p| cx.rect.contains(p.pos))
+            .map(|p| self.show.view.to_doc(p.pos)).filter(|at| self.slide_point(*at));
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
         } else {

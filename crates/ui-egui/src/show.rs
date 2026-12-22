@@ -101,6 +101,8 @@ pub struct Show {
     links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>, Vec<PlacedHover>)>,
     /// Occupied Mouse Over target, including a target revealed under a stationary pointer.
     hover: Option<(usize, media::HoverTarget)>,
+    /// Last audience pointer location, used to occupy landing targets during navigation itself.
+    hover_at: Option<Point>,
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
@@ -252,6 +254,7 @@ impl Show {
             last_viewed: None,
             links: None,
             hover: None,
+            hover_at: None,
             media_clock: None,
             media_cues: vec![],
             hidden_anchor: None,
@@ -539,6 +542,7 @@ impl Show {
                     return false;
                 }
                 self.after_enter(doc, now);
+                self.seed_hover(doc, now);
             }
             ShowAction::End => {
                 self.ended = true;

@@ -251,7 +251,8 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         Some(l) => Some(Pick::Text(l.link.clone())),
         None => show.state.target(doc, tl, &under.shapes, &shown).map(|_| Pick::Shape),
     };
-    under.hover = hover_target(at, shapes, hovers, &states, &under);
+    let para = |shape, p| super::ParaState::from(tl.state_ordered(shape, Some(p), step, t, &plays, &stamps));
+    under.hover = hover_target(at, shapes, hovers, &states, &under, &para);
     Some(under)
 }
 
@@ -264,6 +265,7 @@ fn hover_target(
     hovers: &[deckcraft_render::PlacedHover],
     states: &[AnimState],
     under: &Under,
+    para: &dyn Fn(ShapeId, usize) -> super::ParaState,
 ) -> Option<HoverTarget> {
     if hovers.is_empty() && !shapes.iter().any(|s| s.hover.is_some()) {
         return None;
@@ -286,7 +288,7 @@ fn hover_target(
         let s = &shapes[i];
         !(s.is_group && s.hover.is_none())
             && shown(i)
-            && point_for(i).is_some_and(|point| s.contains(point) || hovers.iter().any(|h| h.shape == s.id && h.contains(point)))
+            && point_for(i).is_some_and(|point| s.contains(point) || hovers.iter().any(|h| h.shape == s.id && h.contains_with(point, para(h.shape, h.para))))
     })?;
     let mut i = top;
     for _ in 0..=shapes.len() {
@@ -301,10 +303,17 @@ fn hover_target(
     }
     let s = shapes.get(top)?;
     let point = point_for(top)?;
-    hovers.iter().rev().find(|h| h.shape == s.id && h.contains(point)).map(|h| HoverTarget::Text(h.span))
+    hovers.iter().rev().find(|h| h.shape == s.id && h.contains_with(point, para(h.shape, h.para))).map(|h| HoverTarget::Text(h.span))
 }
 
 impl Show {
+    /// Navigation, rather than the next input frame, establishes which target the pointer
+    /// landed on. Continuous movement inside that target is not another entry.
+    pub(super) fn seed_hover(&mut self, doc: &Presentation, now: f64) {
+        let target = self.hover_at.and_then(|at| shapes_under_pointer(self, doc, at, now)).and_then(|under| under.hover);
+        self.hover_entry(target, false);
+    }
+
     /// Revealing another slide, animation or mode under a resting pointer records occupancy,
     /// never entry. Otherwise a pair of reciprocal hover links could navigate forever.
     pub(super) fn hover_entry(&mut self, target: Option<HoverTarget>, moved: bool) -> bool {
