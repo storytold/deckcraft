@@ -6634,6 +6634,17 @@ fn replace_rejects_malformed_explicit_locations_without_content_or_history_chang
     notes_cell["shape"] = Value::Null;
     notes_cell["cell"] = json!([0, 0]);
     malformed.push(notes_cell);
+    for key in ["slide", "para", "start", "end"] {
+        for value in [Value::Null, json!(u64::MAX)] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    let mut backwards_range = target.clone();
+    backwards_range["start"] = json!(1);
+    backwards_range["end"] = json!(0);
+    malformed.push(backwards_range);
     for at in malformed {
         let err = s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap_err();
         assert!(err.to_string().contains("text.replace"), "{err}");
