@@ -1179,8 +1179,15 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Only a clip this command wrote before is replaced: a shape merely named "Narration"
         // may be the user's text box, picture or group, and its content must survive.
-        let existing =
-            doc.slides.get(index).and_then(|sl| sl.shapes.iter().find(|sh| matches!(&sh.kind, ShapeKind::Media(c) if c.narration)).map(|sh| sh.id));
+        let existing = doc.slides.get(index).and_then(|sl| {
+            let mut found = None;
+            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    found = Some(sh.id);
+                }
+            });
+            found
+        });
         let id = if let Some(id) = existing {
             id
         } else {
@@ -1406,98 +1413,8 @@ fn narration_ids(shapes: &[Shape]) -> Vec<(ShapeId, deckcraft_model::MediaId, Op
     out
 }
 
-fn shapes_use_media(shapes: &[Shape], id: deckcraft_model::MediaId) -> bool {
-    let mut used = false;
-    deckcraft_model::walk(shapes, &mut |sh, _| {
-        if shape_uses_media(sh, id) {
-            used = true;
-        }
-    });
-    used
-}
-
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
-    if doc.embedded_fonts.iter().any(|f| f.faces().contains(&Some(id))) {
-        return true;
-    }
-    for sl in &doc.slides {
-        if sl.transition.as_ref().is_some_and(|t| t.sound == Some(id))
-            || sl.animations.iter().any(|a| a.sound == Some(id))
-            || bg_uses(sl.background.as_ref(), id)
-            || shapes_use_media(&sl.shapes, id)
-        {
-            return true;
-        }
-    }
-    for m in &doc.masters {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-        for l in &m.layouts {
-            if bg_uses(l.background.as_ref(), id) || shapes_use_media(&l.shapes, id) {
-                return true;
-            }
-        }
-    }
-    for m in [doc.notes_master.as_ref(), doc.handout_master.as_ref()].into_iter().flatten() {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-    }
-    false
-}
-
-fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
-    // A hyperlink sound (`a:snd`) is written from the media item: clearing narration must not
-    // drop the bytes out from under the surviving click/hover action.
-    if sh.click.as_ref().is_some_and(|h| h.sound == Some(id)) || sh.hover.as_ref().is_some_and(|h| h.sound == Some(id)) {
-        return true;
-    }
-    if let Some(t) = &sh.text {
-        for p in &t.paragraphs {
-            if matches!(p.props.bullet, Some(deckcraft_model::text::Bullet::Picture { media }) if media == id) {
-                return true;
-            }
-            // A text run's own click/hover action can play a sound (`a:snd` on the run's
-            // hyperlink): the same shared-bytes rule as the shape's own actions applies.
-            if p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
-            {
-                return true;
-            }
-        }
-    }
-    if sh.cameo.as_ref().and_then(|c| c.recorded) == Some(id) {
-        return true;
-    }
-    if let ShapeKind::Table(tb) = &sh.kind {
-        // A table cell keeps its text in the row's cells, not in the shape's own body: a
-        // run-level click/hover sound (`a:snd`) there shares the media item the same way.
-        let cell_uses = tb.rows.iter().flat_map(|r| r.cells.iter()).flat_map(|c| c.text.paragraphs.iter()).any(|p| {
-            p.runs
-                .iter()
-                .any(|r| r.props.link.as_ref().is_some_and(|h| h.sound == Some(id)) || r.props.hover.as_ref().is_some_and(|h| h.sound == Some(id)))
-        });
-        if cell_uses {
-            return true;
-        }
-    }
-    match &sh.kind {
-        ShapeKind::Media(c) => c.media == id || c.poster == Some(id),
-        // An artistic effect's original is still needed to change or remove the effect
-        // (and to write `a14:imgLayer` on export); dropping it breaks Reset Picture.
-        ShapeKind::Picture { fill } => fill.media == id || fill.artistic.as_ref().is_some_and(|a| a.original == id),
-        // A part and a narration clip can share one media item when their bytes are identical:
-        // both must count as users, or cleanup drops the part's bytes with the clip.
-        ShapeKind::Opaque { preview, parts, .. } => *preview == Some(id) || parts.iter().any(|(_, _, media)| *media == id),
-        ShapeKind::Model3d { media, poster } => *media == id || *poster == Some(id),
-        _ => false,
-    }
-}
-
-fn bg_uses(bg: Option<&deckcraft_model::Background>, id: deckcraft_model::MediaId) -> bool {
-    matches!(bg, Some(deckcraft_model::Background::Fill { fill: deckcraft_model::style::Fill::Picture(p) }) if p.media == id)
+    crate::media_refs::presentation_media(doc).contains(&id)
 }
 
 /// The slides a recording command applies to: `scope: "current"|"all"`, or the old `all: true`
@@ -2253,10 +2170,10 @@ mod tests {
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
         let clip = narrations(&s, 0)[0].clone();
         s.edit(|doc, _| {
+            let id = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("test", "no id"))?);
             let Some(sl) = doc.slides.first_mut() else { return Err(crate::cmd::bad("test", "no slide")) };
             let sl = Arc::make_mut(sl);
-            let sh = sl.shapes.iter_mut().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration)).expect("narration shape");
-            let body = sh.text.get_or_insert(TextBody::default());
+            let mut body = TextBody::default();
             body.paragraphs.push(Paragraph {
                 runs: vec![Run::with(
                     "play",
@@ -2274,16 +2191,13 @@ mod tests {
                 )],
                 ..Default::default()
             });
-            // Drop the narration flag in place: the bytes stay shared without removing the
-            // shape, so the surviving run's sound is the only user left to count.
-            if let ShapeKind::Media(m) = &mut sh.kind {
-                m.narration = false;
-            }
+            sl.shapes.push(Shape { id, name: "Click sound".into(), kind: ShapeKind::Shape, text: Some(body), ..Default::default() });
             Ok(())
         })
         .unwrap();
         s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
-        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
+        assert!(narrations(&s, 0).is_empty(), "the narration shape is removed");
+        assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the separate shape's run sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the
     /// narration must keep the media item the cell hyperlink still points at.

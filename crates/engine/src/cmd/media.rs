@@ -188,7 +188,7 @@ fn gif_play(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use deckcraft_model::{ShapeId, ShapeKind, SlideId};
+    use deckcraft_model::{ShapeId, ShapeKind};
     use serde_json::json;
 
     use crate::cmd::{base64_decode, base64_encode};
@@ -229,8 +229,10 @@ mod tests {
         s.ui_requests.clear();
         s.execute("media.play", &json!({"from": 100})).expect("play");
         let uid = s.active().unwrap().uid;
+        let selected = s.doc().unwrap().selection.slide;
+        let selected_id = s.doc().unwrap().doc.slides[selected].id;
         assert!(
-            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), uid: got, slide, .. }] if action == "play" && *shape == ShapeId(id as u32) && *slide == SlideId(0) && *got == uid)
+            matches!(&s.ui_requests[..], [UiRequest::Media { action, shape, ms: Some(100), uid: got, slide, .. }] if action == "play" && *shape == ShapeId(id as u32) && *slide == selected_id && *got == uid)
         );
         s.execute("media.seek", &json!({"id": id, "ms": 250})).expect("seek");
         assert!(s.execute("media.seek", &json!({"id": id})).is_err());

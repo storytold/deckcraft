@@ -524,6 +524,37 @@ struct TextEditSession {
     journal_start: usize,
 }
 
+fn journal_params(id: &str, params: &Value) -> Value {
+    if id != "edit.batch" {
+        return params.clone();
+    }
+    let Some(commands) = params.get("commands").and_then(Value::as_array) else {
+        return params.clone();
+    };
+    let kept: Vec<Value> = commands
+        .iter()
+        .filter_map(|command| {
+            let cid = command.get("id").and_then(Value::as_str)?;
+            let spec = find_command(cid)?;
+            if !spec.journal {
+                return None;
+            }
+            let mut sanitized = command.clone();
+            if let Some(object) = sanitized.as_object_mut()
+                && let Some(inner) = object.get("params").cloned()
+            {
+                object.insert("params".into(), journal_params(cid, &inner));
+            }
+            Some(sanitized)
+        })
+        .collect();
+    let mut out = params.clone();
+    if let Some(object) = out.as_object_mut() {
+        object.insert("commands".into(), Value::Array(kept));
+    }
+    out
+}
+
 pub struct Session {
     docs: Vec<DocState>,
     active: Option<usize>,
@@ -871,7 +902,7 @@ impl Session {
             }
         }
         if spec.journal && outer {
-            self.journal.push((id.to_string(), params.clone()));
+            self.journal.push((id.to_string(), journal_params(id, params)));
             if self.journal.len() > 10_000 {
                 self.journal.drain(..1000);
                 if let Some(boundary) = &mut self.text_edit_session {

@@ -199,6 +199,11 @@ impl CameoRun {
     /// most [`deckcraft_media::MAX_SAMPLES_PER_CALL`] pictures of encoding however many events the
     /// camera queued; the rest is caught up by later passes.
     pub fn poll(&mut self, now_ms: u64) {
+        self.poll_at(now_ms, web_time::Instant::now());
+    }
+
+    /// Poll with the show clock's [`Instant`] observation paired with `now_ms`.
+    pub fn poll_at(&mut self, now_ms: u64, now: web_time::Instant) {
         // A clip that left its slide still owing samples is finished here, a budget per pass, so
         // the slide change that started it never paid for the whole gap. One budget is shared
         // with the active recording below: a pass never encodes more than the hook promises.
@@ -208,14 +213,13 @@ impl CameoRun {
             return;
         };
         let drained = session.drain();
-        // Time each frame by its own receipt, not by this poll: a batch that queued up while the
-        // show was busy would otherwise land on one sample position.
-        let newest = drained.events.iter().filter_map(|e| if let CameraEvent::Frame(f) = e { Some(f.at) } else { None }).max();
         let mut lost = None;
         for event in drained.events {
             match event {
                 CameraEvent::Frame(frame) => {
-                    let at_ms = newest.map_or(now_ms, |n| now_ms.saturating_sub(frame.lag_ms(n)));
+                    let lag = now.saturating_duration_since(frame.at).as_millis();
+                    let lag = u64::try_from(lag).unwrap_or(u64::MAX);
+                    let at_ms = now_ms.saturating_sub(lag);
                     if let Some(rec) = &mut self.recorder
                         && let Err(e) = rec.push(&frame, at_ms)
                     {

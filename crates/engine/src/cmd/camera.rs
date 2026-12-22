@@ -598,7 +598,7 @@ pub fn has_cameo(s: &Session) -> std::result::Result<(), String> {
     }
     // The Camera Format tab stays up for a mixed selection; each command names the Cameos it
     // changes, so one Cameo in the selection is enough here.
-    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err("no Cameo selected".into()) }
+    if shapes.iter().any(|sh| sh.is_cameo()) { Ok(()) } else { Err(super::NOTHING_SELECTED.to_string()) }
 }
 
 /// Enabled state of `cameo.preview`: a Cameo is selected, or a preview is running — a preview can
