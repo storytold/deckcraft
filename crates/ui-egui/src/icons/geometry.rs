@@ -847,10 +847,11 @@ pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
     if n < 3 {
         return tris;
     }
+    let origin = pts[0];
     let area: f32 = (0..n)
         .map(|i| {
-            let a = pts[i];
-            let b = pts[(i + 1) % n];
+            let a = pts[i] - origin;
+            let b = pts[(i + 1) % n] - origin;
             a.x * b.y - b.x * a.y
         })
         .sum();

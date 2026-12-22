@@ -110,6 +110,8 @@ pub struct Show {
     /// A pause stashed the gesture currently under the pointer into `recorded`; a subsequent
     /// cancel must remove that prefix too.
     pub(crate) paused_gesture_prefix: bool,
+    /// The pointer is currently down for a pen gesture (cleared on release/cancel).
+    pub(crate) gesture_down: bool,
     /// Why the microphone stopped on its own during the take.
     pub(crate) mic_error: Option<String>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
@@ -337,6 +339,7 @@ impl Show {
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,
+            gesture_down: false,
             mic_error: None,
             timeline: None,
             step_start: 0.0,

@@ -169,6 +169,7 @@ impl CanvasTool for ShowTool<'_> {
                 return ToolAction::Ignored;
             }
             self.show.strokes.push(vec![at]);
+            self.show.gesture_down = true;
             // The recording's ink buffer is separate from the visible stroke list; a pen press
             // during a take must feed both, or the saved take has no stroke.
             if self.show.record && !self.show.recording_preview {
@@ -235,6 +236,7 @@ impl CanvasTool for ShowTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if pointer.button == PointerButton::Primary {
             self.show.paused_gesture_prefix = false;
+            self.show.gesture_down = false;
         }
         if self.show.grid {
             return;
@@ -331,10 +333,11 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.pop();
             self.show.ink_strokes.pop();
             self.show.ink_display.pop();
-            if self.show.paused_gesture_prefix {
+            if self.show.paused_gesture_prefix && self.show.gesture_down {
                 self.show.recorded.pop();
-                self.show.paused_gesture_prefix = false;
             }
+            self.show.paused_gesture_prefix = false;
+            self.show.gesture_down = false;
             cx.request_repaint();
         }
     }
