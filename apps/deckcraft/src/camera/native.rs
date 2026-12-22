@@ -526,8 +526,9 @@ mod tests {
     /// A padded RGB stride must be compacted, not rejected as a malformed frame.
     #[test]
     fn rgb_rows_are_compacted_at_the_reported_stride() {
-        let data = [1, 2, 3, 9, 9, 9, 4, 5, 6, 9, 9, 9];
-        let rgba = compact_rgba(2, 2, 6, cameras::PixelFormat::Rgb8, &data).expect("packed");
+        // Two 2-pixel RGB rows with two bytes of padding after each row.
+        let data = [1, 2, 3, 4, 5, 6, 9, 9, 1, 2, 3, 4, 5, 6, 9, 9];
+        let rgba = compact_rgba(2, 2, 8, cameras::PixelFormat::Rgb8, &data).expect("packed");
         assert_eq!(rgba, vec![1, 2, 3, 255, 4, 5, 6, 255, 1, 2, 3, 255, 4, 5, 6, 255]);
     }
 
