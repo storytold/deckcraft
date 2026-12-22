@@ -1433,6 +1433,12 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     {
         show.mic_error = Some(e);
     }
+    if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
+        // Finalize ink still live on the pen layer before the show is dropped.
+        show.stash_ink(&doc, show.state.slide, true, now);
+    } else {
+        show.ink_strokes.clear();
+    }
     if show.record {
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
     }

@@ -134,6 +134,9 @@ impl CameraHost {
             return;
         }
         self.preview = on;
+        // A preview toggle is an explicit attempt: never treat the unset initial demand/attempted
+        // pair as an attempt already made.
+        self.attempted = None;
         self.refresh_want();
     }
 
@@ -212,7 +215,12 @@ impl CameraHost {
             }),
             _ => 0,
         };
-        self.demand = instance.map(|(uid, slide)| (uid, slide, content));
+        // Keep the unset preview-only demand distinct from the initial `attempted: None` so the
+        // first explicit preview toggle reaches the backend.
+        self.demand = Some(match instance {
+            Some((uid, slide)) => (uid, slide, content),
+            None => (0, 0, 0),
+        });
         // Without a backend (the web, tests, `DECKCRAFT_NO_CAMERA`) a show that contains a Cameo
         // must not request capture: it would report Unsupported on every Cameo slide. An explicit
         // preview request still reports it, so the toggle stays honest.
