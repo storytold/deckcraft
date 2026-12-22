@@ -114,6 +114,9 @@ pub struct Show {
     pub(crate) gesture_down: bool,
     /// Why the microphone stopped on its own during the take.
     pub(crate) mic_error: Option<String>,
+    /// When the first captured samples arrived (`slide`, active elapsed seconds); earlier active
+    /// time on that slide is preserved as leading silence.
+    pub(crate) mic_first_samples: Option<(usize, f64)>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -341,6 +344,7 @@ impl Show {
             paused_gesture_prefix: false,
             gesture_down: false,
             mic_error: None,
+            mic_first_samples: None,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -675,6 +679,7 @@ impl Show {
             return;
         }
         self.mic_tried = true;
+        self.mic_first_samples = None;
         match mic.as_deref_mut() {
             Some(mic) => match mic.start() {
                 Ok(()) => {
@@ -711,6 +716,7 @@ impl Show {
         self.mic_tried = false;
         self.mic_ok = false;
         self.mic_error = None;
+        self.mic_first_samples = None;
         self.narration_muted = None;
         self.capturing = true;
         self.timings.clear();
@@ -1364,6 +1370,19 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
+    // The device may open long after `start()` returned; preserve the active time before the
+    // first captured samples as leading silence so speech stays aligned with the take clock.
+    let leading = match show.mic_first_samples.take() {
+        Some((pending_slide, secs)) if pending_slide == slide => ((secs.max(0.0) * f64::from(rate)) as usize).min(narration_sample_cap()),
+        _ => 0,
+    };
+    let samples: Vec<f32> = if leading > 0 {
+        let mut head = vec![0.0; leading];
+        head.extend(samples);
+        head
+    } else {
+        samples
+    };
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
             let room = narration_room(rate, kept.len());

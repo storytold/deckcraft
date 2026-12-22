@@ -403,6 +403,13 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
         show.start_mic_capture(&mut app.services.mic);
     }
+    if rec.status == RecordStatus::Recording
+        && show.mic_ok
+        && show.mic_first_samples.is_none()
+        && app.services.mic.as_ref().is_some_and(|mic| mic.captured() > 0)
+    {
+        show.mic_first_samples = Some((show.state.slide, (now - show.slide_start).max(0.0)));
+    }
     // The native start is asynchronous: an open can fail after `mic_ok` was set for the take.
     if rec.status == RecordStatus::Recording
         && show.mic_ok
