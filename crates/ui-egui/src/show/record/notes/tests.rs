@@ -4,7 +4,7 @@
 
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use super::super::RecordStatus;
@@ -39,8 +39,11 @@ fn open_record(h: &mut Harness<'static, SlideApp>, slide: usize) {
 }
 
 fn notes_editor<'a>(h: &'a Harness<'static, SlideApp>) -> egui_kittest::Node<'a> {
-    // The script field is the shell's only multiline input; its hint is not a stable name.
-    h.get_by_role(Role::MultilineTextInput)
+    // While a take records, the formatted read-only overlay is also a multiline input labelled
+    // "Notes"; the editable pane field is the unlabelled one.
+    h.query_all_by_role(Role::MultilineTextInput)
+        .find(|node| node.accesskit_node().label().as_deref() != Some("Notes"))
+        .expect("the editable notes field")
 }
 
 fn view<'a>(h: &'a Harness<'static, SlideApp>) -> &'a RecordView {
@@ -160,6 +163,17 @@ fn teleprompter_speed_and_overlay_are_controls() {
     h.get_by_label("Teleprompter overlay").click();
     h.run_steps(2);
     assert!(!view(&h).teleprompter.overlay);
+}
+
+#[test]
+fn a_new_take_rewinds_the_teleprompter() {
+    let mut h = harness(session_with(&["Script"]));
+    open_record(&mut h, 0);
+    let show = h.state_mut().show.as_mut().unwrap();
+    let mut rec = std::mem::take(&mut show.record_view);
+    rec.teleprompter.offset = 40.0;
+    rec.start(show, 1.0);
+    assert_eq!(rec.teleprompter.offset, 0.0, "a new take starts at the top of the script");
 }
 
 #[test]

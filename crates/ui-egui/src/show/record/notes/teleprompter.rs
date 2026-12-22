@@ -44,7 +44,7 @@ impl Default for State {
 impl State {
     /// Back to the top of the script, keeping the pace, the overlay switch and whether the scroll
     /// is playing: a slide change restarts where the reading starts, not the user's settings.
-    pub(super) fn rewind(&mut self) {
+    pub(crate) fn rewind(&mut self) {
         self.offset = 0.0;
     }
 }

@@ -176,6 +176,7 @@ impl RecordView {
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
+        self.teleprompter.rewind();
         show.begin_recording(now);
     }
 

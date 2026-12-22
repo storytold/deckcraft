@@ -19,6 +19,27 @@ fn doc_with(slides: usize) -> Arc<Presentation> {
 }
 
 #[test]
+fn erasing_a_staged_stroke_removes_it_from_the_take() {
+    let doc = doc_with(1);
+    let mut show = Show::new(&doc, 0, false, false);
+    let (w, h) = (doc.slide_size.width, doc.slide_size.height);
+    let pts = vec![deckcraft_geom::Point::new(10.0, 10.0), deckcraft_geom::Point::new(50.0, 50.0)];
+    show.strokes.push(pts.clone());
+    show.ink_strokes.push(crate::show::InkStroke {
+        points: pts.iter().map(|p| egui::pos2((p.x / w) as f32, (p.y / h) as f32)).collect(),
+        mode: crate::show::InkMode::Pen,
+        color: deckcraft_color::Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        at_ms: Some(0),
+        in_take: true,
+    });
+    show.stash_ink(&doc, 0, true, 1.0);
+    assert_eq!(show.recorded.len(), 1);
+    assert!(show.erase_stroke((30.0, 30.0), w, h));
+    assert!(show.recorded.is_empty(), "erasing the visible stroke removes its staged copy too");
+}
+
+#[test]
 fn the_capture_clock_starts_pauses_resumes_and_stops() {
     let doc = doc_with(1);
     let mut show = Show::new(&doc, 0, false, false);

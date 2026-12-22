@@ -843,6 +843,14 @@ impl Show {
             }) {
                 self.ink_strokes.remove(ink);
             }
+            let slide = self.state.slide;
+            if let Some(recorded) = self.recorded.iter().position(|(s, pts, ..)| {
+                *s == slide
+                    && pts.len() == stroke.len()
+                    && pts.iter().zip(&stroke).all(|((x, y), p)| (x - p.x).abs() < 1e-3 && (y - p.y).abs() < 1e-3)
+            }) {
+                self.recorded.remove(recorded);
+            }
         }
         true
     }

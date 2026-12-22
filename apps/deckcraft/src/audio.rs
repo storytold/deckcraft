@@ -421,7 +421,9 @@ impl MicIn for CpalIn {
             let _ = handle.join();
         }
         self.report();
-        self.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.clear();
+        let mut buf = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        buf.samples.clear();
+        buf.rate = 0;
     }
 }
 
