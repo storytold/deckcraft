@@ -1,10 +1,15 @@
 //! Ribbon popups: what they open with and how they name their rows.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use deckcraft_engine::Session;
+use deckcraft_model::AnimClass;
 use egui::accesskit::{Role, Toggled};
+use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
 
 use super::picture_styles_tests::picture_format;
+use crate::{Services, SlideApp};
 
 const WIDTH: f32 = 1440.0;
 
@@ -79,4 +84,45 @@ fn add_animation_shows_effect_names_as_written() {
     h.get_by_role_and_label(Role::Button, "Add Animation").click();
     h.run_steps(4);
     assert!(h.query_by_label("Grow & Turn").is_some(), "the ampersand of an effect name is taken as a mnemonic marker");
+}
+
+/// The selected slide's effects as (effect, class), in sequence order.
+fn effects(h: &Harness<'_, SlideApp>) -> Vec<(String, AnimClass)> {
+    let active = h.state().session.active().expect("a document is open");
+    active.doc.slides[active.selection.slide].animations.iter().map(|a| (a.effect.clone(), a.class)).collect()
+}
+
+/// With only clips selected, the Animations tab offers Play, Pause and Stop first in its strip
+/// and under Add Animation, which adds each after the clip's other effects, so a click sequence
+/// can play, pause and stop it between other steps (#973). Other shapes aren't offered them.
+#[test]
+fn media_effects_are_offered_for_clips_and_add_in_sequence() {
+    let mut h = picture_format(WIDTH);
+    h.state_mut().ui.tab = "Animations".into();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Play").is_none(), "a picture is offered Play in the strip");
+    h.get_by_role_and_label(Role::Button, "Add Animation").click();
+    h.run_steps(4);
+    assert!(h.query_all_by_role_and_label(Role::MenuItem, "Fade").next().is_some(), "Add Animation is open");
+    assert!(h.query_by_role_and_label(Role::MenuItem, "Pause").is_none(), "a picture is offered Pause under Add Animation");
+
+    let mut s = Session::with_new();
+    s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
+    // A bare WAV header: embedded as a clip, never played here.
+    let data = deckcraft_engine::cmd::base64_encode(b"RIFF\0\0\0\0WAVE");
+    let clip = s.execute("insert.audio", &json!({"name": "a.wav", "data": data})).unwrap()["id"].clone();
+    s.execute("edit.select", &json!({"ids": [clip]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "fade"})).unwrap();
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(WIDTH, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Animations".into();
+    h.run_steps(4);
+    assert!(h.query_by_role_and_label(Role::RadioButton, "Play").is_some(), "a clip is offered Play in the strip");
+    for label in ["Play", "Pause", "Stop"] {
+        h.get_by_role_and_label(Role::Button, "Add Animation").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::MenuItem, label).click();
+        h.run_steps(4);
+    }
+    let media = |e: &str| (e.to_string(), AnimClass::Media);
+    assert_eq!(effects(&h), [("fade".to_string(), AnimClass::Entrance), media("play"), media("pause"), media("stop")]);
 }
