@@ -473,6 +473,9 @@ fn clear(s: &mut Session, p: &Value) -> Result<Value> {
         Some(i) => i,
         None => s.doc()?.selection.slide,
     };
+    if i >= s.doc()?.doc.slides.len() {
+        return Err(bad("animation.clear", "no such slide"));
+    }
     s.edit(|doc, _| {
         if let Some(sl) = doc.slides.get_mut(i) {
             Arc::make_mut(sl).animations.clear();

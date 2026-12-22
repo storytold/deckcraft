@@ -47,6 +47,9 @@ pub fn specs() -> Vec<CommandSpec> {
 fn slide_indices(s: &Session, p: &Value, cmd: &str) -> Result<Vec<usize>> {
     let st = s.doc()?;
     if let Some(i) = opt_usize_param(p, "index", cmd)? {
+        if i >= st.doc.slides.len() {
+            return Err(bad(cmd, "no such slide"));
+        }
         return Ok(vec![i]);
     }
     let v: Vec<usize> = st.selection.slides.iter().filter_map(|id| st.doc.slide_index(*id)).collect();
@@ -239,5 +242,27 @@ mod tests {
                 assert!(s.doc().expect("doc").doc.slides.iter().all(|sl| sl.transition.is_none()), "{cmd} {p}");
             }
         }
+    }
+
+    #[test]
+    fn out_of_range_index_is_refused() {
+        let mut s = Session::with_new();
+        let len = s.doc().expect("doc").doc.slides.len();
+        let media = s.doc().expect("doc").doc.media.len();
+        for index in [len, 99] {
+            for (cmd, p) in [
+                ("transition.set", json!({"kind": "fade", "index": index})),
+                ("transition.options", json!({"option": "x", "index": index})),
+                ("transition.timing", json!({"after": 5000, "index": index})),
+                ("transition.sound", json!({"builtin": "chime", "index": index})),
+                ("animation.clear", json!({"index": index})),
+            ] {
+                let r = s.execute(cmd, &p);
+                assert!(r.is_err_and(|e| e.to_string().contains("no such slide")), "{cmd} {p}");
+            }
+        }
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(doc.media.len(), media, "a refused sound was embedded");
+        assert!(doc.slides.iter().all(|sl| sl.transition.is_none()));
     }
 }
