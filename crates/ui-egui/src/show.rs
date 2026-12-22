@@ -747,9 +747,10 @@ impl Show {
         let moved = self.pause_entered || self.pause_slide.take().is_some_and(|held| held != self.state.slide);
         self.pause_entered = false;
         if moved {
-            // Resuming on a revisited slide starts a new visit: earlier laser samples and
+            // Resuming on a revisited slide starts a new visit: earlier laser samples, ink and
             // narration belong to the previous visit and must not sit beside this visit's timing.
             self.laser_saved.retain(|(s, _)| *s != self.state.slide);
+            self.recorded.retain(|(s, ..)| *s != self.state.slide);
             self.narration.retain(|(s, _, _)| *s != self.state.slide);
             self.step_start = now;
             self.slide_start = now;
@@ -928,9 +929,10 @@ impl Show {
                 let same_slide_take = self.keeps_recording() && departing == i;
                 if self.keeps_recording() && !same_slide_take {
                     // Entering a slide while recording starts a new visit: drop any earlier
-                    // visit's laser trace and narration so a final visit without new samples does
-                    // not retain the old one. Stopped/paused navigation keeps the staged take.
+                    // visit's laser trace, ink and narration so a final visit without new samples
+                    // does not retain the old one. Stopped/paused navigation keeps the staged take.
                     self.laser_saved.retain(|(s, _)| *s != i);
+                    self.recorded.retain(|(s, ..)| *s != i);
                     self.narration.retain(|(s, _, _)| *s != i);
                     self.timings.push((departing, now - self.slide_start));
                     if !already_drained {

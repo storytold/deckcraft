@@ -49,7 +49,6 @@ pub(super) fn ink_mode(tool: InkTool) -> InkMode {
 }
 
 /// The toolbar choice for the show's ink mode.
-#[cfg(test)]
 pub(super) fn ink_tool(mode: InkMode) -> InkTool {
     match mode {
         InkMode::Arrow => InkTool::Arrow,
@@ -164,6 +163,9 @@ pub(super) fn ui(
     let r = rects(bottom, reserve);
     let count = doc.slides.len();
     let (prev_on, next_on) = nav_enabled(show.state.slide, count);
+    // Keyboard and toolbar commands both write Show; mirror Show into the toolbar before
+    // handling clicks so a keyboard-selected tool is highlighted instead of being overwritten.
+    rec.ink.tool = ink_tool(show.ink_mode());
 
     let prev = ui.interact(r.prev, ui.scope_id().with("record_bottom_prev"), click_sense(prev_on));
     prev.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, prev_on, "Previous slide"));
@@ -216,7 +218,7 @@ pub(super) fn ui(
         }
     }
 
-    // One source of truth for the canvas and the recording.
+    // A toolbar click updates the show; keyboard changes were mirrored above.
     let mode = ink_mode(rec.ink.tool);
     if show.ink_mode() != mode {
         show.set_ink_mode(mode);
