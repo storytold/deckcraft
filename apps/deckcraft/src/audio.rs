@@ -5,7 +5,7 @@
 //! input stream and its callback appends mono samples, so neither the app nor the UI thread ever
 //! runs the device loop.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -176,11 +176,17 @@ fn open_capture_into(
     // stream errors must not fail the take that replaced it.
     let live_gate = Arc::clone(&live);
     let is_current = move || live_gate.load(Ordering::Relaxed) == generation;
+    // CPAL maps ALSA POLLERR/read failures to BackendSpecific and keeps calling this callback
+    // while the device stays broken. Treat a persistent stream error as failed capture (a
+    // transient buffer error is still tolerated for the first couple of callbacks).
+    let error_count = Arc::new(AtomicU32::new(0));
+    let err_count = Arc::clone(&error_count);
     let err = move |e: cpal::StreamError| {
         if !is_current() {
             return;
         }
-        if matches!(e, cpal::StreamError::DeviceNotAvailable) {
+        let seen = err_count.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        if matches!(e, cpal::StreamError::DeviceNotAvailable) || seen >= 3 {
             dead.store(true, Ordering::Relaxed);
         }
         keep_stream_error(&slot, &e);
