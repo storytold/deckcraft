@@ -1600,7 +1600,10 @@ fn command_space_failures_refuse_all_targets_before_mutation() {
             let before = s.doc().unwrap().doc.clone();
             let history = s.doc().unwrap().history.undo.len();
             let revision = s.doc().unwrap().revision;
-            assert!(s.execute(command, &json!({"ids": ids, "dx": 10, "edge": "left", "dir": "horizontal", "to": "slide"})).is_err(), "{command}: {failure}");
+            assert!(
+                s.execute(command, &json!({"ids": ids, "dx": 10, "edge": "left", "dir": "horizontal", "to": "slide"})).is_err(),
+                "{command}: {failure}"
+            );
             assert!(std::sync::Arc::ptr_eq(&before, &s.doc().unwrap().doc), "{command}: {failure} changed the document");
             assert_eq!(s.doc().unwrap().history.undo.len(), history);
             assert_eq!(s.doc().unwrap().revision, revision);
@@ -1619,7 +1622,8 @@ fn position_commands_preserve_a_grown_tables_stored_frame() {
         let shapes = crate::shapes_mut(doc, sel).unwrap();
         deckcraft_model::find_shape_mut(shapes, id).unwrap().xfrm.as_mut().unwrap().flip_v = true;
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     let frame = |s: &Session| {
         let st = s.doc().unwrap();
         cmd::table::table_frame(st, st.shape(id).unwrap()).unwrap()

@@ -604,11 +604,7 @@ impl CommandSpaceTarget {
         // Transform the actual corners, not the containing-space AABB: rotated members inside
         // nonuniformly scaled/rotated ancestors can have a sheared slide-space frame.
         let b = (self.to_slide * x.affine()).transform_rect_bbox(deckcraft_geom::Rect::new(0.0, 0.0, x.w, self.drawn_height));
-        if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) {
-            Ok(b)
-        } else {
-            Err(bad(cmd, "the object's slide-space bounds are not finite"))
-        }
+        if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) { Ok(b) } else { Err(bad(cmd, "the object's slide-space bounds are not finite")) }
     }
 
     pub fn local_delta(&self, cmd: &str, dx: f64, dy: f64) -> Result<deckcraft_geom::Vec2> {
@@ -616,11 +612,7 @@ impl CommandSpaceTarget {
         // A displacement is a vector: do not apply the inverse's translation (or subtract two
         // translated points, which loses small deltas for far-away groups).
         let delta = deckcraft_geom::Vec2::new(a * dx + c * dy, b * dx + d * dy);
-        if delta.x.is_finite() && delta.y.is_finite() {
-            Ok(delta)
-        } else {
-            Err(bad(cmd, "the displacement cannot be mapped into the group"))
-        }
+        if delta.x.is_finite() && delta.y.is_finite() { Ok(delta) } else { Err(bad(cmd, "the displacement cannot be mapped into the group")) }
     }
 }
 

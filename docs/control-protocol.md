@@ -34,6 +34,11 @@ The client must not automatically retry a timed-out mutation.
 
 Coordinates are slide points (1/72 inch; a 16:9 slide is 960 × 540) unless noted.
 
+Relative `shape.move` (`dx`/`dy`), Align and Distribute use slide space through ancestor group
+transforms. Absolute `shape.move` (`x`/`y`) stays in the containing space used by the Format
+pane. Invalid mappings and overlapping group/member target lists are refused before changes;
+position-only commands preserve stored frame dimensions, including grown tables (#3190).
+
 | Method | Params | What it does |
 |---|---|---|
 | `engine.execute` / `ui.menu.invoke` / `command` | `{command, params}` | Run any command (see `engine.commands`; `deckcraft-cli describe COMMAND` documents one) |

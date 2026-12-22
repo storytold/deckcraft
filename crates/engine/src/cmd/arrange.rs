@@ -5,8 +5,8 @@ use deckcraft_model::{Shape, ShapeId, ShapeKind};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, command_space_targets, edit_command_positions, has_doc, has_selection, has_slide, has_two,
-    id_param, ok, str_param, targets, usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, cmd, command_space_targets, edit_command_positions, has_doc, has_selection, has_slide, has_two, id_param,
+    ok, str_param, targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -438,14 +438,10 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
     let to = align_to("arrange.align", p)?;
     let (target, targets) = command_space_targets(s, p, "arrange.align")?;
     let size = s.doc()?.doc.slide_size;
-    let boxes: std::collections::HashMap<ShapeId, Rect> =
-        targets.iter().map(|x| Ok((x.id, x.bounds("arrange.align")?))).collect::<Result<_>>()?;
+    let boxes: std::collections::HashMap<ShapeId, Rect> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.align")?))).collect::<Result<_>>()?;
     let to_slide = to.unwrap_or(boxes.len() < 2);
-    let reference = if to_slide {
-        Rect::new(0.0, 0.0, size.width, size.height)
-    } else {
-        boxes.values().copied().reduce(|a, b| a.union(b)).unwrap_or_default()
-    };
+    let reference =
+        if to_slide { Rect::new(0.0, 0.0, size.width, size.height) } else { boxes.values().copied().reduce(|a, b| a.union(b)).unwrap_or_default() };
     edit_command_positions(s, &target, "arrange.align", &targets, |sh| {
         let b = boxes.get(&sh.id).ok_or_else(|| bad("arrange.align", "no such shape"))?;
         let (dx, dy) = match edge.as_str() {
@@ -471,8 +467,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     let to = align_to("arrange.distribute", p)?;
     let (target, targets) = command_space_targets(s, p, "arrange.distribute")?;
     let size = s.doc()?.doc.slide_size;
-    let mut boxes: Vec<(ShapeId, Rect)> =
-        targets.iter().map(|x| Ok((x.id, x.bounds("arrange.distribute")?))).collect::<Result<_>>()?;
+    let mut boxes: Vec<(ShapeId, Rect)> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.distribute")?))).collect::<Result<_>>()?;
     let to_slide = to == Some(true) || boxes.len() < 3;
     if boxes.is_empty() {
         return ok();

@@ -9,9 +9,9 @@ use deckcraft_model::{ColorRef, Effects, Fill, Geom, Line, ShapeId, ShapeStyle};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, command_space_targets, current_shapes,
-    edit_command_positions, edit_geometry, edit_shapes, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param, require_any,
-    str_param, target_selection, targets, usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, command_space_targets, current_shapes, edit_command_positions,
+    edit_geometry, edit_shapes, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param, require_any, str_param, target_selection,
+    targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -220,10 +220,7 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
         let delta = sh.local_delta("shape.move", dx.unwrap_or(0.0), dy.unwrap_or(0.0))?;
         // Absolute positions are containing-space coordinates (also used by the format pane).
         // Relative moves and keyboard nudges, unlike those positions, are slide-point vectors.
-        Ok(deckcraft_geom::Point::new(
-            clamp_pos(ax.unwrap_or(sh.xfrm.x) + delta.x),
-            clamp_pos(ay.unwrap_or(sh.xfrm.y) + delta.y),
-        ))
+        Ok(deckcraft_geom::Point::new(clamp_pos(ax.unwrap_or(sh.xfrm.x) + delta.x), clamp_pos(ay.unwrap_or(sh.xfrm.y) + delta.y)))
     })
 }
 
