@@ -1226,7 +1226,7 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         let extras: Vec<ShapeId> = existing.iter().copied().filter(|other| *other != id).collect();
         if !extras.is_empty() {
             let sl = Arc::make_mut(sl);
-            remove_shapes_and_animations(sl, &extras);
+            // Collect the extra clips' media before removing their shapes.
             deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
                 if extras.contains(&sh.id)
                     && let ShapeKind::Media(old) = &sh.kind
@@ -1234,6 +1234,7 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
                     replaced.push(old.media);
                 }
             });
+            remove_shapes_and_animations(sl, &extras);
         }
         // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
         // file with nothing drawing it.

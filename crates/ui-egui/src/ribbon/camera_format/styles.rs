@@ -48,8 +48,17 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
             if let Some(preset) = shapes_gallery_presets(ui, cx) {
-                let _ = app.run("shape.change", json!({"preset": preset}));
-                cx.request_close();
+                let ids: Vec<u32> = app
+                    .session
+                    .active()
+                    .map(|st| st.selected_shapes().into_iter().filter(|s| s.is_cameo()).map(|s| s.id.0).collect())
+                    .unwrap_or_default();
+                if ids.is_empty() {
+                    cx.request_close();
+                } else {
+                    let _ = app.run("shape.change", json!({"preset": preset, "ids": ids}));
+                    cx.request_close();
+                }
             }
         });
         SplitButton::<()>::command(

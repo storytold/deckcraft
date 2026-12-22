@@ -224,7 +224,7 @@ impl SlideApp {
                             self.stop_mic();
                             self.media.stop_owned(crate::media::Owner::Show);
                         }
-                    } else {
+                    } else if !show.ended {
                         preserved = Some(show);
                     }
                 }

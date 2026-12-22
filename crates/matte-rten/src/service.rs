@@ -83,8 +83,9 @@ impl Default for Service {
 impl Service {
     /// Discover the model now. No network, no load until the first frame asks for a matte.
     pub fn new(interval_ms: u64) -> Self {
-        let (root, state) = model::probe();
-        Self::with_state(root, state, interval_ms, false)
+        let install_root = model::model_roots().into_iter().next().unwrap_or_else(|| PathBuf::from("models"));
+        let (_, state) = model::probe();
+        Self::with_state(install_root, state, interval_ms, false)
     }
 
     /// A service over one explicit model root, for tests and for a host that decides where the
