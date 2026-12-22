@@ -265,6 +265,102 @@ mod tests {
         dir
     }
 
+    /// Original generated fixture: a solid PNG and text, saved by DeckCraft's public commands.
+    fn checkpoint_with_picture(dir: &Path, linked_only: bool) -> (PathBuf, Vec<u8>, u64, String) {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 80, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let mut s = Session::with_new();
+        s.execute("insert.picture", &json!({"name": "generated.png", "data": crate::cmd::base64_encode(&png.into_inner())})).unwrap();
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 300, 200, 60], "text": "Original generated recovery text"}))
+            .unwrap();
+        if linked_only {
+            s.edit(|doc, _| {
+                doc.media[0].link = Some("https://example.invalid/generated.png".into());
+                doc.media[0].data = std::sync::Arc::new(Vec::new());
+            })
+            .unwrap();
+        }
+        std::fs::create_dir_all(dir).unwrap();
+        let original = dir.join("original.deckcraft");
+        s.execute("file.saveAs", &json!({"path": original.to_string_lossy()})).unwrap();
+        let original_bytes = std::fs::read(&original).unwrap();
+        s.execute("slide.notes", &json!({"text": "Unsaved recovered text"})).unwrap();
+        s.recovery_dir = Some(dir.to_path_buf());
+        s.execute("file.recovery.save", &json!({})).unwrap();
+        let st = s.doc().unwrap();
+        (original, original_bytes, st.uid, format!("media/{}", st.doc.media[0].id.0))
+    }
+
+    #[test]
+    fn damaged_recovery_reports_loss_and_cannot_save_over_the_original() {
+        let dir = temp("recovery-damaged-media");
+        let (original, original_bytes, uid, member) = checkpoint_with_picture(&dir, false);
+        let (checkpoint, metadata) = files(&dir, uid);
+        let mut input = zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&checkpoint).unwrap())).unwrap();
+        let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..input.len() {
+            let entry = input.by_index(i).unwrap();
+            if entry.name() != member {
+                output.raw_copy_file(entry).unwrap();
+            }
+        }
+        std::fs::write(&checkpoint, output.finish().unwrap().into_inner()).unwrap();
+        let damaged_bytes = std::fs::read(&checkpoint).unwrap();
+        let mut s = Session::new();
+        s.recovery_dir = Some(dir.clone());
+        let reply = s.execute("file.recovery.open", &json!({})).unwrap();
+        assert_eq!(reply["opened"], json!([0]));
+        let st = s.doc().unwrap();
+        assert!(st.path.is_none(), "a repaired checkpoint must not retain its original overwrite path");
+        assert!(st.is_dirty());
+        assert_eq!(st.uid, uid);
+        assert!(st.title().contains("(Repaired)"));
+        assert!(st.doc.media[0].data.is_empty());
+        assert_eq!(reply["damagedDocuments"][0]["document"], reply["opened"][0]);
+        assert!(reply["damagedDocuments"][0]["damagedMedia"].as_array().unwrap().iter().any(|v| v.as_str().unwrap().contains(&member)));
+        assert!(s.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Message { text } if text.contains("repaired copy"))));
+        assert_eq!(s.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), damaged_bytes, "ordinary Save must preserve the recoverable checkpoint");
+        assert!(metadata.exists());
+        let repaired = dir.join("repaired.deckcraft");
+        s.execute("file.saveAs", &json!({"path": repaired.to_string_lossy()})).unwrap();
+        let (saved, damage) = deckcraft_format::load_checked(&std::fs::read(&repaired).unwrap()).unwrap();
+        assert!(damage.is_empty());
+        assert_eq!(saved.slides.len(), s.doc().unwrap().doc.slides.len());
+        assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+        assert!(!s.doc().unwrap().is_dirty());
+        assert!(!checkpoint.exists());
+        assert!(!metadata.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn intact_and_linked_only_recovery_keep_their_original_save_destination() {
+        for linked_only in [false, true] {
+            let dir = temp(if linked_only { "recovery-linked-only" } else { "recovery-intact-media" });
+            let (original, original_bytes, uid, _) = checkpoint_with_picture(&dir, linked_only);
+            let mut s = Session::new();
+            s.recovery_dir = Some(dir.clone());
+            let reply = s.execute("file.recovery.open", &json!({})).unwrap();
+            assert_eq!(reply["opened"], json!([0]));
+            assert_eq!(reply["damagedDocuments"], json!([]));
+            assert_eq!(s.doc().unwrap().path.as_deref(), original.to_str());
+            assert!(s.doc().unwrap().is_dirty());
+            assert!(!s.doc().unwrap().title().contains("(Repaired)"));
+            assert!(!s.ui_requests.iter().any(|r| matches!(r, crate::UiRequest::Message { .. })));
+            assert_eq!(s.doc().unwrap().doc.media[0].data.is_empty(), linked_only);
+            s.execute("file.save", &json!({})).unwrap();
+            let saved_bytes = std::fs::read(&original).unwrap();
+            assert_ne!(saved_bytes, original_bytes, "healthy recovery should save its unsaved text to the original");
+            let (_, damage) = deckcraft_format::load_checked(&saved_bytes).unwrap();
+            assert!(damage.is_empty());
+            assert!(!s.doc().unwrap().is_dirty());
+            assert!(!files(&dir, uid).0.exists());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn instance_identity_is_stable_nonzero_and_json_safe() {
         let id = instance_id();
