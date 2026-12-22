@@ -6761,6 +6761,85 @@ fn find_and_replace_across_shapes_and_notes() {
 }
 
 #[test]
+fn replace_rejects_malformed_explicit_locations_without_content_or_history_changes() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap()["id"].clone();
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let target = found.as_array().unwrap().iter().find(|at| at["shape"] == id).unwrap().clone();
+    // Retain a redo entry too: rejecting a malformed edit must not discard it.
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    let mut malformed = vec![json!("target"), json!(true), json!(42), json!([])];
+    for key in ["slide", "shape", "para", "start"] {
+        let mut missing = target.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        malformed.push(missing);
+    }
+    for key in ["slide", "shape", "para", "start", "end"] {
+        for value in [json!("0"), json!(-1), json!(0.5), json!(true), json!([])] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    for cell in [json!([]), json!([0]), json!([0, 0, 0]), json!([0, "0"]), json!([-1, 0]), json!({}), json!(false)] {
+        let mut at = target.clone();
+        at["cell"] = cell;
+        malformed.push(at);
+    }
+    let mut oversized_shape = target.clone();
+    oversized_shape["shape"] = json!(u64::MAX);
+    malformed.push(oversized_shape);
+    let mut notes_cell = target.clone();
+    notes_cell["shape"] = Value::Null;
+    notes_cell["cell"] = json!([0, 0]);
+    malformed.push(notes_cell);
+    for key in ["slide", "para", "start", "end"] {
+        for value in [Value::Null, json!(u64::MAX)] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    let mut backwards_range = target.clone();
+    backwards_range["start"] = json!(1);
+    backwards_range["end"] = json!(0);
+    malformed.push(backwards_range);
+    for at in malformed {
+        let err = s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap_err();
+        assert!(err.to_string().contains("text.replace"), "{err}");
+        assert_eq!(s.doc().unwrap().doc, before, "malformed target {at} changed content");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "malformed target {at} changed history");
+    }
+}
+
+#[test]
+fn replace_accepts_find_locations_and_intentional_null_defaults() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap();
+    table_at(&mut s, &[100.0, 100.0], json!([["OLD", "OLD"]]));
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let matches = found.as_array().unwrap();
+    assert!(matches.iter().any(|at| at["cell"].is_array()));
+    assert!(matches.iter().any(|at| at["shape"].is_null()));
+    for at in matches {
+        let count = s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len();
+        assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap()["replaced"], 1);
+        assert_eq!(s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len(), count - 1);
+    }
+    let all = s.execute("text.replace", &json!({"text": "NEW", "with": "OLD", "at": null})).unwrap();
+    assert_eq!(all["replaced"].as_u64(), Some(matches.len() as u64));
+    let notes = matches.iter().find(|at| at["shape"].is_null()).unwrap();
+    let at = json!({"slide": notes["slide"], "shape": null, "para": notes["para"], "start": notes["start"]});
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NOTE", "at": at})).unwrap()["replaced"], 1);
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW"})).unwrap()["replaced"].as_u64(), Some(matches.len() as u64 - 1));
+}
+
+#[test]
 fn find_and_replace_whole_words_respects_unicode_combining_marks() {
     let mut s = session();
     s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 80], "text": "cafe\u{301}ine cafe!"})).unwrap();
