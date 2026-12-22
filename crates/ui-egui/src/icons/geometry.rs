@@ -830,13 +830,16 @@ fn point_in_tri(p: egui::Pos2, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2) -> b
 /// it and can collapse the whole outline to zero-area triangles.
 pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
     let mut pts: Vec<egui::Pos2> = Vec::with_capacity(input.len());
-    for &p in input {
+    let mut original: Vec<usize> = Vec::with_capacity(input.len());
+    for (index, &p) in input.iter().enumerate() {
         if pts.last().is_none_or(|l: &egui::Pos2| (l.x - p.x).abs() > 1e-6 || (l.y - p.y).abs() > 1e-6) {
             pts.push(p);
+            original.push(index);
         }
     }
     if pts.len() > 2 && (pts[0].x - pts[pts.len() - 1].x).abs() <= 1e-6 && (pts[0].y - pts[pts.len() - 1].y).abs() <= 1e-6 {
         pts.pop();
+        original.pop();
     }
     let pts = &pts[..];
     let n = pts.len();
@@ -869,7 +872,7 @@ pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
             if blocked {
                 continue;
             }
-            tris.push([ia as u32, ib as u32, ic as u32]);
+            tris.push([original[ia] as u32, original[ib] as u32, original[ic] as u32]);
             idx.remove(i);
             clipped = true;
             break;
@@ -880,7 +883,7 @@ pub(crate) fn triangulate(input: &[egui::Pos2]) -> Vec<[u32; 3]> {
         }
     }
     if let [a, b, c] = idx[..] {
-        tris.push([a as u32, b as u32, c as u32]);
+        tris.push([original[a] as u32, original[b] as u32, original[c] as u32]);
     }
     tris
 }

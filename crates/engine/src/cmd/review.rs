@@ -1419,34 +1419,13 @@ fn shapes_use_media(shapes: &[Shape], id: deckcraft_model::MediaId) -> bool {
 }
 
 fn media_used(doc: &deckcraft_model::Presentation, id: deckcraft_model::MediaId) -> bool {
-    if doc.embedded_fonts.iter().any(|f| f.faces().contains(&Some(id))) {
-        return true;
-    }
-    for sl in &doc.slides {
-        if sl.transition.as_ref().is_some_and(|t| t.sound == Some(id))
-            || sl.animations.iter().any(|a| a.sound == Some(id))
-            || bg_uses(sl.background.as_ref(), id)
-            || shapes_use_media(&sl.shapes, id)
-        {
-            return true;
+    let mut used = false;
+    crate::media_refs::visit_presentation(doc, &mut |media| {
+        if *media == id {
+            used = true;
         }
-    }
-    for m in &doc.masters {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-        for l in &m.layouts {
-            if bg_uses(l.background.as_ref(), id) || shapes_use_media(&l.shapes, id) {
-                return true;
-            }
-        }
-    }
-    for m in [doc.notes_master.as_ref(), doc.handout_master.as_ref()].into_iter().flatten() {
-        if bg_uses(m.background.as_ref(), id) || shapes_use_media(&m.shapes, id) {
-            return true;
-        }
-    }
-    false
+    });
+    used
 }
 
 fn shape_uses_media(sh: &Shape, id: deckcraft_model::MediaId) -> bool {
@@ -2247,10 +2226,16 @@ mod tests {
         let wav = tone(4000);
         s.execute("show.narration", &json!({"index": 0, "name": "narration.wav", "data": base64_encode(&wav)})).unwrap();
         let clip = narrations(&s, 0)[0].clone();
+        // A separate surviving audio shape carries the text-run hyperlink sound; the narration
+        // shape keeps its narration flag so clearNarration actually reaches media cleanup.
+        let other = tone(3000);
+        s.execute("insert.audio", &json!({"name": "tone2.wav", "data": base64_encode(&other)})).unwrap();
+        let target =
+            s.doc().unwrap().doc.slides[0].shapes.iter().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if !m.narration)).expect("audio").id;
         s.edit(|doc, _| {
             let Some(sl) = doc.slides.first_mut() else { return Err(crate::cmd::bad("test", "no slide")) };
             let sl = Arc::make_mut(sl);
-            let sh = sl.shapes.iter_mut().find(|sh| matches!(&sh.kind, ShapeKind::Media(m) if m.narration)).expect("narration shape");
+            let sh = sl.shapes.iter_mut().find(|sh| sh.id == target).expect("audio");
             let body = sh.text.get_or_insert(TextBody::default());
             body.paragraphs.push(Paragraph {
                 runs: vec![Run::with(
@@ -2269,15 +2254,11 @@ mod tests {
                 )],
                 ..Default::default()
             });
-            // Drop the narration flag in place: the bytes stay shared without removing the
-            // shape, so the surviving run's sound is the only user left to count.
-            if let ShapeKind::Media(m) = &mut sh.kind {
-                m.narration = false;
-            }
             Ok(())
         })
         .unwrap();
         s.execute("show.clearNarration", &json!({"index": 0})).unwrap();
+        assert!(narrations(&s, 0).is_empty(), "the narration shape is removed");
         assert!(s.doc().unwrap().doc.media(clip.media).is_some(), "the run's sound keeps the shared bytes");
     }
     /// #1836 review: a table cell run's click sound shares narration bytes, so clearing the
