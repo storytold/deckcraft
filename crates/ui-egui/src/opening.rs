@@ -17,6 +17,9 @@ pub struct Opening {
     pub started_ms: f64,
     /// The attempt's identity, independent of its path and queue priority.
     pub(crate) key: u64,
+    /// The file identity resolved when the request was submitted, so a retargeted symlink cannot
+    /// make a new path look like the already-pending read.
+    identity: std::path::PathBuf,
 }
 
 impl Opening {
@@ -28,7 +31,7 @@ impl Opening {
     /// A pending opening with no submitted job, for input-routing tests.
     #[cfg(test)]
     pub(crate) fn for_test(path: &str) -> Self {
-        Opening { path: path.to_string(), started_ms: 0.0, key: 0 }
+        Opening { path: path.to_string(), started_ms: 0.0, key: 0, identity: same_file_key(path) }
     }
 }
 
@@ -60,7 +63,7 @@ impl SlideApp {
             return Ok(());
         }
         if let Some(o) = &self.opening {
-            if same_file_key(&o.path) == same_file_key(path) {
+            if o.identity == same_file_key(path) {
                 return Ok(());
             }
             let name = o.name();
@@ -73,7 +76,7 @@ impl SlideApp {
         #[cfg(not(target_arch = "wasm32"))]
         match self.opening_jobs.submit(path, &self.host) {
             Ok(key) => {
-                self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key });
+                self.opening = Some(Opening { path: path.to_string(), started_ms: monotonic_ms(), key, identity: same_file_key(path) });
             }
             Err(error) => return Err(error),
         }
