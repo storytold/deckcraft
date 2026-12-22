@@ -9632,7 +9632,9 @@ mod owned_tags_copy {
                 let mut components = Vec::new();
                 for part in joined.split('/') {
                     match part {
-                        ".." => { components.pop(); }
+                        ".." => {
+                            components.pop();
+                        }
                         "." | "" => {}
                         _ => components.push(part),
                     }
@@ -9740,7 +9742,10 @@ mod owned_tags_copy {
         let before = snapshot(&s);
         s.execute("review.accept", &json!({"index": 0})).unwrap();
         assert_owners(&s, 2, image);
-        assert!(tag_ids(&s.doc().unwrap().doc).iter().all(|id| !original_tags.contains(id)), "accepting copies ownership, even when ID and bytes match");
+        assert!(
+            tag_ids(&s.doc().unwrap().doc).iter().all(|id| !original_tags.contains(id)),
+            "accepting copies ownership, even when ID and bytes match"
+        );
         undo_redo(&mut s, before, 2, 2, image);
         assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
     }
