@@ -8897,6 +8897,107 @@ fn slide_master_view_rejects_invalid_indices() {
 }
 
 #[test]
+fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::with_new();
+    s.recovery_dir = Some(dir.join("recovery"));
+    let original = dir.join("original.deckcraft").to_string_lossy().into_owned();
+    s.execute("file.saveAs", &json!({"path": original})).unwrap();
+    s.execute("slide.notes", &json!({"text": "Only the editable copy keeps these notes"})).unwrap();
+    s.execute("file.recovery.save", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let (doc, baseline, path, undo, redo) =
+        (st.doc.clone(), st.saved_doc.clone(), st.path.clone(), st.history.undo.len(), st.history.redo.len());
+    let checkpoint = s.recovery_dir.as_ref().unwrap().join(format!("{}.deckcraft", st.uid));
+    let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        for extension in ["txt", "md", "rtf", "pdf", "gif", "png", "jpg", "jpeg"] {
+            let destination = dir.join(format!("copy.{extension}"));
+            std::fs::write(&destination, b"existing destination").unwrap();
+            for explicit_format in [false, true] {
+                let mut params = json!({"path": destination.to_string_lossy()});
+                if explicit_format {
+                    params["format"] = json!(crate::cmd::file::format_for_path(&destination.to_string_lossy()));
+                }
+                let error = s.execute(command, &params).unwrap_err();
+                assert!(error.to_string().contains("Export"), "{command} {extension}: {error}");
+                assert_eq!(std::fs::read(&destination).unwrap(), b"existing destination");
+                let st = s.doc().unwrap();
+                assert!(Arc::ptr_eq(&st.doc, &doc));
+                assert!(Arc::ptr_eq(&st.saved_doc, &baseline));
+                assert_eq!(st.path, path);
+                assert!(st.is_dirty());
+                assert_eq!((st.history.undo.len(), st.history.redo.len()), (undo, redo));
+                assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
+            }
+        }
+    }
+    // Export and Save Bytes remain serialization/copy operations, not presentation saves.
+    let destination = dir.join("export.txt");
+    s.execute("file.export", &json!({"path": destination.to_string_lossy()})).unwrap();
+    assert!(!std::fs::read(destination).unwrap().is_empty());
+    let bytes = s.execute("file.saveBytes", &json!({"format": "txt"})).unwrap();
+    assert!(bytes["bytes"].as_u64().unwrap() > 0);
+    assert!(s.doc().unwrap().is_dirty());
+    assert_eq!(s.doc().unwrap().path, path);
+    assert!(Arc::ptr_eq(&s.doc().unwrap().saved_doc, &baseline));
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
+    // A real presentation save establishes the baseline and removes its checkpoint.
+    s.execute("file.save", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(!checkpoint.exists());
+    let reopened = crate::cmd::file::open_presentation(&original, &std::fs::read(&original).unwrap()).unwrap();
+    assert_eq!(reopened.slides[0].notes.text(), doc.slides[0].notes.text());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn saving_an_imported_outline_does_not_overwrite_it_or_clear_changes() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-import-save-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for extension in ["txt", "md", "rtf"] {
+        let path = dir.join(format!("imported.{extension}"));
+        let original = if extension == "rtf" { b"{\\rtf1 Original title\\par}".as_slice() } else { b"Original title\n\tOriginal body\n" };
+        std::fs::write(&path, original).unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("slide.notes", &json!({"text": "Unsaved notes"})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let association = s.doc().unwrap().path.clone();
+        let error = s.execute("file.save", &json!({})).unwrap_err();
+        assert!(error.to_string().contains("Export"), "{extension}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &doc));
+        assert_eq!(s.doc().unwrap().path, association);
+        assert!(s.doc().unwrap().is_dirty());
+        let saved = dir.join(format!("converted-{extension}.pptx"));
+        s.execute("file.saveAs", &json!({"path": saved.to_string_lossy(), "format": "pptx"})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(s.doc().unwrap().path.as_deref(), Some(saved.to_str().unwrap()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pathless_save_rejects_export_formats_before_requesting_a_destination() {
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        let mut s = Session::with_new();
+        s.execute("slide.notes", &json!({"text": "Unsaved notes"})).unwrap();
+        s.ui_requests.clear();
+        let error = s.execute(command, &json!({"format": "txt"})).unwrap_err();
+        assert!(error.to_string().contains("Export"), "{command}: {error}");
+        assert!(s.ui_requests.is_empty(), "a refused export must not request a presentation save");
+        assert!(s.doc().unwrap().is_dirty());
+        let result = s.execute(command, &json!({})).unwrap();
+        assert_eq!(result["needsPath"], true);
+        assert!(s.doc().unwrap().is_dirty());
+    }
+}
+
+#[test]
 fn save_to_image_path_is_an_error_not_zip_bytes() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-img-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
