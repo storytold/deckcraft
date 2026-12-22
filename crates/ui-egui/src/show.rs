@@ -1379,18 +1379,21 @@ fn stage_take_recovery(
     }
     let mut file = opts.open(&part)?;
     use std::io::Write as _;
-    if let Err(e) = file.write_all(&body).and_then(|()| file.flush()) {
+    if let Err(e) = file.write_all(&body).and_then(|()| file.flush()).and_then(|()| file.sync_all()) {
         let _ = std::fs::remove_file(&part);
         return Err(e);
     }
     drop(file);
-    match std::fs::rename(&part, &path) {
-        Ok(()) => Ok(path),
-        Err(e) => {
-            let _ = std::fs::remove_file(&part);
-            Err(e)
-        }
+    if let Err(e) = std::fs::rename(&part, &path) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
     }
+    #[cfg(unix)]
+    {
+        // The rename is durable only after the parent directory entry is synced.
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    Ok(path)
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
@@ -1436,21 +1439,22 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         touched.dedup();
         for i in touched {
             let target = mapped(i).unwrap_or(i);
-            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": target, "cameo": false}}));
+            commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": target, "cameo": false}, "takeSlide": show.take_slide_ids.get(i).map(|id| id.0)}));
         }
     }
-    for (i, secs) in show.timings.clone() {
-        let i = mapped(i).unwrap_or(i);
+    for (orig, secs) in show.timings.clone() {
+        let i = mapped(orig).unwrap_or(orig);
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
-        commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
+        commands
+            .push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}, "takeSlide": show.take_slide_ids.get(orig).map(|id| id.0)}));
     }
     let mut cut = 0usize;
     let mut recorded_narration = 0usize;
     if show.record {
-        for (i, pts, mode, color, width, at_ms) in &show.recorded {
-            let i = mapped(*i).unwrap_or(*i);
+        for (orig, pts, mode, color, width, at_ms) in &show.recorded {
+            let i = mapped(*orig).unwrap_or(*orig);
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
-            commands.push(json!({"id": "ink.stroke", "params": {
+            commands.push(json!({"id": "ink.stroke", "takeSlide": show.take_slide_ids.get(*orig).map(|id| id.0), "params": {
                 "index": i,
                 "points": points,
                 "width": width,
@@ -1459,20 +1463,20 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
                 "at": at_ms,
             }}));
         }
-        for (i, rate, samples) in &show.narration {
-            let i = mapped(*i).unwrap_or(*i);
+        for (orig, rate, samples) in &show.narration {
+            let i = mapped(*orig).unwrap_or(*orig);
             let Some(wav) = narration_wav(*rate, samples) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
-            commands.push(json!({"id": "show.narration", "params": {
+            commands.push(json!({"id": "show.narration", "takeSlide": show.take_slide_ids.get(*orig).map(|id| id.0), "params": {
                 "index": i, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
             }}));
         }
         let lc = doc.show.laser_color;
-        for (i, pts) in &show.laser_saved {
-            let i = mapped(*i).unwrap_or(*i);
+        for (orig, pts) in &show.laser_saved {
+            let i = mapped(*orig).unwrap_or(*orig);
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
-            commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
+            commands.push(json!({"id": "show.laser", "takeSlide": show.take_slide_ids.get(*orig).map(|id| id.0), "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
         commands.push(json!({"id": "show.setup", "params": {"useTimings": true}}));
     }
