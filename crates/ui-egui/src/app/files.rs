@@ -550,6 +550,10 @@ impl SlideApp {
                         self.set_status("Stop or cancel the audio recording first: it owns the microphone");
                         continue;
                     }
+                    if self.show.as_ref().is_some_and(|s| s.record_view.captured && !s.take_saved) {
+                        self.set_status("End or discard the captured take before starting another show");
+                        continue;
+                    }
                     self.start_show(from, false);
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;

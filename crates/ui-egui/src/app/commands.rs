@@ -210,14 +210,20 @@ impl SlideApp {
             "view.grayscale" => self.ui.grayscale = self.flag(p, self.ui.grayscale),
             "view.newWindow" => return doc_window::command(self, p),
             "show.start" => {
-                if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                    self.start_custom_show(name, false);
+                // The dedicated control route refuses this; the generic command must too, or it
+                // would overwrite an unsaved take and leave its microphone running.
+                if self.show.as_ref().is_some_and(|s| s.record_view.captured && !s.take_saved) {
+                    self.set_status("End or discard the captured take before starting another show");
                 } else {
-                    let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
-                    self.start_show(from, false);
-                }
-                if let Some(show) = self.show.as_mut() {
-                    show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
+                    if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        self.start_custom_show(name, false);
+                    } else {
+                        let from = self.show_from(p)?.unwrap_or_else(|| self.show_start_index());
+                        self.start_show(from, false);
+                    }
+                    if let Some(show) = self.show.as_mut() {
+                        show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
+                    }
                 }
             }
             "show.presenter" => {
