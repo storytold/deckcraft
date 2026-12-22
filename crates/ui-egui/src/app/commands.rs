@@ -105,6 +105,7 @@ impl SlideApp {
             "view.reading" => {
                 if self.show.as_ref().is_some_and(|s| !s.take_saved && (s.rehearse || s.record_view.captured)) {
                     self.notify("End or discard the captured take before starting another show");
+                    return Err("End or discard the captured take before starting another show".into());
                 } else {
                     self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
                 }
