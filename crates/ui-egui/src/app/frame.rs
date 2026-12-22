@@ -46,7 +46,14 @@ impl SlideApp {
         // The show recomputes camera demand when its identity or its current slide changes:
         // normal navigation skips hidden slides, but an explicit jump can land on one, and its
         // Cameo must not start the camera.
-        let current = self.show.as_ref().filter(|show| !show.ended).map(|show| (show.instance, show.state.slide));
+        // A control-channel document switch can leave Show alive over a different active deck:
+        // never let that deck's Cameo demand open the camera for the old show.
+        let active_uid = self.session.active().map(|d| d.uid);
+        let current = self
+            .show
+            .as_ref()
+            .filter(|show| !show.ended && active_uid.is_some_and(|uid| uid == show.doc_uid))
+            .map(|show| (show.instance, show.state.slide));
         crate::camera::wants_show_camera(self, current);
         if let Some(message) = self.camera.tick(ctx) {
             self.notify(message);
