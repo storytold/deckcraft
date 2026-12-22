@@ -327,11 +327,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             if let Err(message) = check_serializing_write_paths(app, command, p) {
                 return err(message);
             }
-            crate::panels::flush_alt_text(app);
-            let uid = app.session.active().map(|d| d.uid);
-            if !(command == "file.export" && export_is_image(p))
-                && let Err(message) = app.commit_take_before_save(uid)
-            {
+            if let Err(message) = prepare_serializing_request(app, command, p) {
                 return err(message);
             }
             wrap(app.run(command, p.clone()))
@@ -856,13 +852,38 @@ pub(crate) fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
     })
 }
 
-fn check_quit_staged_take(app: &SlideApp) -> Result<(), String> {
-    let Some(owner) = app
-        .show
+fn prepare_serializing_request(app: &mut SlideApp, command: &str, params: &Value) -> Result<(), String> {
+    crate::panels::flush_alt_text(app);
+    let uid = app.session.active().map(|doc| doc.uid);
+    check_save_staged_take(app, command)?;
+    if !(command == "file.export" && export_is_image(params)) {
+        app.commit_take_before_save(uid)?;
+    }
+    Ok(())
+}
+
+fn check_save_staged_take(app: &SlideApp, command: &str) -> Result<(), String> {
+    if command != "file.save" {
+        return Ok(());
+    }
+    let Some(owner) = staged_take_owner(app) else {
+        return Ok(());
+    };
+    if app.document_save_pending(owner) {
+        return Err("A save of this presentation is still waiting".into());
+    }
+    Ok(())
+}
+
+fn staged_take_owner(app: &SlideApp) -> Option<u64> {
+    app.show
         .as_ref()
         .filter(|show| show.has_unsaved_take())
         .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|d| d.uid)))
-    else {
+}
+
+fn check_quit_staged_take(app: &SlideApp) -> Result<(), String> {
+    let Some(owner) = staged_take_owner(app) else {
         return Ok(());
     };
     check_document_save_path(app, owner)?;
@@ -2229,6 +2250,9 @@ mod tests {
         let reply = call(&mut harness, &sender, "app.quit", json!({"save": true}))?;
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "a pending save keeps the staged take open");
+        let reply = call(&mut harness, &sender, "app.save", json!({}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "app.save refuses before settling the staged take");
         Ok(())
     }
 

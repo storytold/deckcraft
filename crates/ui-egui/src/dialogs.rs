@@ -101,6 +101,11 @@ pub(crate) struct DialogState {
 }
 
 impl DialogState {
+    /// Whether the closing transaction still owns an unanswered close/quit prompt.
+    pub(crate) fn closing_in_progress(&self) -> bool {
+        self.closing.as_ref().is_some_and(closing::Closing::in_progress)
+    }
+
     /// Whether the closing transaction holds a completed, uncancelled Quit discard decision.
     pub(crate) fn discards_quit(&self) -> bool {
         self.closing.as_ref().is_some_and(closing::Closing::discards_quit)

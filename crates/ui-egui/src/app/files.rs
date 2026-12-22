@@ -200,6 +200,9 @@ impl SlideApp {
         // A typed description in the Alt Text pane belongs to the document before the dirty
         // check decides whether a close prompt is needed.
         crate::panels::flush_alt_text(self);
+        if self.dialogs.closing_in_progress() {
+            return;
+        }
         // A staged take makes its owning deck unsaved state before the close decides whether to
         // prompt and which document to hand the closing guard; a take owned by another document
         // is left untouched.

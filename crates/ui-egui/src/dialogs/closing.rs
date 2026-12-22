@@ -227,6 +227,11 @@ impl SlideApp {
 }
 
 impl Closing {
+    /// Whether the closing transaction still owns an unanswered close/quit prompt.
+    pub(crate) fn in_progress(&self) -> bool {
+        !self.guard.is_finished()
+    }
+
     /// Whether the guard holds a completed, uncancelled Quit decision to discard changes.
     pub(crate) fn discards_quit(&self) -> bool {
         self.scope == CloseScope::Quit && self.guard.is_finished() && !self.guard.is_cancelled()
@@ -475,6 +480,30 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a committed take");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the committed take still needs a fresh save");
+    }
+
+    /// File Close cannot settle a successor take under an existing Close prompt.
+    #[test]
+    fn file_close_does_not_settle_a_take_under_an_existing_prompt() {
+        let mut h = harness(Session::with_new(), Services::default());
+        h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        let doc = h.state().session.active().unwrap().doc.clone();
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the first prompt owns the decision");
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        h.state_mut().show = Some(show);
+        h.run_steps(2);
+        h.state_mut().close_presentation();
+        h.run_steps(2);
+        assert!(h.state().show.is_some(), "File Close leaves the successor take staged");
+        answer(&h, Some(CloseAnswer::DontSave));
+        h.run_steps(4);
+        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the successor take keeps the document open");
+        assert!(h.state().show.is_some(), "the successor take is not lost");
     }
 
     /// A second Close opener cannot settle a take under an existing unfinished guard.
