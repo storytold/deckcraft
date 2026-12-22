@@ -468,7 +468,7 @@ Detail in [localization-parity.md](localization-parity.md).
 | 2026-11-03 | minor | Laser pointer during a show (hold Ctrl, red/green/blue). Clear Timing and Clear Narration on the current slide or all slides |
 | 2026-11-03 | minor | Record Slide Show keeps narration audio and a laser pointer (drawn live, samples not retained). Screen capture and camera stay open |
 | 2026-11-03 | minor | Record Slide Show keeps timings and pen ink. Screen capture stays open |
-| 2026-11-03 | minor | Record ▸ Preview plays the recorded timings and narration and saves nothing (#1812); Clear Recording and Reset to Cameo (#1817, #1818); Record ▸ Audio inserts a take from the default microphone |
+| 2026-11-03 | minor | Record ▸ Preview plays the recorded timings and narration and saves nothing (#1812); Clear Recording and Reset to Cameo (#1817, #1818); the Record ▸ Audio capture/insert helper exists but is not wired to a ribbon control |
 | 2026-10-13 | minor | Shape, picture and table rendering checked against PowerPoint on ~150 synthetic edge-case slides; 3-D bevels, cameras and face lighting now render approximately (gap narrowed to extrusion, rigs and the 3-D pane) |
 | 2026-10-13 | minor | Interactive decks: triggers, return-to-slide state and click rules landed in the slide show; the remaining pieces are one new entry under Features |
 | 2026-10-12 | minor | IME composition in slide text and notes, and CJK interface text with real glyphs (#101): the IME gap is now Korean on the web and table-cell underlines |

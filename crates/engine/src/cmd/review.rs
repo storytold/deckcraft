@@ -1182,16 +1182,16 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Only a clip this command wrote before is replaced: a shape merely named "Narration"
         // may be the user's text box, picture or group, and its content must survive.
-        let existing = doc.slides.get(index).and_then(|sl| {
-            let mut found = None;
+        let existing: Vec<ShapeId> = doc.slides.get(index).map_or_else(Vec::new, |sl| {
+            let mut found = Vec::new();
             deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
-                    found = Some(sh.id);
+                if matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    found.push(sh.id);
                 }
             });
             found
         });
-        let id = if let Some(id) = existing {
+        let id = if let Some(id) = existing.first().copied() {
             id
         } else {
             let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("show.narration", NO_ID_SPACE))?);
@@ -1211,20 +1211,34 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(sl) = doc.slides.get_mut(index) else {
             return Err(bad("show.narration", format!("no slide {index}")));
         };
-        let mut replaced = None;
+        let mut replaced = Vec::new();
         if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
             if let ShapeKind::Media(old) = &sh.kind {
-                replaced = Some(old.media);
+                replaced.push(old.media);
             }
             sh.name = "Narration".into();
             sh.hidden = true;
             sh.xfrm = Some(rect);
             sh.kind = ShapeKind::Media(clip);
         }
+        // Replace every previous narration clip on the slide, not only the first: duplicated or
+        // grouped copies would otherwise keep playing alongside the new take.
+        let extras: Vec<ShapeId> = existing.iter().copied().filter(|other| *other != id).collect();
+        if !extras.is_empty() {
+            let sl = Arc::make_mut(sl);
+            remove_shapes_and_animations(sl, &extras);
+            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                if extras.contains(&sh.id)
+                    && let ShapeKind::Media(old) = &sh.kind
+                {
+                    replaced.push(old.media);
+                }
+            });
+        }
         // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
         // file with nothing drawing it.
-        if let Some(old) = replaced {
-            drop_unused_media(doc, vec![old]);
+        if !replaced.is_empty() {
+            drop_unused_media(doc, replaced);
         }
         Ok(id.0)
     })?;
