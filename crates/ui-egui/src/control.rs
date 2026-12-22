@@ -629,7 +629,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         && let Some(split) = commands.iter().position(|command| {
             let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
             let cparams = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            serializing_command(cid, &cparams)
+            settling_command(cid, &cparams)
         })
         && split > 0
         && commands[..split].iter().any(command_has_undo)
@@ -662,7 +662,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
                 continue;
             }
             if target.settle_take
-                && let Err(message) = app.commit_take_before_save(target.uid)
+                && let Err(message) = settle_before_command(app, &target)
             {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
                 collapse_split_undo(app, split_undo.take());
@@ -817,11 +817,18 @@ fn command_write_error(
     page_route: bool,
 ) -> Option<String> {
     if id == "file.export" {
-        if let Some(path) = params.get("path").and_then(Value::as_str) {
-            for out in export_write_paths(params, path, slides) {
-                if let Err(error) = deckcraft_engine::file_access::check_write(&out) {
-                    return Some(error);
-                }
+        let Some(path) = params.get("path").and_then(Value::as_str) else { return Some("missing `path`".into()) };
+        let format = params
+            .get("format")
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| deckcraft_engine::cmd::file::writable_format_for_path(path).unwrap_or("").to_string());
+        if !matches!(format.as_str(), "png" | "jpeg" | "jpg" | "pdf" | "gif" | "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf") {
+            return Some(format!("unknown format `{format}`"));
+        }
+        for out in export_write_paths(params, path, slides) {
+            if let Err(error) = deckcraft_engine::file_access::check_write(&out) {
+                return Some(error);
             }
         }
     } else if matches!(id, "file.save" | "file.saveAs") {
@@ -866,13 +873,7 @@ fn check_save_staged_take(app: &SlideApp, command: &str) -> Result<(), String> {
     if command != "file.save" {
         return Ok(());
     }
-    let Some(owner) = staged_take_owner(app) else {
-        return Ok(());
-    };
-    if app.document_save_pending(owner) {
-        return Err("A save of this presentation is still waiting".into());
-    }
-    Ok(())
+    check_pending_take_save(app, app.session.active().map(|doc| doc.uid))
 }
 
 fn staged_take_owner(app: &SlideApp) -> Option<u64> {
@@ -926,6 +927,36 @@ fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value,
             let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
             check_serializing_write_paths_inner(app, id, &params, false)?;
         }
+    }
+    Ok(())
+}
+
+fn settling_command(id: &str, params: &Value) -> bool {
+    if matches!(id, "file.save" | "file.saveAs") {
+        return true;
+    }
+    if id == "file.export" {
+        return !export_is_image(params);
+    }
+    id == "edit.batch"
+        && batch_commands(params).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
+                settling_command(id, &params)
+            })
+        })
+}
+
+fn settle_before_command(app: &mut SlideApp, target: &PreflightTarget) -> Result<(), String> {
+    check_pending_take_save(app, target.uid)?;
+    app.commit_take_before_save(target.uid)
+}
+
+fn check_pending_take_save(app: &SlideApp, target: Option<u64>) -> Result<(), String> {
+    let Some(owner) = staged_take_owner(app) else { return Ok(()) };
+    if target == Some(owner) && app.document_save_pending(owner) {
+        return Err("A save of this presentation is still waiting".into());
     }
     Ok(())
 }

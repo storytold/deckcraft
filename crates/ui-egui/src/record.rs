@@ -268,7 +268,12 @@ impl SlideApp {
         // Inserted where the take started, not where the user happens to be now. When that slide
         // or its presentation has gone the audio is preserved for an explicit destination choice
         // instead of being written into whatever presentation/slide is in view.
-        match self.execute_on_target(&target, "The recording", "insert.audio", &params) {
+        let inserted: Result<(), String> = if self.viewing_target(&target) {
+            self.session.execute("insert.audio", &params).map(|_| ()).map_err(|e| format!("{e}"))
+        } else {
+            self.execute_on_target(&target, "The recording", "insert.audio", &params)
+        };
+        match inserted {
             Ok(()) => self.set_status("Recording inserted on the slide it was made for"),
             Err(e) if target_gone(&e) => {
                 self.record.keep_pending(wav);
