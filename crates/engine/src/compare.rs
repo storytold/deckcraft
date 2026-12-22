@@ -186,8 +186,8 @@ fn shape_label(s: &Shape) -> String {
 /// Both decks' media bytes by id, and which picture pairs were already compared: a deck can
 /// show one picture many times, and its bytes are compared once per pair.
 struct Media<'a> {
-    cur: HashMap<MediaId, &'a [u8]>,
-    rev: HashMap<MediaId, &'a [u8]>,
+    cur: HashMap<MediaId, (&'a [u8], bool)>,
+    rev: HashMap<MediaId, (&'a [u8], bool)>,
     same: HashMap<(MediaId, MediaId), bool>,
 }
 
@@ -197,7 +197,7 @@ impl<'a> Media<'a> {
         let index = |p: &'a Presentation| {
             let mut m = HashMap::new();
             for x in &p.media {
-                m.entry(x.id).or_insert(x.data.as_slice());
+                m.entry(x.id).or_insert((x.data.as_slice(), crate::media_refs::is_owned(x)));
             }
             m
         };
@@ -205,7 +205,7 @@ impl<'a> Media<'a> {
     }
     /// Whether the pictures (by media id, `None` for a shape that is not a picture) differ.
     fn differ(&mut self, a: Option<MediaId>, b: Option<MediaId>) -> bool {
-        let (ba, bb) = (a.and_then(|x| self.cur.get(&x)), b.and_then(|y| self.rev.get(&y)));
+        let (ba, bb) = (a.and_then(|x| self.cur.get(&x).map(|p| p.0)), b.and_then(|y| self.rev.get(&y).map(|p| p.0)));
         match (a, b) {
             (Some(x), Some(y)) if ba.is_some() && bb.is_some() => !*self.same.entry((x, y)).or_insert_with(|| ba == bb),
             _ => ba.is_some() || bb.is_some(),
@@ -213,8 +213,9 @@ impl<'a> Media<'a> {
     }
 }
 
-/// A shape without its ids (shape and media), for comparing across decks.
-fn plain_shape(s: &Shape) -> Shape {
+/// A shape without shape IDs or owned-part identities, plus the owned bytes in reference order.
+/// Accepting a retained object gives its tags a fresh ID, which alone is not a revision.
+fn plain_shape<'a>(s: &Shape, media: &HashMap<MediaId, (&'a [u8], bool)>) -> (Shape, Vec<&'a [u8]>) {
     let mut c = s.clone();
     fn rec(shapes: &mut [Shape]) {
         for s in shapes {
@@ -225,7 +226,14 @@ fn plain_shape(s: &Shape) -> Shape {
         }
     }
     rec(std::slice::from_mut(&mut c));
-    c
+    let mut owned = Vec::new();
+    crate::media_refs::visit_mut::shapes(std::slice::from_mut(&mut c), &mut |id| {
+        if let Some((bytes, true)) = media.get(id) {
+            owned.push(*bytes);
+            *id = MediaId(0);
+        }
+    });
+    (c, owned)
 }
 
 /// The box a shape is drawn with: its own, else the one it inherits from its layout or master
@@ -278,7 +286,7 @@ fn shape_details(ca: Option<&Ctx>, a: &Shape, cb: Option<&Ctx>, b: &Shape, media
     }
     // Anything the checks above do not cover (alt text, hidden, a link…) is reported too, also
     // beside them: the fields they compared are left out of this comparison.
-    let (mut x, mut y) = (plain_shape(a), plain_shape(b));
+    let ((mut x, x_owned), (mut y, y_owned)) = (plain_shape(a, &media.cur), plain_shape(b, &media.rev));
     for z in [&mut x, &mut y] {
         z.text = None;
         z.xfrm = None;
@@ -292,7 +300,7 @@ fn shape_details(ca: Option<&Ctx>, a: &Shape, cb: Option<&Ctx>, b: &Shape, media
         x.kind = ShapeKind::Shape;
         y.kind = ShapeKind::Shape;
     }
-    if x != y {
+    if x != y || x_owned != y_owned {
         what.push("properties");
     }
     if !what.is_empty() {
@@ -392,6 +400,12 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
     }
     for id in crate::media_refs::slide_media(&sl) {
         let Some(m) = rev_at.get(&id).and_then(|&i| rev.media.get(i)) else { continue };
+        if crate::media_refs::is_owned(m) {
+            let new = crate::media_refs::copy_item("review.accept", doc, m.clone())?;
+            doc_at.insert(new, doc.media.len() - 1);
+            media_map.insert(id, new);
+            continue;
+        }
         match doc_at.get(&id).and_then(|&i| doc.media.get(i)) {
             Some(x) if x.data == m.data => {}
             None => {

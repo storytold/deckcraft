@@ -9744,4 +9744,76 @@ mod owned_tags_copy {
         undo_redo(&mut s, before, 2, 2, image);
         assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn paste_special_content_modes_keep_independent_tag_ownership() {
+        for mode in ["destinationTheme", "keepSource"] {
+            let (mut s, ids, image) = fixture(false);
+            s.execute("edit.select", &json!({"ids": ids})).unwrap();
+            s.execute("edit.copy", &json!({})).unwrap();
+            for owners in [4, 6] {
+                let before = snapshot(&s);
+                s.execute("edit.pasteSpecial", &json!({"as": mode})).unwrap();
+                assert_owners(&s, owners, image);
+                undo_redo(&mut s, before, owners - 2, owners, image);
+            }
+        }
+    }
+
+    #[test]
+    fn compare_still_detects_changed_tag_xml_and_accept_all_settles() {
+        let (mut s, _, _) = fixture(true);
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        let changed = String::from_utf8(TAGS.to_vec()).unwrap().replace("original", "revised").into_bytes();
+        for id in tag_ids(&revised) {
+            revised.media.iter_mut().find(|m| m.id == id).unwrap().data = Arc::new(changed.clone());
+        }
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        let changes = s.execute("review.compare", &json!({"name": "revised.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        assert_eq!(changes["changes"].as_array().unwrap().len(), 1, "tag identity is ignored, not the tag contents");
+        let before = snapshot(&s);
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+        let doc = &s.doc().unwrap().doc;
+        let ids = tag_ids(doc);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 2);
+        assert!(ids.iter().all(|id| doc.media(*id).unwrap().data.as_slice() == changed));
+        let after = snapshot(&s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(snapshot(&s), before);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(snapshot(&s), after);
+    }
+
+    #[test]
+    fn compare_inserted_slide_owns_tags_without_deduplicating_identical_xml() {
+        let (mut s, _, image) = fixture(false);
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        let mut inserted = revised.slides[0].as_ref().clone();
+        inserted.id = deckcraft_model::SlideId(revised.alloc_id().unwrap());
+        let mut remap = HashMap::new();
+        for id in tag_ids(&revised) {
+            let mut item = revised.media(id).unwrap().clone();
+            item.id = MediaId(revised.alloc_id().unwrap());
+            remap.insert(id, item.id);
+            revised.media.push(item);
+        }
+        for sh in &mut inserted.shapes {
+            sh.id = ShapeId(revised.alloc_id().unwrap());
+            if let ShapeKind::Opaque { parts, .. } = &mut sh.kind {
+                for (_, _, id) in parts {
+                    *id = remap[id];
+                }
+            }
+        }
+        revised.slides.push(Arc::new(inserted));
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        let changes = s.execute("review.compare", &json!({"name": "revised.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        assert_eq!(changes["changes"][0]["kind"], "inserted");
+        let before = snapshot(&s);
+        s.execute("review.accept", &json!({"index": 0})).unwrap();
+        assert_owners(&s, 4, image);
+        undo_redo(&mut s, before, 2, 4, image);
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+    }
 }

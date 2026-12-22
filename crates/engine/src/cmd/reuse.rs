@@ -501,9 +501,6 @@ pub(crate) fn import_master(
     Ok(m)
 }
 
-/// The content type of a tags part (`p:custDataLst`/`p:tags`), which belongs to exactly one owner.
-const TAGS_CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml";
-
 /// Copy the source media `used` into `doc` under fresh ids, once each (identical bytes already in
 /// `doc` are shared; a linked item keeps its link). A tags part is never shared: identical tag lists
 /// on a master and its layouts must stay one part per owner, or PowerPoint repairs the file.
@@ -513,12 +510,8 @@ fn copy_media(cmd: &str, doc: &mut Presentation, src: &Presentation, used: &[Med
             continue;
         }
         let Some(m) = src.media(id) else { continue };
-        let new = if m.link.is_some() || m.content_type.eq_ignore_ascii_case(TAGS_CONTENT_TYPE) {
-            let mut item = m.clone();
-            item.id = MediaId(doc.alloc_id().ok_or_else(|| bad(cmd, NO_ID_SPACE))?);
-            let new = item.id;
-            doc.media.push(item);
-            new
+        let new = if m.link.is_some() || media_refs::is_owned(m) {
+            media_refs::copy_item(cmd, doc, m.clone())?
         } else {
             doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?
         };
