@@ -60,23 +60,18 @@ pub(super) fn confirm(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> Option<Ve
     let mut verdict = None;
     // Anchored to the screen rather than laid out in the top bar: the question must be drawn
     // at full size even when the bar has no room left for it.
-    let _window = egui::Window::new("End recording?")
-        .id(ui.scope_id().with("record_close_confirm"))
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .collapsible(false)
-        .resizable(false)
-        .order(egui::Order::Foreground)
-        .show(&ctx, |ui| {
-            ui.label("The recording so far will be kept.");
-            ui.horizontal(|ui| {
-                if button(ui, "Keep recording", true).clicked() {
-                    verdict = Some(Verdict::Keep);
-                }
-                if button(ui, "End recording", true).clicked() {
-                    verdict = Some(Verdict::End);
-                }
-            });
+    let _modal = egui::Modal::new(ui.scope_id().with("record_close_confirm")).show(&ctx, |ui| {
+        ui.heading("End recording?");
+        ui.label("The recording so far will be kept.");
+        ui.horizontal(|ui| {
+            if button(ui, "Keep recording", true).clicked() {
+                verdict = Some(Verdict::Keep);
+            }
+            if button(ui, "End recording", true).clicked() {
+                verdict = Some(Verdict::End);
+            }
         });
+    });
 
     let verdict = verdict?;
     apply_verdict(rec, verdict);

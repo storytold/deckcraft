@@ -11,8 +11,8 @@ use deckcraft_media::camera::{
 };
 
 /// Two buffered frames: enough that a slow paint does not stall the worker, small enough that the
-/// preview cannot accumulate latency. A full channel drops the newest frame and the next one gets
-/// through after the UI drains.
+/// preview cannot accumulate latency. A full channel waits for the UI to drain instead of
+/// dropping the newest frame.
 const EVENT_CAPACITY: usize = 2;
 /// How long a frame read waits before the worker checks its command channel.
 const FRAME_WAIT: Duration = Duration::from_millis(100);
@@ -409,9 +409,14 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     send(&running.events, event)
 }
 
-/// Send unless the UI is gone. A disconnected receiver means the session was abandoned.
+/// Send unless the UI is gone. A disconnected receiver means the session was abandoned. When the
+/// two slots are full, wait for the UI to drain so no frame (including the newest) is dropped.
 fn send(events: &SyncSender<CameraEvent>, event: CameraEvent) -> bool {
-    !matches!(events.try_send(event), Err(TrySendError::Disconnected(_)))
+    match events.try_send(event) {
+        Ok(()) => true,
+        Err(TrySendError::Full(event)) => events.send(event).is_ok(),
+        Err(TrySendError::Disconnected(_)) => false,
+    }
 }
 
 /// Deliver the last event of a session. The channel holds two events, so a `Failed` sent into a

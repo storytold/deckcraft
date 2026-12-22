@@ -847,6 +847,10 @@ fn resolves_to_livefeed(prefix: &str, chain: &[&craft_xml::El]) -> bool {
 }
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
+/// Bounds on namespace bindings copied from ancestors onto a retained live-feed element.
+const MAX_INHERITED_NAMESPACES: usize = 32;
+const MAX_INHERITED_NAMESPACE_BYTES: usize = 4096;
+
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
     for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
@@ -882,6 +886,14 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         let mut bindings: Vec<(String, String)> = Vec::new();
         for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(&pic), Some(&el)].into_iter().flatten() {
             for (p, u) in ancestor.ns_decls() {
+                if bindings.len() >= MAX_INHERITED_NAMESPACES {
+                    break;
+                }
+                // Keep only declarations the retained feed actually references (the default
+                // namespace can still be needed by unprefixed names) and bound the copied count.
+                if !p.is_empty() && !raw.contains(&format!("{p}:")) {
+                    continue;
+                }
                 if !bindings.iter().any(|(seen, _)| seen == p) {
                     bindings.push((p.to_string(), u.to_string()));
                 }
@@ -891,6 +903,9 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         for (p, u) in &bindings {
             if p == "xml" {
                 continue;
+            }
+            if extra.len() >= MAX_INHERITED_NAMESPACE_BYTES {
+                break;
             }
             let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
             if !declared {
