@@ -358,6 +358,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn reverting_recovered_work_cannot_bypass_the_close_question_or_discard_its_checkpoint() {
+        let dir = std::env::temp_dir().join(format!("deckcraft-closing-recovered-baseline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut producer = Session::new();
+        producer.recovery_dir = Some(dir.clone());
+        producer.execute("file.new", &json!({})).unwrap();
+        producer.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        producer.execute("file.recovery.save", &json!({})).unwrap();
+        let mut session = Session::new();
+        session.recovery_dir = Some(dir.clone());
+        session.execute("file.recovery.open", &json!({})).unwrap();
+        let uid = session.active().unwrap().uid;
+        let recovered = session.active().unwrap().doc.clone();
+        // Exercise the subsequent Close even if the attempted Revert is refused.
+        let _ = session.execute("file.revert", &json!({}));
+        let mut h = harness(session, Services::default());
+        h.state_mut().close_presentation();
+        h.run_steps(4);
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the recovered content still needs a save decision");
+        assert_eq!(h.state().session.documents().len(), 1);
+        answer(&h, None);
+        h.run_steps(4);
+        let st = h.state().session.active().unwrap();
+        assert_eq!(st.uid, uid);
+        assert!(Arc::ptr_eq(&st.doc, &recovered));
+        assert!(st.is_dirty());
+        assert!(deckcraft_engine::recovery::list(&dir).iter().any(|(entry, _)| *entry == uid));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The bug this prevents: a presentation changed by a script while Quit's question about another one was open
     /// closed with its changes, never asked about.
     #[test]
