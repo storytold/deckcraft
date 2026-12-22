@@ -558,7 +558,7 @@ fn patch_slide_cameo(bytes: &[u8], cameos: &[(u32, deckcraft_model::Cameo)]) -> 
         let close = open + end + 1;
         // Only this picture's non-visual properties matter: a marker written for an earlier
         // Cameo on the same slide must not suppress later ones.
-        if xml[at..close].contains("liveFeedProps") {
+        if xml[at..close].contains(":liveFeedProps") || xml[at..close].contains("<liveFeedProps") {
             continue;
         }
         let feed = cameo
@@ -894,10 +894,11 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             }
             let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
             if !declared {
+                let escaped = u.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
                 if p.is_empty() {
-                    extra.push_str(&format!(" xmlns=\"{u}\""));
+                    extra.push_str(&format!(" xmlns=\"{escaped}\""));
                 } else {
-                    extra.push_str(&format!(" xmlns:{p}=\"{u}\""));
+                    extra.push_str(&format!(" xmlns:{p}=\"{escaped}\""));
                 }
             }
         }

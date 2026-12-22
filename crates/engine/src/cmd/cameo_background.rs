@@ -379,6 +379,8 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"mode": bg.mode.as_str(), "ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": changed}));
     }
     let mut ids = targets(s, p)?;
+    ids.sort_unstable();
+    ids.dedup();
     let explicit = p.get("ids").is_some() || p.get("id").is_some();
     if !explicit {
         let doc = s.doc()?;

@@ -36,7 +36,7 @@ pub(super) fn ui(ui: &mut Ui, show: &mut Show, rec: &mut RecordView, now: f64, m
         rec.toggle_record(show, now);
         // Start capture after `begin_recording` resets the take's microphone bookkeeping, so a
         // start failure is kept for the banner and the saved status.
-        if starting && rec.devices.mic.is_on() {
+        if starting && rec.status == RecordStatus::Recording && rec.devices.mic.is_on() {
             show.start_mic_capture(mic);
         }
         return true;

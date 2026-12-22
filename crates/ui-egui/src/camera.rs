@@ -574,7 +574,7 @@ fn overlay_texture(
                 // slices of this slide and size only.
                 // Keep other live prefixes for this slide, but replace variants of this prefix
                 // that were cached for an older GIF frame.
-                app.camera.over.retain(|o| o.0 != ptr || o.1 != size || o.2 != *skip || o.3 != gray || o.5 != editing || o.4 == gkey);
+                app.camera.over.retain(|o| o.0 != ptr || (o.1 == size && (o.2 != *skip || o.3 != gray || o.5 != editing || o.4 == gkey)));
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
                 app.camera.over.push((ptr, size, skip.clone(), gray, gkey, editing, tex, animated));
             }

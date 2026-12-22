@@ -1565,7 +1565,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             pending.push(commands.clone());
             format!("; the take is retained in memory ({} pending), not retrievable", pending.len())
         });
-        failed.push(format!("the take was preserved after a failed batch{kept}"));
+        if let Some(first) = failed.first_mut() {
+            first.push_str(&format!("; the take was preserved after a failed batch{kept}"));
+        } else {
+            failed.push(format!("the take was preserved after a failed batch{kept}"));
+        }
     }
     if show.record {
         let limit = if cut == 0 && !show.narration_cut {
