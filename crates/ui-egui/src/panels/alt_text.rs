@@ -6,7 +6,7 @@ use egui::Ui;
 use serde_json::json;
 
 use crate::SlideApp;
-use crate::state::AltTextDraft;
+use crate::state::{AltTextDraft, FilePlace};
 use crate::theme::Tokens;
 
 use super::run;
@@ -32,29 +32,21 @@ fn selected(app: &SlideApp) -> Option<(u64, u32)> {
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
 pub(crate) fn flush(app: &mut SlideApp) {
     let Some(draft) = app.ui.alt_text_draft.clone() else { return };
-    let Some(st) = app.session.active() else { return };
     let id = deckcraft_model::ShapeId(draft.shape);
-    if st.uid != draft.uid {
-        // The document the description belongs to is gone; there is nothing left to write it to.
-        app.ui.alt_text_draft = None;
-        return;
-    }
-    let Some(sh) = st.shape(id) else {
-        // The object is on a slide the user has since opened elsewhere in the document: keep the
-        // draft for the pass that is back on it, and drop it only once the object is gone.
-        if !st.doc.slides.iter().any(|sl| sl.shape(id).is_some()) {
-            app.ui.alt_text_draft = None;
+    let target = app.session.documents().iter().find(|doc| doc.uid == draft.uid).and_then(|doc| {
+        let slide = doc.doc.slides.iter().find(|slide| slide.shape(id).is_some())?;
+        let shape = slide.shape(id)?;
+        // Only a draft typed over the description the document still holds is written: an undo
+        // or another edit wins, and a draft equal to the document's text is nothing to write.
+        if shape.descr != draft.base || draft.text == draft.base {
+            return None;
         }
-        return;
-    };
-    // Only a draft typed over the description the document still holds is written: an undo or
-    // another edit wins, and a draft equal to the document's text is nothing to write.
-    if sh.descr != draft.base || draft.text == draft.base {
-        app.ui.alt_text_draft = None;
-        return;
-    }
+        Some((doc.uid, slide.id))
+    });
     app.ui.alt_text_draft = None;
-    run(app, "shape.altText", json!({ "text": draft.text, "ids": [draft.shape] }));
+    let Some((owner, slide)) = target else { return };
+    let target = crate::FileTarget::Document { doc: owner, place: FilePlace::Slide(slide) };
+    let _ = app.execute_on_target(&target, "Alt Text", "shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] }));
 }
 
 pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
