@@ -1182,8 +1182,15 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Only a clip this command wrote before is replaced: a shape merely named "Narration"
         // may be the user's text box, picture or group, and its content must survive.
-        let existing =
-            doc.slides.get(index).and_then(|sl| sl.shapes.iter().find(|sh| matches!(&sh.kind, ShapeKind::Media(c) if c.narration)).map(|sh| sh.id));
+        let existing = doc.slides.get(index).and_then(|sl| {
+            let mut found = None;
+            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                if found.is_none() && matches!(&sh.kind, ShapeKind::Media(c) if c.narration) {
+                    found = Some(sh.id);
+                }
+            });
+            found
+        });
         let id = if let Some(id) = existing {
             id
         } else {

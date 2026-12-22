@@ -129,6 +129,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
 
     // The clock sits in the middle of the bar, whatever the groups on either side.
     timer::paint(&painter, rect, rec, now);
+    // The clock and status are painted with Painter::text, so expose one static accessible
+    // label (no live region) for screen readers.
+    let clock_rect = Rect::from_center_size(egui::pos2(rect.center().x - 10.0, rect.center().y), vec2(130.0, 24.0));
+    let clock = ui.interact(clock_rect, ui.id().with("record_clock"), egui::Sense::hover());
+    let clock_text = format!("{} — {}", timer::text(rec, now), status_label(rec.status));
+    clock.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &clock_text));
 
     // Right-hand group, laid out from the right edge inward.
     let right = Rect::from_min_max(egui::pos2(rect.center().x + 40.0, inner.min.y), inner.max);
