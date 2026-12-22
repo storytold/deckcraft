@@ -877,8 +877,10 @@ impl Show {
                     // Track the departing identity explicitly: two queued changes in one frame
                     // share the rendering timeline cache.
                     self.timings.push((self.timing_slide, now - self.slide_start));
-                    self.timing_slide = i;
                 }
+                // Even a paused navigation moves the departing identity, so Resume records the
+                // landing slide rather than the earlier one.
+                self.timing_slide = i;
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
                     self.last_viewed = from;
@@ -1348,34 +1350,47 @@ pub(crate) fn resolve_take_slides(ids: &[SlideId], doc: &Presentation) -> Vec<Op
 /// Takes whose recovery file could not be written: retained in memory for this process, so the
 /// show teardown never leaves the presenter with neither a file nor an in-memory copy.
 static PENDING_TAKES: std::sync::Mutex<Vec<Vec<serde_json::Value>>> = std::sync::Mutex::new(Vec::new());
+/// Monotonic suffix so a refused take never reuses an earlier recovery filename.
+static RECOVERY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Preserve a take the deck refused, so the only copy of the recording is not lost with the Show.
-fn stage_take_recovery(dir: &std::path::Path, doc_uid: u64, commands: &[serde_json::Value]) -> std::io::Result<std::path::PathBuf> {
+fn stage_take_recovery(
+    dir: &std::path::Path,
+    doc_uid: u64,
+    slide_ids: &[SlideId],
+    commands: &[serde_json::Value],
+) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let body = serde_json::to_vec_pretty(&json!({"docUid": doc_uid, "commands": commands})).unwrap_or_default();
-    for n in 0..1000u32 {
-        let path = dir.join(format!("take-recovery-{doc_uid}-{}-{n}.json", std::process::id()));
-        let part = dir.join(format!("take-recovery-{doc_uid}-{}-{n}.part", std::process::id()));
-        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        };
-        use std::io::Write as _;
-        if let Err(e) = file.write_all(&body).and_then(|()| file.flush()) {
+    let seq = RECOVERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let body = serde_json::to_vec_pretty(&json!({
+        "docUid": doc_uid,
+        "slideIds": slide_ids.iter().map(|id| id.0).collect::<Vec<_>>(),
+        "commands": commands,
+    }))
+    .unwrap_or_default();
+    let path = dir.join(format!("take-recovery-{doc_uid}-{}-{seq}.json", std::process::id()));
+    let part = dir.join(format!("take-recovery-{doc_uid}-{}-{seq}.part", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&part)?;
+    use std::io::Write as _;
+    if let Err(e) = file.write_all(&body).and_then(|()| file.flush()) {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    drop(file);
+    match std::fs::rename(&part, &path) {
+        Ok(()) => Ok(path),
+        Err(e) => {
             let _ = std::fs::remove_file(&part);
-            return Err(e);
-        }
-        drop(file);
-        match std::fs::rename(&part, &path) {
-            Ok(()) => return Ok(path),
-            Err(e) => {
-                let _ = std::fs::remove_file(&part);
-                return Err(e);
-            }
+            Err(e)
         }
     }
-    Err(std::io::Error::other("no free take-recovery file name"))
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
@@ -1478,7 +1493,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             let recovery_dir = app.session.recovery_dir.clone();
             let mut kept = None;
             for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
-                if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &commands) {
+                if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
                     kept = Some(format!("; the take was kept at {}", path.display()));
                     break;
                 }
@@ -1486,7 +1501,10 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             let kept = kept.unwrap_or_else(|| {
                 let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 pending.push(commands.clone());
-                format!("; the take is retained in memory ({} pending)", pending.len())
+                format!(
+                    "; no recovery file was written: the take is held only in memory ({} pending), cannot currently be retrieved, and is lost when the app exits",
+                    pending.len()
+                )
             });
             failed.push(format!("the take could not be written{kept}"));
             let _ = unresolved;

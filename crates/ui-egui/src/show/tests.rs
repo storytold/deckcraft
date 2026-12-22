@@ -1943,7 +1943,8 @@ fn captured_slides_follow_their_identities_after_a_move() {
 fn a_refused_take_is_staged_to_a_recovery_file() {
     let dir = std::env::temp_dir().join(format!("deckcraft-take-recovery-test-{}", std::process::id()));
     let commands = vec![json!({"id": "ink.stroke", "params": {"index": 0}})];
-    let path = super::stage_take_recovery(&dir, 7, &commands).expect("recovery file");
+    let ids = vec![deckcraft_model::SlideId(42)];
+    let path = super::stage_take_recovery(&dir, 7, &ids, &commands).expect("recovery file");
     let body = std::fs::read_to_string(&path).expect("kept");
     assert!(body.contains("\"docUid\": 7"), "deck identity is preserved: {body}");
     assert!(body.contains("ink.stroke"), "the captured commands are preserved: {body}");
