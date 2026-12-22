@@ -107,6 +107,8 @@ pub(crate) struct RecordView {
     /// The clock value replaced by the last Reset, so Undo can put it back.
     /// The elapsed value a Reset replaced, and when it was taken: Undo adds the time since.
     undo_elapsed: Option<(f64, f64)>,
+    /// A one-line notice drawn inside the Record view (the editor status bar is hidden).
+    pub(super) notice: Option<String>,
 }
 
 impl Default for RecordView {
@@ -132,6 +134,7 @@ impl Default for RecordView {
             captured: false,
             close_confirm: false,
             undo_elapsed: None,
+            notice: None,
         }
     }
 }
@@ -306,7 +309,7 @@ pub(super) fn layout(full: Rect, doc: &Presentation, rec: &RecordView) -> Layout
     let canvas =
         Rect::from_min_max(pos2(full.min.x + EDGE, notes.max.y + 12.0), pos2(full.max.x - EDGE, (bottom.min.y - 14.0).max(notes.max.y + 12.0)));
     let slide = if canvas.width() > 1.0 && canvas.height() > 1.0 { fit(canvas, doc) } else { Rect::from_min_size(canvas.min, vec2(0.0, 0.0)) };
-    let radius = (slide.height() * 0.14).clamp(48.0, 120.0);
+    let radius = (slide.height() * 0.14).clamp(48.0, 120.0).min((slide.height() * 0.5 - 16.0).max(8.0));
     let camera = Rect::from_center_size(pos2(slide.max.x - radius - 16.0, slide.max.y - radius - 16.0), vec2(radius * 2.0, radius * 2.0));
     let views = views_rect(bottom);
     let camera_preview = Rect::from_min_size(pos2(views.min.x - 44.0, views.min.y), vec2(30.0, 30.0));

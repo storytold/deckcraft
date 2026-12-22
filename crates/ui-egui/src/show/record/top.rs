@@ -111,6 +111,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Export => {
                     export::request(rec);
                     app.set_status("Export is waiting for the recording pipeline.");
+                    rec.notice = Some("Export is waiting for the recording pipeline.".into());
                 }
             }
         }
@@ -137,12 +138,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
 
     if export::ui(&mut right_ui, rec) {
         app.set_status("Export is waiting for the recording pipeline.");
+        rec.notice = Some("Export is waiting for the recording pipeline.".into());
     }
     more::ui(&mut right_ui, rec, now);
     if devices::screen_button(&mut right_ui, rec, now) {
         // Screen capture is a device hook with no backend yet: say so instead of queueing the
         // video-export request, which belongs to the export section.
         app.set_status("Screen recording is not available yet.");
+        rec.notice = Some("Screen recording is not available yet.".into());
     }
     // A refused microphone that the user asks for again gets a new start attempt. Read the
     // failure first: the click clears it.
@@ -193,6 +196,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
         painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
+    } else if let Some(note) = &rec.notice {
+        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, note, theme::font(10.0), FG);
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

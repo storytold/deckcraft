@@ -771,6 +771,18 @@ impl Show {
                     pts.push((x, y));
                 }
             }
+            if pts.len() > 4096 {
+                // Keep the complete gesture within the saved sample limit: uniformly resample
+                // rather than dropping the tail.
+                let last = pts.len() - 1;
+                let step = last as f64 / 4095.0;
+                pts = (0..4096)
+                    .map(|i| {
+                        let at = (i as f64 * step).round() as usize;
+                        pts[at.min(last)]
+                    })
+                    .collect();
+            }
             if pts.len() >= 2 {
                 self.recorded.push((slide, pts, stroke.mode, stroke.color, stroke.width, stroke.at_ms.unwrap_or(at_ms)));
             }
