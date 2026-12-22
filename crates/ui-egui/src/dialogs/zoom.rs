@@ -36,6 +36,8 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
     let percent = if shown.is_finite() { f64::from((shown * 100.0).round()).clamp(low, high) } else { 100.0 };
     let mut fields = DialogFields::from_pairs([("percent", percent)]);
     percent_changed(&mut fields);
+    // The view the dialog opened in stays its target, whatever view is current when it is confirmed.
+    fields.set("target", if sorter { "sorter" } else { "editor" });
     if !sorter && app.ui.zoom.is_none() {
         fields.set("zoom", "fit");
     }
@@ -63,6 +65,19 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialo
 
 /// Applies the accepted zoom through the registered view commands.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
+    let sorter = result.fields.text("target") == Some("sorter");
+    if sorter != (app.ui.view == ViewMode::Sorter) {
+        // The view changed while the dialog was open (a command sent by automation): the zoom still goes to the view
+        // the dialog showed, as `view.zoom` and `view.fit` would set it there.
+        let fit = result.fields.text("zoom") == Some("fit");
+        let percent = result.fields.number("percent").filter(|percent| percent.is_finite());
+        if sorter {
+            app.ui.sorter_zoom = if fit { 1.0 } else { percent.map_or(app.ui.sorter_zoom, |percent| (percent as f32 / 100.0).clamp(0.5, 3.0)) };
+        } else {
+            app.ui.zoom = if fit { None } else { percent.map(|percent| (percent as f32 / 100.0).clamp(0.1, 4.0)).or(app.ui.zoom) };
+        }
+        return Ok(());
+    }
     if result.fields.text("zoom") == Some("fit") {
         app.run("view.fit", json!({}))
     } else {
