@@ -2742,3 +2742,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next: one re-pin
   of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
+
+## 2026-12-22 — drift origin/main 1263edbb5 merged; craft-agents sync superseded
+
+- **Drift.** `origin/main` `1263edbb5` (+2 after `54bbcbda`: PR SonarCloud fixes —
+  `packaging/linux/nightly-arch-tar-test.sh`, `nightly-launch-test.sh`, and
+  `crates/render/src/tests_wild.rs`) merged cleanly into truth `3af3513fc` as
+  `7802e69fb` (`--no-ff`): three files, +6/−6. No `.github`, no crate pins
+  (`83724dbd`/`c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `7802e69fb` — fmt,
+  pdf-deps, clippy, test **2830 tests run: 2830 passed, 2 skipped**, doctest,
+  assets, layers, wasm — log
+  `../.craft/artifacts/20261222/deckcraft-gate-drift-1263edbb5.log`.
+- **craft-agents.** Queue item `deckcraft-agents-sync-4c019fab-20261222` closed
+  as superseded, no `AGENTS.md` edit: craft-contrib `HEAD` `770e674` (2026-12-20)
+  ships the `d3336b6` text (blob `d5a92c3e`, sha256 `4ba08a7c…`), already on
+  truth since 2026-12-21 (`source=d3336b610e279ba2caabd5b81fc78d7cfad5609a`).
+  `4c019fab` is older (2026-12-07, revert of RFC-0105) and differs from
+  `d3336b6` in many wording lines, not one; installing it would regress.
+  Verified on the branch file: body byte-equal to canon `HEAD` (sha256
+  `4ba08a7c…`), marker matches; `craft-rules.sh diff deckcraft agents` empty
+  against canon `HEAD` (the script reads `origin/main`, still old `5b1a2b19`).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+  Next: one re-pin of all four `craft-*` crates when craft-libs
+  #8139/#8201/#345/#8547 land.
