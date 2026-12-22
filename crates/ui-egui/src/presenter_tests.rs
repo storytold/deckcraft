@@ -47,3 +47,21 @@ fn presenter_view_needs_a_second_display() {
     assert_eq!(presenter(None, true), Some(true), "a host that can't count displays keeps Presenter View");
     assert_eq!(presenter(Some(2), false), Some(false), "the setting still turns it off");
 }
+
+/// Reading View must not replace a show that still owns an unsaved take; the refusal must reach
+/// the caller as an error while leaving the current show and capture intact.
+#[test]
+fn reading_view_refuses_an_unsaved_take() {
+    let mut h = harness(Session::with_new(), Services::default());
+    let app = h.state_mut();
+    app.start_show(0, false);
+    if let Some(show) = app.show.as_mut() {
+        show.record = true;
+        show.record_view.captured = true;
+        show.take_saved = false;
+    }
+    let err = app.run("view.reading", json!({})).expect_err("refused");
+    assert!(err.contains("End or discard the captured take"), "{err}");
+    assert!(app.show.is_some(), "the current show is kept");
+    assert!(app.show.as_ref().unwrap().record_view.captured, "the take stays intact");
+}
