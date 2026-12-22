@@ -752,6 +752,9 @@ fn prepare_transition(
             state: Some(&state),
             threads: render_threads(),
             ink_until_ms,
+            // The outgoing slide's strokes were already drawn before its own clock ended; keep
+            // them visible throughout the Morph while new strokes stay on the incoming clock.
+            old_ink_until_ms: ink_until_ms.map(|_| u32::MAX),
             ..Default::default()
         };
         let text: Vec<_> = morph

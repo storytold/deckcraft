@@ -114,6 +114,8 @@ pub struct RenderOpts<'a> {
     /// Strokes stamped later than this (ms from the slide's entry) stay hidden: a recording
     /// preview reveals each stroke when the recording drew it. `None` draws the whole ink layer.
     pub ink_until_ms: Option<u32>,
+    /// The outgoing slide's own ink cutoff for a two-slide blend; `None` reuses `ink_until_ms`.
+    pub old_ink_until_ms: Option<u32>,
 }
 
 impl Default for RenderOpts<'_> {
@@ -135,6 +137,7 @@ impl Default for RenderOpts<'_> {
             now: None,
             transparent_background: false,
             ink_until_ms: None,
+            old_ink_until_ms: None,
         }
     }
 }

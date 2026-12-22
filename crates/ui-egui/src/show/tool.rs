@@ -233,6 +233,9 @@ impl CanvasTool for ShowTool<'_> {
     }
 
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
+        if pointer.button == PointerButton::Primary {
+            self.show.paused_gesture_prefix = false;
+        }
         if self.show.grid {
             return;
         }
@@ -328,6 +331,10 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.pop();
             self.show.ink_strokes.pop();
             self.show.ink_display.pop();
+            if self.show.paused_gesture_prefix {
+                self.show.recorded.pop();
+                self.show.paused_gesture_prefix = false;
+            }
             cx.request_repaint();
         }
     }
