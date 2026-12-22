@@ -1,9 +1,12 @@
 //! Replace Fonts updates explicit families, reports its result and remains open for another edit.
 
+use std::sync::Arc;
+
+use craft::automation::control::{ControlRequest, Reply};
 use deckcraft_engine::Session;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT as _, Queryable};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::{Services, SlideApp};
 
@@ -31,6 +34,101 @@ fn run_font(h: &Harness<'_, SlideApp>) -> Option<String> {
         .and_then(|b| b.paragraphs.first())
         .and_then(|p| p.runs.first())
         .and_then(|r| r.props.font.clone())
+}
+
+fn request(h: &mut Harness<'_, SlideApp>, method: &str, params: Value) {
+    let (request, _reply) = ControlRequest::new(method, params);
+    let ctx = h.ctx.clone();
+    let Reply::Done(answer) = crate::control::handle(h.state_mut(), &ctx, &request) else { panic!("{method} must reply") };
+    assert_eq!(answer["ok"], true, "{method}: {answer}");
+}
+
+fn command(h: &mut Harness<'_, SlideApp>, id: &str, params: Value) {
+    request(h, "engine.execute", json!({"command": id, "params": params}));
+}
+
+fn add_font_document(h: &mut Harness<'_, SlideApp>) {
+    command(h, "file.new", json!({}));
+    command(h, "slide.new", json!({"layout": "blank"}));
+    command(h, "insert.textBox", json!({"rect": [40, 40, 400, 80], "text": "Another original font document"}));
+    command(h, "text.exit", json!({}));
+    command(h, "format.font", json!({"family": "Comic Neue"}));
+}
+
+fn open_replace(h: &mut Harness<'_, SlideApp>, from: &str, to: &str) {
+    request(h, "ui.dialog.open", json!({"id": "replaceFonts", "fields": {"from": from, "to": to}}));
+    h.run_steps(3);
+}
+
+#[test]
+fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history() {
+    for departure in ["switch", "close", "replace"] {
+        let mut h = harness();
+        let from = run_font(&h).unwrap();
+        add_font_document(&mut h);
+        command(&mut h, "window.next", json!({"index": 0}));
+        open_replace(&mut h, &from, "Lato");
+        match departure {
+            "switch" => {
+                // A nested form must not displace the original Replace Font's ownership.
+                request(&mut h, "ui.dialog.open", json!({"id": "gridOptions"}));
+                command(&mut h, "window.next", json!({"index": 1}));
+                request(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+                h.run_steps(3);
+            }
+            "close" => command(&mut h, "file.close", json!({})),
+            _ => {
+                command(&mut h, "file.close", json!({}));
+                add_font_document(&mut h);
+            }
+        }
+        let before: Vec<_> = h
+            .state()
+            .session
+            .documents()
+            .iter()
+            .map(|doc| (doc.uid, doc.doc.clone(), doc.history.undo.len(), doc.history.redo.len()))
+            .collect();
+        request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+        h.run_steps(3);
+        for (doc, (uid, model, undo, redo)) in h.state().session.documents().iter().zip(before) {
+            assert_eq!(doc.uid, uid, "{departure}");
+            assert!(Arc::ptr_eq(&doc.doc, &model), "{departure} redirected the replacement");
+            assert_eq!(doc.history.undo.len(), undo, "{departure} added an Undo step");
+            assert_eq!(doc.history.redo.len(), redo, "{departure} changed Redo");
+        }
+        assert!(
+            crate::dialogs::open_keys(&h.ctx).iter().all(|key| key != "replaceFonts")
+                || h.get_by_role(egui::Role::Dialog).query_by_label_contains("presentation").is_some(),
+            "{departure} must cancel or visibly refuse the stale form"
+        );
+    }
+}
+
+#[test]
+fn reopening_and_cancelling_replace_fonts_preserves_each_instances_owner() {
+    let mut h = harness();
+    let from = run_font(&h).unwrap();
+    open_replace(&mut h, &from, "Lato");
+    add_font_document(&mut h);
+    let other_before = h.state().session.documents()[0].doc.clone();
+    let undo = h.state().session.active().unwrap().history.undo.len();
+    // Reopening replaces the old held form and belongs to the newly active document.
+    open_replace(&mut h, &from, "Lato");
+    request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(3);
+    assert_eq!(run_font(&h).as_deref(), Some("Lato"));
+    assert_eq!(h.state().session.active().unwrap().history.undo.len(), undo + 1);
+    assert!(Arc::ptr_eq(&h.state().session.documents()[0].doc, &other_before));
+    request(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+    h.run_steps(3);
+    command(&mut h, "window.next", json!({"index": 0}));
+    let other_before = h.state().session.documents()[1].doc.clone();
+    open_replace(&mut h, &from, "Lato");
+    request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(3);
+    assert_eq!(run_font(&h).as_deref(), Some("Lato"));
+    assert!(Arc::ptr_eq(&h.state().session.documents()[1].doc, &other_before));
 }
 
 #[test]
@@ -70,6 +168,15 @@ fn ribbon_button_opens_the_dialog_and_replaces() {
     let fields = crate::dialogs::inspect(&ctx).as_array().unwrap().iter().find(|dialog| dialog["key"] == "replaceFonts").unwrap()["fields"].clone();
     assert!(used.as_array().unwrap().contains(&fields["from"]), "Replace holds a used font: {fields}");
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), n + 1);
+    // The same held instance can replace its refreshed font again without becoming stale.
+    request(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "from", "value": to}));
+    request(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "to", "value": from}));
+    request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
+    h.run_steps(3);
+    assert_eq!(run_font(&h).as_deref(), Some(from.as_str()));
+    assert_eq!(h.state().session.active().unwrap().history.undo.len(), n + 2);
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(run_font(&h).as_deref(), Some(to));
     h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(run_font(&h).as_deref(), Some(from.as_str()));
 }
