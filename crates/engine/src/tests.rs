@@ -9506,3 +9506,242 @@ fn insert_smartart_answers_the_generated_shape_ids() {
     assert!(!kids.is_empty(), "{r}");
     assert_eq!(r["ids"], json!(kids), "{r}");
 }
+
+mod owned_tags_copy {
+    use std::collections::{HashMap, HashSet};
+    use std::io::{Cursor, Read};
+    use std::sync::Arc;
+
+    use deckcraft_geom::Xfrm;
+    use deckcraft_model::{MediaId, MediaItem, Presentation, Shape, ShapeId, ShapeKind};
+    use serde_json::{Value, json};
+
+    use crate::{Session, cmd};
+
+    const TAGS_TYPE: &str = "application/vnd.openxmlformats-officedocument.presentationml.tags+xml";
+    const TAGS_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/tags";
+    const TAGS: &[u8] = br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:tagLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:tag name="OWNER" val="original"/></p:tagLst>"#;
+
+    // Original synthetic retained objects, following the Reuse Slides tags regression. Two
+    // distinct owners have identical tag bytes, while both previews use the same ordinary PNG.
+    fn fixture(grouped: bool) -> (Session, Vec<ShapeId>, MediaId) {
+        let mut s = Session::with_new();
+        let (ids, image) = s
+            .edit(|doc, _| {
+                let mut png = Cursor::new(Vec::new());
+                image::RgbaImage::from_pixel(2, 2, image::Rgba([40, 80, 120, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+                let image = doc.add_media("original.png", "image/png", png.into_inner()).unwrap();
+                let mut shapes = Vec::new();
+                for n in 0..2 {
+                    let tag = MediaId(doc.alloc_id().unwrap());
+                    doc.media.push(MediaItem {
+                        id: tag,
+                        name: "tag.xml".into(),
+                        content_type: if n == 0 { TAGS_TYPE.into() } else { TAGS_TYPE.to_ascii_uppercase() },
+                        data: Arc::new(TAGS.to_vec()),
+                        link: None,
+                    });
+                    let id = ShapeId(doc.alloc_id().unwrap());
+                    shapes.push(Shape {
+                        id,
+                        name: format!("Retained object {n}"),
+                        xfrm: Some(Xfrm::new(20.0 + n as f64 * 100.0, 30.0, 80.0, 60.0)),
+                        kind: ShapeKind::Opaque {
+                            xml: format!(
+                                r#"<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{}" name="Retained object {n}"/><p:cNvGraphicFramePr/><p:nvPr><p:custDataLst><p:tags r:id="rId2"/></p:custDataLst></p:nvPr></p:nvGraphicFramePr></p:graphicFrame>"#,
+                                id.0
+                            ),
+                            preview: Some(image),
+                            label: "Retained object".into(),
+                            parts: vec![("rId2".into(), TAGS_REL.into(), tag)],
+                        },
+                        ..Default::default()
+                    });
+                }
+                let ids = shapes.iter().map(|sh| sh.id).collect();
+                if grouped {
+                    shapes = vec![Shape {
+                        id: ShapeId(doc.alloc_id().unwrap()),
+                        name: "Retained group".into(),
+                        xfrm: Some(Xfrm::new(0.0, 0.0, 300.0, 200.0)),
+                        kind: ShapeKind::Group { children: shapes, child: Xfrm::new(0.0, 0.0, 300.0, 200.0) },
+                        ..Default::default()
+                    }];
+                }
+                Arc::make_mut(&mut doc.slides[0]).shapes = shapes;
+                Ok((ids, image))
+            })
+            .unwrap();
+        (s, ids, image)
+    }
+
+    fn tag_ids(doc: &Presentation) -> Vec<MediaId> {
+        let mut ids = Vec::new();
+        for slide in &doc.slides {
+            deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+                if let ShapeKind::Opaque { parts, .. } = &sh.kind {
+                    ids.extend(parts.iter().filter(|(_, rel, _)| rel == TAGS_REL).map(|(_, _, id)| *id));
+                }
+            });
+        }
+        ids
+    }
+
+    fn assert_owners(s: &Session, owners: usize, image: MediaId) {
+        let doc = &s.doc().unwrap().doc;
+        let ids = tag_ids(doc);
+        assert_eq!(ids.len(), owners);
+        assert_eq!(ids.iter().collect::<HashSet<_>>().len(), owners, "every retained object owns a distinct tags part");
+        for id in ids {
+            let item = doc.media(id).unwrap();
+            assert!(item.content_type.eq_ignore_ascii_case(TAGS_TYPE));
+            assert_eq!(item.data.as_slice(), TAGS);
+        }
+        for slide in &doc.slides {
+            deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+                if let ShapeKind::Opaque { preview, .. } = &sh.kind {
+                    assert_eq!(*preview, Some(image), "ordinary image media remains shared");
+                }
+            });
+        }
+        assert_eq!(doc.media.iter().filter(|m| m.content_type == "image/png").count(), 1);
+
+        let pptx = deckcraft_pptx::export(doc).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(pptx)).unwrap();
+        let mut files = HashMap::new();
+        for i in 0..zip.len() {
+            let mut entry = zip.by_index(i).unwrap();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            files.insert(entry.name().to_owned(), bytes);
+        }
+        let mut targets = Vec::new();
+        for (name, bytes) in &files {
+            if !name.ends_with(".rels") {
+                continue;
+            }
+            let xml = std::str::from_utf8(bytes).unwrap();
+            for rel in xml.split("<Relationship ").skip(1) {
+                let attr = |key: &str| rel.split_once(&format!("{key}=\"")).unwrap().1.split('"').next().unwrap();
+                if attr("Type") != TAGS_REL {
+                    continue;
+                }
+                // Relationship targets are relative to the owner, not its _rels directory.
+                let owner_dir = name.rsplit_once("/_rels/").unwrap().0;
+                let joined = format!("{owner_dir}/{}", attr("Target"));
+                let mut components = Vec::new();
+                for part in joined.split('/') {
+                    match part {
+                        ".." => { components.pop(); }
+                        "." | "" => {}
+                        _ => components.push(part),
+                    }
+                }
+                let target = components.join("/");
+                assert_eq!(files.get(&target).unwrap().as_slice(), TAGS, "the actual relationship resolves to unchanged tag XML");
+                targets.push(target);
+            }
+        }
+        assert_eq!(targets.len(), owners, "all retained tags relationships are serialized");
+        assert_eq!(targets.iter().collect::<HashSet<_>>().len(), owners, "serialized owners do not share a target");
+    }
+
+    fn snapshot(s: &Session) -> Value {
+        serde_json::to_value(s.doc().unwrap().doc.as_ref()).unwrap()
+    }
+
+    fn undo_redo(s: &mut Session, before: Value, owners_before: usize, owners_after: usize, image: MediaId) {
+        let after = snapshot(s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(snapshot(s), before, "Undo restores media and references together");
+        assert_owners(s, owners_before, image);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(snapshot(s), after, "Redo restores the same independently owned IDs");
+        assert_owners(s, owners_after, image);
+    }
+
+    #[test]
+    fn slide_duplicate_owns_tags_on_repeated_copy_and_undo_redo() {
+        let (mut s, _, image) = fixture(true);
+        for owners in [4, 6] {
+            let before = snapshot(&s);
+            s.execute("slide.duplicate", &json!({})).unwrap();
+            assert_owners(&s, owners, image);
+            undo_redo(&mut s, before, owners - 2, owners, image);
+        }
+    }
+
+    #[test]
+    fn edit_duplicate_owns_tags_for_objects_groups_and_group_members() {
+        for mode in ["objects", "group", "member"] {
+            let (mut s, members, image) = fixture(mode != "objects");
+            let selected = match mode {
+                "objects" => members,
+                "group" => vec![s.doc().unwrap().doc.slides[0].shapes[0].id],
+                _ => vec![members[0]],
+            };
+            let added = if mode == "member" { 1 } else { 2 };
+            s.execute("edit.select", &json!({"ids": selected})).unwrap();
+            for n in 1..=2 {
+                let before = snapshot(&s);
+                s.execute("edit.duplicate", &json!({})).unwrap();
+                let owners = 2 + n * added;
+                assert_owners(&s, owners, image);
+                undo_redo(&mut s, before, owners - added, owners, image);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_shape_and_slide_paste_own_tags() {
+        for slides in [false, true] {
+            let (mut s, _, image) = fixture(true);
+            let params = if slides { json!({"scope": "slides"}) } else { json!({}) };
+            if !slides {
+                let group = s.doc().unwrap().doc.slides[0].shapes[0].id;
+                s.execute("edit.select", &json!({"ids": [group]})).unwrap();
+            }
+            s.execute("edit.copy", &params).unwrap();
+            for owners in [4, 6] {
+                let before = snapshot(&s);
+                s.execute("edit.paste", &params).unwrap();
+                assert_owners(&s, owners, image);
+                undo_redo(&mut s, before, owners - 2, owners, image);
+            }
+        }
+    }
+
+    #[test]
+    fn cross_document_paste_owns_tags_even_when_foreign_ids_are_unused() {
+        let (mut s, ids, _) = fixture(false);
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        // Opening a blank deck preserves the application clipboard, but none of its media IDs
+        // have been used here. The second paste must not reuse the first paste's tags either.
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let image = s.doc().unwrap().doc.media.iter().find(|m| m.content_type == "image/png").unwrap().id;
+        assert_owners(&s, 2, image);
+        let before = snapshot(&s);
+        s.execute("edit.paste", &json!({})).unwrap();
+        assert_owners(&s, 4, image);
+        undo_redo(&mut s, before, 2, 4, image);
+    }
+
+    #[test]
+    fn compare_accept_owns_tags_instead_of_reusing_identical_existing_parts() {
+        let (mut s, _, image) = fixture(true);
+        let original_tags = tag_ids(&s.doc().unwrap().doc);
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        Arc::make_mut(&mut revised.slides[0]).notes = deckcraft_model::text::TextBody::from_text("Revised notes");
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        let changes = s.execute("review.compare", &json!({"name": "revised.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        assert_eq!(changes["changes"].as_array().unwrap().len(), 1);
+        let before = snapshot(&s);
+        s.execute("review.accept", &json!({"index": 0})).unwrap();
+        assert_owners(&s, 2, image);
+        assert!(tag_ids(&s.doc().unwrap().doc).iter().all(|id| !original_tags.contains(id)), "accepting copies ownership, even when ID and bytes match");
+        undo_redo(&mut s, before, 2, 2, image);
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+    }
+}
