@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Distribute",
             ["Arrange", "Align or Distribute"],
             None,
-            "{dir: horizontal|vertical, to?: slide|selection, ids?}",
+            "{dir: horizontal|vertical, to?: slide|selection (default: slide for one/two objects, selection otherwise; explicit scope always wins), ids?}",
             has_selection,
             distribute
         ),
