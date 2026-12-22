@@ -691,7 +691,7 @@ fn media_node_for(e: &craft_xml::El, click: bool, spid: u32, depth: usize) -> Op
     if depth > 32 {
         return None;
     }
-    let click = click || starts_on_click(e);
+    let click = click || starts_on_click(e) || starts_late(e);
     if e.is(craft_xml::Local("video")) || e.is(craft_xml::Local("audio")) {
         // The target sits under the media node: `<p:video><p:cMediaNode><p:tgtEl><p:spTgt spid=…>`.
         let hit = e
@@ -775,11 +775,15 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                 {
                     let cm = node.child(craft_xml::Local("cMediaNode"));
                     // It autoplays only when its own condition starts at slide entry and no
-                    // enclosing step waits for a click; a slide-entry media call starts it even
-                    // when its own node says indefinite.
-                    let own = cm
-                        .and_then(|m| m.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst"), craft_xml::Local("cond")]))
-                        .is_some_and(|cond| cond.attr("delay") == Some("0") && cond.attr("evt") != Some("onClick"));
+                    // enclosing step waits for a click or delay; a referenced or delayed condition
+                    // defers the start even with delay="0".
+                    let conds = cm.and_then(|m| m.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst")]));
+                    let own = conds.is_some_and(|conds| {
+                        !defers_start(conds)
+                            && conds
+                                .child(craft_xml::Local("cond"))
+                                .is_some_and(|cond| cond.attr("delay") == Some("0") && cond.attr("evt") != Some("onClick"))
+                    });
                     c.autoplay = (own && !click) || started.contains(&mark.spid);
                     c.duration_ms = cm.and_then(|m| m.child(craft_xml::Local("cTn"))).and_then(|t| t.attr_u32("dur")).filter(|ms| *ms > 0);
                     c.volume = match cm {
@@ -1498,8 +1502,8 @@ const NS_DC: &str = "https://deckcraft.app/ns/laser";
 fn patch_slide_laser(bytes: &[u8], trace: &deckcraft_model::LaserTrace) -> Vec<u8> {
     let mut xml = String::from_utf8_lossy(bytes).into_owned();
     let Some(at) = xml.find("<p:cSld") else { return xml.into_bytes() };
-    let Some(end) = xml[at..].find('>') else { return xml.into_bytes() };
-    let close = at + end + 1;
+    let Some(end) = xml[at..].find("</p:cSld>") else { return xml.into_bytes() };
+    let close = at + end;
     if xml[..close].contains("dc:laser") {
         return xml.into_bytes();
     }
