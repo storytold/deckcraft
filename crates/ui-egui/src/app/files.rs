@@ -215,6 +215,7 @@ impl SlideApp {
             None => {}
             Some(d) if d.is_dirty() => {
                 let uid = d.uid;
+                let mut preserved = None;
                 if let Some(mut show) = self.show.take() {
                     if show.doc_uid == uid && !show.ended {
                         let now = show.close_time();
@@ -224,10 +225,13 @@ impl SlideApp {
                             self.media.stop_owned(crate::media::Owner::Show);
                         }
                     } else {
-                        self.show = Some(show);
+                        preserved = Some(show);
                     }
                 }
                 self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
+                if let Some(show) = preserved {
+                    self.show = Some(show);
+                }
             }
             Some(_) => {
                 // Closing the deck a running show belongs to must not discard an open take:

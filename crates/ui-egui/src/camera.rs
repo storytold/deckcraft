@@ -312,9 +312,9 @@ impl CameraHost {
 
     fn refresh_want(&mut self) {
         let want = self.visible();
-        if want && self.attempted == self.demand {
-            // A failed open is not retried for unchanged show demand; preview toggles clear
-            // `attempted` explicitly and content changes alter `demand`.
+        if want && self.attempted == self.demand && (self.wanted || matches!(self.status, CameraStatus::Failed(_))) {
+            // A failed open is not retried for unchanged show demand; an off-to-on demand change
+            // (hiding then unhiding the slide) has no failure and must restart capture.
             return;
         }
         if want == self.wanted {
