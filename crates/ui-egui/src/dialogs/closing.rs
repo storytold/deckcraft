@@ -60,7 +60,10 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 closing.pending_snapshot = None;
                 app.dialogs.closing = Some(closing);
                 let outcome = app.save_document(uid);
-                let current = live_snapshot(app, uid);
+                let current = match outcome {
+                    SaveOutcome::Pending => app.pending_save_snapshot(uid).or_else(|| live_snapshot(app, uid)),
+                    _ => live_snapshot(app, uid),
+                };
                 if let Some(closing) = app.dialogs.closing.as_mut()
                     && closing.pending_uid == Some(uid)
                 {
@@ -436,15 +439,16 @@ mod tests {
         show.record = true;
         show.record_view.captured = true;
         h.state_mut().show = Some(show);
+        h.state_mut().commit_take_before_save(Some(uid)).expect("take commits into the open deck");
+        assert!(h.state().show.is_none(), "the take is now part of the document");
         h.state_mut().start_closing(CloseScope::Close, vec![uid]);
         h.run_steps(4);
         answer(&h, Some(CloseAnswer::Save));
         h.run_steps(4);
         files.answer_to(ticket, craft::host::Picked::Downloaded("Presentation.deckcraft".into()));
         h.run_steps(4);
-        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a staged take");
-        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the staged take still needs a save answer");
-        assert!(h.state().show.is_some(), "the staged take stays open until saved");
+        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a committed take");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the committed take still needs a fresh save");
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.

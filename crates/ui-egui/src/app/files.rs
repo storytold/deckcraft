@@ -1029,6 +1029,14 @@ impl SlideApp {
         self.pending_files.iter().any(|p| matches!(&p.operation, FileOperation::Save(s) if s.snapshot.is_some() && s.batch.borrow().uid == uid))
     }
 
+    /// The document snapshot an already pending save serialized, if any.
+    pub(crate) fn pending_save_snapshot(&self, uid: u64) -> Option<Arc<Presentation>> {
+        self.pending_files.iter().find_map(|p| match &p.operation {
+            FileOperation::Save(s) if s.batch.borrow().uid == uid => s.snapshot.clone(),
+            _ => None,
+        })
+    }
+
     fn file_failure(&mut self, reason: String) -> SaveOutcome {
         self.set_status(reason.clone());
         SaveOutcome::Failed(reason)
