@@ -173,7 +173,7 @@ fn leaving_the_pane_saves_an_edit() {
     // Slide view hides the pane; the draft must be flushed before it disappears.
     h.get_by_role_and_label(Role::ComboBox, "Views").click();
     h.run_steps(2);
-    h.get_by_label("Slide").click();
+    h.get_by_role_and_label(Role::Button, "Slide").click();
     h.run_steps(3);
     let doc = h.state().session.active().unwrap().doc.clone();
     assert_eq!(doc.slides[0].notes_text(), "Keep this edit");

@@ -218,7 +218,7 @@ fn the_views_menu_switches_layouts() {
     assert_eq!(h.state().show.as_ref().unwrap().record_view.view, views::ViewKind::Teleprompter);
     h.get_by_label("Views").click();
     h.run_steps(2);
-    h.get_by_label("Slide").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Slide").click();
     h.run_steps(2);
     let rec = &h.state().show.as_ref().unwrap().record_view;
     assert_eq!(rec.view, views::ViewKind::Slide);
