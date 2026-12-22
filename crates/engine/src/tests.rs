@@ -1242,6 +1242,141 @@ fn group_ungroup_roundtrip_positions() {
     assert!((v["box"]["x"].as_f64().unwrap() - 310.0).abs() < 1e-6, "{v}");
 }
 
+mod regroup_members {
+    use super::*;
+    use std::sync::Arc;
+
+    fn rect(s: &mut Session, x: i32) -> u64 {
+        s.execute("shape.insert", &json!({"preset": "rect", "rect": [x, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn group(s: &mut Session, ids: &[u64]) -> u64 {
+        s.execute("arrange.group", &json!({"ids": ids})).unwrap()["id"].as_u64().unwrap()
+    }
+
+    fn select(s: &mut Session, ids: &[u64]) {
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+    }
+
+    fn children(s: &Session, id: u64) -> Vec<u64> {
+        s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().children().iter().map(|c| u64::from(c.id.0)).collect()
+    }
+
+    fn refused(s: &mut Session) {
+        let before = s.doc().unwrap().doc.clone();
+        let selection = s.doc().unwrap().selection.clone();
+        let undo = s.doc().unwrap().history.undo.len();
+        let redo = s.doc().unwrap().history.redo.len();
+        assert!(s.execute("arrange.regroup", &json!({})).is_err());
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        assert_eq!(s.doc().unwrap().selection, selection);
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+        assert_eq!(s.doc().unwrap().history.redo.len(), redo);
+    }
+
+    #[test]
+    fn unrelated_selection_is_refused_and_one_former_member_restores_its_set() {
+        let mut s = session();
+        let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300), rect(&mut s, 400));
+        let g = group(&mut s, &[a, b]);
+        select(&mut s, &[c, d]);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        select(&mut s, &[c, d]);
+        refused(&mut s);
+        select(&mut s, &[a, c]);
+        refused(&mut s);
+        select(&mut s, &[a]);
+        let before = s.doc().unwrap().doc.clone();
+        let undo = s.doc().unwrap().history.undo.len();
+        let result = s.execute("arrange.regroup", &json!({})).unwrap();
+        let restored = result["id"].as_u64().unwrap();
+        assert_eq!(children(&s, restored), [a, b]);
+        assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(children(&s, restored), [a, b]);
+        refused(&mut s);
+    }
+
+    #[test]
+    fn multiple_ungrouped_sets_remain_separate_and_deleted_members_are_not_resurrected() {
+        let mut s = session();
+        let (a, b, c, d, e) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300), rect(&mut s, 400), rect(&mut s, 500));
+        let ab = group(&mut s, &[a, b]);
+        let cde = group(&mut s, &[c, d, e]);
+        s.execute("arrange.ungroup", &json!({"ids": [ab, cde]})).unwrap();
+        s.execute("edit.delete", &json!({"ids": [e]})).unwrap();
+        select(&mut s, &[a, c]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        let groups: Vec<_> = s.doc().unwrap().shapes().iter().filter(|sh| sh.is_group()).map(|sh| u64::from(sh.id.0)).collect();
+        assert_eq!(groups.len(), 2);
+        assert!(groups.iter().any(|id| children(&s, *id) == [a, b]));
+        assert!(groups.iter().any(|id| children(&s, *id) == [c, d]));
+        assert!(s.doc().unwrap().shape(ShapeId(e as u32)).is_none());
+    }
+
+    #[test]
+    fn nested_regroup_keeps_geometry_and_current_member_properties() {
+        let mut s = session();
+        let (a, b, c) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300));
+        let inner = group(&mut s, &[a, b]);
+        let outer = group(&mut s, &[inner, c]);
+        s.execute("shape.move", &json!({"id": outer, "dx": 70})).unwrap();
+        s.execute("shape.resize", &json!({"id": outer, "w": 600})).unwrap();
+        s.execute("arrange.ungroup", &json!({"ids": [inner]})).unwrap();
+        s.execute("shape.move", &json!({"id": a, "dy": 20})).unwrap();
+        let sites = |s: &mut Session, id| s.execute("shape.sites", &json!({"id": id})).unwrap();
+        let before = [sites(&mut s, a), sites(&mut s, b), sites(&mut s, c)];
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        let restored = s.doc().unwrap().selection.shapes[0].0 as u64;
+        assert_eq!(children(&s, restored), [a, b]);
+        assert_eq!(children(&s, outer), [restored, c]);
+        assert_eq!([sites(&mut s, a), sites(&mut s, b), sites(&mut s, c)], before);
+    }
+
+    #[test]
+    fn undo_redo_and_history_expiration_bound_provenance() {
+        let mut s = session();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        let g = group(&mut s, &[a, b]);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        select(&mut s, &[g]);
+        refused(&mut s);
+        s.execute("edit.redo", &json!({})).unwrap();
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.doc_mut().unwrap().history.limit = 1;
+        s.execute("shape.move", &json!({"id": a, "dx": 1})).unwrap();
+        select(&mut s, &[a, b]);
+        refused(&mut s);
+    }
+
+    #[test]
+    fn provenance_does_not_cross_document_or_slide_ownership() {
+        let mut s = session();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        let g = group(&mut s, &[a, b]);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let (c, d) = (rect(&mut s, 300), rect(&mut s, 400));
+        select(&mut s, &[c, d]);
+        refused(&mut s);
+        let original = s.active.unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        let (c, d) = (rect(&mut s, 300), rect(&mut s, 400));
+        select(&mut s, &[c, d]);
+        refused(&mut s);
+        s.set_active(original);
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+    }
+}
+
 /// Ungrouping a group inside another group frees its shapes into the outer group, in its place
 /// in the outer group's order, drawn where they were, and selects them. Before, arrange.ungroup
 /// looked only at the slide's top level: it answered `{ids: []}` and changed nothing.
