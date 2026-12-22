@@ -192,6 +192,9 @@ pub struct Show {
     /// Slide identities at show start: captured indices resolve through these, so a slide move
     /// while the show runs cannot redirect narration/ink to the slide that took its place.
     take_slide_ids: Vec<SlideId>,
+    /// The slide whose duration the next slide-change timing belongs to, independent of the
+    /// timeline cache (two queued changes in one frame share that cache).
+    timing_slide: usize,
     /// When the Microphone switch was turned Off during a take; unmuting inserts the muted
     /// interval as silence so later speech keeps its place on the recording clock.
     /// `(slide, active recording seconds)` when the microphone was switched off mid-take.
@@ -307,6 +310,7 @@ impl Show {
             instance: 0,
             state: ShowState::start_at(doc, from),
             take_slide_ids: doc.slides.iter().map(|s| s.id).collect(),
+            timing_slide: from,
             reading,
             presenter,
             preview_only: false,
@@ -668,6 +672,7 @@ impl Show {
         self.narration_muted = None;
         self.capturing = true;
         self.timings.clear();
+        self.timing_slide = self.state.slide;
         self.recorded.clear();
         self.laser_saved.clear();
         self.narration.clear();
@@ -869,7 +874,10 @@ impl Show {
                 self.zoom_arm = false;
                 if self.keeps_recording() {
                     // A live take records the departed slide's duration too, not only rehearsals.
-                    self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
+                    // Track the departing identity explicitly: two queued changes in one frame
+                    // share the rendering timeline cache.
+                    self.timings.push((self.timing_slide, now - self.slide_start));
+                    self.timing_slide = i;
                 }
                 let from = self.frames.shown_slide();
                 if from != Some(i) {
@@ -1403,7 +1411,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
     }
     for (i, secs) in show.timings.clone() {
-        let Some(i) = mapped(i) else { continue };
+        let i = mapped(i).unwrap_or(i);
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
         commands.push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}}));
     }
@@ -1411,7 +1419,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let mut recorded_narration = 0usize;
     if show.record {
         for (i, pts, mode, color, width, at_ms) in &show.recorded {
-            let Some(i) = mapped(*i) else { continue };
+            let i = mapped(*i).unwrap_or(*i);
             let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
             commands.push(json!({"id": "ink.stroke", "params": {
                 "index": i,
@@ -1423,7 +1431,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }}));
         }
         for (i, rate, samples) in &show.narration {
-            let Some(i) = mapped(*i) else { continue };
+            let i = mapped(*i).unwrap_or(*i);
             let Some(wav) = narration_wav(*rate, samples) else { continue };
             cut += usize::from(wav.cut);
             recorded_narration = recorded_narration.saturating_add(1);
@@ -1433,7 +1441,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         let lc = doc.show.laser_color;
         for (i, pts) in &show.laser_saved {
-            let Some(i) = mapped(*i) else { continue };
+            let i = mapped(*i).unwrap_or(*i);
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": i, "points": points, "color": [lc.r, lc.g, lc.b]}}));
         }
