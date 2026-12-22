@@ -9816,4 +9816,36 @@ mod owned_tags_copy {
         undo_redo(&mut s, before, 2, 4, image);
         assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
     }
+
+    #[test]
+    fn compare_new_preview_does_not_collide_with_copied_tag_ids() {
+        let (mut s, _, _) = fixture(false);
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        let mut png = Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 50, 80, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        // The incoming preview uses the ID the destination's first tags copy would allocate.
+        let preview = revised.add_media("new-preview.png", "image/png", png.into_inner()).unwrap();
+        let mut tags = revised.media(tag_ids(&revised)[0]).unwrap().clone();
+        tags.id = MediaId(revised.alloc_id().unwrap());
+        let tags_id = tags.id;
+        revised.media.push(tags);
+        let mut added = revised.slides[0].shapes[0].clone();
+        added.id = ShapeId(revised.alloc_id().unwrap());
+        added.name = "New retained object".into();
+        let ShapeKind::Opaque { preview: added_preview, parts, .. } = &mut added.kind else { panic!("opaque fixture") };
+        *added_preview = Some(preview);
+        parts[0].2 = tags_id;
+        Arc::make_mut(&mut revised.slides[0]).shapes.push(added);
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        s.execute("review.compare", &json!({"name": "revised.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        s.execute("review.accept", &json!({"index": 0})).unwrap();
+        assert!(
+            s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty(),
+            "acceptance must settle when incoming ordinary media follows retained tags"
+        );
+        let doc = &s.doc().unwrap().doc;
+        let added = doc.slides[0].shapes.iter().find(|sh| sh.name == "New retained object").unwrap();
+        let ShapeKind::Opaque { preview: Some(imported), .. } = added.kind else { panic!("retained preview") };
+        assert_eq!(doc.media(imported).unwrap().data, revised.media(preview).unwrap().data);
+    }
 }
