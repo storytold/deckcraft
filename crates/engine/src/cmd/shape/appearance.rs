@@ -268,7 +268,7 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
     });
     // Shapes whose effective line already gets a width from a style or placeholder must not have
     // a hard 1 pt override written over it.
-    let inherited_widths: std::collections::HashSet<deckcraft_model::ShapeId> = {
+    let inherited_widths: std::collections::HashSet<deckcraft_model::ShapeId> = if color.is_some() {
         let doc = s.doc()?.doc.clone();
         let mut set = std::collections::HashSet::new();
         for sl in &doc.slides {
@@ -282,6 +282,8 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         set
+    } else {
+        std::collections::HashSet::new()
     };
     edit_group_appearance(s, p, "shape.line", |sh| {
         if reset {

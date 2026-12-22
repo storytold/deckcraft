@@ -548,9 +548,10 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         // but only into the deck the show started in: a control-channel `file.new` can make a
         // different deck active without ending the show.
         let same_doc = app.session.active().is_some_and(|d| d.uid == show.doc_uid);
+        let mut recorded = same_doc;
         if same_doc {
             if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                let recorded = crate::show::save_take(app, &mut show, &doc, now);
+                recorded = crate::show::save_take(app, &mut show, &doc, now);
                 if show.rehearse && recorded {
                     app.set_status("Slide timings recorded.");
                 }
@@ -566,7 +567,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         }
         app.media.stop_owned(crate::media::Owner::Show);
 
-        if same_doc {
+        if same_doc && recorded {
             let last = show.state.slide;
             let _ = app.run("slide.go", json!({"index": last}));
         }
