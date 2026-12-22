@@ -1421,6 +1421,15 @@ mod regroup_members {
         let (c, d) = (rect(&mut s, 300), rect(&mut s, 400));
         select(&mut s, &[c, d]);
         refused(&mut s);
+        // Shape ids may repeat on different pages. Reuse only our generated shapes, not provenance.
+        let other_page = s.doc().unwrap().doc.slides[0].shapes.clone();
+        s.edit(|doc, sel| {
+            *crate::shapes_mut(doc, sel).unwrap() = other_page;
+            Ok(())
+        })
+        .unwrap();
+        select(&mut s, &[a, b]);
+        refused(&mut s);
         let original = s.active.unwrap();
         s.execute("file.new", &json!({})).unwrap();
         let (c, d) = (rect(&mut s, 300), rect(&mut s, 400));

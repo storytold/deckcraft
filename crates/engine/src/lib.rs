@@ -170,6 +170,9 @@ pub struct HistoryEntry {
     pub selection: Selection,
     /// The point type Edit Points remembered with `doc` (`ToolState::vertex_kind`).
     pub vertex_kind: Option<(ShapeId, usize, usize, String)>,
+    /// Actual targets of this Ungroup command, independent of its label or visible selection.
+    /// The entry's existing document snapshot supplies their original hierarchy and properties.
+    pub ungrouped: Vec<ShapeId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -724,6 +727,7 @@ impl Session {
             }
         }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
+        let ungrouped = if id == "arrange.ungroup" { cmd::targets(self, params)? } else { Vec::new() };
         let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
         self.depth += 1;
@@ -773,11 +777,14 @@ impl Session {
                 }
             } else {
                 let notes_before = (id == "slide.notes" && st.notes_run.is_some()).then(|| old.clone());
-                push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone() });
+                push_undo(
+                    st,
+                    HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone(), ungrouped },
+                );
                 st.notes_before = notes_before;
                 // The text as typed, before AutoCorrect changed it: its own step, undone first.
                 if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
-                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind });
+                    push_undo(st, HistoryEntry { label: "AutoCorrect".into(), doc, selection, vertex_kind, ungrouped: Vec::new() });
                 }
             }
         }
@@ -856,7 +863,7 @@ impl Session {
         let Some(st) = self.active_mut() else { return };
         let Some(c) = st.composition.take() else { return };
         if !Arc::ptr_eq(&c.before, &st.doc) {
-            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection, vertex_kind });
+            push_undo(st, HistoryEntry { label: "Type Text".into(), doc: c.before, selection: c.before_selection, vertex_kind, ungrouped: Vec::new() });
         }
     }
 
