@@ -477,7 +477,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
     let size = st.doc.slide_size;
     let mut boxes: Vec<(ShapeId, Rect)> =
         ids.iter().filter_map(|id| st.shape(*id).map(|x| (*id, xfrm_of(&st.doc, &st.selection, x).bounds()))).collect();
-    let to_slide = to == Some(true) || boxes.len() < 3;
+    let to_slide = to.unwrap_or(boxes.len() < 3);
     if boxes.is_empty() {
         return ok();
     }
