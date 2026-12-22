@@ -882,7 +882,14 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
-            Ok(_) => ran += 1,
+            Ok(v) => {
+                ran += 1;
+                if let Some(inner) = v.get("failed").and_then(Value::as_array) {
+                    for f in inner {
+                        failed.push(f.as_str().map_or_else(|| f.to_string(), String::from));
+                    }
+                }
+            }
             // One bad clip must not discard the rest of the take: report it and carry on.
             Err(e) => {
                 if let (Some((uid, doc, sel)), Some(st)) = (before, s.active_mut())

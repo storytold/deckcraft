@@ -639,7 +639,10 @@ impl Show {
         self.mic_tried = true;
         match mic.as_deref_mut() {
             Some(mic) => match mic.start() {
-                Ok(()) => self.mic_ok = true,
+                Ok(()) => {
+                    self.mic_ok = true;
+                    self.mic_error = None;
+                }
                 Err(e) => {
                     self.mic_ok = false;
                     self.mic_error = Some(e);
@@ -864,7 +867,8 @@ impl Show {
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
                 self.zoom_arm = false;
-                if self.rehearse {
+                if self.keeps_recording() {
+                    // A live take records the departed slide's duration too, not only rehearsals.
                     self.timings.push((self.timeline.as_ref().map(|t| t.0).unwrap_or(i), now - self.slide_start));
                 }
                 let from = self.frames.shown_slide();
@@ -1336,10 +1340,20 @@ pub(crate) fn resolve_take_slides(ids: &[SlideId], doc: &Presentation) -> Vec<Op
 /// Preserve a take the deck refused, so the only copy of the recording is not lost with the Show.
 fn stage_take_recovery(dir: &std::path::Path, doc_uid: u64, commands: &[serde_json::Value]) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
-    let path = dir.join(format!("take-recovery-{doc_uid}-{}.json", std::process::id()));
-    let body = json!({"docUid": doc_uid, "commands": commands});
-    std::fs::write(&path, serde_json::to_vec_pretty(&body).unwrap_or_default())?;
-    Ok(path)
+    let body = serde_json::to_vec_pretty(&json!({"docUid": doc_uid, "commands": commands})).unwrap_or_default();
+    for n in 0..1000u32 {
+        let path = dir.join(format!("take-recovery-{doc_uid}-{}-{n}.json", std::process::id()));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                file.write_all(&body)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no free take-recovery file name"))
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
@@ -1428,7 +1442,15 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
     let mut failed: Vec<String> = Vec::new();
     let mut batch_refused = false;
     if !commands.is_empty() {
-        let unresolved = (0..show.take_slide_ids.len()).any(|i| mapped(i).is_none());
+        let referenced: Vec<usize> = show
+            .timings
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(show.recorded.iter().map(|(i, ..)| *i))
+            .chain(show.narration.iter().map(|(i, ..)| *i))
+            .chain(show.laser_saved.iter().map(|(i, _)| *i))
+            .collect();
+        let unresolved = referenced.iter().any(|i| mapped(*i).is_none());
         if commands.len() > 10_000 || unresolved {
             batch_refused = true;
             let dir = app.session.recovery_dir.clone().unwrap_or_else(std::env::temp_dir);
