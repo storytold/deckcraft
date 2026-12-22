@@ -677,6 +677,11 @@ fn open_request(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
         Some(value) => value.as_bool().ok_or("`background` must be true or false")?,
     };
     if background {
+        // Do not compare the supplied path with the pending one for automation: that would
+        // reveal whether a folder-confined caller names the pending file.
+        if app.opening.is_some() {
+            return Err("another presentation is still opening".into());
+        }
         app.try_open_path_in_background(path)?;
         Ok(json!({"opening": app.opening.as_ref().map(|opening| &opening.path)}))
     } else {
