@@ -1,21 +1,33 @@
-# TASK §9 acceptance audit — refreshed 2026-12-21
+# TASK §9 acceptance audit — refreshed 2026-12-22
 
 The ten acceptance criteria of `TASK.md` (its "Критерии приёмки" section, §9 in the
 work breakdown), traced to code and tests on the truth branch `collab/integration` at
-`ef3cd2a9` (docs above merge head `47bc020a`, which merged `origin/main` `3551bfe1`
-onto `75675b63`; line numbers read on that head). The last green gate is on that tree:
-`cargo xtask ci` 8/8 — fmt, pdf-deps, clippy, test **2830 passed, 2 skipped**, doctest,
+`c63c73955` (merge of `origin/main` `a9214fcc4` onto `2534482fc`, which carried the
+docs above the merges `b65e0876`/`7802e69fb` of `origin/main` `54bbcbda`/`1263edbb5`;
+line numbers read on that head). The last green gate is on that tree:
+`cargo xtask ci` 8/8 — fmt, pdf-deps, clippy, test **2836 passed, 2 skipped**, doctest,
 assets, layers, wasm — log
-`../.craft/artifacts/20261221/deckcraft-gate-acceptance-ef3cd2a9-rerun.log`. The
-earlier browser-acceptance head `9257fc71` and merge heads `23739aca`, `720a13a1` are
-superseded; this file is a docs commit above the green code head and changes no code.
+`../.craft/artifacts/20261222/deckcraft-gate-drift-a9214fcc4.log`. The merge also
+resolved a semantic conflict in `crates/engine/src/cmd/table.rs`: upstream's `with_table`
+now takes a `ShapeId`, so the branch's `table.cellFormat` resolves its table with
+`table_id` like the other table commands (the first gate attempt failed to compile; log
+`.../deckcraft-gate-drift-a9214fcc4-attempt1.log`). The earlier green heads `7802e69fb`,
+`b65e0876`, `47bc020a`/`ef3cd2a9`, the browser-acceptance head `9257fc71` and merge heads
+`23739aca`, `720a13a1` are superseded; this file is a docs commit above the green merge
+head and changes no code.
 
-**Status on 2026-12-21 (truth `ef3cd2a9`).** All ten criteria stay met. The last green
-code head is `47bc020a` (merge of `origin/main 3551bfe1`; `cargo xtask ci` 8/8, test
-**2830 passed, 2 skipped**); the acceptance audit and `adapters.md`/`STATUS.md` are docs
-above it. TASK §7/§8/§9 are closed, and every TASK §2 surface listed in the boundary below
-now has an adapter operation (increments 1–8 of the §2 slice, 2026-12-15..2026-12-18);
-the one open item is the four-crate re-pin described in "Next" below.
+**Status on 2026-12-22 (truth `c63c73955` + this docs commit).** All ten criteria stay met.
+The last green code head is `c63c73955` (merge of `origin/main` `a9214fcc4`; `cargo xtask
+ci` 8/8, test **2836 passed, 2 skipped**); the acceptance audit and
+`adapters.md`/`STATUS.md` are docs above it. None of the three merges since the 2026-12-21
+refresh (`54bbcbda` → `b65e0876`, `1263edbb5` → `7802e69fb`, `a9214fcc4` → `c63c73955`)
+touches `.github`, crate pins (`83724dbd`/`c87184c6`) or `Cargo.lock`; test line references
+below were re-read on `c63c73955` and did not move (the upstream changes cover
+`SECURITY.md`, Linux packaging scripts, `crates/render/src/tests_wild.rs` and
+`crates/engine` table selection/caret affinity). TASK §7/§8/§9 are closed, and every
+TASK §2 surface listed in the boundary below now has an adapter operation (increments 1–8
+of the §2 slice, 2026-12-15..2026-12-18); the one open item is the four-crate re-pin
+described in "Next" below.
 
 | # | Criterion | Evidence (test → file) | Verdict |
 |---|---|---|---|
@@ -26,9 +38,9 @@ the one open item is the four-crate re-pin described in "Next" below.
 | 5 | Per-user undo/redo | `undo_reverses_an_actors_text_insert_and_redo_replays_it` (conformance.rs:792); per-actor parity across cells (:821); a peer edit in the same body refuses the undo (:848); window takes back only its own step (`undo_takes_back_only_the_local_actors_step`, apps/deckcraft/src/collab.rs:665); host/room history moves reach every replica but only the actor's stack (`a_host_history_move_takes_back_only_its_actor_and_reaches_every_replica`, live.rs:2214; `a_windows_history_request_moves_the_room_stack_and_reaches_every_replica`, live.rs:2257); history survives a join/reconnect (big_deck.rs:283) | met |
 | 6 | A viewer cannot edit | `a_viewer_is_refused_at_the_session_and_still_receives` (conformance.rs:200); `a_viewer_is_refused_on_the_wire_but_reads` (transport.rs:304); `a_viewer_is_refused_over_the_relay_and_an_editor_takes_the_lock` (relay.rs:412); `a_viewer_is_read_only_through_the_contract` (conformance.rs:2745); media `PUT` is `403` for a viewer (room.rs:723); a demoted editor's next frame is refused (transport.rs:321) | met |
 | 7 | Commit creates a new version, the original survives | `Session::commit` builds the package with `deckcraft_pptx::export` and applies the etag compare-and-set (session.rs:1619, contract.rs:193–239); `a_commit_conflict_keeps_the_original` (conformance.rs:219) — a `409` accepts no etag and writes nothing; the built `.pptx` re-imports and opens in a reader (`a_room_of_two_clients_commits_a_pptx_a_reader_opens`, open_in_reader.rs:118); the sink seam round-trips (`a_snapshot_travels_through_the_commit_sink`, conformance.rs:1188). The cabinet's version store is the host's `CommitSink` (adapters.md, "Commit and the cabinet") | met at the seam; the cabinet callback is outside this repository |
-| 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:12–16); the desktop keeps the room and pump optional (`Option<Room>`, `Option<SessionPump>`; main.rs:67–74); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:2448), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2133), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` turns the feature on so `cargo xtask ci` compiles and tests it; behaviour without a session is single-user | met, with the flag nuance below |
-| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (4 373 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `arrangement.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`, `collab-server/tests/tls.rs`, `collab-client/tests/it/cabinet.rs`, `apps/deckcraft/tests/live_wss.rs`; 8/8 gate on `47bc020a`/`ef3cd2a9` (2 830 passed, 2 skipped) | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` by this pass |
-| 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE`, head `ef3cd2a9` (live read 2026-12-21; read the head, don't carry it). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
+| 8 | Single-user mode intact; feature behind a flag | `deckcraft-ui-egui`'s `collab` feature is off by default (ui-egui/Cargo.toml:12–16); the desktop keeps the room optional (`Option<Room>`; main.rs:68–70) and the pump is an empty `SessionPump` until a session is configured (`SessionPump::default()` / `deployment()`; main.rs:73–74, 603–605); `a_launch_without_a_session_leaves_the_single_user_editor_alone` (live.rs:2448), `the_participants_pane_needs_a_collaboration_host` (ui-egui/src/tests.rs:2133), `an_off_presence_view_adds_no_panel` (presence_tests.rs:119). The app's `default = ["collab"]` turns the feature on so `cargo xtask ci` compiles and tests it; behaviour without a session is single-user | met, with the flag nuance below |
+| 9 | RFC, protocol, tests, documentation | RFC-0020 (live collaboration, merged in `storytold/craft-contrib` 2026-11-13); the wire and frame contract in `adapters.md` (§ WebSocket transport, JWT, relay, host bridge) and module docs in `src/lib.rs`; dated pass records in `STATUS.md`; suites: `conformance.rs` (4 373 lines), `transport.rs`, `relay.rs`, `relay_service.rs`, `big_deck.rs`, `arrangement.rs`, `open_in_reader.rs`, `identity.rs`, `collab-server/tests/room.rs`, `collab-server/tests/tls.rs`, `collab-client/tests/it/cabinet.rs`, `apps/deckcraft/tests/live_wss.rs`; 8/8 gate on `c63c73955` (2836 passed, 2 skipped) | met; the stale 2026-12-08 "Deliberately not here" list is corrected in `adapters.md` |
+| 10 | PR in `storytold/deckcraft` | PR #2791 `feat(collab): adapter change sets for slides, shapes and text` — `OPEN`, `MERGEABLE`, head `2534482fc` when audited (live read 2026-12-22; this commit fast-forwards the same branch to the merge head `c63c73955` plus docs — read the head, don't carry it). #2790 is a separate AGENTS sync and stays untouched. ADR-0027 keeps the merge off the critical path; the truth branch lives in the fork | met |
 
 ## Boundaries and the next increment
 
@@ -104,11 +116,15 @@ row only, because presence frames carry actor ids.
 
 ## Next
 
-No TASK §2 surface and no TASK §7/§8/§9 item is open on truth `ef3cd2a9`. The four
+No TASK §2 surface and no TASK §7/§8/§9 item is open on truth `c63c73955`
+(this docs commit sits above it). The four
 `craft-*` crates (`craft-live` #8139, `craft-crdt`/`craft-live-relay` #8201,
 `craft-crdt` Texts #345, `craft-structure` #8547) are pinned at their
-fork heads (`83724dbd`/`c87184c6`); the only open item is one re-pin of all four
-to the craft-libs merge commit once #8139/#8201/#345/#8547 land in
-`storytold/craft-libs`. The adapter already implements every §2 surface on
-the existing structural/command classes and opaque scopes (increments 1–8,
-`adapters.md`), so the re-pin is a lockfile move with no wire change.
+fork heads (`83724dbd`/`c87184c6`); live read 2026-12-22: #8139 `OPEN`/`MERGEABLE`
+head `a2dacd5e`, #8201 `OPEN`/`MERGEABLE` head `83724dbd`, #345 `OPEN`/`CONFLICTING`
+head `cef9e963`, #8547 `OPEN`/`MERGEABLE` head `c87184c6`. The only open item is one
+re-pin of all four to the craft-libs merge commit once #8139/#8201/#345/#8547 land in
+`storytold/craft-libs` (#345's conflict has to clear first). The adapter already
+implements every §2 surface on the existing structural/command classes and opaque
+scopes (increments 1–8, `adapters.md`), so the re-pin is a lockfile move with no wire
+change.

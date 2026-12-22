@@ -2767,3 +2767,28 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
   Next: one re-pin of all four `craft-*` crates when craft-libs
   #8139/#8201/#345/#8547 land.
+
+## 2026-12-22 — drift origin/main a9214fcc4 merged; acceptance refresh at truth c63c73955
+
+- **Drift.** `origin/main` `a9214fcc4` (+4 after `1263edbb5`: table-cell selection
+  ownership and caret affinity in `crates/engine`) merged into truth `2534482fc` as
+  `c63c73955` (`--no-ff`, four files +240/−46). A semantic conflict was resolved in the
+  merge: `table.cellFormat` now resolves its table with `table_id` because `with_table`
+  takes a `ShapeId`. No `.github`, no crate pins (`83724dbd`/`c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `c63c73955` — fmt,
+  pdf-deps, clippy, test **2836 tests run: 2836 passed, 2 skipped**, doctest, assets,
+  layers, wasm — log
+  `../.craft/artifacts/20261222/deckcraft-gate-drift-a9214fcc4.log` (attempt 1 failed to
+  compile the semantic conflict; log
+  `.../deckcraft-gate-drift-a9214fcc4-attempt1.log`).
+- **Audit.** TASK §2/§9 re-checked on truth `c63c73955`; `docs/collab/acceptance.md`
+  refreshed 2026-12-22. All ten criteria stay met; test line references were re-read on
+  this head and did not move (`conformance.rs` 4 373 lines). Criterion 8 now names the
+  real single-user state (optional `Option<Room>`, empty `SessionPump`; no stale
+  `Option<SessionPump>`); criterion 10 cites #2791 at `2534482fc` when audited (`OPEN`,
+  `MERGEABLE`, live read 2026-12-22); "Next" keeps the one four-crate re-pin (#345 live
+  `CONFLICTING`, #8139/#8201/#8547 `MERGEABLE`).
+- **Agent config.** `.opencode/agents/deckcraft-envoy.md` records the drift, acceptance
+  refresh and Phase 1 / no Phase 0 (ADR-0021 §7); `TASK.md` audit note re-dated 2026-12-22.
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
