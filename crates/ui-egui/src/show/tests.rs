@@ -266,6 +266,7 @@ fn setup_slide_show_range_preserves_bounds_when_changing_narration() {
     use egui_kittest::kittest::Queryable;
 
     let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("slide.new", json!({})).unwrap();
     harness.get_by_label("Show without narration").click();
     harness.run_steps(3);
     apply_slide_show_setup(&mut harness);
@@ -313,6 +314,83 @@ fn setup_slide_show_range_can_be_reselected_before_confirmation() {
     assert_eq!(doc.show.range, Some((2, 2)));
     assert_eq!(doc.show.custom_show, None);
     assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_cannot_apply_to_another_deck() {
+    use egui_kittest::kittest::Queryable;
+
+    for same_range in [false, true] {
+        let mut harness = slide_show_range_harness(&[]);
+        let opening = harness.state().session.active().unwrap();
+        let opening_uid = opening.uid;
+        let opening_show = opening.doc.show.clone();
+        harness.get_by_label("Keep mouse cursor visible").click();
+        harness.run_steps(3);
+        harness.state_mut().run("file.new", json!({})).unwrap();
+        if same_range {
+            harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+        }
+        let active = harness.state().session.active().unwrap();
+        assert_ne!(active.uid, opening_uid);
+        let other_show = active.doc.show.clone();
+        apply_slide_show_setup(&mut harness);
+        assert_eq!(harness.state().session.active().unwrap().doc.show, other_show);
+        assert_eq!(harness.state().session.documents()[0].doc.show, opening_show);
+        assert!(!harness.state().ui.show_keep_cursor);
+    }
+}
+
+#[test]
+fn setup_slide_show_range_cannot_overwrite_a_newer_scope() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    harness.state_mut().run("show.setup", json!({"from": 1, "to": 3})).unwrap();
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, Some((1, 3)));
+    assert!(!doc.show.without_narration);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_cannot_select_a_show_deleted_while_open() {
+    let mut harness = slide_show_range_harness(&[]);
+    select_slide_show_scope(&mut harness, "Finale");
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
+fn setup_slide_show_range_preserves_an_unavailable_name_until_all_is_chosen() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    open_slide_show_setup(&mut harness);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Keep unavailable custom show (Finale)"));
+    harness.get_by_label("Show without narration").click();
+    harness.run_steps(3);
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert!(doc.show.without_narration);
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "All slides");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
 }
 
 #[test]

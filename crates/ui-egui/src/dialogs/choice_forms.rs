@@ -14,6 +14,7 @@ pub(crate) mod setup_show {
 
     const SAVED_RANGE: &str = "range";
     const NAMED_SHOW: &str = "custom:";
+    const UNAVAILABLE_SHOW: &str = "unavailable";
 
     /// Opens show options seeded from the deck and the cursor preference.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
@@ -21,6 +22,12 @@ pub(crate) mod setup_show {
         let show = active.map(|s| s.doc.show.clone()).unwrap_or_default();
         let custom_shows = active.map_or(&[][..], |s| s.doc.custom_shows.as_slice());
         let mut fields = DialogFields::new();
+        if let Some(active) = active {
+            fields.set("deckUid", active.uid.to_string());
+        }
+        if let Some(name) = &show.custom_show {
+            fields.set("openingCustom", name.clone());
+        }
         let all_label = tl!("All slides");
         let mut shows = vec![(String::new(), all_label.into())];
         let mut selected = String::new();
@@ -33,8 +40,21 @@ pub(crate) mod setup_show {
         if let Some(label) = &range_label {
             shows.push((SAVED_RANGE.into(), label.clone().into()));
         }
+        let custom_exists = show.custom_show.as_ref().is_some_and(|name| custom_shows.iter().any(|named| &named.name == name));
+        fields.set("openingCustomExists", custom_exists);
+        let unavailable_label = show
+            .custom_show
+            .as_ref()
+            .filter(|_| !custom_exists && range_label.is_none())
+            .map(|name| tl!("Keep unavailable custom show ({name})").replace("{name}", name));
+        if let Some(label) = &unavailable_label {
+            selected = UNAVAILABLE_SHOW.into();
+            shows.push((UNAVAILABLE_SHOW.into(), label.clone().into()));
+        }
         // Qualify all custom names in the same list if any would share a built-in label.
-        let qualify_names = custom_shows.iter().any(|named| named.name == all_label || range_label.as_deref() == Some(named.name.as_str()));
+        let qualify_names = custom_shows
+            .iter()
+            .any(|named| named.name == all_label || range_label.as_ref() == Some(&named.name) || unavailable_label.as_ref() == Some(&named.name));
         for named in custom_shows {
             let id = format!("{NAMED_SHOW}{}", named.name);
             if show.custom_show.as_deref() == Some(named.name.as_str()) {
@@ -76,6 +96,19 @@ pub(crate) mod setup_show {
     /// Applies show configuration and the cursor preference through commands.
     pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _: &mut DialogHost) -> Result<(), String> {
         let fields = &result.fields;
+        // Automation can change the active deck or its show scope while this form is open.
+        let stale = || tl!("Slide show settings changed. Reopen Set Up Slide Show and try again.").to_owned();
+        let active = app.session.active().ok_or_else(stale)?;
+        let range = fields.int("rangeFrom").zip(fields.int("rangeTo"));
+        let opening_custom = fields.text("openingCustom");
+        let custom_exists = |name: &str| active.doc.custom_shows.iter().any(|show| show.name == name);
+        if fields.text("deckUid").and_then(|uid| uid.parse::<u64>().ok()) != Some(active.uid)
+            || active.doc.show.range.map(|(from, to)| (i64::from(from), i64::from(to))) != range
+            || active.doc.show.custom_show.as_deref() != opening_custom
+            || Some(opening_custom.is_some_and(custom_exists)) != fields.bool("openingCustomExists")
+        {
+            return Err(stale());
+        }
         let mut setup = json!({
             "type": fields.text("type"), "loop": fields.bool("loop"),
             "noNarration": fields.bool("nn"), "noAnimation": fields.bool("na"),
@@ -84,13 +117,21 @@ pub(crate) mod setup_show {
         let unavailable = || tl!("This slide show selection is unavailable.").to_owned();
         match fields.text("custom").ok_or_else(unavailable)? {
             "" => setup["all"] = json!(true),
+            // Applying another preference keeps the unavailable saved name until the user chooses a different scope.
+            UNAVAILABLE_SHOW => {}
             SAVED_RANGE => {
-                let (from, to) = fields.int("rangeFrom").zip(fields.int("rangeTo")).ok_or_else(unavailable)?;
+                let (from, to) = range.ok_or_else(unavailable)?;
                 setup["from"] = json!(from);
                 setup["to"] = json!(to);
                 setup["custom"] = json!("");
             }
-            id => setup["custom"] = json!(id.strip_prefix(NAMED_SHOW).ok_or_else(unavailable)?),
+            id => {
+                let name = id.strip_prefix(NAMED_SHOW).ok_or_else(unavailable)?;
+                if !custom_exists(name) {
+                    return Err(stale());
+                }
+                setup["custom"] = json!(name);
+            }
         }
         app.run("show.setup", setup)?;
         app.run("show.keepCursor", json!({"on": fields.bool("kc")})).map(|_| ())
