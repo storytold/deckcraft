@@ -26,7 +26,7 @@ because it mostly follows from hardware use.
 | Video decode | Hardware (AVFoundation/VideoToolbox, Media Foundation) | Software only: pure-Rust H.264, HEVC, VP9, AV1 (craft-video, from craft-libs) |
 | 4K video in the show | smooth on hardware decode | unmeasured; likely CPU-bound |
 | Audio output | Core Audio / WASAPI | `cpal` (Core Audio, WASAPI, ALSA); browser Web Audio |
-| Microphone (record audio, narration) | yes | desktop only: Record Slide Show narration (cpal default input, one clip per slide) and Record ▸ Audio, which inserts a WAV on the slide the take started on; default input only. The web build has no microphone, so both controls read unavailable there |
+| Microphone (record audio, narration) | yes | desktop only: Record Slide Show narration (cpal default input, one clip per slide); the Record ▸ Audio capture/insert helper exists but is not wired to a ribbon control in this revision; default input only. The web build has no microphone, so both controls read unavailable there |
 | Camera (Cameo, record with camera) | yes | **preview yes**: Cameo live preview captures through `cameras`; the slide-show Record bubble is a camera-glyph placeholder (Media Foundation, AVFoundation, V4L2) behind a wasm-safe `CameraIn`, with device-loss, permission and busy states; recording a camera track is still no |
 | Screen recording | yes | no |
 

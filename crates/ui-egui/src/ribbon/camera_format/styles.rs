@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{effects_menu, outline_menu, shapes_gallery_presets};
+use super::super::galleries::{apply_line_answer, effects_menu, outline_menu, shapes_gallery_presets};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -19,6 +19,8 @@ use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 use serde_json::json;
 
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    // Consume the Camera Border eyedropper's answer outside the menu body, as Picture Border does.
+    apply_line_answer(app, "ribbon.cameraFormat.cameraBorder");
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
     let current: Option<String> = app

@@ -660,6 +660,14 @@ impl Show {
         }
     }
 
+    /// Shared recording-start transition for control-channel takes: initializes the Record view
+    /// status/timer and capture state together.
+    pub(crate) fn start_take(&mut self, now: f64) {
+        let mut rec = std::mem::take(&mut self.record_view);
+        rec.start(self, now);
+        self.record_view = rec;
+    }
+
     pub(crate) fn begin_recording(&mut self, now: f64) {
         self.step_start = now;
         self.slide_start = now;
