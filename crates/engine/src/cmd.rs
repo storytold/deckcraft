@@ -486,22 +486,22 @@ pub(crate) fn shape_of(s: &Session, id: ShapeId) -> Result<deckcraft_model::Shap
 /// rows are drawn (rows grow to fit their text), so handles and hit tests match what is shown.
 pub fn xfrm_of(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: &deckcraft_model::Shape) -> Xfrm {
     let mut x = shape.xfrm.unwrap_or_else(|| ctx_xfrm(doc, sel, shape));
-    if let deckcraft_model::ShapeKind::Table(t) = &shape.kind {
-        // A loaded table may not be normalized yet: measure the bounded grid an edit will
-        // leave, not every cell the file stored.
-        let normalized;
-        let t = if t.is_normalized() {
-            t
-        } else {
-            normalized = t.normalized();
-            &normalized
-        };
-        let drawn: f64 = table_drawn_heights(doc, sel, t).iter().sum();
-        if drawn.is_finite() && drawn > x.h {
-            x.h = drawn;
-        }
-    }
+    x.h = drawn_shape_height(doc, sel, shape, x.h);
     x
+}
+
+fn drawn_shape_height(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: &deckcraft_model::Shape, height: f64) -> f64 {
+    let deckcraft_model::ShapeKind::Table(t) = &shape.kind else { return height };
+    // A loaded table may not be normalized yet: measure the bounded grid an edit will leave.
+    let normalized;
+    let t = if t.is_normalized() {
+        t
+    } else {
+        normalized = t.normalized();
+        &normalized
+    };
+    let drawn: f64 = table_drawn_heights(doc, sel, t).iter().sum();
+    if drawn.is_finite() && drawn > height { drawn } else { height }
 }
 
 /// Row heights of table `t` as drawn: a stored height is a minimum, rows grow to fit their text.
@@ -593,6 +593,7 @@ pub(crate) struct CommandSpaceTarget {
     pub id: ShapeId,
     pub xfrm: Xfrm,
     pub locked: bool,
+    drawn_height: f64,
     to_slide: deckcraft_geom::Affine,
     from_slide: deckcraft_geom::Affine,
 }
@@ -602,7 +603,7 @@ impl CommandSpaceTarget {
         let x = self.xfrm;
         // Transform the actual corners, not the containing-space AABB: rotated members inside
         // nonuniformly scaled/rotated ancestors can have a sheared slide-space frame.
-        let b = (self.to_slide * x.affine()).transform_rect_bbox(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h));
+        let b = (self.to_slide * x.affine()).transform_rect_bbox(deckcraft_geom::Rect::new(0.0, 0.0, x.w, self.drawn_height));
         if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) {
             Ok(b)
         } else {
@@ -643,7 +644,9 @@ pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str) -> Result
         if overlapping {
             return Err(bad(cmd, "cannot move a group and its member in the same command"));
         }
-        let xfrm = xfrm_of(&st.doc, &target, shape);
+        // Measure growing rows without replacing the stored rotation/reflection centre.
+        let xfrm = shape.xfrm.unwrap_or_else(|| ctx_xfrm(&st.doc, &target, shape));
+        let drawn_height = drawn_shape_height(&st.doc, &target, shape, xfrm.h);
         let from_slide = to_slide.inverse();
         let determinant = to_slide.determinant();
         if ![xfrm.x, xfrm.y, xfrm.w, xfrm.h, xfrm.rot].iter().all(|v| v.is_finite())
@@ -654,7 +657,7 @@ pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str) -> Result
         {
             return Err(bad(cmd, "the object's group transform is collapsed or not finite"));
         }
-        out.push(CommandSpaceTarget { id, xfrm, locked: shape.locked, to_slide, from_slide });
+        out.push(CommandSpaceTarget { id, xfrm, locked: shape.locked, drawn_height, to_slide, from_slide });
     }
     if out.iter().all(|x| x.locked) {
         return Err(bad(cmd, "the object is locked"));
