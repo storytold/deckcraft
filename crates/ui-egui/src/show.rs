@@ -194,6 +194,8 @@ pub struct Show {
     take_slide_ids: Vec<SlideId>,
     /// The presentation dimensions at show start, used to serialize ink even after a deck switch.
     document_size: (f64, f64),
+    /// The laser colour at show start, kept for detached recovery after a deck switch.
+    laser_color: Rgba,
     /// The slide whose duration the next slide-change timing belongs to, independent of the
     /// timeline cache (two queued changes in one frame share that cache).
     timing_slide: usize,
@@ -313,6 +315,7 @@ impl Show {
             state: ShowState::start_at(doc, from),
             take_slide_ids: doc.slides.iter().map(|s| s.id).collect(),
             document_size: (doc.slide_size.width, doc.slide_size.height),
+            laser_color: doc.show.laser_color,
             timing_slide: from,
             reading,
             presenter,
@@ -1468,7 +1471,7 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
                 "index": orig, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
             }}));
         }
-        let lc = app.session.active().map(|d| d.doc.show.laser_color).unwrap_or_default();
+        let lc = show.laser_color;
         for (orig, pts) in &show.laser_saved {
             let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
             commands.push(json!({"id": "show.laser", "params": {"index": orig, "points": points, "color": [lc.r, lc.g, lc.b]}}));
