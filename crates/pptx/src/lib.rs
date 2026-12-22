@@ -916,6 +916,7 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             // Keep the Cameo marker valid instead of discarding it when inherited bindings exceed
             // the budget: keep the canonical empty live-feed extension only.
             raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>".to_string();
+            extra.clear();
         }
         if !extra.is_empty() {
             let prefix = feed_el.prefix();

@@ -1172,7 +1172,7 @@ impl Show {
 
     /// A time anchor for closing the show outside a paint pass.
     pub(crate) fn close_time(&self) -> f64 {
-        self.slide_start
+        if self.last_now > self.slide_start { self.last_now } else { self.slide_start }
     }
 
     /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.

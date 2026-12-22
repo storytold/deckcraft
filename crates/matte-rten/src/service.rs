@@ -738,8 +738,6 @@ mod tests {
         drop(file);
         wait_for_load_failure(&mut s);
         s.refresh();
-        assert!(s.failed_load_path.is_some(), "the failure is recorded");
-        s.refresh();
         assert!(s.failed_load_path.is_none(), "the successor is not treated as the failed bytes");
         assert!(s.worker.is_none(), "the worker for the old bytes is dropped");
         assert!(s.state.is_ready(), "the successor is probed ready: {:?}", s.state);

@@ -847,16 +847,6 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// Run several commands as one edit: the outer command pushes a single undo step for all of them
 /// (an inner command sees a depth above zero and keeps its own step only for a nested call).
 fn batch(s: &mut Session, p: &Value) -> Result<Value> {
-    // A live gesture already owns an undo entry; settle it before the batch so neither step is
-    // lost when the batch's commands edit the document.
-    if let Some(st) = s.active_mut()
-        && let Some(interaction) = st.interaction.take()
-    {
-        push_undo(
-            st,
-            HistoryEntry { label: interaction.label, doc: interaction.doc, selection: interaction.selection, vertex_kind: interaction.vertex_kind },
-        );
-    }
     let Some(commands) = p.get("commands").and_then(Value::as_array) else {
         return Err(bad("edit.batch", "missing `commands`"));
     };
