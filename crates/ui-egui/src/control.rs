@@ -655,13 +655,14 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
-                let owns_take = target.uid.is_some_and(|uid| {
-                    app.show.as_ref().is_some_and(|show| {
-                        let owner = show.doc_uid;
-                        let active = app.session.active().map(|d| d.uid);
-                        (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
-                    })
-                });
+                let owns_take = target.settle_take
+                    && target.uid.is_some_and(|uid| {
+                        app.show.as_ref().is_some_and(|show| {
+                            let owner = show.doc_uid;
+                            let active = app.session.active().map(|d| d.uid);
+                            (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
+                        })
+                    });
                 if !top_batch || owns_take {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
                     collapse_split_undo(app, split_undo.take());
@@ -669,7 +670,9 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
                 }
                 continue;
             }
-            if let Err(message) = app.commit_take_before_save(target.uid) {
+            if target.settle_take
+                && let Err(message) = app.commit_take_before_save(target.uid)
+            {
                 apply_show_provenance(app, false, owner_uid, previous_revision);
                 collapse_split_undo(app, split_undo.take());
                 return err(prefix_start_error.map_or(message.clone(), |prefix| format!("{prefix} ({message})")));
@@ -789,6 +792,13 @@ fn export_write_paths(params: &Value, path: &str, slides: usize) -> Vec<String> 
     (0..slides).map(|k| pth.with_file_name(format!("{stem}{}.{ext}", k + 1)).to_string_lossy().to_string()).collect()
 }
 
+fn export_is_image(params: &Value) -> bool {
+    let path = params.get("path").and_then(Value::as_str).unwrap_or("");
+    let ext = std::path::Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let format = params.get("format").and_then(Value::as_str).map(|s| s.to_ascii_lowercase()).unwrap_or(ext);
+    matches!(format.as_str(), "png" | "jpeg" | "jpg")
+}
+
 fn resolved_save_target(
     page_save: bool,
     explicit: Option<&str>,
@@ -896,6 +906,7 @@ fn serializing_command(id: &str, params: &Value) -> bool {
 struct PreflightTarget {
     uid: Option<u64>,
     write_error: Option<String>,
+    settle_take: bool,
 }
 
 fn valid_batch_commands(commands: &[Value]) -> bool {
@@ -906,6 +917,24 @@ struct SlideSim {
     ids: Vec<u32>,
     current: usize,
     selected: Vec<u32>,
+    next_id: u32,
+    shapes: Vec<usize>,
+}
+
+fn sim_alloc(sim: &mut SlideSim) -> Option<u32> {
+    let next = sim.next_id.max(1).checked_add(1)?;
+    sim.next_id = next;
+    Some(next)
+}
+
+fn slide_shape_count(doc: &deckcraft_model::Presentation, index: usize) -> usize {
+    let mut count = 0;
+    if let Some(slide) = doc.slides.get(index) {
+        for shape in &slide.shapes {
+            deckcraft_model::walk(std::slice::from_ref(shape), &mut |_, _| count += 1);
+        }
+    }
+    count
 }
 
 /// Document uids whose take must be settled before this command (including batch commands)
@@ -920,7 +949,8 @@ fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Prefligh
             let ids: Vec<u32> = d.doc.slides.iter().map(|s| s.id.0).collect();
             let current = d.selection.slide.min(ids.len().saturating_sub(1));
             let selected: Vec<u32> = d.selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
-            (d.uid, SlideSim { ids, current, selected })
+            let shapes = (0..d.doc.slides.len()).map(|i| slide_shape_count(&d.doc, i)).collect();
+            (d.uid, SlideSim { ids, current, selected, next_id: d.doc.next_id, shapes })
         })
         .collect();
     let mut active = app.session.active_index().unwrap_or(0);
@@ -1011,7 +1041,7 @@ fn collect_serializing_targets(
                 .is_some()
         });
         if layout_ok && let Some(sim) = sims.get_mut(uid) {
-            let next_id = sim.ids.iter().copied().max().map_or(0, |id| id.saturating_add(1));
+            let Some(next_id) = sim_alloc(sim) else { return };
             let at = params
                 .get("at")
                 .and_then(Value::as_u64)
@@ -1019,6 +1049,7 @@ fn collect_serializing_targets(
                 .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
                 .min(sim.ids.len());
             sim.ids.insert(at, next_id);
+            sim.shapes.insert(at, 0);
             sim.current = at;
             sim.selected = vec![next_id];
         }
@@ -1028,72 +1059,25 @@ fn collect_serializing_targets(
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        let targets: Vec<u32> = if let Some(ids) = params.get("ids").and_then(Value::as_array) {
-            let mut out = Vec::new();
-            for id in ids.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()) {
-                if sim.ids.contains(&id) && !out.contains(&id) {
-                    out.push(id);
-                }
-            }
-            out
-        } else if let Some(index) = params.get("index").and_then(Value::as_u64) {
-            sim.ids.get(index as usize).copied().into_iter().collect()
-        } else if !sim.selected.is_empty() {
-            let mut out = Vec::new();
-            for id in &sim.selected {
-                if sim.ids.contains(id) && !out.contains(id) {
-                    out.push(*id);
-                }
-            }
-            out
-        } else {
-            sim.ids.get(sim.current).copied().into_iter().collect()
-        };
-        if !targets.is_empty() {
-            let first = targets.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).min().unwrap_or(0);
-            sim.ids.retain(|id| !targets.contains(id));
-            sim.current = first.min(sim.ids.len().saturating_sub(1));
-            sim.selected = sim.ids.get(sim.current).copied().into_iter().collect();
-        }
+        simulate_slide_delete(sim, params);
         return;
     }
     if id == "slide.duplicate"
         && let Some(uid) = uids.get(*active)
         && let Some(sim) = sims.get_mut(uid)
     {
-        let indices: Vec<usize> = match params.get("index").and_then(Value::as_u64).map(|i| i as usize) {
-            Some(i) => vec![i],
-            None => {
-                let mut v: Vec<usize> = sim.selected.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).collect();
-                if v.is_empty() {
-                    v.push(sim.current);
-                }
-                v.sort_unstable();
-                v
-            }
-        };
-        let last = *indices.last().unwrap_or(&0);
-        let mut new_ids = Vec::new();
-        for (k, i) in indices.iter().enumerate() {
-            if *i >= sim.ids.len() {
-                continue;
-            }
-            let next_id = sim.ids.iter().copied().max().map_or(0, |id| id.saturating_add(1));
-            let at = (last + 1 + k).min(sim.ids.len());
-            sim.ids.insert(at, next_id);
-            new_ids.push(next_id);
-        }
-        sim.current = (last + new_ids.len()).min(sim.ids.len().saturating_sub(1));
-        sim.selected = new_ids;
+        simulate_slide_duplicate(sim, params);
         return;
     }
     if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());
+        let settle_take = !(id == "file.export" && export_is_image(params));
         out.push(PreflightTarget {
             uid,
             write_error: command_write_error(app, id, params, slides, uid, fallback_path, !in_batch && id == "file.save"),
+            settle_take,
         });
     }
     if id == "edit.batch"
@@ -1106,6 +1090,83 @@ fn collect_serializing_targets(
             collect_serializing_targets(app, id, &params, uids, sims, active, out, true);
         }
     }
+}
+
+fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
+    let targets: Vec<u32> = if let Some(ids) = params.get("ids").and_then(Value::as_array) {
+        let mut out = Vec::new();
+        for id in ids.iter().filter_map(Value::as_u64).filter_map(|v| u32::try_from(v).ok()) {
+            if sim.ids.contains(&id) && !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        out
+    } else if let Some(index) = params.get("index").and_then(Value::as_u64) {
+        sim.ids.get(index as usize).copied().into_iter().collect()
+    } else if !sim.selected.is_empty() {
+        let mut out = Vec::new();
+        for id in &sim.selected {
+            if sim.ids.contains(id) && !out.contains(id) {
+                out.push(*id);
+            }
+        }
+        out
+    } else {
+        sim.ids.get(sim.current).copied().into_iter().collect()
+    };
+    if targets.is_empty() {
+        return;
+    }
+    let first = targets.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).min().unwrap_or(0);
+    let mut kept_ids = Vec::new();
+    let mut kept_shapes = Vec::new();
+    for (i, id) in sim.ids.iter().copied().enumerate() {
+        if !targets.contains(&id) {
+            kept_ids.push(id);
+            kept_shapes.push(sim.shapes.get(i).copied().unwrap_or(0));
+        }
+    }
+    sim.ids = kept_ids;
+    sim.shapes = kept_shapes;
+    sim.current = first.min(sim.ids.len().saturating_sub(1));
+    sim.selected = sim.ids.get(sim.current).copied().into_iter().collect();
+}
+
+fn simulate_slide_duplicate(sim: &mut SlideSim, params: &Value) {
+    let indices: Vec<usize> = match params.get("index") {
+        None | Some(Value::Null) => {
+            let mut v: Vec<usize> = sim.selected.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).collect();
+            if v.is_empty() {
+                v.push(sim.current);
+            }
+            v.sort_unstable();
+            v
+        }
+        Some(index) => match index.as_u64().map(|i| i as usize) {
+            Some(i) if i < sim.ids.len() => vec![i],
+            _ => return,
+        },
+    };
+    let last = *indices.last().unwrap_or(&0);
+    let mut new_ids = Vec::new();
+    for (k, i) in indices.iter().enumerate() {
+        if *i >= sim.ids.len() {
+            continue;
+        }
+        let shape_count = sim.shapes.get(*i).copied().unwrap_or(0);
+        let Some(next_id) = sim_alloc(sim) else { return };
+        for _ in 0..shape_count {
+            if sim_alloc(sim).is_none() {
+                return;
+            }
+        }
+        let at = (last + 1 + k).min(sim.ids.len());
+        sim.ids.insert(at, next_id);
+        sim.shapes.insert(at, shape_count);
+        new_ids.push(next_id);
+    }
+    sim.current = (last + new_ids.len()).min(sim.ids.len().saturating_sub(1));
+    sim.selected = new_ids;
 }
 
 fn session_revision(app: &SlideApp, uid: Option<u64>) -> Option<u64> {
@@ -2060,6 +2121,36 @@ mod tests {
         let uid = app.session.active().expect("deck").uid;
         app.session.active_mut().expect("deck").path = Some("/tmp/deck.pptm".into());
         assert!(check_document_save_path(&app, uid).is_ok(), "save-copy conversion to .pptx is allowed");
+    }
+
+    #[test]
+    fn image_export_does_not_settle_a_staged_take() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let uid = harness.state().session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let path = std::env::temp_dir().join(format!("deckcraft-image-export-{}.png", std::process::id()));
+        let reply = call(
+            &mut harness,
+            &sender,
+            "engine.execute",
+            json!({"command": "file.export", "params": {"path": path.to_string_lossy(), "format": "png"}}),
+        )?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(harness.state().show.is_some(), "an image export never commits/releases the take");
+        let _ = std::fs::remove_file(path);
+        Ok(())
     }
 
     #[test]
