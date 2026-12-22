@@ -1421,6 +1421,64 @@ fn stage_take_recovery(
     Ok(path)
 }
 
+/// Stage a take that cannot be written into the active deck (the show's document is gone), so
+/// its timings, ink, narration and laser remain recoverable instead of being dropped with `Show`.
+pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64) -> String {
+    if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
+        return String::new();
+    }
+    show.take_saved = true;
+    if show.mic_tried
+        && let Some(e) = app.services.mic.as_ref().and_then(|mic| mic.failure())
+    {
+        show.mic_error = Some(e);
+    }
+    if show.record {
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+    }
+    let mut commands: Vec<serde_json::Value> = Vec::new();
+    let mut timings = show.timings.clone();
+    if show.rehearse || (show.record && show.capturing) {
+        timings.push((show.state.slide, now - show.slide_start));
+    }
+    for (orig, secs) in timings {
+        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+        commands.push(json!({"id": "transition.timing", "params": {"index": orig, "after": ms}}));
+    }
+    if show.record {
+        for (orig, pts, mode, color, width, at_ms) in &show.recorded {
+            let points: Vec<_> = pts.iter().map(|(x, y)| json!([x, y, 0.5])).collect();
+            commands.push(json!({"id": "ink.stroke", "params": {
+                "index": orig, "points": points, "width": width,
+                "color": [color.r, color.g, color.b], "highlighter": *mode == InkMode::Highlighter, "at": at_ms,
+            }}));
+        }
+        for (orig, rate, samples) in &show.narration {
+            let Some(wav) = narration_wav(*rate, samples) else { continue };
+            commands.push(json!({"id": "show.narration", "params": {
+                "index": orig, "name": "narration.wav", "data": deckcraft_engine::cmd::base64_encode(&wav.wav)
+            }}));
+        }
+        let lc = app.session.active().map(|d| d.doc.show.laser_color).unwrap_or_default();
+        for (orig, pts) in &show.laser_saved {
+            let points: Vec<_> = pts.iter().map(|(x, y, t)| json!([x, y, t])).collect();
+            commands.push(json!({"id": "show.laser", "params": {"index": orig, "points": points, "color": [lc.r, lc.g, lc.b]}}));
+        }
+    }
+    if commands.is_empty() {
+        return String::new();
+    }
+    let recovery_dir = app.session.recovery_dir.clone();
+    for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+        if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
+            return format!("; the take was kept at {}", path.display());
+        }
+    }
+    let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    pending.push(commands);
+    format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len())
+}
+
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
