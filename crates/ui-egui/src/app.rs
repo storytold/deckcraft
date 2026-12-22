@@ -236,12 +236,22 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        if let Some(mut show) = self.show.take() {
+            let slide = show.state.slide;
+            crate::show::flush_record_notes(self, &mut show, slide);
+            self.show = Some(show);
+        }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
                 if let Some(mut show) = self.show.take() {
                     let now = show.close_time();
-                    let _ = crate::show::stage_detached_take(self, &mut show, now);
+                    let kept = crate::show::stage_detached_take(self, &mut show, now);
+                    if kept.contains("no recovery file was written") {
+                        self.show = Some(show);
+                        self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
+                        return embed::CloseDecision::Hold;
+                    }
                     if show.mic_tried {
                         self.stop_mic();
                     }
@@ -253,7 +263,12 @@ impl SlideApp {
         } else {
             if let Some(mut show) = self.show.take() {
                 let now = show.close_time();
-                let _ = crate::show::stage_detached_take(self, &mut show, now);
+                let kept = crate::show::stage_detached_take(self, &mut show, now);
+                if kept.contains("no recovery file was written") {
+                    self.show = Some(show);
+                    self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
+                    return embed::CloseDecision::Hold;
+                }
                 if show.mic_tried {
                     self.stop_mic();
                 }

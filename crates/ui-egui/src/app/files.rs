@@ -211,6 +211,11 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
+        if let Some(mut show) = self.show.take() {
+            let slide = show.state.slide;
+            crate::show::flush_record_notes(self, &mut show, slide);
+            self.show = Some(show);
+        }
         match self.session.active() {
             None => {}
             Some(d) if d.is_dirty() => {

@@ -353,6 +353,11 @@ fn views_rect(bottom: Rect) -> Rect {
     Rect::from_min_size(pos2(bottom.max.x - EDGE - 118.0, bottom.min.y + 58.0), vec2(118.0, 30.0))
 }
 
+/// Finalize an edited notes draft outside the shell's normal close path.
+pub(crate) fn flush_notes(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
+    notes::save(app, rec, slide);
+}
+
 /// Draw the shell. Returns false when Edit asked to leave the Record view (the show's normal
 /// finish path then saves the recording and returns to the editor).
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {

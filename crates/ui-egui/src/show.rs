@@ -1465,6 +1465,10 @@ fn stage_take_recovery(
 
 /// Stage a take that cannot be written into the active deck (the show's document is gone), so
 /// its timings, ink, narration and laser remain recoverable instead of being dropped with `Show`.
+pub(crate) fn flush_record_notes(app: &mut SlideApp, show: &mut Show, slide: usize) {
+    record::flush_notes(app, &mut show.record_view, slide);
+}
+
 pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64) -> String {
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
         return String::new();

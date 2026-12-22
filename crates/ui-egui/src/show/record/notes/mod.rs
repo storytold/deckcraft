@@ -31,6 +31,11 @@ use super::{Layout as RecordLayout, RecordView, Show};
 use crate::SlideApp;
 
 pub(crate) use edit::State as EditState;
+
+/// Write the notes draft back to its slide if edited.
+pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
+    edit::save(app, rec, slide);
+}
 pub(crate) use sizing::{NOTES_DEFAULT, NOTES_MAX, NOTES_MIN, clamp_size};
 pub(crate) use teleprompter::State as TeleprompterState;
 
