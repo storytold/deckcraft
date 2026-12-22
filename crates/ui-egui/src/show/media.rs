@@ -160,6 +160,14 @@ pub(super) enum Pick {
     Shape,
 }
 
+/// Identity of a Mouse Over target in one slide's cached placement. A text target indexes the
+/// first piece of a logical span, not its hyperlink value or its shaped/line-wrapped pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HoverTarget {
+    Shape(usize),
+    Text(usize),
+}
+
 /// The slide's shapes at the pointer, for [`ShowState::click`].
 #[derive(Default)]
 pub(crate) struct Under {
@@ -168,6 +176,7 @@ pub(crate) struct Under {
     visible: Vec<bool>,
     /// The topmost text link or actionable shape at this pass's pointer.
     pub(super) pick: Option<Pick>,
+    pub(super) hover: Option<HoverTarget>,
 }
 
 /// Convert a slide-space point back into a shape's own coordinates, undoing its animation.
@@ -200,10 +209,10 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     let i = show.state.slide;
     if show.links.as_ref().is_none_or(|(s, ..)| *s != i) {
         let placed = deckcraft_render::place_slide(doc, i);
-        show.links = Some((i, placed.links, placed.shapes));
+        show.links = Some((i, placed.links, placed.shapes, placed.hovers));
     }
     show.timeline(doc);
-    let (Some((_, tl)), Some((_, links, shapes))) = (&show.timeline, &show.links) else { return None };
+    let (Some((_, tl)), Some((_, links, shapes, hovers))) = (&show.timeline, &show.links) else { return None };
     let (step, plays, stamps) = (show.state.step, show.state.trigger_plays(), show.state.trigger_stamps());
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let states: Vec<AnimState> = shapes.iter().map(|s| tl.state_ordered(s.id, None, step, t, &plays, &stamps)).collect();
@@ -218,7 +227,7 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         .collect();
     let hidden = current_hidden(show, doc, i);
     let visible: Vec<bool> = shapes.iter().zip(&states).map(|(s, a)| a.visible && a.opacity > 0.0 && !hidden.contains(&s.id)).collect();
-    let mut under = Under { shapes: hits, visible, pick: None };
+    let mut under = Under { shapes: hits, visible, pick: None, hover: None };
     let shown = |id: ShapeId| under.visible(id);
     // A hyperlink in text applies when its shape is the one on top.
     let top = show.state.top(doc, tl, &under.shapes, &shown);
@@ -242,10 +251,81 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
         Some(l) => Some(Pick::Text(l.link.clone())),
         None => show.state.target(doc, tl, &under.shapes, &shown).map(|_| Pick::Shape),
     };
+    under.hover = hover_target(at, shapes, hovers, &states, &under);
     Some(under)
 }
 
+/// Mouse Over follows the actual transformed geometry and the same drawing order. Its shape
+/// action wins over text on that shape (or on a descendant of an actionable group). A visible
+/// overlaid shape without an action still blocks the targets beneath it.
+fn hover_target(
+    at: Point,
+    shapes: &[PlacedShape],
+    hovers: &[deckcraft_render::PlacedHover],
+    states: &[AnimState],
+    under: &Under,
+) -> Option<HoverTarget> {
+    if hovers.is_empty() && !shapes.iter().any(|s| s.hover.is_some()) {
+        return None;
+    }
+    let point_for = |i: usize| shapes.get(i)?.hover_point(at, *states.get(i)?);
+    let shown = |mut i: usize| {
+        for _ in 0..=shapes.len() {
+            let Some(s) = shapes.get(i) else { return false };
+            if !under.visible.get(i).copied().unwrap_or(false) || states.get(i).is_none_or(|a| a.opacity <= 0.001) || point_for(i).is_none() {
+                return false;
+            }
+            match s.parent {
+                Some(parent) => i = parent,
+                None => return true,
+            }
+        }
+        false
+    };
+    let top = (0..shapes.len()).rev().find(|&i| {
+        let s = &shapes[i];
+        !(s.is_group && s.hover.is_none())
+            && shown(i)
+            && point_for(i).is_some_and(|point| s.contains(point) || hovers.iter().any(|h| h.shape == s.id && h.contains(point)))
+    })?;
+    let mut i = top;
+    for _ in 0..=shapes.len() {
+        let s = shapes.get(i)?;
+        if s.hover.is_some() {
+            return Some(HoverTarget::Shape(i));
+        }
+        match s.parent {
+            Some(parent) => i = parent,
+            None => break,
+        }
+    }
+    let s = shapes.get(top)?;
+    let point = point_for(top)?;
+    hovers.iter().rev().find(|h| h.shape == s.id && h.contains(point)).map(|h| HoverTarget::Text(h.span))
+}
+
 impl Show {
+    /// Revealing another slide, animation or mode under a resting pointer records occupancy,
+    /// never entry. Otherwise a pair of reciprocal hover links could navigate forever.
+    pub(super) fn hover_entry(&mut self, target: Option<HoverTarget>, moved: bool) -> bool {
+        let current = target.map(|target| (self.state.slide, target));
+        let entered = moved && current.is_some() && current != self.hover;
+        self.hover = current;
+        entered
+    }
+
+    pub(super) fn follow_hover(&mut self, doc: &Presentation, target: HoverTarget) -> super::LinkJump {
+        let Some((_, _, shapes, hovers)) = &self.links else { return super::LinkJump::None };
+        let link = match target {
+            HoverTarget::Shape(i) => shapes.get(i).and_then(|s| s.hover.as_ref()),
+            HoverTarget::Text(i) => hovers.get(i).map(|h| &h.link),
+        };
+        match link {
+            Some(link) => self.state.follow_link(doc, link, self.last_viewed),
+            None => super::LinkJump::None,
+        }
+    }
+
     /// Advance the clock of the running triggered animations.
     pub(super) fn tick_triggers(&mut self, doc: &Presentation, now: f64) {
         self.timeline(doc);
@@ -270,7 +350,16 @@ mod hit_tests {
     use super::*;
 
     fn shape(id: u32, parent: Option<usize>, rect: deckcraft_geom::Rect) -> PlacedShape {
-        PlacedShape { id: ShapeId(id), parent, is_group: parent.is_none(), rect, link: None }
+        let mut doc = Presentation::default();
+        std::sync::Arc::make_mut(&mut doc.slides[0]).shapes = vec![deckcraft_model::Shape {
+            id: ShapeId(id),
+            xfrm: Some(deckcraft_geom::Xfrm::new(rect.x0, rect.y0, rect.width(), rect.height())),
+            ..Default::default()
+        }];
+        let mut placed = deckcraft_render::place_slide(&doc, 0).shapes.pop().unwrap();
+        placed.parent = parent;
+        placed.is_group = parent.is_none();
+        placed
     }
 
     #[test]

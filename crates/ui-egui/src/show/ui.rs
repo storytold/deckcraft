@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
+use super::media::{media_bar_height, media_bar_target};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -189,7 +189,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     space.set_view(show.view);
                     pass.space = Some(space);
                     pass.view = Some(show.view);
-                    run_tool(ui, show, p, out, &pass);
+                    run_tool(ui, show, p, out, &pass, &mut app.pending_urls);
                     advance(app, show, p.doc_uid, p.doc, p.now, out);
                     if !show.zoomed {
                         show.view.rect = pass.rect;
@@ -354,26 +354,22 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass) {
-    let at = pointer::frame(ui.ctx()).pos.filter(|at| pass.rect.contains(*at)).map(|at| show.view.to_doc(at));
-    let under = if !show.grid
-        && !show.pen
-        && !show.laser
-        && !show.ended
-        && show.blank.is_none()
-        && !show.zoomed
-        && !show.zoom_arm
-        && !ToolHost::controls_pressing(ui.ctx(), pass.id)
-    {
-        // PLAN: assumed shapes_under_pointer(show, doc, at: Point, now) -> Option<Under> (show-w4)
-        at.and_then(|at| shapes_under_pointer(show, p.doc, at, p.now))
-    } else {
-        None
-    };
+fn run_tool(
+    ui: &mut Ui,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    out: &mut Out,
+    pass: &craft::ui::canvas::ToolPass,
+    urls: &mut Vec<String>,
+) {
+    // The background's hover respects controls and overlays, unlike the raw pointer position.
+    // It cannot have an old active gesture, so following it must not cancel/spend the next press.
+    let hovering = matches!(pass.press.phase, craft::behavior::PressPhase::Hover) && pointer::hovers(ui.ctx(), pass.id);
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, out: &mut *out })
     });
+    urls.extend(reply.urls);
     if let Some(view) = reply.view {
         show.view = view;
     }

@@ -1,5 +1,7 @@
 //! Mouse Over regressions using original model content, not an external presentation.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use super::*;
 use crate::test_harness::harness_with;
 use crate::{Services, SlideApp};
@@ -15,6 +17,7 @@ fn shape(id: u32, action: Option<Action>) -> Shape {
     Shape {
         id: ShapeId(id),
         xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 300.0, 150.0)),
+        fill: Some(deckcraft_model::style::Fill::solid(deckcraft_model::style::ColorRef::rgb(deckcraft_color::Rgba::rgb(40, 120, 190)))),
         hover: action.map(link),
         ..Default::default()
     }
@@ -26,6 +29,7 @@ fn show_with(shapes: Vec<Shape>, landing: Vec<Shape>) -> egui_kittest::Harness<'
     session.edit(|doc, _| {
         Arc::make_mut(&mut doc.slides[0]).shapes = shapes;
         Arc::make_mut(&mut doc.slides[1]).shapes = landing;
+        doc.show.show_media_controls = true;
         Ok(())
     }).unwrap();
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
@@ -54,7 +58,10 @@ fn hover_jump_does_not_bounce_under_a_stationary_pointer_or_swallow_the_next_cli
     move_to(&mut harness, Point::new(210.0, 155.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "movement inside the landing target is not another entry");
     let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(210.0, 155.0));
-    super::tests::click_at(&mut harness, pos);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        harness.step();
+    }
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the first ordinary click after a hover jump follows its click action");
     harness.run_steps(2);
     move_to(&mut harness, Point::new(500.0, 300.0));
@@ -119,7 +126,11 @@ fn hover_uses_topmost_transformed_shape_and_shape_action_precedes_text() {
 
 #[test]
 fn text_hover_ids_distinguish_same_action_spans_but_not_formatting_or_line_wraps() {
-    let props = RunProps { size: Some(24.0), hover: Some(link(Action::NextSlide)), ..Default::default() };
+    let props = RunProps {
+        size: Some(24.0),
+        hover: Some(link(Action::Url { url: "https://example.org/text-hover-regression".into() })),
+        ..Default::default()
+    };
     let mut body = TextBody::from_text("");
     body.paragraphs[0].runs = vec![
         Run::with("First hover span that wraps ", props.clone()),
@@ -149,10 +160,18 @@ fn text_hover_ids_distinguish_same_action_spans_but_not_formatting_or_line_wraps
     assert!(show.hover_entry(Some(b), true));
     assert!(!show.hover_entry(None, true));
     assert!(show.hover_entry(Some(b), true), "exit and re-entry fires again");
+    let mut harness = show_with(doc.slides[0].shapes.clone(), vec![]);
+    for (i, part) in placed.hovers.iter().filter(|h| h.span == first.span).enumerate() {
+        move_to(&mut harness, part.transform * part.rect.center());
+        assert_eq!(url_requests(&harness), usize::from(i == 0), "formatting and wraps keep one real UI entry");
+    }
+    let last = placed.hovers.last().unwrap();
+    move_to(&mut harness, last.transform * last.rect.center());
+    assert_eq!(url_requests(&harness), 1, "a separate same-action text span executes on its own entry");
 }
 
 #[test]
-fn grouped_hover_inherits_visibility_and_action_without_claiming_uncovered_group_space() {
+fn grouped_hover_follows_the_containing_action_and_hidden_groups_do_not_receive_it() {
     let child = shape(701, None);
     let group = Shape {
         id: ShapeId(702),
@@ -161,7 +180,51 @@ fn grouped_hover_inherits_visibility_and_action_without_claiming_uncovered_group
         hover: Some(link(Action::NextSlide)),
         ..Default::default()
     };
+    let mut hidden = group.clone();
+    hidden.hidden = true;
+    let mut harness = show_with(vec![hidden], vec![]);
+    move_to(&mut harness, Point::new(300.0, 250.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "a hidden ancestor also hides its child's hover target");
     let mut harness = show_with(vec![group], vec![]);
     move_to(&mut harness, Point::new(300.0, 250.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "a child's entry can activate the containing group's hover action");
+}
+
+fn url_requests(harness: &egui_kittest::Harness<'static, SlideApp>) -> usize {
+    harness.output().platform_output.commands.iter().filter(|command| matches!(command, egui::OutputCommand::OpenUrl(_))).count()
+}
+
+#[test]
+fn hover_url_is_delivered_once_per_entry_through_the_existing_output_route() {
+    // Kittest captures output commands; no URL is opened by this test.
+    let mut harness = show_with(vec![shape(701, Some(Action::Url { url: "https://example.org/hover-regression".into() }))], vec![]);
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 1, "hover requests reach the platform output, not a discarded ToolHost response");
+    harness.step();
+    assert_eq!(url_requests(&harness), 0, "a resting pointer does not repeat the URL");
+    move_to(&mut harness, Point::new(210.0, 160.0));
+    assert_eq!(url_requests(&harness), 0, "movement inside one shape does not repeat the URL");
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 1, "exit/re-entry can open the same URL again");
+}
+
+#[test]
+fn media_controls_cover_mouse_over_targets_without_changing_shape_clicks() {
+    use egui_kittest::kittest::Queryable;
+    let mut media = shape(701, Some(Action::NextSlide));
+    media.kind = ShapeKind::Media(deckcraft_model::MediaClip::default());
+    let mut harness = show_with(vec![media], vec![]);
+    // Wake/place the playback bar without entering the target while the pen is on.
+    harness.state_mut().show.as_mut().unwrap().pen = true;
+    move_to(&mut harness, Point::new(250.0, 175.0));
+    harness.state_mut().show.as_mut().unwrap().pen = false;
+    harness.run_steps(2);
+    let bar = harness.get_by_label("Media controls").rect();
+    harness.event(egui::Event::PointerMoved(bar.center()));
+    harness.step();
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the actual playback bar owns this hover");
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 120.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "uncovered media-shape hover still follows its action");
 }

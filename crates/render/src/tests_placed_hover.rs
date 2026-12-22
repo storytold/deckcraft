@@ -1,5 +1,7 @@
 //! Original, programmatically authored Mouse Over targets; no external document or assets.
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 use super::*;
 use deckcraft_model::text::{Action, Hyperlink, Run, RunProps};
 
@@ -63,4 +65,62 @@ fn grouped_rotated_hover_geometry_is_not_its_axis_aligned_bounding_box() {
     assert!(text.contains(text.transform * text.rect.center()));
     let bbox = text.transform.transform_rect_bbox(text.rect);
     assert!(!text.contains(Point::new(bbox.x0 + 0.001, bbox.y0 + 0.001)), "text targets retain their orientation too");
+}
+
+#[test]
+fn hover_animation_uses_shape_local_axes_inside_a_transformed_group_and_respects_reveal_clips() {
+    let mut x = deckcraft_geom::Xfrm::new(10.0, 10.0, 40.0, 20.0);
+    x.rot = 35.0;
+    let child = Shape {
+        id: ShapeId(703),
+        geom: Geom::preset("ellipse"),
+        xfrm: Some(x),
+        hover: Some(hover()),
+        ..Default::default()
+    };
+    let mut gx = deckcraft_geom::Xfrm::new(100.0, 80.0, 300.0, 180.0);
+    gx.rot = 20.0;
+    let child_space = deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 60.0);
+    let parent = deckcraft_geom::group_child_affine(&gx, Rect::new(0.0, 0.0, 100.0, 60.0));
+    let group = Shape {
+        id: ShapeId(704),
+        xfrm: Some(gx),
+        kind: ShapeKind::Group { children: vec![child], child: child_space },
+        ..Default::default()
+    };
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![group];
+    let placed = place_slide(&doc, 0);
+    let shape = &placed.shapes[1];
+    let state = deckcraft_anim::AnimState { offset_x: 12.0, scale_x: 1.8, scale_y: 0.7, rotate: 30.0, ..Default::default() };
+    let around = Affine::translate((20.0, 10.0))
+        * Affine::rotate(30.0_f64.to_radians())
+        * Affine::scale_non_uniform(1.8, 0.7)
+        * Affine::translate((-20.0, -10.0));
+    let animated = parent * Affine::translate((12.0, 0.0)) * x.affine() * around;
+    let original = parent * x.affine();
+    let inside = Point::new(25.0, 10.0);
+    let unanimated = shape.hover_point(animated * inside, state).unwrap();
+    assert!((unanimated - original * inside).hypot() < 0.001, "animation axes are local to the already rotated child");
+    assert!(shape.contains(unanimated));
+    assert!(!shape.contains(original * Point::new(0.01, 0.01)), "the ellipse does not occupy its box's corners");
+    let clipped = deckcraft_anim::AnimState { clip: Some([0.0, 0.0, 0.5, 1.0]), ..state };
+    assert!(shape.hover_point(animated * inside, clipped).is_none(), "unrevealed target area cannot receive Mouse Over");
+}
+
+#[test]
+fn stroked_open_shape_hover_hits_the_drawn_path_not_the_whole_bounding_box() {
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(705),
+        geom: Geom::preset("line"),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0, 100.0)),
+        line: Some(Line { width: Some(6.0), ..Default::default() }),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    let shape = &placed.shapes[0];
+    assert!(shape.contains(Point::new(150.0, 151.0)), "a point within the line's stroke receives the hover");
+    assert!(!shape.contains(Point::new(150.0, 185.0)), "the open path does not fill its box");
 }

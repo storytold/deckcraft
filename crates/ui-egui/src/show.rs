@@ -7,7 +7,7 @@ use craft::behavior::kurbo::{Point, Size};
 use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, Source, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
-use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
+use deckcraft_render::{ParaState, PlacedHover, PlacedLink, PlacedShape, RenderOpts, ShapeState};
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -97,9 +97,10 @@ pub struct Show {
     media_slide: Option<usize>,
     /// The slide shown before the current one (the Last Slide Viewed action).
     last_viewed: Option<usize>,
-    /// Click areas on slide `.0`, in slide points: hyperlinks and shape actions, and the slide's
-    /// shapes in drawing order.
-    links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>)>,
+    /// Cached click and Mouse Over areas, sharing one text layout per slide.
+    links: Option<(usize, Vec<PlacedLink>, Vec<PlacedShape>, Vec<PlacedHover>)>,
+    /// Occupied Mouse Over target, including a target revealed under a stationary pointer.
+    hover: Option<(usize, media::HoverTarget)>,
     /// The main step whose media effects are being set off, and how far into it they have been.
     media_clock: Option<(usize, f64)>,
     /// Media effects set off and not yet carried out: (shape, effect id).
@@ -250,6 +251,7 @@ impl Show {
             media_slide: None,
             last_viewed: None,
             links: None,
+            hover: None,
             media_clock: None,
             media_cues: vec![],
             hidden_anchor: None,

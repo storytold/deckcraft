@@ -1,11 +1,11 @@
-//! Laid-out text and click areas of a slide, in slide coordinates, without drawing — for exports
-//! that put real text over a raster (PDF text layer, links) and for text extraction.
+//! Laid-out text and action areas of a slide, in slide coordinates, without drawing — for exports
+//! that put real text over a raster (PDF text layer, links), text extraction and slide-show hits.
 
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::text::{Hyperlink, RunKind, TextBody};
 use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind};
 use deckcraft_text::{Fields, Opts, TextLayout};
-use kurbo::{Affine, Rect};
+use kurbo::{Affine, Point, Rect, Shape as _};
 
 use crate::{SlideFields, shape_geometry, table};
 
@@ -31,6 +31,24 @@ pub struct PlacedLink {
     pub text: bool,
 }
 
+/// One visual piece of a text Mouse Over action. Pieces of the same logical span share `span`,
+/// including across line wraps and formatting runs. These are not click/PDF links.
+pub struct PlacedHover {
+    /// Text-local line segment, before its shape/group/text rotation.
+    pub rect: Rect,
+    pub transform: Affine,
+    pub link: Hyperlink,
+    pub shape: ShapeId,
+    pub span: usize,
+    inverse: Option<Affine>,
+}
+
+impl PlacedHover {
+    pub fn contains(&self, at: Point) -> bool {
+        self.inverse.is_some_and(|inverse| self.rect.contains(inverse * at))
+    }
+}
+
 /// A shape of the slide itself (not of its layout or master) with its slide-space bounding box:
 /// what a click in a slide show lands on.
 pub struct PlacedShape {
@@ -42,12 +60,65 @@ pub struct PlacedShape {
     pub rect: Rect,
     /// The shape's own action (Insert ▸ Action), not its text hyperlinks.
     pub link: Option<Hyperlink>,
+    /// Mouse Over is independent of the shape's click action.
+    pub hover: Option<Hyperlink>,
+    transform: Affine,
+    parent_transform: Affine,
+    camera: Affine,
+    bounds: Rect,
+    geometry: deckcraft_geom::preset::Geometry,
+    inverse: Option<Affine>,
+    stroke_width: f64,
+}
+
+impl PlacedShape {
+    /// Test the actual transformed outline, not the axis-aligned click bounding box. Click
+    /// placement is deliberately unchanged; Mouse Over uses this more precise geometry.
+    pub fn contains(&self, at: Point) -> bool {
+        let Some(inverse) = self.inverse else { return false };
+        let at = inverse * at;
+        self.bounds.inflate(self.stroke_width / 2.0, self.stroke_width / 2.0).contains(at)
+            && (self.is_group
+                || self.geometry.paths.iter().any(|p| {
+                    let winding = p.path.winding(at);
+                    let inside = if p.even_odd { winding % 2 != 0 } else { winding != 0 };
+                    inside || (p.stroke && self.stroke_width > 0.0 && deckcraft_geom::dist_to_path(&p.path, at) <= self.stroke_width / 2.0)
+                }))
+    }
+
+    /// Undo the same local animation transform the renderer applies, retaining the authored
+    /// group transforms. Revealed-out portions cannot receive Mouse Over.
+    pub fn hover_point(&self, at: Point, state: deckcraft_anim::AnimState) -> Option<Point> {
+        if state.is_identity() {
+            return self.inverse.map(|_| at);
+        }
+        let center = self.bounds.center().to_vec2();
+        let around = Affine::translate(center)
+            * Affine::rotate(state.rotate.to_radians())
+            * Affine::scale_non_uniform(state.scale_x, state.scale_y)
+            * Affine::translate(-center);
+        let offset = self.parent_transform * Point::new(state.offset_x, state.offset_y) - self.parent_transform * Point::ORIGIN;
+        let m = Affine::translate(offset) * self.transform * around * self.camera;
+        let local = inverse(m)? * at;
+        if let Some([l, t, r, b]) = state.clip
+            && !Rect::new(l * self.bounds.width(), t * self.bounds.height(), r * self.bounds.width(), b * self.bounds.height()).contains(local)
+        {
+            return None;
+        }
+        Some(self.transform * self.camera * local)
+    }
+}
+
+fn inverse(m: Affine) -> Option<Affine> {
+    let det = m.determinant();
+    (det.is_finite() && det.abs() > 1e-12).then(|| m.inverse())
 }
 
 #[derive(Default)]
 pub struct Placed {
     pub texts: Vec<PlacedText>,
     pub links: Vec<PlacedLink>,
+    pub hovers: Vec<PlacedHover>,
     /// The slide's own shapes in drawing order (back to front; a group before its children). Hidden
     /// shapes are left out.
     pub shapes: Vec<PlacedShape>,
@@ -125,7 +196,22 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
         out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
     }
     let me = if own {
-        out.shapes.push(PlacedShape { id: s.id, parent: group, is_group: matches!(s.kind, ShapeKind::Group { .. }), rect, link: s.click.clone() });
+        let camera = crate::camera_turn(rctx, s, x.w, x.h).unwrap_or(Affine::IDENTITY);
+        out.shapes.push(PlacedShape {
+            id: s.id,
+            parent: group,
+            is_group: matches!(s.kind, ShapeKind::Group { .. }),
+            rect,
+            link: s.click.clone(),
+            hover: s.hover.clone(),
+            transform: m,
+            parent_transform: parent,
+            camera,
+            bounds: Rect::new(0.0, 0.0, x.w, x.h),
+            geometry: shape_geometry(s, x.w, x.h),
+            inverse: inverse(m * camera),
+            stroke_width: resolve::line(rctx, s).0.width.unwrap_or(1.0).max(0.0),
+        });
         Some(out.shapes.len() - 1)
     } else {
         None
@@ -190,7 +276,43 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
+    place_hovers(out, owner, &placed, &layout, m);
     out.texts.push(PlacedText { layout, transform: m, body: placed });
+}
+
+/// Coalesce adjoining model runs only, not matching actions elsewhere in a paragraph. Shaping
+/// and wrapping cannot change this identity. Reuse the existing line edges: no second layout.
+fn place_hovers(out: &mut Placed, owner: ShapeId, body: &TextBody, layout: &TextLayout, transform: Affine) {
+    let inverse = inverse(transform);
+    for (para, p) in body.paragraphs.iter().enumerate() {
+        let mut runs = p.runs.iter().peekable();
+        let mut start = 0;
+        while let Some(run) = runs.next() {
+            let mut end = start + run.char_len();
+            if let Some(link) = &run.props.hover {
+                while let Some(next) = runs.peek().filter(|next| next.props.hover.as_ref() == Some(link)) {
+                    end += next.char_len();
+                    runs.next();
+                }
+                let span = out.hovers.len();
+                for line in layout.lines.iter().filter(|line| line.para == para && line.start < end && line.end > start) {
+                    for (x0, x1) in line.spans(start, end) {
+                        if x1 > x0 {
+                            out.hovers.push(PlacedHover {
+                                rect: Rect::new(x0, line.top, x1, line.bottom),
+                                transform,
+                                link: link.clone(),
+                                shape: owner,
+                                span,
+                                inverse,
+                            });
+                        }
+                    }
+                }
+            }
+            start = end;
+        }
+    }
 }
 
 /// The size and transform a shape's text is set in. `rel` is the shape's transform relative to

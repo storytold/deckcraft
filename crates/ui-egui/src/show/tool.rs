@@ -34,6 +34,8 @@ pub(crate) struct ShowTool<'a> {
     pub doc: &'a Arc<Presentation>,
     /// This pass's animated hit targets, also used by the pointer cursor.
     pub under: Option<Under>,
+    /// The canvas background owns the pointer's hover, not a covering control or held gesture.
+    pub hovering: bool,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
 }
@@ -134,6 +136,25 @@ impl CanvasTool for ShowTool<'_> {
             self.hit(&pointer, cx);
         } else {
             self.under = None;
+        }
+        let target = if self.hovering && self.on_slide() && cx.pointer.is_some_and(|p| self.slide_point(self.show.view.to_doc(p.pos))) {
+            self.under.as_ref().and_then(|under| under.hover)
+        } else {
+            None
+        };
+        if self.show.hover_entry(target, cx.pointer_moved())
+            && let Some(target) = target
+        {
+            match self.show.follow_hover(self.doc, target) {
+                LinkJump::Show(action) => {
+                    self.out.actions.push(action);
+                    self.under = None;
+                }
+                LinkJump::Open(url) => cx.open_url(url),
+                LinkJump::Exit => self.out.keep = false,
+                LinkJump::None => {}
+            }
+            cx.request_repaint();
         }
         if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
             cx.request_repaint();
