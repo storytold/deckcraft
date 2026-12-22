@@ -440,12 +440,17 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let option = str_param(p, "option").map(String::from);
-    let build_mode = str_param(p, "textBuild").map(|b| match b {
-        "byParagraph" => TextBuild::ByParagraph,
-        "byWord" => TextBuild::ByWord,
-        "byLetter" => TextBuild::ByLetter,
-        _ => TextBuild::AsOne,
-    });
+    let build_mode = p
+        .get("textBuild")
+        .filter(|v| !v.is_null())
+        .map(|v| match v.as_str() {
+            Some("asOne") => Ok(TextBuild::AsOne),
+            Some("byParagraph") => Ok(TextBuild::ByParagraph),
+            Some("byWord") => Ok(TextBuild::ByWord),
+            Some("byLetter") => Ok(TextBuild::ByLetter),
+            _ => Err(bad("animation.options", format!("`textBuild` must be asOne, byParagraph, byWord or byLetter, not {v}"))),
+        })
+        .transpose()?;
     let path = path_param(p, slide_extent(s)?)?;
     each_target(s, p, |a| {
         if let (Some(path), AnimClass::Path) = (&path, a.class) {
@@ -802,6 +807,22 @@ mod tests {
 
     fn shape(s: &mut Session) -> u64 {
         s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100.0, 400.0, 20.0, 20.0]})).unwrap().get("id").unwrap().as_u64().unwrap()
+    }
+
+    #[test]
+    fn an_unknown_text_build_is_refused_and_keeps_the_current_one() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+        s.execute("animation.options", &json!({"index": 0, "textBuild": "byParagraph"})).unwrap();
+        for value in [json!("byParagrah"), json!(1)] {
+            assert!(s.execute("animation.options", &json!({"index": 0, "textBuild": value})).is_err());
+            let anims = s.execute("animation.get", &json!({})).unwrap();
+            assert_eq!(anims[0]["textBuild"], "byParagraph");
+        }
+        s.execute("animation.options", &json!({"index": 0, "textBuild": "asOne"})).unwrap();
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(anims[0]["textBuild"], "asOne");
     }
 
     /// #1576: points in slide points, as offsets from the shape, become the slide-fraction path.
