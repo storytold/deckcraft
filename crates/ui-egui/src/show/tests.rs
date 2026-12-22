@@ -182,6 +182,23 @@ fn close_holds_when_a_staged_take_is_discarded() {
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
 }
 
+/// An image export renders the existing presentation without settling a staged take.
+#[test]
+fn exporting_a_png_keeps_a_staged_take_open() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.show = Some(show);
+    let _ = app.export_as("png", json!({}));
+    assert!(app.show.is_some(), "an image export leaves the take staged");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "the image export does not commit the take");
+}
+
 /// A completed Quit discard decision drops an active take rather than trying to commit it.
 #[test]
 fn closing_with_a_finished_quit_discard_drops_the_active_take() {
