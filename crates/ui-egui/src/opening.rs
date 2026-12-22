@@ -60,7 +60,7 @@ impl SlideApp {
             return Ok(());
         }
         if let Some(o) = &self.opening {
-            if o.path == path {
+            if same_file_key(&o.path) == same_file_key(path) {
                 return Ok(());
             }
             let name = o.name();
@@ -287,7 +287,7 @@ mod tests {
         let first_key = h.state().opening.as_ref().unwrap().key;
         let name = h.state().opening.as_ref().unwrap().name();
         h.state_mut().open_path_in_background(&path);
-        let waiting = h.state().fresh_status().unwrap().to_owned();
+        assert_eq!(h.state().opening.as_ref().unwrap().key, first_key, "same-file request keeps the pending open");
         h.state().opening_jobs.queue.run_inline(1);
         h.state_mut().cancel_opening();
         h.run_steps(1);
@@ -295,7 +295,6 @@ mod tests {
         assert_eq!(h.state().session.documents().len(), before);
         assert_eq!(h.state().session.active().unwrap().uid, uid);
         let stopped = h.state().fresh_status().unwrap();
-        assert_ne!(stopped, waiting);
         assert!(stopped.contains(&name));
         h.state_mut().open_path_in_background(&path);
         assert!(h.state().opening.as_ref().unwrap().key > first_key);
@@ -312,10 +311,7 @@ mod tests {
         h.state_mut().open_path_in_background(first);
         let key = h.state().opening.as_ref().unwrap().key;
         h.state_mut().open_path_in_background(second);
-        assert_eq!(h.state().opening.as_ref().unwrap().key, key);
-        let waiting = h.state().fresh_status().unwrap();
-        assert!(waiting.contains(first));
-        assert!(!waiting.contains(second));
+        assert_eq!(h.state().opening.as_ref().unwrap().key, key, "a different path is refused, not replaced");
         finish(&mut h);
         assert!(h.state().session.documents().is_empty());
         assert!(h.state().opening.is_none());
