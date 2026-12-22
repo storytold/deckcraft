@@ -56,21 +56,13 @@ impl Draft {
     }
 }
 
-/// Draw read-only notes with their formatting (bold, italic, bullets and indents) at the chosen size.
+/// Draw read-only notes text at the pane's chosen size.
 pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
-    use craft::ui::contract::{Props as _, Show as _};
-    let mut notes = crate::notes::to_notes(body);
-    ui.scope(|ui| {
-        if let Some(color) = look.color {
-            ui.visuals_mut().override_text_color = Some(color);
-        }
-        craft::text::ui::notes::NotesEditor::new(craft::i18n::Word::plain("Notes"), &mut notes)
-            .read_only(true)
-            .zoom(look.size / 12.0)
-            .show(ui)
-            .response
-    })
-    .inner
+    let mut text = egui::RichText::new(body.text()).size(look.size);
+    if let Some(color) = look.color {
+        text = text.color(color);
+    }
+    ui.add(egui::Label::new(text).wrap())
 }
 
 /// Draw the editable note field and record whether its text changed.
