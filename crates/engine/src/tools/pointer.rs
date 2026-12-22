@@ -208,7 +208,7 @@ impl Session {
         {
             crate::push_undo(
                 st,
-                HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, vertex_kind: i.vertex_kind, ungrouped: Vec::new() },
+                HistoryEntry { label: i.label, doc: i.doc, selection: i.selection, vertex_kind: i.vertex_kind, ungrouped: None },
             );
         }
     }

@@ -148,7 +148,7 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         push_undo(
             s.doc_mut()?,
-            HistoryEntry { label: "Delete Text".into(), doc: before_doc, selection: before_sel, vertex_kind, ungrouped: Vec::new() },
+            HistoryEntry { label: "Delete Text".into(), doc: before_doc, selection: before_sel, vertex_kind, ungrouped: None },
         );
     }
     Ok(json!({"deleted": deleted}))
