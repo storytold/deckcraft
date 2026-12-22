@@ -1390,8 +1390,12 @@ fn stage_take_recovery(
     }
     #[cfg(unix)]
     {
-        // The rename is durable only after the parent directory entry is synced.
-        std::fs::File::open(dir)?.sync_all()?;
+        // The rename is durable only after the parent directory entry is synced. If that fails,
+        // remove the just-published file so a failed location does not leave an unreported copy.
+        if let Err(e) = std::fs::File::open(dir).and_then(|d| d.sync_all()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(e);
+        }
     }
     Ok(path)
 }
