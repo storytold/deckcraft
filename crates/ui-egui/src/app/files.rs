@@ -233,10 +233,7 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the export snapshots the document.
         crate::panels::flush_alt_text(self);
-        if self.session.active().is_none() {
-            return SaveOutcome::Failed("no presentation is open".into());
-        }
-        let Some((uid, doc, slide, title)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.title())) else {
+        let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
         let (ext, format, all) = match fmt {
@@ -257,6 +254,9 @@ impl SlideApp {
         {
             return self.file_failure(message);
         }
+        let Some((doc, slide, title)) = self.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.title())) else {
+            return SaveOutcome::Failed("no presentation is open".into());
+        };
         let suggested = self.suggested_name(ext);
         let files = match format {
             "png" | "jpeg" => {

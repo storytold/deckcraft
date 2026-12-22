@@ -199,6 +199,34 @@ fn exporting_a_png_keeps_a_staged_take_open() {
     assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "the image export does not commit the take");
 }
 
+/// An export that commits a staged take serializes the document after the commit.
+#[test]
+fn exporting_a_deckcraft_file_includes_the_committed_take() {
+    let files = Arc::new(craft::host::ScriptedFiles::new().saving_suggested());
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let uid = session.active().unwrap().uid;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.slide_start = 0.0;
+    show.last_now = 1.0;
+    let mut h = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(egui::vec2(1200.0, 900.0)), |platform| {
+        platform.host = platform.host.with_files(files.clone())
+    });
+    h.run_steps(2);
+    h.state_mut().show = Some(show);
+    h.state_mut().export_as("deckcraft", json!({}));
+    h.run_steps(4);
+    let written = files.written();
+    assert_eq!(written.len(), 1);
+    let exported = files.file(&written[0]).unwrap();
+    let expected = deckcraft_engine::cmd::file::save_bytes(&h.state().session.active().unwrap().doc, "deckcraft").unwrap();
+    assert_eq!(exported, expected, "the exported package includes the take committed before serialization");
+}
+
 /// A completed Quit discard decision drops an active take rather than trying to commit it.
 #[test]
 fn closing_with_a_finished_quit_discard_drops_the_active_take() {
