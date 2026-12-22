@@ -239,7 +239,17 @@ impl SlideApp {
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
             if self.dialogs.closing.is_none() {
-                self.show = None;
+                if let Some(mut show) = self.show.take() {
+                    let doc = self.session.active().filter(|d| d.uid == show.doc_uid).map(|d| d.doc.clone());
+                    if let Some(doc) = doc {
+                        let now = show.close_time();
+                        let _ = crate::show::save_take(self, &mut show, &doc, now);
+                    }
+                    if show.mic_tried {
+                        self.stop_mic();
+                    }
+                    self.media.stop_owned(crate::media::Owner::Show);
+                }
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);
             }
             embed::CloseDecision::Hold
