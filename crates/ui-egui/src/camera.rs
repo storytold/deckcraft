@@ -301,10 +301,17 @@ impl CameraHost {
 
     fn refresh_want(&mut self) {
         let want = self.visible();
+        if want && self.attempted == self.demand {
+            // A failed open is not retried for unchanged show demand; preview toggles clear
+            // `attempted` explicitly and content changes alter `demand`.
+            return;
+        }
         if want == self.wanted {
+            self.attempted = self.demand;
             return;
         }
         self.wanted = want;
+        self.attempted = self.demand;
         if want { self.start() } else { self.stop() }
     }
 
@@ -565,7 +572,9 @@ fn overlay_texture(
             None => {
                 // A long edit would accrue one full-slide texture per live prefix; keep the
                 // slices of this slide and size only.
-                app.camera.over.retain(|o| o.0 == ptr && o.1 == size);
+                // Keep other live prefixes for this slide, but replace variants of this prefix
+                // that were cached for an older GIF frame.
+                app.camera.over.retain(|o| o.0 != ptr || o.1 != size || o.2 != *skip || o.3 != gray || o.5 != editing || o.4 == gkey);
                 let tex = crate::textures::upload_editor(ctx, "cameo-overlay", ci);
                 app.camera.over.push((ptr, size, skip.clone(), gray, gkey, editing, tex, animated));
             }

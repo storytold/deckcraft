@@ -98,6 +98,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
         edit::flush(app, rec, doc, slide);
         rec.notes_edit.reset_in(uid, slide_id);
+        if let Some(s) = doc.slides.get(slide) {
+            rec.notes_edit.load_notes(&s.notes);
+        }
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
     } else if hidden {

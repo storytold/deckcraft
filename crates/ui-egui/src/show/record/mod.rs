@@ -166,6 +166,12 @@ impl RecordView {
     /// Start capturing from `now`. The slide clocks restart so the first recorded timing does not
     /// include the time spent looking at the view before Record was pressed.
     pub(super) fn start(&mut self, show: &mut Show, now: f64) {
+        if self.captured && !show.take_saved {
+            // Starting another take would clear the stopped take's buffers before closing the
+            // view saves them. Require closing (save/discard) first.
+            self.notice = Some("Close Record view to save or discard the stopped take before starting another".into());
+            return;
+        }
         self.status = RecordStatus::Recording;
         self.timer = PresenterTimer::start(now);
         self.undo_elapsed = None;

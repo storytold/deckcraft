@@ -185,12 +185,17 @@ fn open_capture_into(
         }
         keep_stream_error(&slot, &e);
     };
+    let live_cb = Arc::clone(&live);
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let mut spill: Vec<f32> = Vec::new();
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
+                    if live_cb.load(Ordering::Relaxed) != generation {
+                        spill.clear();
+                        return;
+                    }
                     spill.extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);
@@ -209,6 +214,10 @@ fn open_capture_into(
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
+                    if live_cb.load(Ordering::Relaxed) != generation {
+                        spill.clear();
+                        return;
+                    }
                     spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
                         let all = std::mem::take(&mut spill);

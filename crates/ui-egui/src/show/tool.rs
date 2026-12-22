@@ -457,6 +457,13 @@ fn ctx_erase_ink(show: &mut crate::show::Show, at: Point, doc: &deckcraft_model:
         !stroke_near(&points, at, 8.0)
     });
     let slide = show.state.slide;
+    show.recorded.retain(|(recorded_slide, pts, ..)| {
+        if *recorded_slide != slide {
+            return true;
+        }
+        let points: Vec<Point> = pts.iter().map(|(x, y)| Point::new(*x, *y)).collect();
+        !stroke_near(&points, at, 8.0)
+    });
     show.ink_display.retain(|stroke| {
         if stroke.slide != slide {
             return true;

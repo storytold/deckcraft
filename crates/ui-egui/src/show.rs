@@ -1542,6 +1542,23 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }
         }
     }
+    if !batch_refused && !failed.is_empty() {
+        // The deck did not own the take (a command failed), so retain the payload as well.
+        let recovery_dir = app.session.recovery_dir.clone();
+        let mut kept = None;
+        for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+            if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
+                kept = Some(format!("; the take was kept at {}", path.display()));
+                break;
+            }
+        }
+        let kept = kept.unwrap_or_else(|| {
+            let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.push(commands.clone());
+            format!("; the take is retained in memory ({} pending), not retrievable", pending.len())
+        });
+        failed.push(format!("the take was preserved after a failed batch{kept}"));
+    }
     if show.record {
         let limit = if cut == 0 && !show.narration_cut {
             None

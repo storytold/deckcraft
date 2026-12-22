@@ -42,6 +42,11 @@ impl State {
         self.doc = Some(doc);
         self.reset(slide);
     }
+
+    /// Fill the draft for a freshly bound slide from the document's notes.
+    pub(super) fn load_notes(&mut self, notes: &deckcraft_model::text::TextBody) {
+        self.draft = Draft::new(notes);
+    }
 }
 
 /// The editor's fixed id, shared by every slide so focus survives a slide change cleanly.
