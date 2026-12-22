@@ -8925,7 +8925,7 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
                 assert!(error.to_string().contains("Export"), "{command} {extension}: {error}");
                 assert_eq!(std::fs::read(&destination).unwrap(), b"existing destination");
                 let st = s.doc().unwrap();
-                assert!(Arc::ptr_eq(&st.doc, &doc));
+                assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
                 assert_eq!(serde_json::to_value(&st.saved_doc).unwrap(), baseline);
                 assert_eq!(st.path, path);
                 assert!(st.is_dirty());
@@ -8975,7 +8975,7 @@ fn saving_an_imported_outline_does_not_overwrite_it_or_clear_changes() {
         let error = s.execute("file.save", &json!({})).unwrap_err();
         assert!(error.to_string().contains("Export"), "{extension}: {error}");
         assert_eq!(std::fs::read(&path).unwrap(), original);
-        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &doc));
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc));
         assert_eq!(s.doc().unwrap().path, association);
         assert!(s.doc().unwrap().is_dirty());
         let saved = dir.join(format!("converted-{extension}.pptx"));
