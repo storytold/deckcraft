@@ -15,6 +15,14 @@ use crate::app::files::SaveOutcome;
 /// Opens the guard's current document question, if one is needed: Quit asks about every unsaved presentation, Close
 /// about the active one.
 pub(crate) fn open(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost, scope: CloseScope) -> Result<Option<DialogId>, String> {
+    if let Some(owner) = app
+        .show
+        .as_ref()
+        .filter(|show| show.has_unsaved_take())
+        .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| app.session.active().map(|doc| doc.uid)))
+    {
+        crate::control::check_document_save_path(app, owner)?;
+    }
     let settle = match scope {
         CloseScope::Close => app.commit_take_before_save(app.session.active().map(|doc| doc.uid)),
         _ => app.commit_take_before_save(None),

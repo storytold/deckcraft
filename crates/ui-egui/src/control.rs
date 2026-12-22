@@ -862,7 +862,7 @@ fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
     })
 }
 
-fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
+pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
     let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return Ok(()) };
     let (name, format, refused) = crate::app::files::save_target(doc.path.as_deref(), &doc.title());
     if refused.is_some() {
@@ -2213,6 +2213,9 @@ mod tests {
         let reply = call(&mut harness, &sender, "app.quit", json!({"save": true}))?;
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "the staged take stays open after a refused quit save");
+        let reply = call(&mut harness, &sender, "ui.dialog.open", json!({"id": "quit"}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "a confined dialog opener cannot settle a take outside the write roots");
         Ok(())
     }
 
