@@ -219,12 +219,12 @@ impl SlideApp {
                     if show.doc_uid == uid && !show.ended {
                         let now = show.close_time();
                         let _ = crate::show::stage_detached_take(self, &mut show, now);
+                        if show.mic_tried {
+                            self.stop_mic();
+                            self.media.stop_owned(crate::media::Owner::Show);
+                        }
                     } else {
                         self.show = Some(show);
-                    }
-                    if self.show.is_none() && show.mic_tried {
-                        self.stop_mic();
-                        self.media.stop_owned(crate::media::Owner::Show);
                     }
                 }
                 self.start_closing(craft::quit::CloseScope::Close, vec![uid]);
