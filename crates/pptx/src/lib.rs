@@ -883,39 +883,35 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         let c_nv_pic_pr = nv_pic_pr.as_ref().and_then(|n| n.child(craft_xml::Local("cNvPicPr")));
         // The kept fragment has no ancestors: carry every in-scope namespace binding its element,
         // descendants or attributes may use, nearest declaration first, onto liveFeedProps.
-        let mut bindings: Vec<(String, String)> = Vec::new();
-        for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(&pic), Some(&el)].into_iter().flatten() {
+        let mut extra = String::new();
+        let mut overflow = false;
+        'ancestors: for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(&pic), Some(&el)].into_iter().flatten() {
             for (p, u) in ancestor.ns_decls() {
-                if bindings.len() >= MAX_INHERITED_NAMESPACES {
-                    break;
+                if p == "xml" {
+                    continue;
                 }
                 // Keep only declarations the retained feed actually references (the default
-                // namespace can still be needed by unprefixed names) and bound the copied count.
+                // namespace can still be needed by unprefixed names).
                 if !p.is_empty() && !raw.contains(&format!("{p}:")) {
                     continue;
                 }
-                if !bindings.iter().any(|(seen, _)| seen == p) {
-                    bindings.push((p.to_string(), u.to_string()));
+                let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
+                if declared || extra.contains(&format!(" xmlns:{p}=")) || (p.is_empty() && extra.contains(" xmlns=")) {
+                    continue;
                 }
+                let escaped = u.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+                let decl = if p.is_empty() { format!(" xmlns=\"{escaped}\"") } else { format!(" xmlns:{p}=\"{escaped}\"") };
+                if extra.len() + decl.len() > MAX_INHERITED_NAMESPACE_BYTES || extra.matches("xmlns").count() >= MAX_INHERITED_NAMESPACES {
+                    // Truncating bindings would leave retained prefixes unbound; drop the raw feed
+                    // instead of exporting malformed XML.
+                    overflow = true;
+                    break 'ancestors;
+                }
+                extra.push_str(&decl);
             }
         }
-        let mut extra = String::new();
-        for (p, u) in &bindings {
-            if p == "xml" {
-                continue;
-            }
-            if extra.len() >= MAX_INHERITED_NAMESPACE_BYTES {
-                break;
-            }
-            let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
-            if !declared {
-                let escaped = u.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
-                if p.is_empty() {
-                    extra.push_str(&format!(" xmlns=\"{escaped}\""));
-                } else {
-                    extra.push_str(&format!(" xmlns:{p}=\"{escaped}\""));
-                }
-            }
+        if overflow {
+            continue;
         }
         if !extra.is_empty() {
             let prefix = feed_el.prefix();

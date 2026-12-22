@@ -23,7 +23,7 @@ const TERMINAL_WAIT: Duration = Duration::from_millis(50);
 
 /// Told to the worker thread. `Start` always replaces any running camera first.
 enum Command {
-    Start(CameraRequest, SyncSender<CameraEvent>, Arc<Mutex<Option<CameraError>>>),
+    Start(CameraRequest, SyncSender<CameraEvent>, Arc<Mutex<Option<CameraError>>>, Arc<Mutex<Option<CameraFrame>>>),
     Stop,
     Quit,
 }
@@ -74,8 +74,9 @@ impl SystemCamera {
 fn send_start(commands: &Sender<Command>, request: &CameraRequest) -> Result<CameraSession, ()> {
     let (events, receiver) = mpsc::sync_channel(EVENT_CAPACITY);
     let terminal = Arc::new(Mutex::new(None));
-    commands.send(Command::Start(request.clone(), events, terminal.clone())).map_err(|_| ())?;
-    Ok(CameraSession { started_at: web_time::Instant::now(), events: receiver, terminal })
+    let latest = Arc::new(Mutex::new(None));
+    commands.send(Command::Start(request.clone(), events, terminal.clone(), latest.clone())).map_err(|_| ())?;
+    Ok(CameraSession { started_at: web_time::Instant::now(), events: receiver, latest, terminal })
 }
 
 impl CameraIn for SystemCamera {
@@ -156,6 +157,7 @@ fn list_formats(device: Option<&str>) -> Result<Vec<CameraFormat>, CameraError> 
 struct Running {
     camera: cameras::Camera,
     events: SyncSender<CameraEvent>,
+    latest: Arc<Mutex<Option<CameraFrame>>>,
     device: CameraDesc,
     fps: f32,
     terminal: Arc<Mutex<Option<CameraError>>>,
@@ -192,14 +194,14 @@ fn run(commands: Receiver<Command>) {
         // otherwise keep `Stop` and `Quit` waiting for a timeout that does not come.
         let Some(command) = next_command(&commands, running.is_some()) else { continue };
         match command {
-            Command::Start(request, events, terminal) => {
+            Command::Start(request, events, terminal, latest) => {
                 // Replacing the device must not wait on the old backend's destructor: a stalled
                 // v4l stream joins its capture thread forever inside `cameras`' Drop. Hand the
                 // drop to a detached reaper so this worker can accept the next Start.
                 if let Some(old) = running.take() {
                     discard(old.camera);
                 }
-                running = open(&request, events, terminal);
+                running = open(&request, events, terminal, latest);
             }
             Command::Stop => {
                 if let Some(old) = running.take() {
@@ -234,7 +236,12 @@ fn clamp_fps(wanted: f64, min: f64, max: f64) -> f64 {
     if min.is_finite() && max.is_finite() && min <= max { wanted.clamp(min, max) } else { wanted }
 }
 
-fn open(request: &CameraRequest, events: SyncSender<CameraEvent>, terminal: Arc<Mutex<Option<CameraError>>>) -> Option<Running> {
+fn open(
+    request: &CameraRequest,
+    events: SyncSender<CameraEvent>,
+    terminal: Arc<Mutex<Option<CameraError>>>,
+    latest: Arc<Mutex<Option<CameraFrame>>>,
+) -> Option<Running> {
     let devices = match cameras::devices() {
         Ok(devices) => devices,
         Err(error) => {
@@ -279,7 +286,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>, terminal: Arc<
     // backend echoes the request, so the bounded estimate stays authoritative there.
     #[cfg(target_os = "windows")]
     let fps = applied_fps(camera.config.framerate, fps);
-    Some(Running { camera, events, device: desc(device), fps, terminal, seq: 0, opened: false })
+    Some(Running { camera, events, latest, device: desc(device), fps, terminal, seq: 0, opened: false })
 }
 
 /// The largest frame this preview accepts, in bytes (`4 * width * height`): a device report is not
@@ -406,17 +413,18 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
         rgba: Arc::from(rgba.into_boxed_slice()),
     });
     running.seq = running.seq.wrapping_add(1);
+    if let CameraEvent::Frame(frame) = event {
+        *running.latest.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(frame);
+        return true;
+    }
     send(&running.events, event)
 }
 
-/// Send unless the UI is gone. A disconnected receiver means the session was abandoned. When the
-/// two slots are full, wait for the UI to drain so no frame (including the newest) is dropped.
+/// Send unless the UI is gone. A disconnected receiver means the session was abandoned. Frames
+/// never use this bounded channel: they use the newest-frame mailbox, so a slow UI cannot block
+/// camera commands or lose the latest frame.
 fn send(events: &SyncSender<CameraEvent>, event: CameraEvent) -> bool {
-    match events.try_send(event) {
-        Ok(()) => true,
-        Err(TrySendError::Full(event)) => events.send(event).is_ok(),
-        Err(TrySendError::Disconnected(_)) => false,
-    }
+    !matches!(events.try_send(event), Err(TrySendError::Disconnected(_)))
 }
 
 /// Deliver the last event of a session. The channel holds two events, so a `Failed` sent into a

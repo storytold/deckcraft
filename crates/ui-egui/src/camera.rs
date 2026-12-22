@@ -270,6 +270,9 @@ impl CameraHost {
                     }
                 }
             }
+            if let Some(frame) = session.latest.lock().ok().and_then(|mut kept| kept.take()) {
+                self.frame = Some(Arc::new(frame));
+            }
         }
         if ended {
             self.session = None;

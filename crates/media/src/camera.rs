@@ -263,6 +263,9 @@ pub struct CameraSession {
     pub started_at: Instant,
     /// Bounded event channel owned by the worker. Drain with `try_recv`; never block the UI.
     pub events: Receiver<CameraEvent>,
+    /// Newest camera frame not yet taken by the UI; the worker overwrites it instead of blocking
+    /// or dropping the newest frame when the UI is slow.
+    pub latest: std::sync::Arc<std::sync::Mutex<Option<CameraFrame>>>,
     /// A terminal failure kept outside the bounded frame queue: if the channel was full when the
     /// worker ended, the host still finds the reason here after `Disconnected`.
     pub terminal: std::sync::Arc<std::sync::Mutex<Option<CameraError>>>,
@@ -503,7 +506,7 @@ pub mod testing {
                 seq = seq.wrapping_add(1);
             }
             self.lock().seq = seq;
-            Ok(CameraSession { started_at: Instant::now(), events: rx, terminal })
+            Ok(CameraSession { started_at: Instant::now(), events: rx, latest: std::sync::Arc::new(std::sync::Mutex::new(None)), terminal })
         }
 
         fn stop(&mut self) {
