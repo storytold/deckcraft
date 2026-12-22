@@ -248,6 +248,8 @@ impl SlideApp {
                     let now = show.close_time();
                     let kept = crate::show::stage_detached_take(self, &mut show, now);
                     if kept.contains("no recovery file was written") {
+                        show.take_saved = false;
+                        show.capturing = false;
                         self.show = Some(show);
                         self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
                         return embed::CloseDecision::Hold;
@@ -265,6 +267,8 @@ impl SlideApp {
                 let now = show.close_time();
                 let kept = crate::show::stage_detached_take(self, &mut show, now);
                 if kept.contains("no recovery file was written") {
+                    show.take_saved = false;
+                    show.capturing = false;
                     self.show = Some(show);
                     self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
                     return embed::CloseDecision::Hold;

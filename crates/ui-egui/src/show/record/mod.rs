@@ -406,9 +406,17 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     if rec.status == RecordStatus::Recording
         && show.mic_ok
         && show.mic_first_samples.is_none()
+        && !show.mic_silence_done
         && app.services.mic.as_ref().is_some_and(|mic| mic.captured() > 0)
     {
-        show.mic_first_samples = Some((show.state.slide, (now - show.slide_start).max(0.0)));
+        let elapsed = (now - show.slide_start).max(0.0);
+        let retained = show
+            .narration
+            .iter()
+            .find(|(i, _, _)| *i == show.state.slide)
+            .map(|(_, rate, samples)| samples.len() as f64 / f64::from((*rate).max(1)))
+            .unwrap_or(0.0);
+        show.mic_first_samples = Some((show.state.slide, (elapsed - retained).max(0.0)));
     }
     // The native start is asynchronous: an open can fail after `mic_ok` was set for the take.
     if rec.status == RecordStatus::Recording

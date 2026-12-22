@@ -224,7 +224,14 @@ impl SlideApp {
                 if let Some(mut show) = self.show.take() {
                     if show.doc_uid == uid && !show.ended {
                         let now = show.close_time();
-                        let _ = crate::show::stage_detached_take(self, &mut show, now);
+                        let kept = crate::show::stage_detached_take(self, &mut show, now);
+                        if kept.contains("no recovery file was written") {
+                            show.take_saved = false;
+                            show.capturing = false;
+                            self.show = Some(show);
+                            self.set_status("Could not save the take to disk; close is held until recovery storage is available.");
+                            return;
+                        }
                         if show.mic_tried {
                             self.stop_mic();
                             self.media.stop_owned(crate::media::Owner::Show);
@@ -249,6 +256,13 @@ impl SlideApp {
                     } else {
                         let now = show.close_time();
                         let kept = crate::show::stage_detached_take(self, &mut show, now);
+                        if kept.contains("no recovery file was written") {
+                            show.take_saved = false;
+                            show.capturing = false;
+                            self.show = Some(show);
+                            self.set_status("Could not save the take to disk; close is held until recovery storage is available.");
+                            return;
+                        }
                         if show.mic_tried {
                             self.stop_mic();
                         }

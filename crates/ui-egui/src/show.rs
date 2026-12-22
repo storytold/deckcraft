@@ -117,6 +117,8 @@ pub struct Show {
     /// When the first captured samples arrived (`slide`, active elapsed seconds); earlier active
     /// time on that slide is preserved as leading silence.
     pub(crate) mic_first_samples: Option<(usize, f64)>,
+    /// Leading-silence measurement is done for this microphone attempt.
+    pub(crate) mic_silence_done: bool,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -345,6 +347,7 @@ impl Show {
             gesture_down: false,
             mic_error: None,
             mic_first_samples: None,
+            mic_silence_done: false,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -664,10 +667,10 @@ impl Show {
 
     /// Close a mute interval at a slide change: pad the departing slide with its muted seconds
     /// and reopen the interval on the destination when capture remains muted.
-    fn finalize_mute_for_slide_change(&mut self, now: f64, destination: usize) {
+    fn finalize_mute_for_slide_change(&mut self, now: f64, departure: usize, destination: usize) {
         let Some((muted_slide, start)) = self.narration_muted.take() else { return };
         let elapsed = (now - self.slide_start).max(0.0);
-        let secs = if muted_slide == self.state.slide { (elapsed - start).max(0.0) } else { elapsed };
+        let secs = if muted_slide == departure { (elapsed - start).max(0.0) } else { 0.0 };
         self.pad_narration(muted_slide, secs);
         self.narration_muted = Some((destination, 0.0));
     }
@@ -680,6 +683,7 @@ impl Show {
         }
         self.mic_tried = true;
         self.mic_first_samples = None;
+        self.mic_silence_done = false;
         match mic.as_deref_mut() {
             Some(mic) => match mic.start() {
                 Ok(()) => {
@@ -717,6 +721,7 @@ impl Show {
         self.mic_ok = false;
         self.mic_error = None;
         self.mic_first_samples = None;
+        self.mic_silence_done = false;
         self.narration_muted = None;
         self.capturing = true;
         self.timings.clear();
@@ -940,6 +945,7 @@ impl Show {
                     // Track the departing identity explicitly: two queued changes in one frame
                     // share the rendering timeline cache.
                     self.timings.push((self.timing_slide, now - self.slide_start));
+                    self.finalize_mute_for_slide_change(now, self.timing_slide, i);
                 }
                 // Even a paused navigation moves the departing identity, so Resume records the
                 // landing slide rather than the earlier one.
@@ -968,7 +974,6 @@ impl Show {
                 // The old slide's structured ink belongs to the old slide: stash it before the
                 // index changes, or it would be painted and saved on the new slide.
                 if self.keeps_recording() {
-                    self.finalize_mute_for_slide_change(now, i);
                     self.stash_ink(doc, self.state.slide, true, now);
                 }
                 self.slide_start = now;
@@ -1376,6 +1381,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
         Some((pending_slide, secs)) if pending_slide == slide => ((secs.max(0.0) * f64::from(rate)) as usize).min(narration_sample_cap()),
         _ => 0,
     };
+    show.mic_silence_done = true;
     let samples: Vec<f32> = if leading > 0 {
         let mut head = vec![0.0; leading];
         head.extend(samples);
