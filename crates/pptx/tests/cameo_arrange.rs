@@ -87,8 +87,8 @@ fn ungrouped_cameo_keeps_its_marker_and_order_through_pptx() {
     s.execute("arrange.ungroup", &json!({})).expect("ungroup");
     let doc = s.doc().expect("doc").doc.clone();
     let from_doc: Vec<(String, bool)> = doc.slides[0].shapes.iter().map(|sh: &Shape| (sh.name.clone(), sh.is_cameo())).collect();
-    assert!(from_doc.iter().any(|(_, cameo)| *cameo));
-    let _ = b;
+    let expected = vec![(name(&s, a), false), (name(&s, c), true), (name(&s, b), false)];
+    assert_eq!(from_doc, expected, "ungroup keeps the Cameo's order and the untouched rectangle");
     let q = round_trip(&doc);
     let got: Vec<(String, bool)> = q.slides[0].shapes.iter().map(|s| (s.name.clone(), s.is_cameo())).collect();
     assert_eq!(got, from_doc);

@@ -15,6 +15,7 @@ mod platform_dir;
 
 mod help;
 
+use std::io::Read;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -401,7 +402,9 @@ fn read_picture(path: &str) -> Result<Vec<u8>, String> {
     if size == 0 || size > limit {
         return Err(format!("{path} is {size} bytes; the pipeline accepts 1 to {limit} bytes"));
     }
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut bytes = Vec::new();
+    std::io::Read::take(file, limit + 1).read_to_end(&mut bytes).map_err(|e| format!("{path}: {e}"))?;
     if bytes.len() as u64 > limit {
         return Err(format!("{path} grew past the {limit} byte limit while it was read"));
     }
