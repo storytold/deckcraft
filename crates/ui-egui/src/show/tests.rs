@@ -413,6 +413,46 @@ fn setup_slide_show_range_keeps_colliding_custom_names_selectable() {
     assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
 }
 
+fn slide_show_setup_control(harness: &mut egui_kittest::Harness<'static, SlideApp>, method: &str, params: serde_json::Value) {
+    let ctx = harness.ctx.clone();
+    crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap().unwrap();
+    harness.run_steps(3);
+}
+
+#[test]
+fn setup_slide_show_range_control_sets_and_reads_the_raw_show_name() {
+    let mut harness = slide_show_range_harness(&[]);
+    slide_show_setup_control(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "custom", "value": "Finale"}));
+    assert_eq!(crate::dialogs::inspect(&harness.ctx)[0]["fields"]["custom"], "Finale");
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("Finale"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+#[test]
+fn setup_slide_show_range_control_opens_with_a_name_matching_the_range_id() {
+    let mut harness = slide_show_range_harness(&["range", "range:1"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "range"}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("range"));
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
+#[test]
+fn setup_slide_show_range_control_opens_with_a_name_matching_the_keep_id() {
+    let mut harness = slide_show_range_harness(&["unavailable", "unavailable:1"]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "Finale", "delete": true})).unwrap();
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "unavailable"}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show.as_deref(), Some("unavailable"));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+}
+
 #[test]
 fn setup_slide_show_range_survives_cancel_and_pptx_reopen() {
     use egui_kittest::kittest::Queryable;

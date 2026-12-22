@@ -7,20 +7,29 @@ use serde_json::{Value, json};
 
 /// The slide show configuration form.
 pub(crate) mod setup_show {
+    use std::collections::HashSet;
+
     use super::{
         Bind, Context, DialogFields, DialogHost, HostedParamDialog, Param, ParamDialog, ParamKind, ParamLayout, ParamResult, RadioLayout, SlideApp,
         Value, json,
     };
-
-    const SAVED_RANGE: &str = "range";
-    const NAMED_SHOW: &str = "custom:";
-    const UNAVAILABLE_SHOW: &str = "unavailable";
 
     /// Opens show options seeded from the deck and the cursor preference.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
         let active = app.session.active();
         let show = active.map(|s| s.doc.show.clone()).unwrap_or_default();
         let custom_shows = active.map_or(&[][..], |s| s.doc.custom_shows.as_slice());
+        let names: HashSet<_> = custom_shows.iter().map(|named| named.name.as_str()).collect();
+        // The control channel uses raw custom names as IDs. Allocate IDs only for the new built-in choices.
+        let distinct_id = |base: &str| {
+            let mut id = base.to_owned();
+            let mut suffix = 0usize;
+            while names.contains(id.as_str()) {
+                suffix += 1;
+                id = format!("{base}:{suffix}");
+            }
+            id
+        };
         let mut fields = DialogFields::new();
         if let Some(active) = active {
             fields.set("deckUid", active.uid.to_string());
@@ -34,13 +43,14 @@ pub(crate) mod setup_show {
         let range_label = show.range.map(|(from, to)| {
             fields.set("rangeFrom", i64::from(from));
             fields.set("rangeTo", i64::from(to));
-            selected = SAVED_RANGE.into();
+            selected = distinct_id("range");
+            fields.set("rangeId", selected.clone());
             tl!("Slides {from}–{to}").replace("{from}", &from.to_string()).replace("{to}", &to.to_string())
         });
         if let Some(label) = &range_label {
-            shows.push((SAVED_RANGE.into(), label.clone().into()));
+            shows.push((selected.clone(), label.clone().into()));
         }
-        let custom_exists = show.custom_show.as_ref().is_some_and(|name| custom_shows.iter().any(|named| &named.name == name));
+        let custom_exists = show.custom_show.as_deref().is_some_and(|name| names.contains(name));
         fields.set("openingCustomExists", custom_exists);
         let unavailable_label = show
             .custom_show
@@ -48,20 +58,20 @@ pub(crate) mod setup_show {
             .filter(|_| !custom_exists && range_label.is_none())
             .map(|name| tl!("Keep unavailable custom show ({name})").replace("{name}", name));
         if let Some(label) = &unavailable_label {
-            selected = UNAVAILABLE_SHOW.into();
-            shows.push((UNAVAILABLE_SHOW.into(), label.clone().into()));
+            selected = distinct_id("unavailable");
+            fields.set("unavailableId", selected.clone());
+            shows.push((selected.clone(), label.clone().into()));
         }
         // Qualify all custom names in the same list if any would share a built-in label.
         let qualify_names = custom_shows
             .iter()
             .any(|named| named.name == all_label || range_label.as_ref() == Some(&named.name) || unavailable_label.as_ref() == Some(&named.name));
         for named in custom_shows {
-            let id = format!("{NAMED_SHOW}{}", named.name);
             if show.custom_show.as_deref() == Some(named.name.as_str()) {
-                selected.clone_from(&id);
+                selected.clone_from(&named.name);
             }
             let label = if qualify_names { tl!("Custom show ({name})").replace("{name}", &named.name) } else { named.name.clone() };
-            shows.push((id, label.into()));
+            shows.push((named.name.clone(), label.into()));
         }
         let rows = vec![
             Param::new(
@@ -118,15 +128,14 @@ pub(crate) mod setup_show {
         match fields.text("custom").ok_or_else(unavailable)? {
             "" => setup["all"] = json!(true),
             // Applying another preference keeps the unavailable saved name until the user chooses a different scope.
-            UNAVAILABLE_SHOW => {}
-            SAVED_RANGE => {
+            id if Some(id) == fields.text("unavailableId") => {}
+            id if Some(id) == fields.text("rangeId") => {
                 let (from, to) = range.ok_or_else(unavailable)?;
                 setup["from"] = json!(from);
                 setup["to"] = json!(to);
                 setup["custom"] = json!("");
             }
-            id => {
-                let name = id.strip_prefix(NAMED_SHOW).ok_or_else(unavailable)?;
+            name => {
                 if !custom_exists(name) {
                     return Err(stale());
                 }
