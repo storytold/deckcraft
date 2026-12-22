@@ -192,6 +192,8 @@ pub struct Show {
     /// Slide identities at show start: captured indices resolve through these, so a slide move
     /// while the show runs cannot redirect narration/ink to the slide that took its place.
     take_slide_ids: Vec<SlideId>,
+    /// The presentation dimensions at show start, used to serialize ink even after a deck switch.
+    document_size: (f64, f64),
     /// The slide whose duration the next slide-change timing belongs to, independent of the
     /// timeline cache (two queued changes in one frame share that cache).
     timing_slide: usize,
@@ -310,6 +312,7 @@ impl Show {
             instance: 0,
             state: ShowState::start_at(doc, from),
             take_slide_ids: doc.slides.iter().map(|s| s.id).collect(),
+            document_size: (doc.slide_size.width, doc.slide_size.height),
             timing_slide: from,
             reading,
             presenter,
@@ -786,9 +789,12 @@ impl Show {
 
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
     fn stash_ink(&mut self, doc: &Presentation, _slide: usize, keep: bool, now: f64) {
+        self.stash_ink_size((doc.slide_size.width, doc.slide_size.height), keep, now);
+    }
+
+    fn stash_ink_size(&mut self, (w, h): (f64, f64), keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
         let strokes = std::mem::take(&mut self.ink_strokes);
-        let (w, h) = (doc.slide_size.width, doc.slide_size.height);
         if !keep || !(w > 0.0 && h > 0.0) {
             return;
         }
@@ -1433,12 +1439,9 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     {
         show.mic_error = Some(e);
     }
-    if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-        // Finalize ink still live on the pen layer before the show is dropped.
-        show.stash_ink(&doc, show.state.slide, true, now);
-    } else {
-        show.ink_strokes.clear();
-    }
+    // Finalize ink still live on the pen layer with the original presentation dimensions.
+    let size = show.document_size;
+    show.stash_ink_size(size, true, now);
     if show.record {
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
     }

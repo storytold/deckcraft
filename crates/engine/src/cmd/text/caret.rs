@@ -145,7 +145,8 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
                 from
             };
         }
-    } else {
+    } else if s.command_depth() == 1 {
+        // A child command in a batch must not add its own undo entry.
         push_undo(s.doc_mut()?, HistoryEntry { label: "Delete Text".into(), doc: before_doc, selection: before_sel, vertex_kind });
     }
     Ok(json!({"deleted": deleted}))

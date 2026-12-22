@@ -169,7 +169,7 @@ does not feed live frames into it, so the desktop app has no live composited pre
   16.7 MP) still bound the pure pipeline for a host that hands it a bigger frame.
 - Inline replacement pictures (`imageData`) are limited to 16 MB decoded and to a 2 GB total media
   budget per presentation; the header's dimensions are checked before the bytes are stored.
-- `feather` and `blur` are numbers in 0..=64 and are clamped into that range; a present non-number
+- An absent `radius` and JSON `null` both select the default radius. `feather` and `blur` are numbers in 0..=64 and are clamped into that range; a present non-number
   or non-finite value is refused, not replaced by the default. `feather` defaults to 2. `blur`
   defaults to 0, which picks 1/24 of the shorter side (clamped to 2..=24); `blur: 1` or more is
   used as given. On the CLI, `--blur 0` means that default radius, not "no blur".

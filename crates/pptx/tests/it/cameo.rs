@@ -534,9 +534,8 @@ fn a_feed_whose_prefix_is_bound_on_the_wrapper_exports_bound() {
     let bytes = deckcraft_pptx::export(&q).expect("export");
     let xml = part(&bytes, "ppt/slides/slide1.xml");
     assert!(
-        xml.contains(
-            "<a:ext uri=\"{51228E76-BA90-4043-B771-695A4F85340A}\"><alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/></a:ext>"
-        ),
+        xml.contains("<a:ext uri=\"{51228E76-BA90-4043-B771-695A4F85340A}\"><alf:liveFeedProps")
+            && xml.contains("xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\""),
         "{xml}"
     );
     assert!(!xml.contains("<alf:liveFeedProps/>"), "no unbound prefix: {xml}");

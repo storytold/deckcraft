@@ -858,6 +858,11 @@ impl Session {
         format!("Presentation{}", self.untitled)
     }
 
+    /// Nesting of commands currently running; 1 is the outermost command.
+    pub(crate) fn command_depth(&self) -> u32 {
+        self.depth
+    }
+
     /// Run command `id`. A panic inside it becomes [`EngineError::Internal`] and leaves the
     /// presentation as it was.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
@@ -1140,7 +1145,14 @@ fn slide_extra_cost(s: &deckcraft_model::Slide) -> usize {
 fn shape_cost(sh: &deckcraft_model::Shape, depth: usize) -> usize {
     let text: usize = sh.text.as_ref().map_or(0, text_cost);
     let kids: usize = if depth < 64 { sh.children().iter().map(|c| shape_cost(c, depth + 1)).sum() } else { 0 };
-    768 + text + sh.raw_ext.as_ref().map_or(0, String::len) + kids
+    let ink: usize = match &sh.kind {
+        deckcraft_model::ShapeKind::Ink { strokes } => strokes
+            .iter()
+            .map(|st| std::mem::size_of::<deckcraft_model::InkStroke>() + st.points.capacity() * std::mem::size_of::<(f64, f64, f32)>())
+            .sum(),
+        _ => 0,
+    };
+    768 + text + ink + sh.raw_ext.as_ref().map_or(0, String::len) + kids
 }
 
 fn shapes_cost(shapes: &[deckcraft_model::Shape]) -> usize {
