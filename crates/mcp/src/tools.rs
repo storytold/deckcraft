@@ -121,7 +121,7 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "save_presentation",
             "Save presentation",
-            "Save the active presentation (.deckcraft or .pptx by extension).",
+            "Save the active editable presentation (.deckcraft, .pptx, .potx or .ppsx by extension). Use export for PDF, outlines and other copies.",
             obj(json!({"path": string("File path (optional when it was opened from a file)")}), &[]),
             false,
         ),

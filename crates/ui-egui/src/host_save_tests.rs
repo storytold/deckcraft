@@ -178,6 +178,28 @@ fn palette_save_goes_to_the_page() {
     assert!(!app.session.active().unwrap().is_dirty());
 }
 
+#[test]
+fn hosted_pathless_save_validates_the_requested_format_before_sending_bytes() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    let snapshot = app.session.doc().unwrap().doc.clone();
+    let undo = app.session.doc().unwrap().history.undo.len();
+    for format in ["txt", "pdf", "gif", "outline", "deckcraft"] {
+        let error = app.run("file.save", json!({"format": format})).unwrap_err();
+        assert!(error.contains(if format == "deckcraft" { "does not match" } else { "Export" }), "{format}: {error}");
+        assert!(calls(&got).is_empty(), "invalid Save must not hand a file to the page");
+        assert!(Arc::ptr_eq(&app.session.doc().unwrap().doc, &snapshot));
+        assert!(app.session.doc().unwrap().is_dirty());
+        assert_eq!(app.session.doc().unwrap().history.undo.len(), undo);
+        assert_eq!(path(app).as_deref(), Some("deck.pptx"));
+    }
+    app.run("file.save", json!({"format": "pptx"})).unwrap();
+    assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
+    assert!(!app.session.doc().unwrap().is_dirty());
+}
+
 /// The bug this prevents: `file.save` by id reported the file's name as saved when the page refused it, so an
 /// automation client could not tell the presentation still had unsaved changes.
 #[test]

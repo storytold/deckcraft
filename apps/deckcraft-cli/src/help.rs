@@ -61,10 +61,10 @@ animated GIF with one frame per slide. Other extensions are refused. Prints OUT.
         usage: "run [--in FILE | --sample] [--cmd COMMAND[=PARAMS] | --cmd-file FILE]... [--save OUT] [--export OUT [--export-params JSON]] [--print]",
         summary: "run commands on a presentation, then save or export it",
         details: "Runs commands, in order, on one presentation: FILE with --in, the sample presentation with --sample,
-else a new one with an empty title slide. Then --save writes the presentation: .deckcraft keeps
-everything; .pptx, .pdf and .md (the outline) are written as convert writes them. --export writes the
-current slide as .png or .jpg, or the presentation as .pdf, .pptx or an animated .gif (one frame per
-slide). --export-params passes file.export options as one JSON object, such as
+else a new one with an empty title slide. Then --save writes an editable presentation as
+.deckcraft, .pptx, .potx or .ppsx. Use --export for copies such as .pdf, .txt, .md (outline), .rtf,
+.png or .jpg, or an animated .gif (one frame per slide); presentation formats work there too.
+--export-params passes file.export options as one JSON object, such as
 '{\"width\": \"large\", \"secondsPerSlide\": 3, \"loop\": false, \"slides\": [0, 1, 2]}' for a GIF
 (`deckcraft-cli describe file.export` lists them).
 

@@ -36,11 +36,14 @@ impl SlideApp {
                 Some(d) => {
                     let uid = d.uid;
                     let (name, _, _) = super::files::save_target(d);
-                    match self.save_document(uid) {
-                        SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
-                        SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
-                        SaveOutcome::Cancelled => Err("The save was cancelled".into()),
-                        SaveOutcome::Failed(reason) => Err(reason),
+                    match deckcraft_engine::cmd::file::validate_presentation_save(Some(&name), params.get("format").and_then(Value::as_str)) {
+                        Err(error) => Err(error.to_string()),
+                        Ok(()) => match self.save_document(uid) {
+                            SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
+                            SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
+                            SaveOutcome::Cancelled => Err("The save was cancelled".into()),
+                            SaveOutcome::Failed(reason) => Err(reason),
+                        },
                     }
                 }
                 None => Err("no presentation is open".into()),

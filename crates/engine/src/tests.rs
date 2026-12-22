@@ -1844,14 +1844,14 @@ fn txt_export_replaces_a_lone_cr_with_a_space() {
 }
 
 #[test]
-fn save_as_txt_uses_crlf() {
-    let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-{}", std::process::id()));
+fn txt_export_with_inferred_format_uses_crlf() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-txt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("outline.txt").to_string_lossy().to_string();
-    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("file.export", &json!({"path": path})).unwrap();
     let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
     assert!(text.contains("\r\n"), "TXT must use CRLF");
     assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF");
@@ -8909,7 +8909,7 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
     s.execute("file.recovery.save", &json!({})).unwrap();
     let st = s.doc().unwrap();
     let (doc, baseline, path, undo, redo) =
-        (st.doc.clone(), st.saved_doc.clone(), st.path.clone(), st.history.undo.len(), st.history.redo.len());
+        (st.doc.clone(), serde_json::to_value(&st.saved_doc).unwrap(), st.path.clone(), st.history.undo.len(), st.history.redo.len());
     let checkpoint = s.recovery_dir.as_ref().unwrap().join(format!("{}.deckcraft", st.uid));
     let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
     for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
@@ -8926,7 +8926,7 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
                 assert_eq!(std::fs::read(&destination).unwrap(), b"existing destination");
                 let st = s.doc().unwrap();
                 assert!(Arc::ptr_eq(&st.doc, &doc));
-                assert!(Arc::ptr_eq(&st.saved_doc, &baseline));
+                assert_eq!(serde_json::to_value(&st.saved_doc).unwrap(), baseline);
                 assert_eq!(st.path, path);
                 assert!(st.is_dirty());
                 assert_eq!((st.history.undo.len(), st.history.redo.len()), (undo, redo));
@@ -8942,7 +8942,7 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
     assert!(bytes["bytes"].as_u64().unwrap() > 0);
     assert!(s.doc().unwrap().is_dirty());
     assert_eq!(s.doc().unwrap().path, path);
-    assert!(Arc::ptr_eq(&s.doc().unwrap().saved_doc, &baseline));
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().saved_doc).unwrap(), baseline);
     assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
     // A real presentation save establishes the baseline and removes its checkpoint.
     s.execute("file.save", &json!({})).unwrap();
@@ -8964,6 +8964,11 @@ fn saving_an_imported_outline_does_not_overwrite_it_or_clear_changes() {
         std::fs::write(&path, original).unwrap();
         let mut s = Session::new();
         s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert!(s.doc().unwrap().path.is_none(), "an ordinary outline import has no presentation association");
+        assert_eq!(s.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+        // Also protect sessions carrying an outline association from an earlier Save,
+        // a host or recovery: implicit Save must validate that destination too.
+        s.doc_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
         s.execute("slide.notes", &json!({"text": "Unsaved notes"})).unwrap();
         let doc = s.doc().unwrap().doc.clone();
         let association = s.doc().unwrap().path.clone();
@@ -9181,16 +9186,16 @@ fn supported_paths_still_save() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ok-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, magic) in [("a.pptx", b"PK".as_slice()), ("a.deckcraft", b"PK".as_slice()), ("a.txt", b"")] {
+    for name in ["a.pptx", "a.potx", "a.ppsx", "a.deckcraft"] {
         let mut s = Session::new();
         sample::open_sample(&mut s).unwrap();
         let path = dir.join(name).to_string_lossy().to_string();
         s.execute("file.saveAs", &json!({"path": path})).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(!bytes.is_empty(), "{name}");
-        if !magic.is_empty() {
-            assert!(bytes.starts_with(magic), "{name}: not a ZIP");
-        }
+        assert!(bytes.starts_with(b"PK"), "{name}: not a ZIP");
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(s.doc().unwrap().path.as_deref(), Some(path.as_str()));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -9230,14 +9235,14 @@ fn existing_unsupported_destination_is_untouched() {
 }
 
 #[test]
-fn explicit_txt_format_is_allowed_for_a_txt_path() {
-    let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-alias-{}", std::process::id()));
+fn explicit_txt_format_is_allowed_for_a_txt_export_path() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-txt-alias-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("outline.txt").to_string_lossy().to_string();
-    s.execute("file.saveAs", &json!({"path": path, "format": "txt"})).unwrap();
+    s.execute("file.export", &json!({"path": path, "format": "txt"})).unwrap();
     assert!(!std::fs::read(&path).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
