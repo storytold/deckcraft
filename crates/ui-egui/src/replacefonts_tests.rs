@@ -62,7 +62,7 @@ fn open_replace(h: &mut Harness<'_, SlideApp>, from: &str, to: &str) {
 
 #[test]
 fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history() {
-    for departure in ["switch", "close", "replace"] {
+    for departure in ["switch", "return", "close", "replace"] {
         let mut h = harness();
         let from = run_font(&h).unwrap();
         add_font_document(&mut h);
@@ -74,6 +74,12 @@ fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history(
                 request(&mut h, "ui.dialog.open", json!({"id": "gridOptions"}));
                 command(&mut h, "window.next", json!({"index": 1}));
                 request(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
+                h.run_steps(3);
+            }
+            "return" => {
+                // The same document is active again, but the form's activation generation is retired.
+                command(&mut h, "window.next", json!({"index": 1}));
+                command(&mut h, "window.next", json!({"index": 0}));
                 h.run_steps(3);
             }
             "close" => command(&mut h, "file.close", json!({})),
