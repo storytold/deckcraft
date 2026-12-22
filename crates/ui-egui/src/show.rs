@@ -1345,20 +1345,34 @@ pub(crate) fn resolve_take_slides(ids: &[SlideId], doc: &Presentation) -> Vec<Op
     ids.iter().map(|id| doc.slides.iter().position(|s| s.id == *id)).collect()
 }
 
+/// Takes whose recovery file could not be written: retained in memory for this process, so the
+/// show teardown never leaves the presenter with neither a file nor an in-memory copy.
+static PENDING_TAKES: std::sync::Mutex<Vec<Vec<serde_json::Value>>> = std::sync::Mutex::new(Vec::new());
+
 /// Preserve a take the deck refused, so the only copy of the recording is not lost with the Show.
 fn stage_take_recovery(dir: &std::path::Path, doc_uid: u64, commands: &[serde_json::Value]) -> std::io::Result<std::path::PathBuf> {
     std::fs::create_dir_all(dir)?;
     let body = serde_json::to_vec_pretty(&json!({"docUid": doc_uid, "commands": commands})).unwrap_or_default();
     for n in 0..1000u32 {
         let path = dir.join(format!("take-recovery-{doc_uid}-{}-{n}.json", std::process::id()));
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => {
-                use std::io::Write as _;
-                file.write_all(&body)?;
-                return Ok(path);
-            }
+        let part = dir.join(format!("take-recovery-{doc_uid}-{}-{n}.part", std::process::id()));
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&part) {
+            Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
+        };
+        use std::io::Write as _;
+        if let Err(e) = file.write_all(&body).and_then(|()| file.flush()) {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+        drop(file);
+        match std::fs::rename(&part, &path) {
+            Ok(()) => return Ok(path),
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
         }
     }
     Err(std::io::Error::other("no free take-recovery file name"))
@@ -1461,10 +1475,19 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         let unresolved = referenced.iter().any(|i| mapped(*i).is_none());
         if commands.len() > 10_000 || unresolved {
             batch_refused = true;
-            let dir = app.session.recovery_dir.clone().unwrap_or_else(std::env::temp_dir);
-            let kept = stage_take_recovery(&dir, show.doc_uid, &commands)
-                .map(|p| format!("; the take was kept at {}", p.display()))
-                .unwrap_or_else(|e| format!("; the take could not be preserved: {e}"));
+            let recovery_dir = app.session.recovery_dir.clone();
+            let mut kept = None;
+            for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+                if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &commands) {
+                    kept = Some(format!("; the take was kept at {}", path.display()));
+                    break;
+                }
+            }
+            let kept = kept.unwrap_or_else(|| {
+                let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.push(commands.clone());
+                format!("; the take is retained in memory ({} pending)", pending.len())
+            });
             failed.push(format!("the take could not be written{kept}"));
             let _ = unresolved;
         } else {
