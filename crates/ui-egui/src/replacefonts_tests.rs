@@ -86,6 +86,7 @@ fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history(
             h.state().session.documents().iter().map(|doc| (doc.uid, doc.doc.clone(), doc.history.undo.len(), doc.history.redo.len())).collect();
         request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
         h.run_steps(3);
+        assert_eq!(h.state().session.documents().len(), before.len(), "{departure}");
         for (doc, (uid, model, undo, redo)) in h.state().session.documents().iter().zip(before) {
             assert_eq!(doc.uid, uid, "{departure}");
             assert!(Arc::ptr_eq(&doc.doc, &model), "{departure} redirected the replacement");
