@@ -130,6 +130,25 @@ fn saving_a_changed_take_refuses_and_reports_the_discard() {
 }
 
 /// A close request holds and keeps the show when the staged take is discarded.
+/// A take bound to a slide instance cannot attach to a replacement with the same numeric ID.
+#[test]
+fn take_binding_rejects_a_replacement_slide_with_a_reused_id() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    show.bind_take_slide(&doc, 0);
+    let mut replacement = (*doc.slides[0]).clone();
+    replacement.id = doc.slides[0].id;
+    replacement.shapes.clear();
+    let mut changed = (*doc).clone();
+    changed.slides[0] = std::sync::Arc::new(replacement);
+    assert!(super::take_slides_match(&show, &doc), "the original instance matches");
+    assert!(!super::take_slides_match(&show, &changed), "a replacement slide with the same id does not match");
+}
+
 #[test]
 fn close_holds_when_a_staged_take_is_discarded() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());

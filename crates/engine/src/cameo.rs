@@ -237,9 +237,12 @@ impl CameoRun {
         if lost.is_none()
             && budget > 0
             && let Some(rec) = &mut self.recorder
-            && let Err(e) = rec.tick(budget)
         {
-            lost = Some(CameraError::Backend(e.to_string()));
+            let before = rec.frames();
+            if let Err(e) = rec.tick(budget) {
+                lost = Some(CameraError::Backend(e.to_string()));
+            }
+            budget = budget.saturating_sub(rec.frames().saturating_sub(before));
         }
         if let Some(e) = lost {
             self.close_with_budget(now_ms, &mut budget);

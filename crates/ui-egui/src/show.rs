@@ -111,6 +111,7 @@ pub struct Show {
     /// change during the take must never write it onto different slides.
     take_slides: Vec<SlideId>,
     take_slide_ids: std::collections::HashMap<usize, SlideId>,
+    take_slide_arcs: std::collections::HashMap<usize, std::sync::Arc<deckcraft_model::Slide>>,
     take_slide_mismatch: bool,
     /// The current slide's timing, ink and narration have been moved into the take's buffers.
     take_sealed: bool,
@@ -335,6 +336,7 @@ impl Show {
             doc_uid: 0,
             take_slides: doc.slides.iter().map(|slide| slide.id).collect(),
             take_slide_ids: std::collections::HashMap::new(),
+            take_slide_arcs: std::collections::HashMap::new(),
             take_slide_mismatch: false,
             take_sealed: false,
             take_save_failed: false,
@@ -635,6 +637,7 @@ impl Show {
     pub(crate) fn refresh_take_slides(&mut self, doc: &Presentation) {
         self.take_slides = doc.slides.iter().map(|slide| slide.id).collect();
         self.take_slide_ids.clear();
+        self.take_slide_arcs.clear();
         self.take_slide_mismatch = false;
         self.bind_take_slide(doc, self.current_slide);
         self.take_sealed = false;
@@ -643,10 +646,13 @@ impl Show {
 
     /// Bind a captured slide index to the slide identity current when it was captured.
     pub(crate) fn bind_take_slide(&mut self, doc: &Presentation, slide: usize) {
-        if let Some(id) = doc.slides.get(slide).map(|s| s.id)
-            && self.take_slide_ids.insert(slide, id).is_some_and(|old| old != id)
-        {
-            self.take_slide_mismatch = true;
+        if let Some(arc) = doc.slides.get(slide) {
+            let id = arc.id;
+            let id_changed = self.take_slide_ids.insert(slide, id).is_some_and(|old| old != id);
+            let arc_changed = self.take_slide_arcs.insert(slide, std::sync::Arc::clone(arc)).is_some_and(|old| !std::sync::Arc::ptr_eq(&old, arc));
+            if id_changed || arc_changed {
+                self.take_slide_mismatch = true;
+            }
         }
     }
 
@@ -702,6 +708,7 @@ impl Show {
         self.pending_departure = None;
         self.drained_departure = None;
         self.take_slide_ids.clear();
+        self.take_slide_arcs.clear();
         self.take_slide_mismatch = false;
         self.step_start = now;
         self.slide_start = now;
@@ -1356,6 +1363,9 @@ fn take_slides_match(show: &Show, doc: &Presentation) -> bool {
         return false;
     }
     if show.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {
+        return false;
+    }
+    if show.take_slide_arcs.iter().any(|(i, arc)| doc.slides.get(*i).is_none_or(|current| !std::sync::Arc::ptr_eq(current, arc))) {
         return false;
     }
     let validate_current = show.rehearse || show.record_view.status == record::RecordStatus::Recording;
