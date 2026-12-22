@@ -6610,7 +6610,7 @@ fn replace_rejects_malformed_explicit_locations_without_content_or_history_chang
     let before = s.doc().unwrap().doc.clone();
     let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
     let mut malformed = vec![json!("target"), json!(true), json!(42), json!([])];
-    for key in ["slide", "para", "start"] {
+    for key in ["slide", "shape", "para", "start"] {
         let mut missing = target.clone();
         missing.as_object_mut().unwrap().remove(key);
         malformed.push(missing);
@@ -6671,7 +6671,7 @@ fn replace_accepts_find_locations_and_intentional_null_defaults() {
     let all = s.execute("text.replace", &json!({"text": "NEW", "with": "OLD", "at": null})).unwrap();
     assert_eq!(all["replaced"].as_u64(), Some(matches.len() as u64));
     let notes = matches.iter().find(|at| at["shape"].is_null()).unwrap();
-    let at = json!({"slide": notes["slide"], "para": notes["para"], "start": notes["start"]});
+    let at = json!({"slide": notes["slide"], "shape": null, "para": notes["para"], "start": notes["start"]});
     assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NOTE", "at": at})).unwrap()["replaced"], 1);
     assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW"})).unwrap()["replaced"].as_u64(), Some(matches.len() as u64 - 1));
 }
