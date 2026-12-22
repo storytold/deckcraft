@@ -673,10 +673,14 @@ fn middle_button(pos: Pos2, pressed: bool) -> Event {
 #[test]
 fn middle_drag_pans_the_zoomed_slide_without_editing() {
     let mut h = harness();
+    let id = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [200, 150, 300, 200]})).unwrap()["id"].clone();
+    h.state_mut().run("edit.select", json!({"ids": [id]})).unwrap();
+    h.run_steps(3);
     let start = zoom_for_pan(&mut h);
     let before = h.state().slide_rect().unwrap().min;
     let selection = h.state().session.doc().unwrap().selection.shapes.clone();
-    let can_undo = deckcraft_engine::cmd::can_undo(&h.state().session).is_ok();
+    assert!(!selection.is_empty(), "a shape is selected before the pan");
+    let undo_steps = h.state().session.doc().unwrap().history.undo.len();
     h.event(middle_button(start, true));
     h.run_steps(1);
     let first = start - vec2(80.0, 60.0);
@@ -698,7 +702,7 @@ fn middle_drag_pans_the_zoomed_slide_without_editing() {
     h.run_steps(2);
     assert_near(h.state().slide_rect().unwrap().min, before + (end - start), "hover after release");
     assert_eq!(h.state().session.doc().unwrap().selection.shapes, selection);
-    assert_eq!(deckcraft_engine::cmd::can_undo(&h.state().session).is_ok(), can_undo);
+    assert_eq!(h.state().session.doc().unwrap().history.undo.len(), undo_steps);
 }
 
 #[test]
