@@ -1170,6 +1170,11 @@ impl Show {
         self.hold = t.filter(|t| t.is_finite());
     }
 
+    /// A time anchor for closing the show outside a paint pass.
+    pub(crate) fn close_time(&self) -> f64 {
+        self.slide_start
+    }
+
     /// The time the show's clocks read for a frame at `now`: the held time, once the show has started.
     pub(crate) fn clock(&self, now: f64) -> f64 {
         match self.hold {

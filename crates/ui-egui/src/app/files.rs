@@ -223,7 +223,7 @@ impl SlideApp {
                     if !same {
                         self.show = Some(show);
                     } else {
-                        let now = show.slide_start;
+                        let now = show.close_time();
                         let kept = crate::show::stage_detached_take(self, &mut show, now);
                         self.stop_mic();
                         self.media.stop_owned(crate::media::Owner::Show);
