@@ -235,9 +235,14 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        // A finished quit guard records an explicit discard decision (automation or Don't Save):
-        // drop a staged take instead of committing it over that decision.
-        let discard_take = self.dialogs.discards_quit();
+        // Drop a staged take only when its owning document received an explicit Quit discard
+        // answer; a take on an unanswered document still goes through the dirty scan.
+        let owner = self
+            .show
+            .as_ref()
+            .filter(|show| show.has_unsaved_take())
+            .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| self.session.active().map(|doc| doc.uid)));
+        let discard_take = owner.is_some_and(|uid| self.dialogs.discarded_document(uid));
         if discard_take {
             if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
                 self.media.stop_owned(crate::media::Owner::Show);
@@ -248,7 +253,7 @@ impl SlideApp {
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();
         if !dirty.is_empty() && !self.quit_allowed() {
-            if self.dialogs.closing.is_none() {
+            if self.dialogs.closing_finished() {
                 self.media.stop_owned(crate::media::Owner::Show);
                 self.show = None;
                 self.start_closing(craft::quit::CloseScope::Quit, dirty);

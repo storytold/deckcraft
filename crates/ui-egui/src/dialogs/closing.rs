@@ -217,12 +217,14 @@ impl SlideApp {
 
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
-        !self.session.documents().iter().any(|doc| doc.is_dirty())
-            || self
-                .dialogs
-                .closing
-                .as_ref()
-                .is_some_and(|closing| closing.scope == CloseScope::Quit && closing.guard.is_finished() && !closing.guard.is_cancelled())
+        let documents = self.session.documents();
+        !documents.iter().any(|doc| doc.is_dirty())
+            || self.dialogs.closing.as_ref().is_some_and(|closing| {
+                closing.scope == CloseScope::Quit
+                    && closing.guard.is_finished()
+                    && !closing.guard.is_cancelled()
+                    && closing.answered_dirty_documents(&documents.iter().collect::<Vec<_>>())
+            })
     }
 }
 
@@ -232,9 +234,25 @@ impl Closing {
         !self.guard.is_finished()
     }
 
-    /// Whether the guard holds a completed, uncancelled Quit decision to discard changes.
-    pub(crate) fn discards_quit(&self) -> bool {
-        self.scope == CloseScope::Quit && self.guard.is_finished() && !self.guard.is_cancelled()
+    /// Whether this guard has finished and may be replaced by a new prompt.
+    pub(crate) fn finished(&self) -> bool {
+        self.guard.is_finished()
+    }
+
+    /// Whether the guard holds a completed, uncancelled Quit decision to discard `uid`.
+    pub(crate) fn discarded_document(&self, uid: u64) -> bool {
+        self.scope == CloseScope::Quit
+            && self.guard.is_finished()
+            && !self.guard.is_cancelled()
+            && self.answered.iter().any(|answer| answer.uid == uid && answer.discard)
+    }
+
+    /// Whether every currently dirty document has an unchanged answer in this Quit guard.
+    pub(crate) fn answered_dirty_documents(&self, documents: &[&deckcraft_engine::DocState]) -> bool {
+        documents
+            .iter()
+            .filter(|doc| doc.is_dirty())
+            .all(|doc| self.answered.iter().any(|answer| answer.uid == doc.uid && std::sync::Arc::ptr_eq(&answer.doc, &doc.doc)))
     }
 
     /// Records the matching save's terminal outcome once for the closing pump.

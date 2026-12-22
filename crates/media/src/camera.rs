@@ -736,22 +736,38 @@ impl CameoRecorder {
             }
             return Ok(());
         }
-        let Some(src) = self.image.take() else { return Ok(()) };
-        let fitted = crate::encode::fitted_rgba(&src.rgba, src.width, src.height, self.width, self.height)?;
         let mut left = budget;
-        while self.written < want && left > 0 {
-            // The finished sample's own size decides: it is already encoded when the track says
-            // no, so a refusal ends the clip here — writing more would only change pictures the
-            // clip never holds.
-            if !self.track.push_rgba_capped(&fitted, self.byte_budget())? {
-                self.capped = Some(CameoCap::Bytes);
+        loop {
+            if self.written >= want || left == 0 {
                 break;
             }
-            self.note_written(&fitted);
-            self.written += 1;
-            left -= 1;
+            let boundary = if self.next_image.is_some() { self.target.min(want) } else { want };
+            if self.written >= boundary {
+                if let Some(next) = self.next_image.take() {
+                    self.image = Some(next);
+                    continue;
+                }
+                break;
+            }
+            let Some(src) = self.image.take() else { return Ok(()) };
+            let fitted = crate::encode::fitted_rgba(&src.rgba, src.width, src.height, self.width, self.height)?;
+            while self.written < boundary && left > 0 {
+                // The finished sample's own size decides: it is already encoded when the track says
+                // no, so a refusal ends the clip here — writing more would only change pictures the
+                // clip never holds.
+                if !self.track.push_rgba_capped(&fitted, self.byte_budget())? {
+                    self.capped = Some(CameoCap::Bytes);
+                    break;
+                }
+                self.note_written(&fitted);
+                self.written += 1;
+                left -= 1;
+            }
+            self.image = Some(src);
+            if self.capped == Some(CameoCap::Bytes) {
+                break;
+            }
         }
-        self.image = Some(src);
         if self.written >= self.target
             && let Some(next) = self.next_image.take()
         {
@@ -801,6 +817,11 @@ impl CameoRecorder {
             return Ok(Seal::Pending(self));
         }
         let frames = self.written;
+        let duration_ms = if self.capped == Some(CameoCap::Bytes) {
+            u32::try_from(frames.saturating_mul(1000) / u64::from(self.fps)).unwrap_or(duration_ms).min(duration_ms)
+        } else {
+            duration_ms
+        };
         let width = self.width;
         let height = self.height;
         let mp4 = self.track.finish()?;

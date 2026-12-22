@@ -106,9 +106,14 @@ impl DialogState {
         self.closing.as_ref().is_some_and(closing::Closing::in_progress)
     }
 
-    /// Whether the closing transaction holds a completed, uncancelled Quit discard decision.
-    pub(crate) fn discards_quit(&self) -> bool {
-        self.closing.as_ref().is_some_and(closing::Closing::discards_quit)
+    /// Whether no closing guard is live (absent or finished).
+    pub(crate) fn closing_finished(&self) -> bool {
+        self.closing.as_ref().is_none_or(closing::Closing::finished)
+    }
+
+    /// Whether the closing transaction explicitly discarded the take's owning document.
+    pub(crate) fn discarded_document(&self, uid: u64) -> bool {
+        self.closing.as_ref().is_some_and(|closing| closing.discarded_document(uid))
     }
 }
 

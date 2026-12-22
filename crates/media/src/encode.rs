@@ -117,7 +117,6 @@ impl H264Mp4Track {
         let pts = self.frames as i64;
         let frame = YuvFrame { y: &y, u: &u, v: &v, y_stride: self.width as usize, uv_stride: (self.width / 2) as usize };
         let packets = self.enc.encode(&frame, pts).map_err(|e| MediaError::Corrupt(e.to_string()))?;
-        self.frames += 1;
         // With no B-frames the encoder releases one access unit per picture; fold any it holds
         // into a single sample so the byte cap sees the whole picture.
         let size: usize = packets.iter().map(|p| p.data.len()).sum();
@@ -131,6 +130,7 @@ impl H264Mp4Track {
                 WriteSample { data: &p.data, duration: 1, composition_offset: (p.pts - p.dts).try_into().unwrap_or(i32::MAX), is_sync: p.keyframe };
             self.mux.write_sample(self.track, sample).map_err(mp4)?;
         }
+        self.frames += 1;
         self.bytes += size as u64;
         self.last_key = key;
         Ok((key, true))
