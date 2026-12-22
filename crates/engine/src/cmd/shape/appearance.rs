@@ -269,17 +269,19 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
     // Shapes whose effective line already gets a width from a style or placeholder must not have
     // a hard 1 pt override written over it.
     let inherited_widths: std::collections::HashSet<deckcraft_model::ShapeId> = if color.is_some() {
-        let doc = s.doc()?.doc.clone();
+        let st = s.doc()?;
+        let slide_index = st.selection.slide;
+        let doc = st.doc.clone();
         let mut set = std::collections::HashSet::new();
-        for sl in &doc.slides {
-            if let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&doc, sl) {
-                deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-                    let (line, _) = deckcraft_model::resolve::line(&ctx, sh);
-                    if line.width.is_some() {
-                        set.insert(sh.id);
-                    }
-                });
-            }
+        if let Some(sl) = doc.slides.get(slide_index)
+            && let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&doc, sl)
+        {
+            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                let (line, _) = deckcraft_model::resolve::line(&ctx, sh);
+                if line.width.is_some() {
+                    set.insert(sh.id);
+                }
+            });
         }
         set
     } else {

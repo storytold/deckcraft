@@ -95,7 +95,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 Shortcut::Record => {
                     let starting = rec.status == RecordStatus::Idle;
                     rec.toggle_record(show, now);
-                    if starting && rec.devices.mic.is_on() {
+                    if starting && rec.status == RecordStatus::Recording && rec.devices.mic.is_on() {
                         show.start_mic_capture(&mut app.services.mic);
                     }
                 }

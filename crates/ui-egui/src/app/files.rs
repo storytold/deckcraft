@@ -225,7 +225,9 @@ impl SlideApp {
                     } else {
                         let now = show.close_time();
                         let kept = crate::show::stage_detached_take(self, &mut show, now);
-                        self.stop_mic();
+                        if show.mic_tried {
+                            self.stop_mic();
+                        }
                         self.media.stop_owned(crate::media::Owner::Show);
                         if !kept.is_empty() {
                             self.set_status(format!("The closing presentation's take was kept{kept}"));

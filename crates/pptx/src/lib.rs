@@ -895,7 +895,9 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
                 if !p.is_empty() && !raw.contains(&format!("{p}:")) {
                     continue;
                 }
-                let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
+                let root_end = raw.find('>').map_or(raw.len(), |i| i + 1);
+                let root = &raw[..root_end];
+                let declared = if p.is_empty() { root.contains("xmlns=") } else { root.contains(&format!("xmlns:{p}=")) };
                 if declared || extra.contains(&format!(" xmlns:{p}=")) || (p.is_empty() && extra.contains(" xmlns=")) {
                     continue;
                 }
@@ -911,7 +913,9 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             }
         }
         if overflow {
-            continue;
+            // Keep the Cameo marker valid instead of discarding it when inherited bindings exceed
+            // the budget: keep the canonical empty live-feed extension only.
+            raw = "<alf:liveFeedProps xmlns:alf=\"http://schemas.microsoft.com/office/drawing/2021/livefeed\"/>".to_string();
         }
         if !extra.is_empty() {
             let prefix = feed_el.prefix();

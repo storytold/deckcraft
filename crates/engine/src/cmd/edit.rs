@@ -868,6 +868,15 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     if commands.iter().any(|c| c.get("id").and_then(Value::as_str).is_none()) {
         return Err(bad("edit.batch", "each command needs an `id`"));
     }
+    // Validate before settling an active gesture: an invalid request must not consume it.
+    if let Some(st) = s.active_mut()
+        && let Some(interaction) = st.interaction.take()
+    {
+        push_undo(
+            st,
+            HistoryEntry { label: interaction.label, doc: interaction.doc, selection: interaction.selection, vertex_kind: interaction.vertex_kind },
+        );
+    }
     let mut ran = 0usize;
     let mut failed: Vec<String> = Vec::new();
     for c in commands {

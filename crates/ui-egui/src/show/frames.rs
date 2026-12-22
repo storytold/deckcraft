@@ -734,6 +734,7 @@ fn prepare_transition(
         return;
     }
     let (slide, size) = (frame.key.slide, frame.key.size);
+    let ink_until_ms = show.recording_preview.then(|| ((now - show.slide_start).max(0.0) * 1000.0) as u32);
     if tr.kind == "morph"
         && let Some(from) = tr.from
         && let Some(a) = doc.slides.get(from)
@@ -750,6 +751,7 @@ fn prepare_transition(
             size: Some(size),
             state: Some(&state),
             threads: render_threads(),
+            ink_until_ms,
             ..Default::default()
         };
         let text: Vec<_> = morph

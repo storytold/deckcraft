@@ -173,7 +173,10 @@ impl Service {
         let load_failed = load_failure.is_some();
         if let ModelState::Ready { root, .. } = &state {
             let path = deckcraft_matte::manifest::MANIFEST.path_in(root);
-            if self.worker_path.as_deref() == Some(path.to_string_lossy().as_ref()) && load_failed {
+            if self.worker_path.as_deref() == Some(path.to_string_lossy().as_ref())
+                && self.worker_identity.as_ref() == identity.as_ref()
+                && load_failed
+            {
                 // A worker that already failed to load this path is the current answer even before
                 // a frame consumes its error: publish that failure now, keep the worker (so the
                 // file is not hashed again), and remember the path.
