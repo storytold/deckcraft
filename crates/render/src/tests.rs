@@ -3871,3 +3871,42 @@ fn metafile_scaled_viewport_places_each_sub_picture_in_its_half() {
     assert!(blue(img.get_pixel(150, 50)), "blue circle in the right half: {:?}", img.get_pixel(150, 50));
     assert!(img.get_pixel(100, 50)[3] < 128, "the circles don't meet in the middle: {:?}", img.get_pixel(100, 50));
 }
+
+#[test]
+fn bar_chart_long_category_labels_stay_inside_frame() {
+    let cases = [
+        (vec!["A rather long category label one", "A rather long category label two", "Short"], vec![Some(30.0), Some(20.0), Some(10.0)]),
+        (vec!["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Short"], vec![Some(30.0), Some(10.0)]),
+    ];
+    for (cats, vals) in cases {
+        let c = Chart {
+            kind: ChartType::Bar,
+            title: None,
+            legend: None,
+            categories: cats.iter().map(|s| (*s).to_string()).collect(),
+            series: vec![deckcraft_model::chart::Series { name: "Series 1".into(), values: vals, ..Default::default() }],
+            ..Default::default()
+        };
+        let sh =
+            Shape { id: ShapeId(910), xfrm: Some(Xfrm::new(100.0, 60.0, 500.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+        let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+        let is_ink = |x: u32, y: u32| {
+            let p = img.pixel(x, y);
+            p[0] < 235 || p[1] < 235 || p[2] < 235
+        };
+        for y in 60..460 {
+            for x in 0..99 {
+                assert!(!is_ink(x, y), "category label leaked outside chart frame at ({x}, {y}): {:?}", img.pixel(x, y));
+            }
+        }
+        let mut inside_ink = 0usize;
+        for y in 60..460 {
+            for x in 100..350 {
+                if is_ink(x, y) {
+                    inside_ink += 1;
+                }
+            }
+        }
+        assert!(inside_ink > 0, "expected category labels to render inside the chart frame");
+    }
+}

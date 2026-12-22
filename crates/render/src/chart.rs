@@ -204,6 +204,66 @@ pub(crate) struct LabelStyle {
     pub(crate) bold: bool,
 }
 
+fn measure_label_width(rctx: &Ctx, text: &str, size: f64) -> f64 {
+    let mut body = TextBody::from_text(text);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.wrap = Some(false);
+    for p in &mut body.paragraphs {
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size = Some(size);
+            run.props.bold = Some(false);
+        }
+    }
+    let shape = Shape { text: Some(body.clone()), ..Default::default() };
+    let opts = deckcraft_text::Opts {
+        rect: Rect::new(0.0, 0.0, 10_000.0, size * 2.0),
+        fields: &deckcraft_text::NoFields,
+        prompt_color: None,
+        no_shrink: true,
+    };
+    deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
+}
+
+fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
+    let LabelStyle { size, align, anchor, col, bold } = style;
+    let mut body = TextBody::from_text(text);
+    body.body.inset_l = Some(0.0);
+    body.body.inset_r = Some(0.0);
+    body.body.inset_t = Some(0.0);
+    body.body.inset_b = Some(0.0);
+    body.body.anchor = Some(anchor);
+    body.body.wrap = Some(true);
+    for p in &mut body.paragraphs {
+        p.props.align = Some(align);
+        p.props.bullet = Some(Bullet::None);
+        p.props.margin_left = Some(0.0);
+        p.props.indent = Some(0.0);
+        for run in &mut p.runs {
+            run.props.size = Some(size);
+            run.props.bold = Some(bold);
+            run.props.fill = Some(Fill::solid(ColorRef::rgb(col)));
+        }
+    }
+    let tmp = Shape { text: Some(body.clone()), ..Default::default() };
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&r.to_path(0.1));
+    crate::draw_text(
+        ctx,
+        rctx,
+        &tmp,
+        &body,
+        m,
+        &deckcraft_text::Opts { rect: r, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
+    );
+    ctx.pop_layer();
+}
+
 pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
     let LabelStyle { size, align, anchor, col, bold } = style;
     let mut body = TextBody::from_text(text);
@@ -402,8 +462,16 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
     let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
     area = draw_axis_titles(ctx, rctx, &AxisTitleDrawing { chart: c, transform: m, base, text_color: text_col, horiz }, area);
+    // For horizontal bar charts, size the left gutter from the measured category labels first so
+    // the value-axis tick count and plot area reflect the real remaining width.
+    let horiz_gutter = if horiz {
+        let max_w = c.categories.iter().map(|n| measure_label_width(rctx, n, base)).fold(0.0_f64, f64::max);
+        clamp_soft(max_w + base * 0.8, base * 4.5, area.width() * 0.5)
+    } else {
+        0.0
+    };
     // As many major units as the value axis has room for labels (PowerPoint's automatic unit).
-    let axis_len = if horiz { area.width() - base * 4.5 } else { area.height() - base * 1.8 };
+    let axis_len = if horiz { (area.width() - horiz_gutter).max(1.0) } else { area.height() - base * 1.8 };
     let max_intervals = (axis_len / if horiz { base * 6.0 } else { base * 1.9 }).floor().clamp(2.0, 12.0) as usize;
     // A logarithmic axis is scaled in exponents of its base.
     let log = c.log_axis_scale(max_intervals).map(|sc| (c.y_log_base.unwrap_or(10.0), sc));
@@ -425,7 +493,7 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         vals.iter().map(|v| c.axis_label(sec, *v).chars().count()).max().unwrap_or(1) as f64 * base * 0.55 + base * 0.6
     };
     let gutter = if horiz {
-        base * 4.5
+        horiz_gutter
     } else if c.y_hidden {
         base * 0.5
     } else {
@@ -858,12 +926,14 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {
-            label(
+            let half_h = (band * 0.48).max(base);
+            let label_rect = Rect::new(area.x0, (mid - half_h).max(area.y0), (plot.x0 - base * 0.4).max(area.x0 + 1.0), (mid + half_h).min(area.y1));
+            draw_clipped_wrapped_label(
                 ctx,
                 rctx,
                 m,
                 name,
-                Rect::new(area.x0, mid - base, plot.x0 - base * 0.4, mid + base),
+                label_rect,
                 LabelStyle { size: base, align: Align::Right, anchor: Anchor::Middle, col: text_col, bold: false },
             );
         } else {
