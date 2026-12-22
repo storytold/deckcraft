@@ -2495,6 +2495,153 @@ fn editing_a_cell_ends_the_selected_cell_range() {
 }
 
 #[test]
+fn table_cell_range_ends_when_its_table_is_no_longer_selected() {
+    let mut s = session();
+    let first = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let second = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [second]})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    assert_eq!(table_of(&s, second).style, "grid");
+    assert_ne!(table_of(&s, first).style, "grid");
+
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    let inserted = s.execute("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    let id = deckcraft_model::ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    assert_eq!(table_of(&s, id).style, "grid");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(table_of(&s, id).style, "grid");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, id).style, "grid");
+}
+
+#[test]
+fn named_table_cell_formatting_ignores_another_tables_range_or_caret() {
+    use deckcraft_model::text::{Align, Anchor};
+    for caret in [false, true] {
+        let mut s = session();
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let original = serde_json::to_value(table_of(&s, source)).unwrap();
+        for (cmd, params) in [
+            ("table.cellFill", json!({"id": target, "none": true})),
+            ("table.cellMargins", json!({"id": target, "left": 21})),
+            ("table.cellAlign", json!({"id": target, "anchor": "bottom", "align": "center"})),
+            ("table.borders", json!({"id": target, "which": "all"})),
+        ] {
+            s.execute(cmd, &params).unwrap();
+        }
+        let t = table_of(&s, target);
+        for row in &t.rows {
+            for cell in &row.cells {
+                assert!(matches!(cell.fill, Some(deckcraft_model::Fill::None)));
+                assert_eq!(cell.margins.unwrap()[0], 21.0);
+                assert_eq!(cell.anchor, Some(Anchor::Bottom));
+                assert!(cell.text.paragraphs.iter().all(|p| p.props.align == Some(Align::Center)));
+                assert!(cell.borders.iter().all(Option::is_some));
+            }
+        }
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), original);
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn named_table_indices_ignore_another_tables_range_or_caret() {
+    for caret in [false, true] {
+        let mut s = session();
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let source_before = serde_json::to_value(table_of(&s, source)).unwrap();
+        s.execute("table.rowHeight", &json!({"id": target, "height": 55})).unwrap();
+        s.execute("table.columnWidth", &json!({"id": target, "width": 77})).unwrap();
+        let t = table_of(&s, target);
+        assert_eq!((t.rows[0].height, t.rows[1].height), (55.0, 40.0));
+        assert_eq!(t.cols, vec![77.0, 100.0]);
+        s.execute("table.deleteRow", &json!({"id": target})).unwrap();
+        s.execute("table.deleteColumn", &json!({"id": target})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection, "editing the smaller named table must not clamp the source caret");
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), source_before);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).n_cols(), 2);
+        assert_eq!(s.doc().unwrap().selection, selection);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn table_merge_and_split_only_use_the_target_tables_selection() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    assert!(s.execute("table.merge", &json!({"id": target})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+    assert_eq!(s.doc().unwrap().selection, selection);
+    assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history);
+    s.execute("table.merge", &json!({"id": target, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1]})).unwrap();
+    s.execute("table.split", &json!({"id": target})).unwrap();
+    assert_eq!(table_of(&s, target).cell(0, 0).unwrap().grid_span, 1);
+    assert_eq!(text_sel(&s).unwrap().cell, Some((1, 1)));
+    // A range still formats and merges its own table.
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("table.cellFill", &json!({"none": true})).unwrap();
+    let t = table_of(&s, source);
+    assert!(t.cell(0, 0).unwrap().fill.is_some() && t.cell(0, 1).unwrap().fill.is_some());
+    assert!(t.cell(1, 0).unwrap().fill.is_none() && t.cell(1, 1).unwrap().fill.is_none());
+    s.execute("table.merge", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).cell(0, 0).unwrap().grid_span, 2);
+}
+
+#[test]
+fn invalid_named_table_edits_keep_other_tables_selection_data_and_history() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("table.rowHeight", &json!({"id": source, "row": 0, "height": 55})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    let doc = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    for (cmd, params) in [
+        ("table.cellFill", json!({"id": u32::MAX, "none": true})),
+        ("table.deleteRow", json!({"id": u32::MAX})),
+        ("table.rowHeight", json!({"id": u32::MAX, "height": 70})),
+        ("table.merge", json!({"id": u32::MAX, "from": [0, 0], "to": [0, 1]})),
+    ] {
+        assert!(s.execute(cmd, &params).is_err(), "{cmd}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "{cmd}");
+        assert_eq!(s.doc().unwrap().selection, selection, "{cmd}");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "{cmd}");
+    }
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).rows[0].height, 55.0);
+}
+
+#[test]
 fn dragging_across_cells_selects_a_range_of_cells() {
     let mut s = session();
     let id = table_at(&mut s, &[100.0, 100.0, 100.0], json!([["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]]));
@@ -7038,7 +7185,7 @@ fn table_resize_rejects_a_row_or_column_past_the_table() {
 #[test]
 fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
     let mut s = session();
-    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    // Out-of-range implicit indices are diagnosed only for the table that owns the range.
     let target = table_at(&mut s, &[100.0], json!([["e"]]));
     let check = |s: &mut Session, row_error: &str, column_error: &str| {
         let before = s.doc().unwrap();
@@ -7056,7 +7203,7 @@ fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
         }
     };
 
-    s.execute("table.selectCells", &json!({"id": source.0, "from": [1, 1]})).unwrap();
+    s.execute("table.selectCells", &json!({"id": target.0, "from": [1, 1]})).unwrap();
     check(&mut s, "the selected cell's row 1 is out of range", "the selected cell's column 1 is out of range");
 
     s.execute("edit.deselect", &json!({})).unwrap();
