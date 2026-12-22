@@ -435,9 +435,8 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
                 let mut members = Vec::new();
                 regroup_members(root.children(), &provenance.ids, &mut members, 0);
                 if !members.iter().any(|id| {
-                    deckcraft_model::find_shape(current, *id).is_some_and(|sh| {
-                        sh.id == *selected || deckcraft_model::find_shape(sh.children(), *selected).is_some()
-                    })
+                    deckcraft_model::find_shape(current, *id)
+                        .is_some_and(|sh| sh.id == *selected || deckcraft_model::find_shape(sh.children(), *selected).is_some())
                 }) {
                     continue;
                 }
@@ -455,13 +454,7 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
         if plans.iter().any(|p| p.members.iter().any(|id| members.contains(id))) {
             return Err(bad("arrange.regroup", "the former groups overlap"));
         }
-        plans.push(RegroupPlan {
-            before: entry.doc.clone(),
-            selection: page,
-            ungrouped: provenance.ids.clone(),
-            group,
-            members,
-        });
+        plans.push(RegroupPlan { before: entry.doc.clone(), selection: page, ungrouped: provenance.ids.clone(), group, members });
     }
     s.edit(|doc, sel| {
         let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.regroup", "no slide"))?;
@@ -601,11 +594,7 @@ fn restore_regroup_tree(
     // A restored subtree occupies its frontmost surviving member's position, like Group.
     // Contiguous member sets keep their complete current order, including nested subtrees.
     children.sort_unstable_by(|a, b| stacking.get(&a.id).cmp(&stacking.get(&b.id)));
-    let rank = children
-        .last()
-        .and_then(|sh| stacking.get(&sh.id))
-        .copied()
-        .ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
+    let rank = children.last().and_then(|sh| stacking.get(&sh.id)).copied().ok_or_else(|| bad("arrange.regroup", "nothing to regroup"))?;
     stacking.insert(original.id, rank);
     if group_depth(&children) + depth + 1 > MAX_GROUP_DEPTH {
         return Err(bad("arrange.regroup", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));

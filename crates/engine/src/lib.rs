@@ -790,10 +790,7 @@ impl Session {
                 }
             } else {
                 let notes_before = (id == "slide.notes" && st.notes_run.is_some()).then(|| old.clone());
-                push_undo(
-                    st,
-                    HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone(), ungrouped },
-                );
+                push_undo(st, HistoryEntry { label: spec.label.to_string(), doc: old, selection: sel, vertex_kind: vertex_kind.clone(), ungrouped });
                 st.notes_before = notes_before;
                 // The text as typed, before AutoCorrect changed it: its own step, undone first.
                 if let Some((doc, selection)) = autocorrected.filter(|(doc, _)| !Arc::ptr_eq(doc, &st.doc)) {
