@@ -132,12 +132,12 @@ pub fn style_of_in(pres: &deckcraft_model::Presentation, slide: usize, sh: &Shap
 
 /// The style `sh` currently matches, from already-resolved frame and effects.
 fn style_from(sh: &Shape, line: Option<&Line>, effects: Option<&Effects>) -> Option<&'static str> {
-    let preset = sh.geom.preset_name()?;
     let no_line = line.is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
     let no_effects = effects.is_none_or(|e| *e == Effects::default());
     if no_line && no_effects {
         return Some("none");
     }
+    let preset = sh.geom.preset_name()?;
     STYLES
         .iter()
         .find(|st| {

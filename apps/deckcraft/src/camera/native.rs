@@ -334,9 +334,12 @@ fn jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
 /// Pack RGB8/RGBA8 rows at the reported stride into the tightly packed RGBA the preview needs.
 /// The pinned `cameras` converter copies the plane verbatim for these formats and ignores stride.
 fn compact_rgba(width: usize, height: usize, stride: usize, format: cameras::PixelFormat, data: &[u8]) -> Option<Vec<u8>> {
-    let (pixel, row) = match format {
-        cameras::PixelFormat::Rgb8 => (3, width.checked_mul(3)?),
-        cameras::PixelFormat::Rgba8 => (4, width.checked_mul(4)?),
+    let (pixel, row, bgr) = match format {
+        cameras::PixelFormat::Rgb8 => (3, width.checked_mul(3)?, false),
+        cameras::PixelFormat::Rgba8 => (4, width.checked_mul(4)?, false),
+        // The Linux backend labels packed V4L2 BGR3 as Bgra8; a stride of 3 bytes per pixel
+        // distinguishes it from a real BGRA plane, which the pinned converter handles.
+        cameras::PixelFormat::Bgra8 if stride > 0 && stride == width.checked_mul(3)? => (3, width.checked_mul(3)?, true),
         _ => return None,
     };
     let stride = if stride == 0 { row } else { stride };
@@ -348,7 +351,11 @@ fn compact_rgba(width: usize, height: usize, stride: usize, format: cameras::Pix
         let line = &data[y * stride..y * stride + row];
         if pixel == 3 {
             for px in line.chunks_exact(3) {
-                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                if bgr {
+                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
             }
         } else {
             out.extend_from_slice(line);

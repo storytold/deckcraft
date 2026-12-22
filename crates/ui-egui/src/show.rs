@@ -1296,7 +1296,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             } else {
                 head = std::mem::take(&mut entry.2);
             }
-            let room = narration_sample_cap().saturating_sub(head.len());
+            let room = narration_room(rate, head.len());
             if samples.len() > room {
                 show.narration_cut = true;
             }

@@ -886,13 +886,18 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         if raw.is_empty() {
             continue;
         }
+        let nv_pic_pr = pic.child(craft_xml::Local("nvPicPr"));
         let background = feed_el.elements().filter(|props| props.local() == "backgroundProps").find_map(|props| {
-            if !resolves_to_livefeed(props.prefix(), &[props, feed_el, ext, &el]) {
+            let mut chain: Vec<&craft_xml::El> = vec![props, feed_el, ext, &el];
+            chain.extend(nv_pic_pr);
+            if !resolves_to_livefeed(props.prefix(), &chain) {
                 return None;
             }
             props.elements().find_map(|child| {
                 let mode = deckcraft_model::CameraBackgroundMode::from_xml_name(child.local())?;
-                resolves_to_livefeed(child.prefix(), &[child, props, feed_el, ext, &el]).then(|| deckcraft_model::CameraBackground::new(mode))
+                let mut chain: Vec<&craft_xml::El> = vec![child, props, feed_el, ext, &el];
+                chain.extend(nv_pic_pr);
+                resolves_to_livefeed(child.prefix(), &chain).then(|| deckcraft_model::CameraBackground::new(mode))
             })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };

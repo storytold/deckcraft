@@ -574,7 +574,9 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     if let Some(show) = app.show.as_mut() {
         show.rehearse |= rehearse;
         show.record = record && !preview;
-        show.recording_preview = preview;
+        // A transition-only control call is a preview of the transition, not a recording replay:
+        // it must not filter ink or change narration policy.
+        show.recording_preview = preview && !transition_preview;
         if show.record {
             show.begin_recording(ctx.input(|input| input.time));
             // The shell's Record button sets this too: save_take gates on it, so a control-only

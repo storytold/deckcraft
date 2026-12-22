@@ -389,6 +389,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         && show.mic_ok
         && let Some(error) = app.services.mic.as_ref().and_then(|mic| mic.failure())
     {
+        // Queued samples belong to the take even though the device just failed.
+        crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         show.mic_ok = false;
         show.mic_error = Some(error);
         show.mute_narration(now - show.slide_start);
