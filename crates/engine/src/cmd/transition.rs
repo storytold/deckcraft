@@ -162,6 +162,10 @@ fn sound(s: &mut Session, p: &Value) -> Result<Value> {
     if !wants_file {
         // Only Loop Until Next Sound changes.
         let Some(l) = looping else { return Err(bad("transition.sound", "give `path`, `data`, `builtin`, `none`, `stopPrevious` or `loop`")) };
+        let slides = &s.doc()?.doc.slides;
+        if l && !list.iter().any(|&i| slides.get(i).is_some_and(|sl| sl.transition.as_ref().is_some_and(|t| t.sound.is_some()))) {
+            return Err(bad("transition.sound", "the slide has no transition sound to loop"));
+        }
         edit_all(s, &|t| t.sound_loop = l && t.sound.is_some())?;
         return Ok(json!({"loop": l}));
     }
@@ -224,6 +228,16 @@ mod tests {
     use serde_json::json;
 
     use crate::Session;
+
+    #[test]
+    fn looping_without_a_transition_sound_is_refused() {
+        let mut s = Session::with_new();
+        assert!(s.execute("transition.sound", &json!({"loop": true})).is_err());
+        assert!(s.doc().expect("doc").doc.slides.iter().all(|sl| sl.transition.is_none()));
+        s.execute("transition.sound", &json!({"builtin": "chime"})).expect("sound");
+        s.execute("transition.sound", &json!({"loop": true})).expect("loop");
+        assert!(s.doc().expect("doc").doc.slides.first().and_then(|sl| sl.transition.as_ref()).is_some_and(|t| t.sound_loop));
+    }
 
     #[test]
     fn invalid_index_params_are_rejected_not_defaulted_to_selection() {
