@@ -205,6 +205,23 @@ impl CanvasTool for ShowTool<'_> {
             if self.show.record && !self.show.recording_preview {
                 let (w, h) = (self.doc.slide_size.width.max(1.0), self.doc.slide_size.height.max(1.0));
                 let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
+                if self.show.ink_strokes.last().is_none() {
+                    // Pause stashed the gesture that was under the pointer; a resumed drag starts
+                    // a fresh stroke so its post-resume points stay in the take.
+                    let now = self.time(cx);
+                    let mode = self.show.ink_mode();
+                    let stroke = crate::show::InkStroke {
+                        slide: self.show.state.slide,
+                        points: Vec::new(),
+                        mode,
+                        color: self.show.ink_color(),
+                        width: ink_width(mode),
+                        at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                        in_take: self.show.capturing && self.show.record_paused_at.is_none(),
+                    };
+                    self.show.ink_strokes.push(stroke.clone());
+                    self.show.ink_display.push(stroke);
+                }
                 for stroke in [self.show.ink_strokes.last_mut(), self.show.ink_display.last_mut()].into_iter().flatten() {
                     if stroke.points.last() != Some(&p) {
                         stroke.points.push(p);
