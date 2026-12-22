@@ -9,8 +9,9 @@ use deckcraft_model::{ColorRef, Effects, Fill, Geom, Line, ShapeId, ShapeStyle};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, current_shapes, edit_geometry, edit_shapes, f64_param,
-    has_selection, has_slide, id_param, ok, opt_usize_param, require_any, str_param, target_selection, targets, usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, command_space_targets, current_shapes,
+    edit_command_positions, edit_geometry, edit_shapes, f64_param, has_selection, has_slide, id_param, ok, opt_usize_param, require_any,
+    str_param, target_selection, targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -214,12 +215,15 @@ pub fn specs() -> Vec<CommandSpec> {
 fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (f64_param(p, "dx"), f64_param(p, "dy"));
     let (ax, ay) = (f64_param(p, "x"), f64_param(p, "y"));
-    edit_geometry(s, p, "shape.move", |sh| {
-        if let Some(x) = sh.xfrm.as_mut() {
-            x.x = clamp_pos(ax.unwrap_or(x.x) + dx.unwrap_or(0.0));
-            x.y = clamp_pos(ay.unwrap_or(x.y) + dy.unwrap_or(0.0));
-        }
-        Ok(())
+    let (target, targets) = command_space_targets(s, p, "shape.move")?;
+    edit_command_positions(s, &target, "shape.move", &targets, |sh| {
+        let delta = sh.local_delta("shape.move", dx.unwrap_or(0.0), dy.unwrap_or(0.0))?;
+        // Absolute positions are containing-space coordinates (also used by the format pane).
+        // Relative moves and keyboard nudges, unlike those positions, are slide-point vectors.
+        Ok(deckcraft_geom::Point::new(
+            clamp_pos(ax.unwrap_or(sh.xfrm.x) + delta.x),
+            clamp_pos(ay.unwrap_or(sh.xfrm.y) + delta.y),
+        ))
     })
 }
 

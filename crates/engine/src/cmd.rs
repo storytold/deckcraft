@@ -587,6 +587,110 @@ pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&m
     edit_shapes_inner(s, &with_param(p, "ids", Value::from(free)), cmd, true, f)
 }
 
+/// A command target's containing-space box and its mapping to/from slide points. Keep these
+/// mappings from before the edit: refitting one member must not change another member's delta.
+pub(crate) struct CommandSpaceTarget {
+    pub id: ShapeId,
+    pub xfrm: Xfrm,
+    pub locked: bool,
+    to_slide: deckcraft_geom::Affine,
+    from_slide: deckcraft_geom::Affine,
+}
+
+impl CommandSpaceTarget {
+    pub fn bounds(&self, cmd: &str) -> Result<deckcraft_geom::Rect> {
+        let x = self.xfrm;
+        // Transform the actual corners, not the containing-space AABB: rotated members inside
+        // nonuniformly scaled/rotated ancestors can have a sheared slide-space frame.
+        let b = (self.to_slide * x.affine()).transform_rect_bbox(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h));
+        if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) {
+            Ok(b)
+        } else {
+            Err(bad(cmd, "the object's slide-space bounds are not finite"))
+        }
+    }
+
+    pub fn local_delta(&self, cmd: &str, dx: f64, dy: f64) -> Result<deckcraft_geom::Vec2> {
+        let [a, b, c, d, _, _] = self.from_slide.as_coeffs();
+        // A displacement is a vector: do not apply the inverse's translation (or subtract two
+        // translated points, which loses small deltas for far-away groups).
+        let delta = deckcraft_geom::Vec2::new(a * dx + c * dy, b * dx + d * dy);
+        if delta.x.is_finite() && delta.y.is_finite() {
+            Ok(delta)
+        } else {
+            Err(bad(cmd, "the displacement cannot be mapped into the group"))
+        }
+    }
+}
+
+/// Resolve the complete target set before mutation, including explicit off-screen slide targets.
+/// Locked objects remain reference objects for arrangement, but are never moved.
+pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str) -> Result<(crate::Selection, Vec<CommandSpaceTarget>)> {
+    let mut ids = targets(s, p)?;
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.retain(|id| seen.insert(*id));
+    if ids.is_empty() {
+        return Err(bad(cmd, "no shapes selected"));
+    }
+    let target = target_selection(s, p, cmd)?;
+    let st = s.doc()?;
+    let shapes = current_shapes(&st.doc, &target).ok_or_else(|| bad(cmd, "no slide"))?;
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let (shape, to_slide) = crate::connect::locate(&st.doc, &target, shapes, id).ok_or_else(|| bad(cmd, format!("no shape {id}")))?;
+        let mut overlapping = false;
+        deckcraft_model::walk(shape.children(), &mut |child, _| overlapping |= seen.contains(&child.id));
+        if overlapping {
+            return Err(bad(cmd, "cannot move a group and its member in the same command"));
+        }
+        let xfrm = xfrm_of(&st.doc, &target, shape);
+        let from_slide = to_slide.inverse();
+        let determinant = to_slide.determinant();
+        if ![xfrm.x, xfrm.y, xfrm.w, xfrm.h, xfrm.rot].iter().all(|v| v.is_finite())
+            || !to_slide.as_coeffs().iter().all(|v| v.is_finite())
+            || !from_slide.as_coeffs().iter().all(|v| v.is_finite())
+            || !determinant.is_finite()
+            || determinant == 0.0
+        {
+            return Err(bad(cmd, "the object's group transform is collapsed or not finite"));
+        }
+        out.push(CommandSpaceTarget { id, xfrm, locked: shape.locked, to_slide, from_slide });
+    }
+    if out.iter().all(|x| x.locked) {
+        return Err(bad(cmd, "the object is locked"));
+    }
+    Ok((target, out))
+}
+
+/// Plan every containing-space position before opening the normal refit/reroute transaction.
+pub(crate) fn edit_command_positions(
+    s: &mut Session,
+    target: &crate::Selection,
+    cmd: &str,
+    targets: &[CommandSpaceTarget],
+    position: impl Fn(&CommandSpaceTarget) -> Result<deckcraft_geom::Point>,
+) -> Result<Value> {
+    let updates: Vec<(ShapeId, Xfrm)> = targets
+        .iter()
+        .filter(|x| !x.locked)
+        .map(|x| {
+            let p = position(x)?;
+            if !p.x.is_finite() || !p.y.is_finite() {
+                return Err(bad(cmd, "the object's new position is not finite"));
+            }
+            Ok((x.id, Xfrm { x: p.x, y: p.y, ..x.xfrm }))
+        })
+        .collect::<Result<_>>()?;
+    s.edit_with_reroute_selection(Some(target), |doc, _| {
+        let shapes = crate::shapes_mut(doc, target).ok_or_else(|| bad(cmd, "no slide"))?;
+        for (id, xfrm) in &updates {
+            let shape = deckcraft_model::find_shape_mut(shapes, *id).ok_or_else(|| bad(cmd, format!("no shape {id}")))?;
+            shape.xfrm = Some(*xfrm);
+        }
+        Ok(Value::from(updates.len()))
+    })
+}
+
 pub(crate) fn current_shapes<'a>(doc: &'a deckcraft_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<deckcraft_model::Shape>> {
     match sel.target {
         crate::Target::Slides => doc.slides.get(sel.slide).map(|s| &s.shapes),

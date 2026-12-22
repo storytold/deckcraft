@@ -1547,6 +1547,45 @@ fn arrangement_across_group_spaces_uses_the_selection_slide_span() {
 }
 
 #[test]
+fn grouped_member_distribution_spans_the_slide_in_both_directions() {
+    for horizontal in [true, false] {
+        let (mut s, [a, _, c, _, _]) = command_space_fixture();
+        let ids = [a, c];
+        let size = s.doc().unwrap().doc.slide_size;
+        s.execute("arrange.distribute", &json!({"ids": ids, "dir": if horizontal { "horizontal" } else { "vertical" }, "to": "slide"})).unwrap();
+        let span = command_space_bounds(&s, a).union(command_space_bounds(&s, c));
+        let (start, end, extent) = if horizontal { (span.x0, span.x1, size.width) } else { (span.y0, span.y1, size.height) };
+        assert!(start.abs() < 1e-6 && (end - extent).abs() < 1e-6, "{span:?}");
+    }
+}
+
+#[test]
+fn command_space_edits_leave_locked_group_members_unchanged() {
+    for (command, params) in [
+        ("shape.move", json!({"dx": 13, "dy": -9})),
+        ("arrange.align", json!({"edge": "left", "to": "slide"})),
+        ("arrange.distribute", json!({"dir": "vertical", "to": "slide"})),
+    ] {
+        let (mut s, [a, b, _, _, _]) = command_space_fixture();
+        let slide = s.doc().unwrap().selection.slide;
+        let before = command_space_sites(&s, a, slide);
+        {
+            let st = s.doc_mut().unwrap();
+            let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+            deckcraft_model::find_shape_mut(shapes, ShapeId(u32::try_from(a).unwrap())).unwrap().locked = true;
+        }
+        let mut params = params;
+        params["ids"] = json!([a, b]);
+        s.execute(command, &params).unwrap();
+        assert!(before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (*p - q).hypot() < 1e-6), "{command} moved a locked member");
+        params["ids"] = json!([a]);
+        let revision = s.doc().unwrap().revision;
+        assert!(s.execute(command, &params).is_err());
+        assert_eq!(s.doc().unwrap().revision, revision);
+    }
+}
+
+#[test]
 fn command_space_failures_refuse_all_targets_before_mutation() {
     for command in ["shape.move", "arrange.align", "arrange.distribute"] {
         for failure in ["collapsed", "nonfinite", "overlap"] {
