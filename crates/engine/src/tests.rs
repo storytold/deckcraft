@@ -1609,6 +1609,39 @@ fn command_space_failures_refuse_all_targets_before_mutation() {
 }
 
 #[test]
+fn position_commands_preserve_a_grown_tables_stored_frame() {
+    use deckcraft_geom::{Point, Rect, Vec2};
+    let mut s = session();
+    let id = table_at(&mut s, &[80.0], json!([["first\nsecond\nthird"]]));
+    s.execute("table.rowHeight", &json!({"id": id, "row": 0, "height": 4.0})).unwrap();
+    s.execute("shape.rotate", &json!({"ids": [id], "deg": 37})).unwrap();
+    s.edit(|doc, sel| {
+        let shapes = crate::shapes_mut(doc, sel).unwrap();
+        deckcraft_model::find_shape_mut(shapes, id).unwrap().xfrm.as_mut().unwrap().flip_v = true;
+        Ok(())
+    }).unwrap();
+    let frame = |s: &Session| {
+        let st = s.doc().unwrap();
+        cmd::table::table_frame(st, st.shape(id).unwrap()).unwrap()
+    };
+    assert!(frame(&s).height() > s.doc().unwrap().shape(id).unwrap().xfrm.unwrap().h);
+    let corners = |s: &Session| {
+        let f = frame(s);
+        [f.affine * Point::ZERO, f.affine * Point::new(f.width(), f.height())]
+    };
+    let before = corners(&s);
+    s.execute("shape.move", &json!({"id": id, "dx": 0, "dy": 0})).unwrap();
+    assert!(before.iter().zip(corners(&s)).all(|(a, b)| (b - *a).hypot() < 1e-6), "zero movement changed the rendered table frame");
+    let delta = Vec2::new(13.0, -7.0);
+    s.execute("shape.move", &json!({"id": id, "dx": delta.x, "dy": delta.y})).unwrap();
+    assert!(before.iter().zip(corners(&s)).all(|(a, b)| (b - *a - delta).hypot() < 1e-6), "a position update also resized or recentered the table");
+    s.execute("arrange.align", &json!({"ids": [id], "edge": "left", "to": "slide"})).unwrap();
+    let f = frame(&s);
+    let bounds = f.affine.transform_rect_bbox(Rect::new(0.0, 0.0, f.width(), f.height()));
+    assert!(bounds.x0.abs() < 1e-6, "alignment must measure the drawn rows around the stored transform");
+}
+
+#[test]
 fn align_and_distribute() {
     let mut s = session();
     let mut ids = vec![];
