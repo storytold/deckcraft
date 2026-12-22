@@ -1242,6 +1242,30 @@ fn group_ungroup_roundtrip_positions() {
     assert!((v["box"]["x"].as_f64().unwrap() - 310.0).abs() < 1e-6, "{v}");
 }
 
+/// A group's own animations go with it when it is ungrouped, as when it is deleted, and effects it
+/// triggered join the main sequence. Before, they stayed on the slide for a shape that no longer
+/// existed: the slide show still waited for clicks that played nothing.
+#[test]
+fn ungrouping_drops_the_groups_animations() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    let g = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.execute("animation.add", &json!({"effect": "spin", "ids": [g]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "fade", "ids": [c]})).unwrap();
+    s.execute("animation.timing", &json!({"index": 1, "trigger": g})).unwrap();
+    let before = s.execute("animation.get", &json!({})).unwrap();
+    s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+    let after = s.execute("animation.get", &json!({})).unwrap();
+    let after = after.as_array().unwrap();
+    assert!(after.iter().all(|x| x["shape"] != json!(g)), "{after:?}");
+    assert!(after.iter().any(|x| x["shape"] == json!(c) && x["trigger"].is_null()), "{after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
+}
+
 /// Ungrouping a group inside another group frees its shapes into the outer group, in its place
 /// in the outer group's order, drawn where they were, and selects them. Before, arrange.ungroup
 /// looked only at the slide's top level: it answered `{ids: []}` and changed nothing.
