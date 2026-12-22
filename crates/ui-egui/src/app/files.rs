@@ -639,6 +639,12 @@ impl SlideApp {
                         continue;
                     }
                     let owner = if show_owns { media::Owner::Show } else { media::Owner::Editor };
+                    if owner == media::Owner::Editor && self.session.active().is_some_and(|d| d.selection.slide != index) {
+                        let message = "The media slide is no longer selected";
+                        self.set_status(message);
+                        self.queued_start_error = Some(message.into());
+                        continue;
+                    }
                     let target = crate::media::media_shape_clip_on(&doc, index, shape);
                     if target.as_ref().is_none_or(|t| t.media != media) {
                         let message = "The media shape changed before its queued action could run";

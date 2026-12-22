@@ -510,9 +510,17 @@ impl MediaHost {
         let vk = (doc_uid, id);
         let live = self.owners.get(&vk);
         let live_matches = live.is_some_and(|owned| owned.clip.media == clip.media);
-        if let Some(owned) = live
-            && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id) || owned.owner == Owner::Show && owner == Owner::Editor)
-        {
+        let retire_editor = live.is_some_and(|owned| {
+            owned.owner == Owner::Editor && owner == Owner::Editor && (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id))
+        });
+        let reject = live.is_some_and(|owned| {
+            (owned.clip.media != clip.media || owned.slide.is_some_and(|s| s != slide_id) || owned.owner == Owner::Show && owner == Owner::Editor)
+                && !retire_editor
+        });
+        if retire_editor {
+            self.stop_in(doc_uid, id);
+        }
+        if reject {
             return false;
         }
         let t = ms.map(|v| v as f64 / 1000.0);

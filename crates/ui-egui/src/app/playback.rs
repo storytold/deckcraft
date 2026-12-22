@@ -169,6 +169,9 @@ impl SlideApp {
                         self.stop_mic();
                     }
                     self.media.stop_owned(crate::media::Owner::Show);
+                    if let Some(host) = self.services.presenter.as_mut() {
+                        host.close();
+                    }
                     return;
                 }
             },

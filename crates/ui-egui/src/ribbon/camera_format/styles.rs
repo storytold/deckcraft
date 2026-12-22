@@ -4,7 +4,8 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{effects_menu, outline_menu, shapes_gallery_presets};
+use super::super::galleries::{effects_menu, mask_gallery, outline_menu};
+use super::{all_selected_cameos, selected_cameo_ids};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -21,7 +22,14 @@ use serde_json::json;
 pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     // `style_of` is `None` when Camera Border or Camera Effects made the Cameo match no preset:
     // leave the gallery unselected then, instead of lighting up the "No Style" tile.
-    let current: Option<String> = app.session.active().and_then(|d| d.selected_shapes().first().and_then(|sh| style_of(sh))).map(str::to_owned);
+    let current: Option<String> = app.session.active().and_then(|d| {
+        let selected = d.selected_shapes();
+        let mut styles = selected.iter().map(|sh| style_of(sh));
+        let first = styles.next().flatten();
+        (first.is_some() && styles.all(|style| style == first)).then(|| first.unwrap_or_default().to_owned())
+    });
+    let ids = selected_cameo_ids(app);
+    let all_cameos = all_selected_cameos(app);
     row.group(RibbonGroup::new("camera.styles", "Camera Styles", Icon::QuickStyles.id().into()), |ui| {
         let paints: Vec<_> = (0..STYLES.len()).map(|i| move |cx: &ContentPainterCx<'_>, r: Rect| paint_style(cx, r, i)).collect();
         let items: Vec<_> = STYLES
@@ -40,21 +48,27 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .show(ui);
         let opener = Button::new("Camera\nShape").icon(Icon::Shapes.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
         Menu::new("Camera Shape").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
-            if let Some(preset) = shapes_gallery_presets(ui, cx) {
-                let _ = app.run("shape.change", json!({"preset": preset}));
+            if let Some(preset) = mask_gallery(ui, cx) {
+                let _ = app.run("shape.change", json!({"preset": preset, "ids": ids.clone()}));
                 cx.request_close();
             }
         });
-        SplitButton::<()>::command(
-            CommandRef::with_params("shape.line", json!({"color": "#ffffff", "width": 2.0})),
-            SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder"))),
-        )
-        .label("Camera Border")
-        .arrangement(Arrangement::Stacked)
-        .icon(Icon::ShapeOutline.id())
-        .show(ui);
-        let opener = Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
-        Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+        if all_cameos {
+            SplitButton::<()>::command(
+                CommandRef::with_params("shape.line", json!({"color": "#ffffff", "width": 2.0})),
+                SplitMenu::Body(Box::new(|ui, cx| outline_menu(app, ui, cx, "ribbon.cameraFormat.cameraBorder"))),
+            )
+            .label("Camera Border")
+            .arrangement(Arrangement::Stacked)
+            .icon(Icon::ShapeOutline.id())
+            .show(ui);
+            let opener =
+                Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).popup(PopupKind::Menu).show(ui);
+            Menu::new("Camera Effects").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| effects_menu(app, ui, cx));
+        } else {
+            Button::new("Camera\nBorder").icon(Icon::ShapeOutline.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
+            Button::new("Camera\nEffects").icon(Icon::ShapeEffects.id()).arrangement(Arrangement::Stacked).enabled(false).show(ui);
+        }
         Divider::vertical().show(ui);
         Button::command(CommandRef::with_params("view.pane", json!({"pane": "format"})))
             .icon(Icon::FormatBackground.id())

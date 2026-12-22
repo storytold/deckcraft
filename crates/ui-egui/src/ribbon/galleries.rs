@@ -173,12 +173,6 @@ pub fn shapes_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> 
     shape_gallery(ui, cx, true, false)
 }
 
-/// [`shapes_gallery`] without the drawing tools: `shape.change` takes a preset, so a menu that
-/// applies a shape (Camera Shape, Crop to Shape) must not offer Scribble and friends.
-pub fn shapes_gallery_presets(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
-    shape_gallery(ui, cx, false, false)
-}
-
 /// Preset-only shapes gallery (Edit Shape ▸ Change Shape): the freeform entries are not presets.
 pub fn preset_gallery(ui: &mut Ui, cx: &mut BodyCx<'_>) -> Option<&'static str> {
     shape_gallery(ui, cx, false, false)

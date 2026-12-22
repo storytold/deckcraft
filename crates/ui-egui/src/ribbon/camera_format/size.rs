@@ -3,7 +3,8 @@
 use super::super::Icon;
 use super::super::SlideApp;
 use super::super::arrange::size_group;
-use super::super::galleries::shapes_gallery_presets;
+use super::super::galleries::mask_gallery;
+use super::selected_cameo_ids;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button};
 use craft::ui::contract::{PopupKind, Props as _, Show as _, ShowContainer as _, Trigger};
@@ -21,13 +22,17 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 }
 
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
+    let ids = selected_cameo_ids(app);
     MenuItem::heading("Crop to Shape").show(ui);
-    if let Some(preset) = shapes_gallery_presets(ui, cx) {
-        let _ = app.run("shape.change", json!({"preset": preset}));
+    if let Some(preset) = mask_gallery(ui, cx) {
+        let _ = app.run("shape.change", json!({"preset": preset, "ids": ids.clone()}));
         cx.request_close();
     }
     for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-        if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}))).label(label).show(ui).ran
+        if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v, "ids": ids.clone()})))
+            .label(label)
+            .show(ui)
+            .ran
         {
             cx.request_close();
         }
