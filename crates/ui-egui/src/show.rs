@@ -467,6 +467,7 @@ impl Show {
     /// Returns false when the show should close (preview ended).
     pub(crate) fn advance_hidden(&mut self, doc: &Presentation, now: f64) -> bool {
         let now = self.clock(now);
+        self.last_now = now;
         self.tick_triggers(doc, now);
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {

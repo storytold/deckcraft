@@ -780,12 +780,13 @@ fn prepare_transition(
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
             let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part { doc: frame.key.doc, from: tr.from, to: slide, size, part });
-            let missing = keys
-                .iter()
-                .enumerate()
-                .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
+            let missing = ink_until_ms.is_some()
+                || keys
+                    .iter()
+                    .enumerate()
+                    .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, ink_until_ms)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }
