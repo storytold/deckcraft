@@ -198,8 +198,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
     }
     if let Some(note) = &rec.notice {
-        let y = if show.mic_error.is_some() { inner.max.y - 22.0 } else { inner.max.y - 8.0 };
-        painter.text(egui::pos2(inner.min.x + 2.0, y), egui::Align2::LEFT_BOTTOM, note, theme::font(10.0), FG);
+        // Draw under the bar, not inside it: the left edge is the Edit button and the clock/status
+        // occupy the rest, so an in-bar notice would collide with a control.
+        painter.text(egui::pos2(rect.center().x, rect.max.y + 6.0), egui::Align2::CENTER_TOP, note, theme::font(10.0), FG);
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)
