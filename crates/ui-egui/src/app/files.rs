@@ -473,15 +473,15 @@ impl SlideApp {
         if self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid)) {
             return self.file_failure("Finish or discard the recording before Save As".into());
         }
+        if self.document_save_pending(uid) {
+            return self.file_failure("A save of this presentation is still waiting".into());
+        }
         if let Err(message) = self.commit_take_before_save(Some(uid)) {
             return self.file_failure(message);
         }
         let Some((uid, snapshot)) = self.session.active().map(|d| (d.uid, d.doc.clone())) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
-        if self.document_save_pending(uid) {
-            return self.file_failure("A save of this presentation is still waiting".into());
-        }
         let ext = if format == "pptx" { "pptx" } else { "deckcraft" };
         let name = self.suggested_name(ext);
         let bytes = match save_bytes(&snapshot, ext) {
@@ -962,13 +962,13 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
+        if self.document_save_pending(uid) {
+            return SaveOutcome::Pending;
+        }
         if let Err(message) = self.commit_take_before_save(Some(uid)) {
             let outcome = SaveOutcome::Failed(message);
             self.save_settled(uid, outcome.clone());
             return outcome;
-        }
-        if self.document_save_pending(uid) {
-            return SaveOutcome::Pending;
         }
         let Some(d) = self.session.documents().iter().find(|d| d.uid == uid) else {
             let outcome = SaveOutcome::Failed("the presentation is closed".into());

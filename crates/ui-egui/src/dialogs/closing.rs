@@ -57,9 +57,15 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
         step = match step {
             GuardStep::Save(uid) => {
                 closing.pending_uid = Some(uid);
-                closing.pending_snapshot = live_snapshot(app, uid);
+                closing.pending_snapshot = None;
                 app.dialogs.closing = Some(closing);
                 let outcome = app.save_document(uid);
+                let current = live_snapshot(app, uid);
+                if let Some(closing) = app.dialogs.closing.as_mut()
+                    && closing.pending_uid == Some(uid)
+                {
+                    closing.pending_snapshot = current;
+                }
                 app.save_settled(uid, outcome);
                 let Some(mut waiting) = app.dialogs.closing.take() else { return };
                 let next = completion_step(app, &mut waiting);
@@ -215,8 +221,9 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
     Some(match outcome {
         SaveOutcome::Saved | SaveOutcome::Downloaded => {
             let live = live_snapshot(app, uid);
-            if live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
-                // The file or download holds the serialized snapshot; a later edit still needs an answer.
+            let staged_take = app.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid));
+            if staged_take || live.as_ref().is_some_and(|live| snapshot.as_ref().is_none_or(|snapshot| !Arc::ptr_eq(live, snapshot))) {
+                // The file or download holds the serialized snapshot; a later edit or staged take still needs an answer.
                 closing.guard.retry_after_failure()
             } else if closing.scope == CloseScope::Close {
                 match close_document(app, uid) {
@@ -409,6 +416,35 @@ mod tests {
         h.run_steps(4);
         assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the later edit keeps the presentation open");
         assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the later edit is asked about");
+    }
+
+    /// An older pending save finishing must not confirm that a staged take was saved.
+    #[test]
+    fn a_pending_save_does_not_confirm_a_staged_take_was_saved() {
+        let files = Arc::new(craft::host::ScriptedFiles::held().in_browser());
+        let installed = files.clone();
+        let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+            platform.host = platform.host.with_files(installed)
+        });
+        h.state_mut().session.execute("slide.new", &json!({})).unwrap();
+        let uid = h.state().session.active().unwrap().uid;
+        assert!(matches!(h.state_mut().save_document(uid), SaveOutcome::Pending), "the older save waits");
+        let ticket = h.state().pending_files.last().expect("older save ticket").ticket;
+        let doc = h.state().session.active().unwrap().doc.clone();
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.record = true;
+        show.record_view.captured = true;
+        h.state_mut().show = Some(show);
+        h.state_mut().start_closing(CloseScope::Close, vec![uid]);
+        h.run_steps(4);
+        answer(&h, Some(CloseAnswer::Save));
+        h.run_steps(4);
+        files.answer_to(ticket, craft::host::Picked::Downloaded("Presentation.deckcraft".into()));
+        h.run_steps(4);
+        assert!(h.state().session.documents().iter().any(|doc| doc.uid == uid), "the older save cannot close over a staged take");
+        assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the staged take still needs a save answer");
+        assert!(h.state().show.is_some(), "the staged take stays open until saved");
     }
 
     /// The `close` dialog key asks about the active presentation alone, and only when it has unsaved changes.
