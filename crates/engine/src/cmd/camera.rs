@@ -100,6 +100,11 @@ fn center_shadow() -> Shadow {
 /// Apply camera style `id` to `sh`. `none` clears the frame and effects but keeps the shape (the
 /// user's Camera Shape choice), exactly as the gallery's first tile reads.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
+    // A quickStyle theme line would still supply width/dash over the camera frame; the camera
+    // style controls the line explicitly, so detach that reference.
+    if let Some(st) = sh.style.as_mut() {
+        st.line_ref.0 = 0;
+    }
     if id == "none" {
         // Explicit empty overrides: `None` lets the shape's `quickStyle` and its theme fill these
         // back in, while an explicit no-line / empty-effects wins over the style reference.

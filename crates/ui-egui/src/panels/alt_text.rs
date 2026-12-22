@@ -13,10 +13,10 @@ use crate::widgets;
 use super::run;
 
 /// The object the pane would describe now, if the selection has one.
-fn selected(app: &SlideApp) -> Option<(u64, u32)> {
+fn selected(app: &SlideApp) -> Option<(u64, usize, u32)> {
     let st = app.session.active()?;
     let id = st.selected_shapes().first()?.id.0;
-    Some((st.uid, id))
+    Some((st.uid, st.selection.slide, id))
 }
 
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
@@ -26,12 +26,13 @@ pub(crate) fn flush(app: &mut SlideApp) {
     let Some(draft) = app.ui.alt_text_draft.clone() else { return };
     let Some(st) = app.session.active() else { return };
     let id = deckcraft_model::ShapeId(draft.shape);
-    if st.uid != draft.uid {
+    if st.uid != draft.uid || st.selection.slide != draft.slide {
         // The document the description belongs to is gone; there is nothing left to write it to.
         app.ui.alt_text_draft = None;
         return;
     }
-    let Some(sh) = st.shape(id) else {
+    let on_slide = st.doc.slides.get(draft.slide).is_some_and(|sl| sl.shape(id).is_some());
+    let Some(sh) = on_slide.then(|| st.shape(id)).flatten() else {
         // The object is on a slide the user has since opened elsewhere in the document: keep the
         // draft for the pass that is back on it, and drop it only once the object is gone.
         if !st.doc.slides.iter().any(|sl| sl.shape(id).is_some()) {
@@ -54,7 +55,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // The draft belongs to the object it was typed for: another selection commits it first.
     let keeps = match (&app.ui.alt_text_draft, selected(app)) {
-        (Some(d), Some((uid, id))) => d.uid == uid && d.shape == id,
+        (Some(d), Some((uid, slide, id))) => d.uid == uid && d.slide == slide && d.shape == id,
         _ => false,
     };
     if !keeps {
@@ -62,6 +63,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     }
     let Some(st) = app.session.active() else { return };
     let uid = st.uid;
+    let slide = st.selection.slide;
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
         ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
         return;
@@ -72,14 +74,14 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
 
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
-    let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
+    let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.slide == slide && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = widgets::text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
-    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, base: sh.descr.clone(), text: draft.clone() });
+    app.ui.alt_text_draft = Some(AltTextDraft { uid, slide, shape: sh.id.0, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;

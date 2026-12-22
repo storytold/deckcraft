@@ -132,7 +132,10 @@ impl Service {
     /// Re-read the model directory. The panel calls this when it opens.
     pub fn refresh(&mut self) {
         let (root, state) = if self.pinned_root { model::probe_roots(std::slice::from_ref(&self.root)) } else { model::probe() };
-        self.root = root;
+        // Keep the installation root separate from whichever root discovery found the model in.
+        if self.pinned_root {
+            self.root = root;
+        }
         let identity = match &state {
             ModelState::Ready { root, .. } => Self::file_identity(&deckcraft_matte::manifest::MANIFEST.path_in(root)),
             _ => None,

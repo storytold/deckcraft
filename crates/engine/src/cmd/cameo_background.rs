@@ -378,6 +378,14 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
         ids.sort_by_key(|id| id.0);
         return Ok(json!({"mode": bg.mode.as_str(), "ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "changed": changed}));
     }
+    if p.get("ids").is_some() {
+        let Some(arr) = p.get("ids").and_then(Value::as_array) else {
+            return Err(bad(CMD, "`ids` must be an array of shape ids"));
+        };
+        if arr.is_empty() {
+            return Err(bad(CMD, "`ids` must list at least one shape id"));
+        }
+    }
     let mut ids = targets(s, p)?;
     ids.sort_unstable();
     ids.dedup();

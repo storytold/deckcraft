@@ -103,6 +103,7 @@ pub struct UiState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AltTextDraft {
     pub uid: u64,
+    pub slide: usize,
     pub shape: u32,
     pub base: String,
     pub text: String,
