@@ -82,13 +82,8 @@ fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history(
                 add_font_document(&mut h);
             }
         }
-        let before: Vec<_> = h
-            .state()
-            .session
-            .documents()
-            .iter()
-            .map(|doc| (doc.uid, doc.doc.clone(), doc.history.undo.len(), doc.history.redo.len()))
-            .collect();
+        let before: Vec<_> =
+            h.state().session.documents().iter().map(|doc| (doc.uid, doc.doc.clone(), doc.history.undo.len(), doc.history.redo.len())).collect();
         request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
         h.run_steps(3);
         for (doc, (uid, model, undo, redo)) in h.state().session.documents().iter().zip(before) {
