@@ -26,12 +26,14 @@ fn shape(id: u32, action: Option<Action>) -> Shape {
 fn show_with(shapes: Vec<Shape>, landing: Vec<Shape>) -> egui_kittest::Harness<'static, SlideApp> {
     let mut session = deckcraft_engine::Session::with_new();
     session.execute("slide.new", &json!({})).unwrap();
-    session.edit(|doc, _| {
-        Arc::make_mut(&mut doc.slides[0]).shapes = shapes;
-        Arc::make_mut(&mut doc.slides[1]).shapes = landing;
-        doc.show.show_media_controls = true;
-        Ok(())
-    }).unwrap();
+    session
+        .edit(|doc, _| {
+            Arc::make_mut(&mut doc.slides[0]).shapes = shapes;
+            Arc::make_mut(&mut doc.slides[1]).shapes = landing;
+            doc.show.show_media_controls = true;
+            Ok(())
+        })
+        .unwrap();
     let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
     harness.state_mut().ui.presenter_view = false;
     harness.run_steps(3);
@@ -112,7 +114,11 @@ fn hover_uses_topmost_transformed_shape_and_shape_action_precedes_text() {
     move_to(&mut harness, Point::new(250.0, 175.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "an overlaid shape without an action blocks lower actions");
     move_to(&mut harness, Point::new(105.0, 105.0));
-    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "an empty corner of the rotated overlay's bounding box does not block the actual lower shape");
+    assert_eq!(
+        harness.state().show.as_ref().unwrap().state.slide,
+        1,
+        "an empty corner of the rotated overlay's bounding box does not block the actual lower shape"
+    );
 
     let mut text_shape = shape(703, Some(Action::NextSlide));
     let mut body = TextBody::from_text("Text hover");
@@ -269,10 +275,22 @@ fn paragraph_hover_follows_entrance_visibility_opacity_and_motion() {
     let slide = Arc::make_mut(&mut doc.slides[0]);
     slide.shapes = vec![text];
     slide.animations = vec![
-        Animation { shape: ShapeId(701), paragraph: Some(0), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 500, ..Default::default() },
         Animation {
-            shape: ShapeId(701), paragraph: Some(1), class: AnimClass::Path, effect: "lines".into(),
-            path: Some("M 0 0 L 0.6 0 E".into()), duration_ms: 1000, ..Default::default()
+            shape: ShapeId(701),
+            paragraph: Some(0),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 500,
+            ..Default::default()
+        },
+        Animation {
+            shape: ShapeId(701),
+            paragraph: Some(1),
+            class: AnimClass::Path,
+            effect: "lines".into(),
+            path: Some("M 0 0 L 0.6 0 E".into()),
+            duration_ms: 1000,
+            ..Default::default()
         },
     ];
     let placed = deckcraft_render::place_slide(&doc, 0);

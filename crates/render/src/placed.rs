@@ -259,7 +259,14 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
 /// Lay out `body` in text rect `tr` of shape `s` (text-local → slide `m`) and record it and its hyperlinks.
 #[allow(clippy::too_many_arguments)]
 fn place_text(
-    out: &mut Placed, rctx: &Ctx, fields: &SlideFields, owner: ShapeId, s: &Shape, body: &TextBody, tr: Rect, m: Affine,
+    out: &mut Placed,
+    rctx: &Ctx,
+    fields: &SlideFields,
+    owner: ShapeId,
+    s: &Shape,
+    body: &TextBody,
+    tr: Rect,
+    m: Affine,
     hover_space: Option<(Rect, Affine)>,
 ) {
     let layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields, prompt_color: None, no_shrink: false });
@@ -297,9 +304,7 @@ fn place_text(
             // A grouped camera can change the rendered text's point-size box. Keep legacy
             // click/export placement intact; only this genuinely different hover box needs
             // another cached layout, never a layout during pointer dispatch.
-            let hover_layout = deckcraft_text::layout(
-                rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false },
-            );
+            let hover_layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false });
             let hover_m = crate::text_transform(hover_m, hover_rect, hover_layout.rotation);
             place_hovers(out, owner, &placed, &hover_layout, hover_m);
         }

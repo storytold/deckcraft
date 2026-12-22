@@ -354,20 +354,17 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(
-    ui: &mut Ui,
-    show: &mut Show,
-    p: &PagePass<'_>,
-    out: &mut Out,
-    pass: &craft::ui::canvas::ToolPass,
-    urls: &mut Vec<String>,
-) {
+fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass, urls: &mut Vec<String>) {
     // The background's hover respects controls and overlays, unlike the raw pointer position.
     // It cannot have an old active gesture, so following it must not cancel/spend the next press.
     let hovering = matches!(pass.press.phase, craft::behavior::PressPhase::Hover) && pointer::hovers(ui.ctx(), pass.id);
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, out: &mut *out },
+        )
     });
     urls.extend(reply.urls);
     if let Some(view) = reply.view {

@@ -24,12 +24,8 @@ fn body() -> TextBody {
 #[test]
 fn hover_spans_survive_formatting_and_wrapping_without_becoming_click_links() {
     let mut doc = Presentation::default();
-    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
-        id: ShapeId(700),
-        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 180.0, 300.0)),
-        text: Some(body()),
-        ..Default::default()
-    }];
+    Arc::make_mut(&mut doc.slides[0]).shapes =
+        vec![Shape { id: ShapeId(700), xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 180.0, 300.0)), text: Some(body()), ..Default::default() }];
     let placed = place_slide(&doc, 0);
     assert!(placed.links.is_empty(), "Mouse Over must not create PDF or show click links");
     let first = placed.hovers.first().expect("text hover geometry");
@@ -71,23 +67,13 @@ fn grouped_rotated_hover_geometry_is_not_its_axis_aligned_bounding_box() {
 fn hover_animation_uses_shape_local_axes_inside_a_transformed_group_and_respects_reveal_clips() {
     let mut x = deckcraft_geom::Xfrm::new(10.0, 10.0, 40.0, 20.0);
     x.rot = 35.0;
-    let child = Shape {
-        id: ShapeId(703),
-        geom: Geom::preset("ellipse"),
-        xfrm: Some(x),
-        hover: Some(hover()),
-        ..Default::default()
-    };
+    let child = Shape { id: ShapeId(703), geom: Geom::preset("ellipse"), xfrm: Some(x), hover: Some(hover()), ..Default::default() };
     let mut gx = deckcraft_geom::Xfrm::new(100.0, 80.0, 300.0, 180.0);
     gx.rot = 20.0;
     let child_space = deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 60.0);
     let parent = deckcraft_geom::group_child_affine(&gx, Rect::new(0.0, 0.0, 100.0, 60.0));
-    let group = Shape {
-        id: ShapeId(704),
-        xfrm: Some(gx),
-        kind: ShapeKind::Group { children: vec![child], child: child_space },
-        ..Default::default()
-    };
+    let group =
+        Shape { id: ShapeId(704), xfrm: Some(gx), kind: ShapeKind::Group { children: vec![child], child: child_space }, ..Default::default() };
     let mut doc = Presentation::default();
     Arc::make_mut(&mut doc.slides[0]).shapes = vec![group];
     let placed = place_slide(&doc, 0);
@@ -135,8 +121,11 @@ fn camera_turned_text_hover_covers_the_rendered_words_without_moving_click_links
         props.hover = Some(hover());
         props.link = Some(hover());
         let text = Shape {
-            id: ShapeId(706), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 80.0)), text: Some(body),
-            fill: Some(Fill::None), line: Some(Line::none()),
+            id: ShapeId(706),
+            xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 80.0)),
+            text: Some(body),
+            fill: Some(Fill::None),
+            line: Some(Line::none()),
             effects: Some(Effects {
                 raw3d: Some(r#"<a:scene3d><a:camera prst="isometricOffAxis1Right"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#.into()),
                 ..Default::default()
@@ -146,7 +135,8 @@ fn camera_turned_text_hover_covers_the_rendered_words_without_moving_click_links
         let mut baseline = text.clone();
         baseline.effects = None;
         let wrap = |text| Shape {
-            id: ShapeId(707), xfrm: Some(deckcraft_geom::Xfrm::new(200.0, 180.0, 360.0, 120.0)),
+            id: ShapeId(707),
+            xfrm: Some(deckcraft_geom::Xfrm::new(200.0, 180.0, 360.0, 120.0)),
             kind: ShapeKind::Group { children: vec![text], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 80.0) },
             ..Default::default()
         };
@@ -184,14 +174,18 @@ fn camera_turned_text_hover_covers_the_rendered_words_without_moving_click_links
 #[test]
 fn grouped_rounded_hover_outline_matches_the_equivalent_rendered_flat_shape() {
     let flat = Shape {
-        id: ShapeId(708), geom: Geom::preset("roundRect"),
+        id: ShapeId(708),
+        geom: Geom::preset("roundRect"),
         xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 50.0)),
-        hover: Some(hover()), line: Some(Line::none()), ..Default::default()
+        hover: Some(hover()),
+        line: Some(Line::none()),
+        ..Default::default()
     };
     let mut child = flat.clone();
     child.xfrm = Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 50.0));
     let group = Shape {
-        id: ShapeId(709), xfrm: flat.xfrm,
+        id: ShapeId(709),
+        xfrm: flat.xfrm,
         kind: ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 50.0) },
         ..Default::default()
     };
@@ -208,7 +202,11 @@ fn grouped_rounded_hover_outline_matches_the_equivalent_rendered_flat_shape() {
                 continue;
             }
             let point = Point::new(x as f64, y as f64);
-            assert_eq!(grouped.shapes[1].contains(point), plain.shapes[0].contains(point), "group scaling must not stretch a preset's corner radius at {point:?}");
+            assert_eq!(
+                grouped.shapes[1].contains(point),
+                plain.shapes[0].contains(point),
+                "group scaling must not stretch a preset's corner radius at {point:?}"
+            );
         }
     }
 }

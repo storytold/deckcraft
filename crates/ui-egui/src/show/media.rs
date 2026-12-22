@@ -288,7 +288,8 @@ fn hover_target(
         let s = &shapes[i];
         !(s.is_group && s.hover.is_none())
             && shown(i)
-            && point_for(i).is_some_and(|point| s.contains(point) || hovers.iter().any(|h| h.shape == s.id && h.contains_with(point, para(h.shape, h.para))))
+            && point_for(i)
+                .is_some_and(|point| s.contains(point) || hovers.iter().any(|h| h.shape == s.id && h.contains_with(point, para(h.shape, h.para))))
     })?;
     let mut i = top;
     for _ in 0..=shapes.len() {
