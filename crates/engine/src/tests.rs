@@ -1326,6 +1326,9 @@ mod regroup_members {
         s.execute("shape.resize", &json!({"id": outer, "w": 600})).unwrap();
         s.execute("arrange.ungroup", &json!({"ids": [inner]})).unwrap();
         s.execute("shape.move", &json!({"id": a, "dy": 20})).unwrap();
+        s.execute("shape.lock", &json!({"id": b, "locked": true})).unwrap();
+        s.execute("insert.hyperlink", &json!({"id": a, "url": "https://example.test/member"})).unwrap();
+        let member = s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().clone();
         let sites = |s: &mut Session, id| s.execute("shape.sites", &json!({"id": id})).unwrap();
         let before = [sites(&mut s, a), sites(&mut s, b), sites(&mut s, c)];
         select(&mut s, &[a]);
@@ -1334,6 +1337,56 @@ mod regroup_members {
         assert_eq!(children(&s, restored), [a, b]);
         assert_eq!(children(&s, outer), [restored, c]);
         assert_eq!([sites(&mut s, a), sites(&mut s, b), sites(&mut s, c)], before);
+        assert!(s.doc().unwrap().shape(ShapeId(b as u32)).unwrap().locked);
+        assert_eq!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap(), &member);
+    }
+
+    #[test]
+    fn simultaneous_nested_ungroup_restores_hierarchy_without_resurrecting_edits() {
+        for outer_first in [false, true] {
+            let mut s = session();
+            let (a, b, c) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300));
+            let inner = group(&mut s, &[a, b]);
+            let outer = group(&mut s, &[inner, c]);
+            s.execute("shape.rename", &json!({"id": inner, "name": "Original inner"})).unwrap();
+            s.execute("insert.hyperlink", &json!({"id": outer, "url": "https://example.test/group"})).unwrap();
+            let link = s.doc().unwrap().shape(ShapeId(outer as u32)).unwrap().click.clone();
+            let ids = if outer_first { [outer, inner] } else { [inner, outer] };
+            s.execute("arrange.ungroup", &json!({"ids": ids})).unwrap();
+            s.execute("shape.rename", &json!({"id": a, "name": "Edited member"})).unwrap();
+            select(&mut s, &[a]);
+            s.execute("arrange.regroup", &json!({})).unwrap();
+            assert_eq!(children(&s, outer), [inner, c]);
+            assert_eq!(children(&s, inner), [a, b]);
+            assert_eq!(s.doc().unwrap().shape(ShapeId(inner as u32)).unwrap().name, "Original inner");
+            assert_eq!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().name, "Edited member");
+            assert_eq!(s.doc().unwrap().shape(ShapeId(outer as u32)).unwrap().click, link);
+        }
+    }
+
+    #[test]
+    fn separate_ungroup_commands_restore_separate_sets_atomically() {
+        let mut s = session();
+        let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300), rect(&mut s, 400));
+        let ab = group(&mut s, &[a, b]);
+        let cd = group(&mut s, &[c, d]);
+        s.execute("arrange.ungroup", &json!({"ids": [ab]})).unwrap();
+        s.execute("arrange.ungroup", &json!({"ids": [cd]})).unwrap();
+        // Labels are presentation, not provenance.
+        for entry in &mut s.doc_mut().unwrap().history.undo {
+            entry.label = "Translated command".into();
+        }
+        s.execute("edit.delete", &json!({"ids": [d]})).unwrap();
+        select(&mut s, &[a, c]);
+        refused(&mut s);
+        s.execute("edit.undo", &json!({})).unwrap();
+        select(&mut s, &[a, c]);
+        let before = s.doc().unwrap().doc.clone();
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, ab), [a, b]);
+        assert_eq!(children(&s, cd), [c, d]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
     }
 
     #[test]
@@ -1349,8 +1402,11 @@ mod regroup_members {
         select(&mut s, &[a]);
         s.execute("arrange.regroup", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
+        let retained = s.doc().unwrap().history.undo.len();
         s.doc_mut().unwrap().history.limit = 1;
-        s.execute("shape.move", &json!({"id": a, "dx": 1})).unwrap();
+        for _ in 0..retained {
+            s.execute("shape.move", &json!({"id": a, "dx": 1})).unwrap();
+        }
         select(&mut s, &[a, b]);
         refused(&mut s);
     }
@@ -1372,8 +1428,24 @@ mod regroup_members {
         refused(&mut s);
         s.set_active(original);
         s.execute("slide.go", &json!({"index": 0})).unwrap();
+        s.execute("slide.move", &json!({"from": 0, "to": 1})).unwrap();
         select(&mut s, &[a]);
         s.execute("arrange.regroup", &json!({})).unwrap();
+    }
+
+    #[test]
+    fn failed_ungroup_and_document_replacement_do_not_supply_provenance() {
+        let mut s = session();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        let g = group(&mut s, &[a, b]);
+        assert!(s.execute("arrange.ungroup", &json!({"ids": [g, "invalid"]})).is_err());
+        select(&mut s, &[g]);
+        refused(&mut s);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        s.execute("file.revert", &json!({})).unwrap();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        select(&mut s, &[a, b]);
+        refused(&mut s);
     }
 }
 
