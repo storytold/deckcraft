@@ -286,12 +286,7 @@ impl TableIndex {
 /// Invalid parameters are rejected before any fallback.
 fn at(s: &Session, p: &Value, id: ShapeId, cmd: &str) -> Result<(TableIndex, TableIndex)> {
     let sel = &s.doc()?.selection;
-    let cell = sel
-        .text
-        .as_ref()
-        .filter(|t| t.shape == id && !t.notes)
-        .and_then(|t| t.cell)
-        .or_else(|| sel.cells.filter(|c| c.0 == id).map(|c| c.1));
+    let cell = sel.text.as_ref().filter(|t| t.shape == id && !t.notes).and_then(|t| t.cell).or_else(|| sel.cells.filter(|c| c.0 == id).map(|c| c.1));
     let resolve = |key, selected: Option<usize>| -> Result<TableIndex> {
         let explicit = opt_usize_param(p, key, cmd)?;
         Ok(explicit.map(TableIndex::Explicit).or(selected.map(TableIndex::Selected)).unwrap_or(TableIndex::Default))
@@ -568,9 +563,12 @@ fn target_cells(s: &Session, p: &Value, id: ShapeId, cmd: &str) -> Result<impl F
     };
     let st = s.doc()?;
     // A selected range grows over the merged cells it touches; with only a caret, the caret's cell is used.
-    let sel = st.selection.cells.filter(|c| c.0 == id).map(|(_, a, b)| (a, b, true)).or_else(|| {
-        st.selection.text.as_ref().filter(|t| t.shape == id && !t.notes).and_then(|t| t.cell).map(|c| (c, c, false))
-    });
+    let sel = st
+        .selection
+        .cells
+        .filter(|c| c.0 == id)
+        .map(|(_, a, b)| (a, b, true))
+        .or_else(|| st.selection.text.as_ref().filter(|t| t.shape == id && !t.notes).and_then(|t| t.cell).map(|c| (c, c, false)));
     let cmd = cmd.to_string();
     Ok(move |t: &Table| match (&cells, sel) {
         // Each listed cell must be in the table, so a command never reports success for a cell
