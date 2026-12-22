@@ -1271,7 +1271,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         show.recording_preview = preview;
         // A control-started take stays idle until the local user presses Record.
-        if show.record
+        if (show.rehearse || show.record)
             && let Some(document) = app.session.active()
         {
             show.refresh_take_slides(&document.doc);

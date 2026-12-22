@@ -922,7 +922,7 @@ impl Show {
                 let departing = self.current_slide;
                 self.current_slide = i;
                 let already_drained = self.drained_departure.take() == Some(departing);
-                if self.capturing {
+                if self.keeps_recording() {
                     self.bind_take_slide(doc, i);
                 }
                 let same_slide_take = self.keeps_recording() && departing == i;

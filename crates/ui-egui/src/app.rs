@@ -235,9 +235,15 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
-        // A staged take is part of the document's unsaved state: commit it before the close
-        // guard asks about the document, so Save keeps it and Don't Save discards it explicitly.
-        if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() != crate::show::TakeSave::Saved {
+        // A finished quit guard records an explicit discard decision (automation or Don't Save):
+        // drop a staged take instead of committing it over that decision.
+        let discard_take = self.dialogs.discards_quit();
+        if discard_take {
+            if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+                self.media.stop_owned(crate::media::Owner::Show);
+                self.show = None;
+            }
+        } else if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) && self.commit_open_take() != crate::show::TakeSave::Saved {
             return embed::CloseDecision::Hold;
         }
         let dirty: Vec<_> = self.session.documents().iter().filter(|doc| doc.is_dirty()).map(|doc| doc.uid).collect();

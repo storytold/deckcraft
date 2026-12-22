@@ -100,6 +100,13 @@ pub(crate) struct DialogState {
     pub agents_opening: Option<craft::automation::agents::AgentSettings>,
 }
 
+impl DialogState {
+    /// Whether the closing transaction holds a completed, uncancelled Quit discard decision.
+    pub(crate) fn discards_quit(&self) -> bool {
+        self.closing.as_ref().is_some_and(closing::Closing::discards_quit)
+    }
+}
+
 /// An opener's dialog key and seed parameters.
 pub(crate) struct DialogRequest {
     /// The registry or typed dialog key.

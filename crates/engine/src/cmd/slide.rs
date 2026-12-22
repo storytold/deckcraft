@@ -216,6 +216,7 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             let Some(src) = doc.slides.get(*i).map(|x| x.as_ref().clone()) else { continue };
             let mut copy = src;
             copy.id = SlideId(doc.alloc_id().ok_or_else(|| bad("slide.duplicate", NO_ID_SPACE))?);
+            copy.instance = deckcraft_model::Slide::fresh_instance();
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
@@ -1081,6 +1082,15 @@ mod tests {
         assert_eq!(all.len(), 4);
         assert_eq!(sec, &all, "section order must match slide order");
         assert_eq!(sec.first(), Some(&orig));
+    }
+
+    #[test]
+    fn duplicate_gives_the_copy_a_fresh_instance_token() {
+        let mut s = Session::with_new();
+        let original = s.doc().expect("doc").doc.slides[0].instance;
+        s.execute("slide.duplicate", &json!({"index": 0})).expect("dup");
+        let st = s.doc().expect("doc");
+        assert_ne!(st.doc.slides[1].instance, original, "a clone-as-new slide must not share the source's take identity");
     }
 
     #[test]

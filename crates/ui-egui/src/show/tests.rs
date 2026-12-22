@@ -129,7 +129,6 @@ fn saving_a_changed_take_refuses_and_reports_the_discard() {
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
 }
 
-/// A close request holds and keeps the show when the staged take is discarded.
 /// A take bound to a slide instance cannot attach to a replacement with the same numeric ID.
 #[test]
 fn take_binding_rejects_a_replacement_slide_with_a_reused_id() {
@@ -151,6 +150,21 @@ fn take_binding_rejects_a_replacement_slide_with_a_reused_id() {
     assert!(!super::take_slides_match(&show, &changed), "a replacement slide with the same id does not match");
 }
 
+/// Rehearsal binds its current slide and destinations so a same-ID replacement is refused.
+#[test]
+fn rehearsal_take_binding_rejects_a_replacement_slide() {
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.rehearse = true;
+    show.refresh_take_slides(&doc);
+    let replacement = deckcraft_model::Slide { id: doc.slides[0].id, ..Default::default() };
+    let mut changed = (*doc).clone();
+    changed.slides[0] = std::sync::Arc::new(replacement);
+    assert!(!super::take_slides_match(&show, &changed), "a replacement slide is refused during rehearsal");
+}
+
+/// A close request holds and keeps the show when the staged take is discarded.
 #[test]
 fn close_holds_when_a_staged_take_is_discarded() {
     let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
@@ -166,6 +180,25 @@ fn close_holds_when_a_staged_take_is_discarded() {
     assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Hold);
     assert!(app.show.is_some(), "the show stays open after the discarded take");
     assert!(app.status.as_ref().is_some_and(|status| status.0.contains("discarded")), "{:?}", app.status);
+}
+
+/// A completed Quit discard decision drops an active take rather than trying to commit it.
+#[test]
+fn closing_with_a_finished_quit_discard_drops_the_active_take() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    let doc = app.session.active().unwrap().doc.clone();
+    app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
+    assert!(app.quit_allowed());
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.capturing = true;
+    show.timings = vec![(0, 1.0)];
+    app.show = Some(show);
+    assert_eq!(app.close_decision(), craft::ui::shell::embed::CloseDecision::Close);
+    assert!(app.show.is_none(), "the discard decision drops the show");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "no take is committed");
 }
 
 /// Navigating to the same slide during a take keeps the narration sealed for that visit.

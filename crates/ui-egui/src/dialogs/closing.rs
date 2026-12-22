@@ -195,6 +195,11 @@ impl SlideApp {
 }
 
 impl Closing {
+    /// Whether the guard holds a completed, uncancelled Quit decision to discard changes.
+    pub(crate) fn discards_quit(&self) -> bool {
+        self.scope == CloseScope::Quit && self.guard.is_finished() && !self.guard.is_cancelled()
+    }
+
     /// Records the matching save's terminal outcome once for the closing pump.
     pub(crate) fn settle(&mut self, uid: u64, outcome: SaveOutcome) {
         if self.pending_uid == Some(uid) && self.completion.is_none() && !matches!(outcome, SaveOutcome::Pending) {
