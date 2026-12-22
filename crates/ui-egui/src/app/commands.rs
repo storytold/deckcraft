@@ -212,8 +212,9 @@ impl SlideApp {
             "show.start" => {
                 // The dedicated control route refuses this; the generic command must too, or it
                 // would overwrite an unsaved take and leave its microphone running.
-                if self.show.as_ref().is_some_and(|s| s.record_view.captured && !s.take_saved) {
-                    self.set_status("End or discard the captured take before starting another show");
+                if self.show.as_ref().is_some_and(|s| !s.take_saved && (s.rehearse || s.record_view.captured)) {
+                    self.notify("End or discard the captured take before starting another show");
+                    return Err("End or discard the captured take before starting another show".into());
                 } else {
                     if let Some(name) = p.get("custom").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                         self.start_custom_show(name, false);
