@@ -1,0 +1,167 @@
+//! Mouse Over regressions using original model content, not an external presentation.
+
+use super::*;
+use crate::test_harness::harness_with;
+use crate::{Services, SlideApp};
+use deckcraft_model::text::{Action, Hyperlink, Run, RunProps, TextBody};
+use deckcraft_model::{Shape, ShapeKind};
+use std::sync::Arc;
+
+fn link(action: Action) -> Hyperlink {
+    Hyperlink { action, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
+}
+
+fn shape(id: u32, action: Option<Action>) -> Shape {
+    Shape {
+        id: ShapeId(id),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 300.0, 150.0)),
+        hover: action.map(link),
+        ..Default::default()
+    }
+}
+
+fn show_with(shapes: Vec<Shape>, landing: Vec<Shape>) -> egui_kittest::Harness<'static, SlideApp> {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session.edit(|doc, _| {
+        Arc::make_mut(&mut doc.slides[0]).shapes = shapes;
+        Arc::make_mut(&mut doc.slides[1]).shapes = landing;
+        Ok(())
+    }).unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.run_steps(3);
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(3);
+    harness
+}
+
+fn move_to(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Point) {
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(at);
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.step();
+}
+
+#[test]
+fn hover_jump_does_not_bounce_under_a_stationary_pointer_or_swallow_the_next_click() {
+    let mut landing = shape(702, Some(Action::PreviousSlide));
+    landing.click = Some(link(Action::PreviousSlide));
+    let mut harness = show_with(vec![shape(701, Some(Action::NextSlide))], vec![landing]);
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "entering executes the shape action without a press");
+    harness.run_steps(5);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the landing target must not navigate back");
+    move_to(&mut harness, Point::new(210.0, 155.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "movement inside the landing target is not another entry");
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(210.0, 155.0));
+    super::tests::click_at(&mut harness, pos);
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the first ordinary click after a hover jump follows its click action");
+    harness.run_steps(2);
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "exiting and re-entering can execute the hover again");
+}
+
+#[test]
+fn hover_only_targets_do_not_request_a_hand_and_modes_cover_them() {
+    let mut harness = show_with(vec![shape(701, Some(Action::NextSlide))], vec![]);
+    harness.state_mut().show.as_mut().unwrap().pen = true;
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
+    harness.state_mut().show.as_mut().unwrap().pen = false;
+    harness.run_steps(2);
+    move_to(&mut harness, Point::new(210.0, 155.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "uncovering a target is not entry");
+    assert_ne!(craft::ui::runtime::cursor::current(&harness.ctx), Some(craft::behavior::Cursor::System(craft::behavior::CursorIcon::PointingHand)));
+    for mode in [0, 1, 2] {
+        move_to(&mut harness, Point::new(500.0, 300.0));
+        let show = harness.state_mut().show.as_mut().unwrap();
+        match mode {
+            0 => show.zoom_arm = true,
+            1 => show.laser = true,
+            _ => show.blank = Some(Blank::Black),
+        }
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
+        let show = harness.state_mut().show.as_mut().unwrap();
+        show.zoom_arm = false;
+        show.laser = false;
+        show.blank = None;
+        harness.run_steps(2);
+    }
+}
+
+#[test]
+fn hover_uses_topmost_transformed_shape_and_shape_action_precedes_text() {
+    let mut body = TextBody::from_text("Text hover");
+    body.paragraphs[0].runs[0].props.hover = Some(link(Action::EndShow));
+    let mut lower = shape(701, Some(Action::NextSlide));
+    lower.text = Some(body);
+    let mut cover = shape(702, None);
+    cover.xfrm.as_mut().unwrap().rot = 35.0;
+    let mut harness = show_with(vec![lower, cover], vec![]);
+    move_to(&mut harness, Point::new(250.0, 175.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "an overlaid shape without an action blocks lower actions");
+    move_to(&mut harness, Point::new(105.0, 105.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "an empty corner of the rotated overlay's bounding box does not block the actual lower shape");
+
+    let mut text_shape = shape(703, Some(Action::NextSlide));
+    let mut body = TextBody::from_text("Text hover");
+    body.paragraphs[0].runs[0].props.hover = Some(link(Action::EndShow));
+    text_shape.text = Some(body);
+    let mut harness = show_with(vec![text_shape], vec![]);
+    let doc = &harness.state().session.active().unwrap().doc;
+    let placed = deckcraft_render::place_slide(doc, 0);
+    let text = placed.hovers.first().unwrap();
+    move_to(&mut harness, text.transform * text.rect.center());
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "shape Mouse Over overrides its text Mouse Over");
+}
+
+#[test]
+fn text_hover_ids_distinguish_same_action_spans_but_not_formatting_or_line_wraps() {
+    let props = RunProps { size: Some(24.0), hover: Some(link(Action::NextSlide)), ..Default::default() };
+    let mut body = TextBody::from_text("");
+    body.paragraphs[0].runs = vec![
+        Run::with("First hover span that wraps ", props.clone()),
+        Run::with("and changes weight", RunProps { bold: Some(true), ..props.clone() }),
+        Run::new(" gap "),
+        Run::with("second hover span", props),
+    ];
+    let mut text = shape(701, None);
+    text.xfrm = Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 180.0, 320.0));
+    text.text = Some(body);
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![text];
+    let placed = deckcraft_render::place_slide(&doc, 0);
+    let mut show = Show::new(&doc, 0, false, false);
+    let target_at = |show: &mut Show, h: &deckcraft_render::PlacedHover| {
+        super::media::shapes_under_pointer(show, &doc, h.transform * h.rect.center(), 0.0).unwrap().hover.unwrap()
+    };
+    let first = &placed.hovers[0];
+    let a = target_at(&mut show, first);
+    for part in placed.hovers.iter().filter(|h| h.span == first.span) {
+        assert_eq!(target_at(&mut show, part), a, "wrapping and shaping do not create another logical entry");
+    }
+    let b = target_at(&mut show, placed.hovers.last().unwrap());
+    assert_ne!(a, b, "identical actions separated by ordinary text remain distinct entry targets");
+    assert!(show.hover_entry(Some(a), true));
+    assert!(!show.hover_entry(Some(a), true), "movement within the logical span fires only once");
+    assert!(show.hover_entry(Some(b), true));
+    assert!(!show.hover_entry(None, true));
+    assert!(show.hover_entry(Some(b), true), "exit and re-entry fires again");
+}
+
+#[test]
+fn grouped_hover_inherits_visibility_and_action_without_claiming_uncovered_group_space() {
+    let child = shape(701, None);
+    let group = Shape {
+        id: ShapeId(702),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 600.0, 300.0)),
+        kind: ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 600.0, 300.0) },
+        hover: Some(link(Action::NextSlide)),
+        ..Default::default()
+    };
+    let mut harness = show_with(vec![group], vec![]);
+    move_to(&mut harness, Point::new(300.0, 250.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "a child's entry can activate the containing group's hover action");
+}

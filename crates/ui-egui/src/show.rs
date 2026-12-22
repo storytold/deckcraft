@@ -608,6 +608,9 @@ fn show_fills_screen(reading: bool, show_type: &str) -> bool {
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod hover_tests;
+
 /// The requested presenter start mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PresenterStart {
