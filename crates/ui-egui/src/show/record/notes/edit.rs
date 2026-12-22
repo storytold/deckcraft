@@ -37,10 +37,11 @@ impl State {
         self.draft = Draft::default();
     }
 
-    /// The draft for `slide` in `doc`; a different document starts a fresh one.
-    pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>) {
+    /// The draft for `slide` in `doc`, loaded from the destination's notes.
+    pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>, notes: &deckcraft_model::text::TextBody) {
         self.doc = Some(doc);
         self.reset(slide);
+        self.draft = Draft::new(notes);
     }
 }
 

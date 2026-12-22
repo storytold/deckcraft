@@ -66,11 +66,13 @@ pub(crate) fn show_queued(app: &mut SlideApp) {
 pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let Some(toast) = &app.toast else {
         show_queued(app);
+        ctx.request_repaint();
         return;
     };
     if !toast.sticky && crate::now_ms() - toast.at > SHOW_MS {
         app.toast = None;
         show_queued(app);
+        ctx.request_repaint();
         return;
     }
     let t = Tokens::get(ctx);

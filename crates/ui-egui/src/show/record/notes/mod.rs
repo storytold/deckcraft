@@ -104,7 +104,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // A new presentation can reuse the old slide id, so the document counts too.
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
         edit::flush(app, rec, doc, slide);
-        rec.notes_edit.reset_in(uid, slide_id);
+        let notes = doc.slides.get(slide).map(|d| d.notes.clone()).unwrap_or_default();
+        rec.notes_edit.reset_in(uid, slide_id, &notes);
         rec.notes_scroll = 0.0;
         rec.teleprompter.rewind();
     }
