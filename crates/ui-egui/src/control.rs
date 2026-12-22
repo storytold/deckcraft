@@ -537,6 +537,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
     };
     let (rehearse, transition_preview, presenter, record, preview) =
         (flag("rehearse")?, flag("transitionPreview")?, flag("presenter")?, flag("record")?, flag("preview")?);
+    let replay_preview = preview;
     let preview = preview || transition_preview;
     if preview && (rehearse || presenter) {
         return Err("`preview` cannot be combined with `rehearse` or `presenter`".into());
@@ -576,7 +577,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         show.record = record && !preview;
         // A transition-only control call is a preview of the transition, not a recording replay:
         // it must not filter ink or change narration policy.
-        show.recording_preview = preview && !transition_preview;
+        show.recording_preview = replay_preview;
         if show.record {
             show.begin_recording(ctx.input(|input| input.time));
             // The shell's Record button sets this too: save_take gates on it, so a control-only

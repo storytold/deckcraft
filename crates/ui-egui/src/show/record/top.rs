@@ -196,8 +196,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     // here: the switch alone only reads unavailable.
     if let Some(e) = &show.mic_error {
         painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, format!("Microphone: {e}"), theme::font(10.0), RED);
-    } else if let Some(note) = &rec.notice {
-        painter.text(egui::pos2(inner.min.x + 2.0, inner.max.y - 8.0), egui::Align2::LEFT_BOTTOM, note, theme::font(10.0), FG);
+    }
+    if let Some(note) = &rec.notice {
+        let y = if show.mic_error.is_some() { inner.max.y - 22.0 } else { inner.max.y - 8.0 };
+        painter.text(egui::pos2(inner.min.x + 2.0, y), egui::Align2::LEFT_BOTTOM, note, theme::font(10.0), FG);
     }
 
     if let Some(verdict) = edit::confirm(ui, rec, now)

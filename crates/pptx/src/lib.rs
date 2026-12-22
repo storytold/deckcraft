@@ -887,17 +887,24 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             continue;
         }
         let nv_pic_pr = pic.child(craft_xml::Local("nvPicPr"));
+        let c_nv_pic_pr = nv_pic_pr.as_ref().and_then(|n| n.child(craft_xml::Local("cNvPicPr")));
+        let mut inherited: Vec<&craft_xml::El> = Vec::new();
+        inherited.extend(c_nv_pic_pr.as_ref());
+        inherited.extend(nv_pic_pr.as_ref());
+        inherited.push(&pic);
+        inherited.push(&el);
+        let chain_for = |nearest: &[_]| {
+            let mut chain: Vec<&craft_xml::El> = nearest.to_vec();
+            chain.extend(inherited.iter().copied());
+            chain
+        };
         let background = feed_el.elements().filter(|props| props.local() == "backgroundProps").find_map(|props| {
-            let mut chain: Vec<&craft_xml::El> = vec![props, feed_el, ext, &el];
-            chain.extend(nv_pic_pr);
-            if !resolves_to_livefeed(props.prefix(), &chain) {
+            if !resolves_to_livefeed(props.prefix(), &chain_for(&[props, feed_el, ext])) {
                 return None;
             }
             props.elements().find_map(|child| {
                 let mode = deckcraft_model::CameraBackgroundMode::from_xml_name(child.local())?;
-                let mut chain: Vec<&craft_xml::El> = vec![child, props, feed_el, ext, &el];
-                chain.extend(nv_pic_pr);
-                resolves_to_livefeed(child.prefix(), &chain).then(|| deckcraft_model::CameraBackground::new(mode))
+                resolves_to_livefeed(child.prefix(), &chain_for(&[child, props, feed_el, ext])).then(|| deckcraft_model::CameraBackground::new(mode))
             })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };

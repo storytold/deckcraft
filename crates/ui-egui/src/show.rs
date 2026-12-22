@@ -765,7 +765,7 @@ impl Show {
             }
             let slide = stroke.slide;
             let mut pts = Vec::new();
-            for q in stroke.points.iter().take(4096) {
+            for q in &stroke.points {
                 let (x, y) = (q.x as f64 * w, q.y as f64 * h);
                 if x.is_finite() && y.is_finite() {
                     pts.push((x, y));
