@@ -2792,3 +2792,21 @@ This branch carries the app-side increments of the RFC-0020 adapter; the legacy 
   refresh and Phase 1 / no Phase 0 (ADR-0021 §7); `TASK.md` audit note re-dated 2026-12-22.
 - **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
   fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed.
+
+## 2026-12-22 — drift origin/main 6e86994b8 merged
+
+- **Drift.** `origin/main` `6e86994b8` (Merge #3198, fix validate explicit text
+  replacement locations; +2 after `a9214fcc4`: `crates/engine/src/cmd/find.rs` and
+  `crates/engine/src/tests.rs`, +132/−11) merged cleanly into truth `8c2dfac98` as
+  `9e62b2a56` (`--no-ff`). No `.github` (byte-equal to `fork/main` before and after),
+  no crate pins (`83724dbd`/`c87184c6`), no `Cargo.lock`.
+- **Gate.** `cargo xtask ci` on `agents` **8/8** on merge head `9e62b2a56` — fmt,
+  pdf-deps, clippy, test **2838 tests run: 2838 passed, 2 skipped**, doctest, assets,
+  layers, wasm — log
+  `../.craft/artifacts/20261222/deckcraft-gate-drift-6e86994b8.log`.
+- **Agent config.** `.opencode/agents/deckcraft-envoy.md` drift list now names
+  `6e86994b8`/`9e62b2a56` and the 2838-test gate; Phase 1 / no Phase 0 unchanged
+  (ADR-0021 §7).
+- **Board.** Truth pushed to `copoka/deckcraft`; #2791 (`collab/adapter-increment1`)
+  fast-forwarded to the docs head and `MERGEABLE`. TASK §7/§8/§9 stay closed. Next:
+  one re-pin of all four `craft-*` crates when craft-libs #8139/#8201/#345/#8547 land.
