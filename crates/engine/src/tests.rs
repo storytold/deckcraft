@@ -1456,6 +1456,66 @@ mod regroup_members {
         select(&mut s, &[a, b]);
         refused(&mut s);
     }
+
+    #[test]
+    fn undo_redo_navigation_preserves_the_ungroup_command_page() {
+        let mut s = session();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        let g = group(&mut s, &[a, b]);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        s.execute("edit.redo", &json!({})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, g), [a, b]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        s.execute("edit.redo", &json!({})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        select(&mut s, &[b]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, g), [a, b]);
+    }
+
+    #[test]
+    fn regroup_preserves_current_member_stacking_order() {
+        let mut s = session();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 110));
+        let g = group(&mut s, &[a, b]);
+        s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+        s.execute("arrange.bringToFront", &json!({"ids": [a]})).unwrap();
+        select(&mut s, &[a, b]);
+        let before = s.doc().unwrap().doc.clone();
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, g), [b, a]);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(children(&s, g), [b, a]);
+    }
+
+    #[test]
+    fn regroup_preserves_current_order_of_contiguous_nested_member_sets() {
+        let mut s = session();
+        let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 110), rect(&mut s, 120), rect(&mut s, 130));
+        let ab = group(&mut s, &[a, b]);
+        let cd = group(&mut s, &[c, d]);
+        let outer = group(&mut s, &[ab, cd]);
+        s.execute("arrange.ungroup", &json!({"ids": [outer, ab, cd]})).unwrap();
+        for id in [a, b, a] {
+            s.execute("arrange.bringToFront", &json!({"ids": [id]})).unwrap();
+        }
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, outer), [cd, ab]);
+        assert_eq!(children(&s, ab), [b, a]);
+        assert_eq!(children(&s, cd), [c, d]);
+    }
 }
 
 /// Ungrouping a group inside another group frees its shapes into the outer group, in its place
