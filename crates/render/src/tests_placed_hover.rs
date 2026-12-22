@@ -124,3 +124,91 @@ fn stroked_open_shape_hover_hits_the_drawn_path_not_the_whole_bounding_box() {
     assert!(shape.contains(Point::new(150.0, 151.0)), "a point within the line's stroke receives the hover");
     assert!(!shape.contains(Point::new(150.0, 185.0)), "the open path does not fill its box");
 }
+
+#[test]
+fn camera_turned_text_hover_covers_the_rendered_words_without_moving_click_links() {
+    for grouped in [false, true] {
+        let mut body = TextBody::from_text("Camera hover words");
+        let props = &mut body.paragraphs[0].runs[0].props;
+        props.size = Some(24.0);
+        props.fill = Some(Fill::solid(deckcraft_model::style::ColorRef::rgb(Rgba::BLACK)));
+        props.hover = Some(hover());
+        props.link = Some(hover());
+        let text = Shape {
+            id: ShapeId(706), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 80.0)), text: Some(body),
+            fill: Some(Fill::None), line: Some(Line::none()),
+            effects: Some(Effects {
+                raw3d: Some(r#"<a:scene3d><a:camera prst="isometricOffAxis1Right"/><a:lightRig rig="threePt" dir="t"/></a:scene3d>"#.into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut baseline = text.clone();
+        baseline.effects = None;
+        let wrap = |text| Shape {
+            id: ShapeId(707), xfrm: Some(deckcraft_geom::Xfrm::new(200.0, 180.0, 360.0, 120.0)),
+            kind: ShapeKind::Group { children: vec![text], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 80.0) },
+            ..Default::default()
+        };
+        let mut doc = Presentation::default();
+        if !grouped {
+            baseline.xfrm.as_mut().unwrap().x = 200.0;
+            baseline.xfrm.as_mut().unwrap().y = 180.0;
+        }
+        let mut turned = text;
+        if !grouped {
+            turned.xfrm = baseline.xfrm;
+        }
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![if grouped { wrap(turned) } else { turned }];
+        let placed = place_slide(&doc, 0);
+        let image = render_slide(&doc, 0, &RenderOpts::default());
+        let mut ink = 0;
+        let mut hit = 0;
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let pixel = image.pixel(x, y);
+                if pixel[0].max(pixel[1]).max(pixel[2]) < 100 {
+                    ink += 1;
+                    hit += usize::from(placed.hovers.iter().any(|h| h.contains(Point::new(x as f64 + 0.5, y as f64 + 0.5))));
+                }
+            }
+        }
+        assert!(ink > 0);
+        assert!(hit * 10 > ink * 9, "hover geometry covers the actual camera-turned glyphs, grouped={grouped}: {hit}/{ink}");
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![if grouped { wrap(baseline) } else { baseline }];
+        let unturned = place_slide(&doc, 0);
+        assert_eq!(placed.links[0].rect, unturned.links[0].rect, "this hover fix must leave click-link placement unchanged");
+    }
+}
+
+#[test]
+fn grouped_rounded_hover_outline_matches_the_equivalent_rendered_flat_shape() {
+    let flat = Shape {
+        id: ShapeId(708), geom: Geom::preset("roundRect"),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 50.0)),
+        hover: Some(hover()), line: Some(Line::none()), ..Default::default()
+    };
+    let mut child = flat.clone();
+    child.xfrm = Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 50.0));
+    let group = Shape {
+        id: ShapeId(709), xfrm: flat.xfrm,
+        kind: ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 50.0) },
+        ..Default::default()
+    };
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![flat.clone()];
+    let plain = place_slide(&doc, 0);
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![group];
+    let grouped = place_slide(&doc, 0);
+    let outline = shape_geometry(&flat, 400.0, 50.0);
+    for y in (102..148).step_by(2) {
+        for x in (102..498).step_by(2) {
+            let local = Point::new((x - 100) as f64, (y - 100) as f64);
+            if outline.paths.iter().any(|p| deckcraft_geom::dist_to_path(&p.path, local) < 2.0) {
+                continue;
+            }
+            let point = Point::new(x as f64, y as f64);
+            assert_eq!(grouped.shapes[1].contains(point), plain.shapes[0].contains(point), "group scaling must not stretch a preset's corner radius at {point:?}");
+        }
+    }
+}

@@ -53,6 +53,8 @@ fn hover_jump_does_not_bounce_under_a_stationary_pointer_or_swallow_the_next_cli
     let mut harness = show_with(vec![shape(701, Some(Action::NextSlide))], vec![landing]);
     move_to(&mut harness, Point::new(200.0, 150.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "entering executes the shape action without a press");
+    move_to(&mut harness, Point::new(205.0, 152.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "continuous movement must not require an intervening stationary frame");
     harness.run_steps(5);
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "the landing target must not navigate back");
     move_to(&mut harness, Point::new(210.0, 155.0));
@@ -227,4 +229,73 @@ fn media_controls_cover_mouse_over_targets_without_changing_shape_clicks() {
     move_to(&mut harness, Point::new(500.0, 300.0));
     move_to(&mut harness, Point::new(200.0, 120.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "uncovered media-shape hover still follows its action");
+}
+
+#[test]
+fn navigation_seeds_landing_occupancy_before_any_subsequent_input_pass() {
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(701, Some(Action::NextSlide))];
+    let mut landing = (*doc.slides[0]).clone();
+    landing.id = deckcraft_model::SlideId(702);
+    let mut separate = shape(703, Some(Action::FirstSlide));
+    separate.xfrm.as_mut().unwrap().x = 500.0;
+    landing.shapes = vec![shape(702, Some(Action::PreviousSlide)), separate];
+    doc.slides.push(Arc::new(landing));
+    let mut show = Show::new(&doc, 0, false, false);
+    show.hover_at = Some(Point::new(200.0, 150.0));
+    let at = show.hover_at.unwrap();
+    let target = super::media::shapes_under_pointer(&mut show, &doc, at, 0.0).unwrap().hover.unwrap();
+    assert!(show.hover_entry(Some(target), true));
+    let jump = show.follow_hover(&doc, target);
+    assert!(matches!(jump, LinkJump::Show(_)), "hover navigation: {jump:?}");
+    let LinkJump::Show(action) = jump else { return };
+    assert!(show.apply(action, &doc, 0.0));
+    let landing = super::media::shapes_under_pointer(&mut show, &doc, Point::new(205.0, 152.0), 0.0).unwrap().hover;
+    assert!(!show.hover_entry(landing, true), "no stationary pass occurred between the jump and this real movement");
+    let separate = super::media::shapes_under_pointer(&mut show, &doc, Point::new(550.0, 150.0), 0.0).unwrap().hover;
+    assert!(show.hover_entry(separate, true), "the guard must not suppress entry into a different landing-slide target");
+}
+
+#[test]
+fn paragraph_hover_follows_entrance_visibility_opacity_and_motion() {
+    use deckcraft_model::{AnimClass, Animation};
+    let mut text = shape(701, None);
+    let mut body = TextBody::from_text("Entrance paragraph\nMoving paragraph");
+    for para in &mut body.paragraphs {
+        para.runs[0].props.hover = Some(link(Action::NextSlide));
+    }
+    text.text = Some(body);
+    let mut doc = Presentation::default();
+    let slide = Arc::make_mut(&mut doc.slides[0]);
+    slide.shapes = vec![text];
+    slide.animations = vec![
+        Animation { shape: ShapeId(701), paragraph: Some(0), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 500, ..Default::default() },
+        Animation {
+            shape: ShapeId(701), paragraph: Some(1), class: AnimClass::Path, effect: "lines".into(),
+            path: Some("M 0 0 L 0.6 0 E".into()), duration_ms: 1000, ..Default::default()
+        },
+    ];
+    let placed = deckcraft_render::place_slide(&doc, 0);
+    let first = placed.hovers.iter().find(|h| h.para == 0).unwrap();
+    let moving = placed.hovers.iter().find(|h| h.para == 1).unwrap();
+    let first_at = first.transform * first.rect.center();
+    let moving_at = moving.transform * moving.rect.center();
+    let mut show = Show::new(&doc, 0, false, false);
+    let hover_at = |show: &mut Show, point, now| super::media::shapes_under_pointer(show, &doc, point, now).unwrap().hover;
+    assert!(hover_at(&mut show, first_at, 0.0).is_none(), "an unrevealed paragraph is not a hover target");
+    assert!(hover_at(&mut show, moving_at, 0.0).is_some(), "other paragraphs retain independent visibility");
+    let action = show.state.next(&doc);
+    show.apply(action, &doc, 0.0);
+    assert!(hover_at(&mut show, first_at, 0.0).is_none(), "zero-opacity entrance text must not activate");
+    assert!(hover_at(&mut show, first_at, 0.25).is_some(), "a visible entrance paragraph can be hovered");
+    let action = show.state.next(&doc);
+    show.apply(action, &doc, 1.0);
+    let action = show.state.next(&doc);
+    show.apply(action, &doc, 2.0);
+    let tl = ShowState::timeline(&doc, 0);
+    let ps = ParaState::from(tl.state_ordered(ShapeId(701), Some(1), show.state.step, 0.5, &[], &[]));
+    assert!(ps.offset.hypot() > moving.rect.width(), "the original and moving text boxes must not overlap");
+    let shifted = moving.transform * (moving.rect.center() + ps.offset);
+    assert!(hover_at(&mut show, moving_at, 2.5).is_none(), "moving paragraph text leaves its original target behind");
+    assert!(hover_at(&mut show, shifted, 2.5).is_some(), "the actual moved text receives the action, even outside the shape box");
 }
