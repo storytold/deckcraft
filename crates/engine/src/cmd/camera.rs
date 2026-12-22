@@ -288,6 +288,8 @@ pub(crate) struct Recorded {
     pub bytes: deckcraft_media::Bytes,
     /// The slide; `None` commits to the selected one.
     pub slide: Option<usize>,
+    /// The exact slide instance captured, as an `Arc` pointer, for recorder commits.
+    pub slide_token: Option<usize>,
     /// The clip length to time the playback node with; clamped to the probed length.
     pub duration_ms: Option<u32>,
     pub rect: Option<Xfrm>,
@@ -304,7 +306,7 @@ fn media_fits(held: usize, add: usize) -> bool {
 /// The command and [`crate::cameo::CameoRun::commit`] share this; the command is the base64 entry
 /// point, the recorder calls it with the bytes it already holds.
 pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> {
-    let Recorded { name, bytes, slide, duration_ms: wanted_ms, rect } = clip;
+    let Recorded { name, bytes, slide, slide_token, duration_ms: wanted_ms, rect } = clip;
     if bytes.len() > MAX_CAMEO_BYTES {
         return Err(bad("show.cameo", format!("{name} is larger than the {} MB a Cameo may hold", MAX_CAMEO_BYTES >> 20)));
     }
@@ -345,6 +347,11 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             Some(i) => return Err(bad("show.cameo", format!("no slide {}", i + 1))),
             None => sel.slide.min(n - 1),
         };
+        if let Some(token) = slide_token
+            && std::sync::Arc::as_ptr(&doc.slides[target]) as usize != token
+        {
+            return Err(bad("show.cameo", "the slide changed after the camera recording"));
+        }
         let size = doc.slide_size;
         // The Cameo this take replaces, and the clip and poster only it points at: those are freed
         // with the replacement (undo keeps the previous document), so a replaced take does not
@@ -483,7 +490,7 @@ fn record_cameo(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let slide = opt_usize_param(p, "slide", "show.cameo")?;
     let duration_ms = p.get("durationMs").and_then(Value::as_u64).map(|v| u32::try_from(v).unwrap_or(u32::MAX));
-    commit_recorded(s, Recorded { name, bytes: Arc::new(bytes), slide, duration_ms, rect })
+    commit_recorded(s, Recorded { name, bytes: Arc::new(bytes), slide, slide_token: None, duration_ms, rect })
 }
 
 fn style(s: &mut Session, p: &Value) -> Result<Value> {

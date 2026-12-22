@@ -329,7 +329,9 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             }
             crate::panels::flush_alt_text(app);
             let uid = app.session.active().map(|d| d.uid);
-            if let Err(message) = app.commit_take_before_save(uid) {
+            if !(command == "file.export" && export_is_image(p))
+                && let Err(message) = app.commit_take_before_save(uid)
+            {
                 return err(message);
             }
             wrap(app.run(command, p.clone()))
@@ -609,6 +611,12 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     if id == "show.end" && app.remote_show_end_refused() {
         return err("a recording take is open; save or discard it locally before ending the show");
     }
+    if id == "file.close"
+        && let Some(uid) = app.session.active().map(|d| d.uid)
+        && show_take_on_document(app, uid)
+    {
+        return err("a recording take is open; save or discard it locally before closing the presentation");
+    }
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;
@@ -655,14 +663,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
-                let owns_take = target.settle_take
-                    && target.uid.is_some_and(|uid| {
-                        app.show.as_ref().is_some_and(|show| {
-                            let owner = show.doc_uid;
-                            let active = app.session.active().map(|d| d.uid);
-                            (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
-                        })
-                    });
+                let owns_take = target.settle_take && target.uid.is_some_and(|uid| show_take_on_document(app, uid));
                 if !top_batch || owns_take {
                     apply_show_provenance(app, false, owner_uid, previous_revision);
                     collapse_split_undo(app, split_undo.take());
@@ -851,6 +852,14 @@ fn command_write_error(
         }
     }
     None
+}
+
+fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
+    app.show.as_ref().is_some_and(|show| {
+        let owner = show.doc_uid;
+        let active = app.session.active().map(|d| d.uid);
+        (owner != 0 && owner == uid || owner == 0 && active == Some(uid)) && (show.capture_active() || show.has_unsaved_take())
+    })
 }
 
 fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
@@ -2149,7 +2158,36 @@ mod tests {
         )?;
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(harness.state().show.is_some(), "an image export never commits/releases the take");
+        let path2 = std::env::temp_dir().join(format!("deckcraft-image-export-app-{}.png", std::process::id()));
+        let reply = call(&mut harness, &sender, "app.export", json!({"path": path2.to_string_lossy(), "format": "png"}))?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert!(harness.state().show.is_some(), "app.export image also leaves the take staged");
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path2);
+        Ok(())
+    }
+
+    #[test]
+    fn direct_close_does_not_settle_a_staged_take() -> Result<(), Box<dyn Error>> {
+        let (sender, receiver) = mpsc::channel();
+        let channel = ControlChannel::new(receiver);
+        let mut harness = harness_with(
+            deckcraft_engine::Session::with_new(),
+            crate::Services::default(),
+            egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)).with_step_dt(1.0 / 60.0),
+            |platform| platform.control = Some(channel),
+        );
+        harness.run_steps(2);
+        let doc = harness.state().session.active().expect("deck").doc.clone();
+        let uid = harness.state().session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        harness.state_mut().show = Some(show);
+        let reply = call(&mut harness, &sender, "engine.execute", json!({"command": "file.close"}))?;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert!(harness.state().show.is_some(), "the staged take stays open");
+        assert!(harness.state().session.active().is_some(), "the presentation stays open");
         Ok(())
     }
 

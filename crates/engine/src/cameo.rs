@@ -19,12 +19,13 @@ use deckcraft_geom::Xfrm;
 use deckcraft_media::{
     CameoCap, CameoClip, CameoRecorder, CameraConfig, CameraError, CameraEvent, CameraIn, CameraSession, MAX_CLIP_BYTES, MAX_CLIP_MS, Seal,
 };
-use deckcraft_model::SlideId;
 
 use crate::{Result, Session};
 
 /// All recorded clips in one show may not exceed this; past it, camera recording stops.
 pub const MAX_TOTAL_BYTES: usize = 512 << 20;
+
+type SlideOrigin = (u64, Arc<deckcraft_model::Slide>);
 
 /// Where the camera is in the recording: the show reads this for its status line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,10 +77,10 @@ pub struct CameoRun {
     rec_take: u64,
     status: CameoStatus,
     reason: Option<String>,
-    clips: Vec<(usize, u64, Option<(u64, SlideId)>, CameoClip)>,
-    origin: Option<(u64, SlideId)>,
+    clips: Vec<(usize, u64, Option<SlideOrigin>, CameoClip)>,
+    origin: Option<SlideOrigin>,
     doc_uid: Option<u64>,
-    slide_ids: Vec<SlideId>,
+    slide_arcs: Vec<Arc<deckcraft_model::Slide>>,
     bytes: usize,
     qp: u8,
 }
@@ -89,7 +90,7 @@ pub struct CameoRun {
 struct Closing {
     slide: Option<usize>,
     take: u64,
-    origin: Option<(u64, SlideId)>,
+    origin: Option<SlideOrigin>,
     rec: CameoRecorder,
     at: u64,
 }
@@ -130,7 +131,7 @@ impl CameoRun {
             clips: Vec::new(),
             origin: None,
             doc_uid: None,
-            slide_ids: Vec::new(),
+            slide_arcs: Vec::new(),
             bytes: 0,
             qp: 30,
         }
@@ -141,7 +142,7 @@ impl CameoRun {
     pub fn bind(&mut self, s: &Session) -> bool {
         let Some(doc) = s.active() else { return false };
         self.doc_uid = Some(doc.uid);
-        self.slide_ids = doc.doc.slides.iter().map(|slide| slide.id).collect();
+        self.slide_arcs = doc.doc.slides.to_vec();
         true
     }
 
@@ -160,7 +161,7 @@ impl CameoRun {
         self.reason.as_deref()
     }
 
-    pub fn clips(&self) -> &[(usize, u64, Option<(u64, SlideId)>, CameoClip)] {
+    pub fn clips(&self) -> &[(usize, u64, Option<SlideOrigin>, CameoClip)] {
         &self.clips
     }
 
@@ -175,7 +176,7 @@ impl CameoRun {
         if self.session.is_none() || self.status.is_stopped() {
             return false;
         }
-        let origin = self.doc_uid.and_then(|doc_uid| self.slide_ids.get(slide).map(|id| (doc_uid, *id)));
+        let origin = self.doc_uid.and_then(|doc_uid| self.slide_arcs.get(slide).map(|arc| (doc_uid, Arc::clone(arc))));
         match CameoRecorder::new(target, 15, self.qp, now_ms) {
             Ok(rec) => {
                 self.take += 1;
@@ -241,14 +242,14 @@ impl CameoRun {
             lost = Some(CameraError::Backend(e.to_string()));
         }
         if let Some(e) = lost {
-            self.close(now_ms);
+            self.close_with_budget(now_ms, &mut budget);
             self.stop_camera();
             self.status = CameoStatus::Lost;
             self.reason = Some(e.to_string());
             return;
         }
         if let Some(cap) = self.recorder.as_ref().and_then(CameoRecorder::cap) {
-            self.close(now_ms);
+            self.close_with_budget(now_ms, &mut budget);
             if self.status == CameoStatus::Recording {
                 // The per-slide cap ends only this clip: the next slide records again.
                 self.status = CameoStatus::Ready;
@@ -279,17 +280,29 @@ impl CameoRun {
 
     /// Every pending close is written out first, then the takes are ordered by slide and take:
     /// when a slide has several, only the newest successfully sealed one is committed.
-    fn finish_takes(&mut self, now_ms: u64) -> Vec<(usize, u64, Option<(u64, SlideId)>, CameoClip)> {
+    fn finish_takes(&mut self, now_ms: u64) -> Vec<(usize, u64, Option<SlideOrigin>, CameoClip)> {
         self.close(now_ms);
         self.drain_closing();
         self.stop_camera();
         let mut clips = std::mem::take(&mut self.clips);
-        clips.sort_by_key(|(slide, take, ..)| (*slide, *take));
-        let mut out: Vec<(usize, u64, Option<(u64, SlideId)>, CameoClip)> = Vec::new();
+        let origin_key = |origin: &Option<SlideOrigin>| origin.as_ref().map_or((0, 0), |(doc_uid, slide)| (*doc_uid, Arc::as_ptr(slide) as usize));
+        clips.sort_by_key(|(slide, take, origin, _)| (*slide, origin_key(origin), *take));
+        let mut out: Vec<(usize, u64, Option<SlideOrigin>, CameoClip)> = Vec::new();
         for (slide, take, origin, clip) in clips {
-            match out.last_mut() {
-                Some(last) if last.0 == slide => *last = (slide, take, origin, clip),
-                _ => out.push((slide, take, origin, clip)),
+            let same = out.last().is_some_and(|(last_slide, _, last_origin, _)| {
+                *last_slide == slide
+                    && match (last_origin, &origin) {
+                        (Some((doc_a, slide_a)), Some((doc_b, slide_b))) => doc_a == doc_b && Arc::ptr_eq(slide_a, slide_b),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            });
+            if same {
+                if let Some(last) = out.last_mut() {
+                    *last = (slide, take, origin, clip);
+                }
+            } else {
+                out.push((slide, take, origin, clip));
             }
         }
         out
@@ -305,16 +318,16 @@ impl CameoRun {
         let mut report = CommitReport::default();
         let mut first_err: Option<crate::EngineError> = None;
         for (slide, take, origin, clip) in clips {
-            let origin_error = match origin {
+            let origin_error = match &origin {
                 None => Some("the camera recording has no bound presentation and slide".to_string()),
-                Some((doc_uid, slide_id)) => match s.active() {
+                Some((doc_uid, slide_arc)) => match s.active() {
                     None => Some("the presentation the camera recorded is closed".to_string()),
-                    Some(active) if active.uid != doc_uid => Some("the recording belongs to another presentation".to_string()),
+                    Some(active) if active.uid != *doc_uid => Some("the recording belongs to another presentation".to_string()),
                     Some(active) => active
                         .doc
                         .slides
                         .get(slide)
-                        .filter(|current| current.id != slide_id)
+                        .filter(|current| !Arc::ptr_eq(current, slide_arc))
                         .map(|_| "the slide changed after the camera recording".to_string()),
                 },
             };
@@ -330,6 +343,7 @@ impl CameoRun {
                 name: format!("cameo{}.mp4", slide + 1),
                 bytes: bytes.clone(),
                 slide: Some(slide),
+                slide_token: origin.as_ref().map(|(_, slide)| Arc::as_ptr(slide) as usize),
                 duration_ms: Some(duration_ms),
                 rect: None,
             };
@@ -371,17 +385,21 @@ impl CameoRun {
     /// [`CameoRun::poll`] on the passes that follow, so a slide change is never held up by a long
     /// catch-up. [`CameoRun::finish`] drains the rest because the show is over.
     fn close(&mut self, now_ms: u64) {
+        let mut budget = deckcraft_media::MAX_SAMPLES_PER_CALL;
+        self.close_with_budget(now_ms, &mut budget);
+    }
+
+    fn close_with_budget(&mut self, now_ms: u64, budget: &mut u64) {
         let Some(rec) = self.recorder.take() else { return };
         let slide = self.slide.take();
         let take = self.rec_take;
         let origin = self.origin.take();
-        let mut budget = deckcraft_media::MAX_SAMPLES_PER_CALL;
-        self.seal(slide, take, origin, rec, now_ms, &mut budget);
+        self.seal(slide, take, origin, rec, now_ms, budget);
     }
 
     /// Seal one recorder, charging what it encoded against `budget` (the pass's remaining
     /// samples), so a pending close and the active clip share one budget per host pass.
-    fn seal(&mut self, slide: Option<usize>, take: u64, origin: Option<(u64, SlideId)>, rec: CameoRecorder, now_ms: u64, budget: &mut u64) {
+    fn seal(&mut self, slide: Option<usize>, take: u64, origin: Option<SlideOrigin>, rec: CameoRecorder, now_ms: u64, budget: &mut u64) {
         let cap = (*budget).min(deckcraft_media::MAX_SAMPLES_PER_CALL);
         let before = rec.frames();
         match rec.seal(now_ms, cap) {
@@ -414,7 +432,7 @@ impl CameoRun {
     }
 
     /// Keep a finished clip, unless the show's total is full.
-    fn keep(&mut self, slide: Option<usize>, take: u64, origin: Option<(u64, SlideId)>, clip: CameoClip) {
+    fn keep(&mut self, slide: Option<usize>, take: u64, origin: Option<SlideOrigin>, clip: CameoClip) {
         let total = self.bytes.saturating_add(clip.mp4.len());
         if total > MAX_TOTAL_BYTES {
             self.status = CameoStatus::Capped;
@@ -635,6 +653,21 @@ mod tests {
     }
 
     #[test]
+    fn a_close_uses_the_polls_remaining_budget() {
+        let mut run = CameoRun::without_camera();
+        let mut rec = CameoRecorder::new((32, 32), 15, 30, 0).expect("recorder");
+        rec.push(&frame(0, 32, 32), 0).expect("frame");
+        run.recorder = Some(rec);
+        run.slide = Some(0);
+        run.rec_take = 1;
+        let mut budget = 0;
+        run.close_with_budget(1_000, &mut budget);
+        assert_eq!(budget, 0);
+        assert!(run.clips().is_empty(), "a spent poll budget does not start another encoding budget");
+        assert!(!run.closing.is_empty(), "the close remains pending for the next pass");
+    }
+
+    #[test]
     fn a_capped_clip_only_ends_its_own_slide() {
         let (camera, events, _) = fake();
         let mut run = CameoRun::start(Some(camera), &CameraConfig::default());
@@ -738,9 +771,9 @@ mod tests {
     fn a_failed_clip_stays_for_the_host_instead_of_being_dropped() {
         let mut s = Session::with_new();
         let uid = s.active().unwrap().uid;
-        let slide0 = s.active().unwrap().doc.slides[0].id;
+        let slide0 = s.active().unwrap().doc.slides[0].clone();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(0, 1, Some((uid, slide0)), small_clip()), (1, 2, Some((uid, SlideId(0))), small_clip())];
+        run.clips = vec![(0, 1, Some((uid, slide0.clone())), small_clip()), (1, 2, Some((uid, slide0)), small_clip())];
         let report = run.commit(&mut s, 0).expect("the clip that fits its slide commits");
         assert_eq!(report.committed, vec![0]);
         assert_eq!(report.failed.iter().map(|(sl, _)| *sl).collect::<Vec<_>>(), vec![1], "the rejected slide and its error are reported");
@@ -750,7 +783,7 @@ mod tests {
         let mut s = Session::with_new();
         s.execute("slide.new", &json!({})).expect("slide");
         let uid = s.active().unwrap().uid;
-        let slide1 = s.active().unwrap().doc.slides[1].id;
+        let slide1 = s.active().unwrap().doc.slides[1].clone();
         run.clips[0].2 = Some((uid, slide1));
         let report = run.commit(&mut s, 0).expect("the retry commits");
         assert_eq!(report.committed, vec![1]);
@@ -761,7 +794,7 @@ mod tests {
     fn a_clip_commit_refuses_a_changed_slide() {
         let mut s = Session::with_new();
         let uid = s.active().unwrap().uid;
-        let slide0 = s.active().unwrap().doc.slides[0].id;
+        let slide0 = s.active().unwrap().doc.slides[0].clone();
         let mut run = CameoRun::without_camera();
         run.clips = vec![(0, 1, Some((uid, slide0)), small_clip())];
         s.execute("slide.new", &json!({"at": 0})).expect("insert slide before the recorded one");
@@ -773,11 +806,49 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_commit_refuses_a_reused_slide_id_after_undo() {
+        let mut s = Session::with_new();
+        let uid = s.active().unwrap().uid;
+        s.execute("slide.new", &json!({})).expect("slide");
+        let original = s.active().unwrap().doc.slides[1].clone();
+        let original_id = original.id;
+        s.execute("edit.undo", &json!({})).expect("undo slide");
+        s.execute("slide.new", &json!({})).expect("replacement slide");
+        let replacement = s.active().unwrap().doc.slides[1].clone();
+        assert_eq!(replacement.id, original_id, "undo restored the allocator, reusing the slide id");
+        assert!(!Arc::ptr_eq(&original, &replacement), "the replacement is a different slide instance");
+        let mut run = CameoRun::without_camera();
+        run.clips = vec![(1, 1, Some((uid, original)), small_clip())];
+        let error = run.commit(&mut s, 0).expect_err("replacement slide is refused");
+        assert!(error.to_string().contains("slide changed"), "{error}");
+        assert_eq!(run.clips().len(), 1, "the clip stays for a retry on the original slide");
+    }
+
+    #[test]
+    fn retakes_from_different_origins_are_both_kept() {
+        let mut s = Session::with_new();
+        let uid_a = s.active().unwrap().uid;
+        let slide_a = s.active().unwrap().doc.slides[0].clone();
+        s.execute("file.new", &json!({})).expect("second deck");
+        let uid_b = s.active().unwrap().uid;
+        let slide_b = s.active().unwrap().doc.slides[0].clone();
+        assert_ne!(uid_a, uid_b);
+        let mut run = CameoRun::without_camera();
+        run.clips = vec![(0, 1, Some((uid_a, slide_a)), small_clip()), (0, 2, Some((uid_b, slide_b)), small_clip())];
+        let report = run.commit(&mut s, 0).expect("the active deck's clip commits");
+        assert_eq!(report.committed, vec![0]);
+        assert!(report.failed.iter().any(|(_, error)| error.contains("another presentation")));
+        assert_eq!(run.clips().len(), 1, "the other deck's clip is retained, not dropped as an older retake");
+        assert_eq!(run.clips()[0].2.as_ref().map(|(uid, _)| *uid), Some(uid_a));
+    }
+
+    #[test]
     fn when_every_clip_fails_commit_is_an_error_and_none_is_dropped() {
         let mut s = Session::with_new();
         let uid = s.active().unwrap().uid;
+        let slide0 = s.active().unwrap().doc.slides[0].clone();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(42, 1, Some((uid, SlideId(0))), small_clip()), (43, 2, Some((uid, SlideId(0))), small_clip())];
+        run.clips = vec![(42, 1, Some((uid, slide0.clone())), small_clip()), (43, 2, Some((uid, slide0)), small_clip())];
         assert!(run.commit(&mut s, 0).is_err(), "nothing committed is an error");
         assert_eq!(run.clips().len(), 2, "both clips stay for a retry");
         assert!(s.take_staged_cameo().is_none(), "a refused clip is not left staged in the session");
@@ -807,7 +878,7 @@ mod tests {
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 40.0, 40.0]})).expect("rect");
         let before = s.doc().expect("doc").doc.slides[1].shapes.len();
         let uid = s.active().unwrap().uid;
-        let slide1 = s.active().unwrap().doc.slides[1].id;
+        let slide1 = s.active().unwrap().doc.slides[1].clone();
         let mut run = CameoRun::without_camera();
         run.clips = vec![(1, 3, Some((uid, slide1)), small_clip())];
         let report = run.commit(&mut s, 0).expect("commit through the command");
