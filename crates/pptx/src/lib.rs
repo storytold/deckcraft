@@ -875,19 +875,44 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         }
         let Some((feed_el, ext)) = matched else { continue };
         let mut raw = feed_el.to_xml();
-        // A generator may bind the feed's prefix on the enclosing `a:ext`. The kept fragment has
-        // no parent, so carry that binding onto the element itself or the export loses it.
-        let prefix = feed_el.prefix();
-        if !prefix.is_empty() && !raw.contains(&format!("xmlns:{prefix}=")) {
-            if let Some(ns) = ext.attr(&format!("xmlns:{prefix}")) {
-                raw = raw.replacen(&format!("<{prefix}:liveFeedProps"), &format!("<{prefix}:liveFeedProps xmlns:{prefix}=\"{ns}\""), 1);
-            }
-        }
-        if raw.is_empty() {
-            continue;
-        }
         let nv_pic_pr = pic.child(craft_xml::Local("nvPicPr"));
         let c_nv_pic_pr = nv_pic_pr.as_ref().and_then(|n| n.child(craft_xml::Local("cNvPicPr")));
+        // The kept fragment has no ancestors: carry every in-scope namespace binding its element,
+        // descendants or attributes may use, nearest declaration first, onto liveFeedProps.
+        let mut bindings: Vec<(String, String)> = Vec::new();
+        for ancestor in [Some(feed_el), Some(ext), c_nv_pic_pr, nv_pic_pr, Some(&pic), Some(&el)].into_iter().flatten() {
+            for (p, u) in ancestor.ns_decls() {
+                if !bindings.iter().any(|(seen, _)| seen == p) {
+                    bindings.push((p.to_string(), u.to_string()));
+                }
+            }
+        }
+        let mut extra = String::new();
+        for (p, u) in &bindings {
+            if p == "xml" {
+                continue;
+            }
+            let declared = if p.is_empty() { raw.contains("xmlns=") } else { raw.contains(&format!("xmlns:{p}=")) };
+            if !declared {
+                if p.is_empty() {
+                    extra.push_str(&format!(" xmlns=\"{u}\""));
+                } else {
+                    extra.push_str(&format!(" xmlns:{p}=\"{u}\""));
+                }
+            }
+        }
+        if !extra.is_empty() {
+            let prefix = feed_el.prefix();
+            let open = if prefix.is_empty() { "<liveFeedProps".to_string() } else { format!("<{prefix}:liveFeedProps") };
+            if let Some(at) = raw.find(&open) {
+                let after = at + open.len();
+                if let Some(rel) = raw[after..].find('>') {
+                    let insert = after + rel;
+                    let before_slash = if raw[..insert].ends_with('/') { insert - 1 } else { insert };
+                    raw.insert_str(before_slash, &extra);
+                }
+            }
+        }
         let mut inherited: Vec<&craft_xml::El> = Vec::new();
         inherited.extend(c_nv_pic_pr.as_ref());
         inherited.extend(nv_pic_pr.as_ref());
