@@ -398,31 +398,39 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
     for (i, m) in doc.media.iter().enumerate() {
         doc_at.entry(m.id).or_insert(i);
     }
-    for id in crate::media_refs::slide_media(&sl) {
-        let Some(m) = rev_at.get(&id).and_then(|&i| rev.media.get(i)) else { continue };
-        if crate::media_refs::is_owned(m) {
-            let new = crate::media_refs::copy_item("review.accept", doc, m.clone())?;
-            doc_at.insert(new, doc.media.len() - 1);
-            media_map.insert(id, new);
-            continue;
-        }
-        match doc_at.get(&id).and_then(|&i| doc.media.get(i)) {
-            Some(x) if x.data == m.data => {}
-            None => {
-                // Keeps the revision's id, so later ids must start past it.
-                doc_at.insert(id, doc.media.len());
-                doc.media.push(m.clone());
-                doc.next_id = doc.next_id.max(id.0);
+    let used = crate::media_refs::slide_media(&sl);
+    // Keep incoming ordinary IDs available before fresh owned-part allocation can consume them.
+    // Their relative import order stays unchanged; no extra partition buffer is needed.
+    for owned in [false, true] {
+        for &id in &used {
+            let Some(m) = rev_at.get(&id).and_then(|&i| rev.media.get(i)) else { continue };
+            if crate::media_refs::is_owned(m) != owned {
+                continue;
             }
-            Some(_) => {
-                let before = doc.media.len();
-                let new = doc
-                    .add_media(&m.name, &m.content_type, m.data.as_ref().clone())
-                    .ok_or_else(|| crate::cmd::bad("review.accept", crate::cmd::NO_ID_SPACE))?;
-                if doc.media.len() > before {
-                    doc_at.entry(new).or_insert(before);
-                }
+            if owned {
+                let new = crate::media_refs::copy_item("review.accept", doc, m.clone())?;
+                doc_at.insert(new, doc.media.len() - 1);
                 media_map.insert(id, new);
+                continue;
+            }
+            match doc_at.get(&id).and_then(|&i| doc.media.get(i)) {
+                Some(x) if x.data == m.data => {}
+                None => {
+                    // Keeps the revision's id, so later ids must start past it.
+                    doc_at.insert(id, doc.media.len());
+                    doc.media.push(m.clone());
+                    doc.next_id = doc.next_id.max(id.0);
+                }
+                Some(_) => {
+                    let before = doc.media.len();
+                    let new = doc
+                        .add_media(&m.name, &m.content_type, m.data.as_ref().clone())
+                        .ok_or_else(|| crate::cmd::bad("review.accept", crate::cmd::NO_ID_SPACE))?;
+                    if doc.media.len() > before {
+                        doc_at.entry(new).or_insert(before);
+                    }
+                    media_map.insert(id, new);
+                }
             }
         }
     }
