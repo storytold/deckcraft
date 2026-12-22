@@ -819,6 +819,34 @@ impl Show {
         self.ink_strokes.len()
     }
 
+    /// Remove the stroke under `at` (slide points) from the visible and recorded buffers.
+    pub(crate) fn erase_stroke(&mut self, at: (f64, f64), width: f64, height: f64) -> bool {
+        const RADIUS: f64 = 12.0;
+        let segment_distance = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let (qx, qy) = (a.0 + t * dx, a.1 + t * dy);
+            (p.0 - qx).hypot(p.1 - qy)
+        };
+        let hit = self.strokes.iter().position(|stroke| {
+            let pts: Vec<(f64, f64)> = stroke.iter().map(|p| (p.x, p.y)).collect();
+            pts.windows(2).any(|w| segment_distance(at, w[0], w[1]) <= RADIUS)
+                || (pts.len() == 1 && (pts[0].0 - at.0).hypot(pts[0].1 - at.1) <= RADIUS)
+        });
+        let Some(index) = hit else { return false };
+        let stroke = self.strokes.remove(index);
+        if width > 0.0 && height > 0.0 {
+            let norm: Vec<egui::Pos2> = stroke.iter().map(|p| egui::pos2((p.x / width) as f32, (p.y / height) as f32)).collect();
+            if let Some(ink) = self.ink_strokes.iter().position(|ink| {
+                ink.points.len() == norm.len() && ink.points.iter().zip(&norm).all(|(a, b)| (a.x - b.x).abs() < 1e-3 && (a.y - b.y).abs() < 1e-3)
+            }) {
+                self.ink_strokes.remove(ink);
+            }
+        }
+        true
+    }
+
     /// Move the pen's strokes into the recording, in slide points. Always clears live ink.
     fn stash_ink(&mut self, doc: &Presentation, slide: usize, keep: bool, now: f64) {
         let at_ms = ((now - self.slide_start).max(0.0) * 1000.0) as u32;
