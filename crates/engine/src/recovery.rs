@@ -308,6 +308,143 @@ mod tests {
     }
 
     #[test]
+    fn recovered_work_cannot_revert_to_a_snapshot_that_was_never_saved() {
+        use std::sync::Arc;
+
+        // All presentations and checkpoint bytes are generated here from original blank slides.
+        for case in ["named", "untitled", "missing-original", "unreadable-original"] {
+            let base = temp(&format!("recovery-baseline-{case}"));
+            std::fs::create_dir_all(&base).unwrap();
+            let dir = base.join("recovery");
+            let original = base.join("original.deckcraft");
+            let mut producer = Session::new();
+            producer.recovery_dir = Some(dir.clone());
+            producer.execute("file.new", &json!({})).unwrap();
+            if case != "untitled" {
+                producer.execute("file.saveAs", &json!({"path": original.to_string_lossy()})).unwrap();
+            }
+            producer.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            producer.execute("file.recovery.save", &json!({})).unwrap();
+            let uid = producer.doc().unwrap().uid;
+            let checkpoint = files(&dir, uid).0;
+            let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
+            if case == "missing-original" || case == "unreadable-original" {
+                std::fs::remove_file(&original).unwrap();
+                if case == "unreadable-original" {
+                    std::fs::create_dir(&original).unwrap();
+                }
+            }
+
+            let mut recovered = Session::new();
+            recovered.recovery_dir = Some(dir.clone());
+            let opened = recovered.execute("file.recovery.open", &json!({})).unwrap();
+            assert_eq!(opened["opened"].as_array().unwrap().len(), 1, "{case}");
+            let opening = recovered.doc().unwrap().doc.clone();
+            assert!(recovered.doc().unwrap().is_dirty(), "{case}");
+            recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            recovered.execute("edit.undo", &json!({})).unwrap();
+            let before = recovered.doc().unwrap().clone();
+            assert!(recovered.execute("file.revert", &json!({})).is_err(), "{case}");
+            let after = recovered.doc().unwrap();
+            assert!(Arc::ptr_eq(&after.doc, &before.doc), "{case}");
+            assert_eq!(after.selection, before.selection, "{case}");
+            assert_eq!(after.revision, before.revision, "{case}");
+            assert_eq!(after.history.undo.len(), before.history.undo.len(), "{case}");
+            assert_eq!(after.history.redo.len(), before.history.redo.len(), "{case}");
+            assert_eq!(after.history.costs, before.history.costs, "{case}");
+            assert_eq!(after.path, before.path, "{case}");
+            assert!(after.is_dirty(), "{case}");
+            assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes, "{case}");
+            let revert = recovered.commands().into_iter().find(|c| c.id == "file.revert").unwrap();
+            assert!(!revert.enabled && revert.disabled_reason.is_some(), "{case}");
+
+            // Undoing all edits after recovery must not pretend the recovered opening was saved.
+            recovered.execute("edit.undo", &json!({})).unwrap();
+            assert!(Arc::ptr_eq(&recovered.doc().unwrap().doc, &opening), "{case}");
+            assert!(recovered.doc().unwrap().is_dirty(), "{case}");
+            assert_eq!(recovered.execute("file.recovery.save", &json!({})).unwrap()["written"], 1, "{case}");
+            assert!(checkpoint.exists(), "{case}");
+
+            let blocked = base.join("blocked.deckcraft");
+            std::fs::create_dir(&blocked).unwrap();
+            assert!(recovered.execute("file.saveAs", &json!({"path": blocked.to_string_lossy()})).is_err(), "{case}");
+            assert!(recovered.doc().unwrap().is_dirty(), "{case}");
+            assert!(recovered.execute("file.revert", &json!({})).is_err(), "{case}");
+            assert!(checkpoint.exists(), "{case}");
+
+            // A successful presentation save is the first real baseline available to Revert.
+            let destination = base.join("saved.deckcraft");
+            recovered.execute("file.saveAs", &json!({"path": destination.to_string_lossy()})).unwrap();
+            assert!(!recovered.doc().unwrap().is_dirty(), "{case}");
+            assert!(!checkpoint.exists(), "{case}");
+            let saved = recovered.doc().unwrap().doc.clone();
+            let saved_file = deckcraft_format::load(&std::fs::read(&destination).unwrap()).unwrap();
+            assert_eq!(saved_file.slides.len(), opening.slides.len(), "{case}");
+            recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+            recovered.execute("file.revert", &json!({})).unwrap();
+            let st = recovered.doc().unwrap();
+            assert!(Arc::ptr_eq(&st.doc, &saved), "{case}");
+            assert!(!st.is_dirty(), "{case}");
+            assert!(st.history.undo.is_empty() && st.history.redo.is_empty(), "{case}");
+            let _ = std::fs::remove_dir_all(&base);
+        }
+    }
+
+    #[test]
+    fn saving_an_older_recovered_snapshot_keeps_newer_work_dirty_and_recoverable() {
+        use std::sync::Arc;
+
+        let base = temp("recovery-delayed-baseline");
+        let dir = base.join("recovery");
+        let mut producer = Session::new();
+        producer.recovery_dir = Some(dir.clone());
+        producer.execute("file.new", &json!({})).unwrap();
+        producer.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        producer.execute("file.recovery.save", &json!({})).unwrap();
+        let mut recovered = Session::new();
+        recovered.recovery_dir = Some(dir.clone());
+        recovered.execute("file.recovery.open", &json!({})).unwrap();
+        let uid = recovered.doc().unwrap().uid;
+        let serialized = recovered.doc().unwrap().doc.clone();
+        let bytes = deckcraft_format::save(&serialized).unwrap();
+        recovered.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let newer = recovered.doc().unwrap().doc.clone();
+        let destination = base.join("captured.deckcraft");
+        std::fs::write(&destination, bytes).unwrap();
+        crate::cmd::file::mark_saved_snapshot(&mut recovered, uid, serialized.clone(), Some(destination.to_string_lossy().into_owned())).unwrap();
+        assert!(Arc::ptr_eq(&recovered.doc().unwrap().doc, &newer));
+        assert!(recovered.doc().unwrap().is_dirty());
+        assert!(files(&dir, uid).0.exists(), "saving an older snapshot must keep the newer checkpoint");
+        recovered.execute("edit.undo", &json!({})).unwrap();
+        assert!(!recovered.doc().unwrap().is_dirty(), "Undo can reach a genuinely saved snapshot");
+        recovered.execute("edit.redo", &json!({})).unwrap();
+        assert!(recovered.doc().unwrap().is_dirty());
+        recovered.execute("file.revert", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&recovered.doc().unwrap().doc, &serialized));
+        assert!(!recovered.doc().unwrap().is_dirty());
+        let saved = deckcraft_format::load(&std::fs::read(destination).unwrap()).unwrap();
+        assert_eq!(saved.slides.len(), serialized.slides.len());
+        assert!(saved.slides.len() < newer.slides.len());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn a_new_presentations_pristine_baseline_remains_available_to_revert() {
+        use std::sync::Arc;
+
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let pristine = s.doc().unwrap().doc.clone();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        assert!(s.doc().unwrap().is_dirty());
+        s.execute("file.revert", &json!({})).unwrap();
+        assert!(Arc::ptr_eq(&s.doc().unwrap().doc, &pristine));
+        assert!(!s.doc().unwrap().is_dirty());
+        assert!(s.doc().unwrap().path.is_none());
+    }
+
+    #[test]
     fn uids_are_unique_beyond_this_process() {
         let a = DocState::new(Default::default(), None, "a".into());
         let b = DocState::new(Default::default(), None, "b".into());
