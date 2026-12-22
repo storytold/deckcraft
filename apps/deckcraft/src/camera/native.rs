@@ -218,6 +218,54 @@ fn clamp_fps(wanted: f64, min: f64, max: f64) -> f64 {
     if min.is_finite() && max.is_finite() && min <= max { wanted.clamp(min, max) } else { wanted }
 }
 
+/// The rate macOS actually enforces: its backend picks the format's minimum frame duration, which
+/// caps capture at the range's maximum rather than the requested rate.
+fn reported_fps(wanted: f64, min: f64, max: f64) -> f32 {
+    #[cfg(target_os = "macos")]
+    {
+        if max.is_finite() && max > 0.0 {
+            return max as f32;
+        }
+    }
+    clamp_fps(wanted, min, max) as f32
+}
+
+/// JPEG SOF dimensions from an MJPEG frame, before the decoder allocates its output.
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut at = 2;
+    while at + 4 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            at += 1;
+            continue;
+        }
+        let marker = bytes[at + 1];
+        at += 2;
+        if matches!(marker, 0xD0..=0xD9) {
+            continue;
+        }
+        if at + 2 > bytes.len() {
+            return None;
+        }
+        let len = usize::from(u16::from_be_bytes([bytes[at], bytes[at + 1]]));
+        if len < 2 || at + len > bytes.len() {
+            return None;
+        }
+        if matches!(marker, 0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF) {
+            if len < 7 {
+                return None;
+            }
+            let height = u32::from(u16::from_be_bytes([bytes[at + 3], bytes[at + 4]]));
+            let width = u32::from(u16::from_be_bytes([bytes[at + 5], bytes[at + 6]]));
+            return Some((width, height));
+        }
+        at += len;
+    }
+    None
+}
+
 fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Running> {
     let devices = match cameras::devices() {
         Ok(devices) => devices,
@@ -244,10 +292,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
     let (config, fps) = match cameras::best_format(&capabilities, &wanted) {
         Some(found) => (
             cameras::StreamConfig { resolution: found.resolution, framerate: wanted.framerate, pixel_format: found.pixel_format },
-            // The stream runs at the requested rate, not the format's maximum: report it clamped
-            // to the range the device really produces, so the status text matches the stream. A
-            // malformed inverted range would make `clamp` panic, so it falls back to the request.
-            clamp_fps(wanted.framerate as f64, found.framerate_range.min, found.framerate_range.max) as f32,
+            reported_fps(wanted.framerate as f64, found.framerate_range.min, found.framerate_range.max),
         ),
         None => (wanted, wanted.framerate as f32),
     };
@@ -280,6 +325,9 @@ fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
     // The device's own numbers: validate them before the conversion allocates a picture from them.
     let Some(pixels) = frame_pixels(width, height) else { return true };
+    if frame.pixel_format == cameras::PixelFormat::Mjpeg && jpeg_dimensions(&frame.plane_primary).is_none_or(|(w, h)| frame_pixels(w, h).is_none()) {
+        return true;
+    }
     // A corrupt compressed frame (MJPEG recovery) is skipped; the stream keeps going.
     let Ok(rgba) = cameras::to_rgba8(&frame) else { return true };
     if rgba.len() != pixels * 4 {
