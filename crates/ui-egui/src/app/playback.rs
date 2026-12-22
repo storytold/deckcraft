@@ -169,7 +169,11 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
+        // A hidden timed advance must not leave the departing slide's audio to be attributed to
+        // the landing slide: flush and move the owner as visible navigation does.
+        show.flush_hidden_narration(&mut self.services.mic);
         let keep = show.advance_hidden(&doc, show_time);
+        show.reset_narration_slide();
         if !keep {
             self.show = None;
             return;

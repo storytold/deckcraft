@@ -724,6 +724,18 @@ impl Show {
         self.pause_slide = None;
     }
 
+    /// Drain the departing slide's microphone buffer before a hidden timed advance and move the
+    /// narration owner to the landing slide, matching visible navigation.
+    pub(crate) fn flush_hidden_narration(&mut self, mic: &mut MicSlot) {
+        if self.record && self.capturing && self.mic_ok {
+            take_narration(mic.as_deref_mut(), self, self.narration_slide);
+        }
+    }
+
+    pub(crate) fn reset_narration_slide(&mut self) {
+        self.narration_slide = self.state.slide;
+    }
+
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
         if secs.is_finite() && secs >= 0.0 {

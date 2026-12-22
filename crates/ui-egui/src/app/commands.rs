@@ -102,7 +102,13 @@ impl SlideApp {
             "view.outline" => self.ui.view = ViewMode::Outline,
             "view.sorter" => self.ui.view = ViewMode::Sorter,
             "view.notesPage" => self.ui.view = ViewMode::NotesPage,
-            "view.reading" => self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true),
+            "view.reading" => {
+                if self.show.as_ref().is_some_and(|s| !s.take_saved && (s.rehearse || s.record_view.captured)) {
+                    self.notify("End or discard the captured take before starting another show");
+                } else {
+                    self.start_show(self.session.active().map(|d| d.selection.slide).unwrap_or(0), true);
+                }
+            }
             "view.notes" => self.ui.notes = self.flag(p, self.ui.notes),
             "view.ruler" => self.ui.ruler = self.flag(p, self.ui.ruler),
             "view.gridlines" => self.ui.gridlines = self.flag(p, self.ui.gridlines),
@@ -417,7 +423,13 @@ impl SlideApp {
                 self.publish_clipboard(ctx, id == "edit.cut");
             }
             "file.save" if fired.command.params.get("path").is_none() => self.save(),
-            "show.fromStart" => self.start_show(self.show_start_index(), false),
+            "show.fromStart" => {
+                if self.show.as_ref().is_some_and(|s| !s.take_saved && (s.rehearse || s.record_view.captured)) {
+                    self.notify("End or discard the captured take before starting another show");
+                } else {
+                    self.start_show(self.show_start_index(), false);
+                }
+            }
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
             id => {
                 let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
