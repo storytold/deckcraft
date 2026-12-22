@@ -1422,14 +1422,14 @@ fn stage_take_recovery(
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
-pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) {
+pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
-        return;
+        return true;
     }
     // Save only into the deck the show started in; an index-based command would otherwise
     // clear another deck's recordings when a control client switched documents mid-show.
     if show.doc_uid != 0 && app.session.active().is_none_or(|d| d.uid != show.doc_uid) {
-        return;
+        return false;
     }
     show.take_saved = true;
     let remap = resolve_take_slides(&show.take_slide_ids, doc);
@@ -1597,9 +1597,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             (None, None, None) => saved_status(recorded_narration > 0, !show.recorded.is_empty(), !show.laser_saved.is_empty()).to_string(),
         };
         app.set_status(status);
-    } else {
+    } else if failed.is_empty() {
         app.set_status("Slide timings recorded.");
+    } else {
+        app.set_status(format!("The timings could not be saved ({})", failed[0]));
     }
+    failed.is_empty()
 }
 
 /// Whether a clip's autoplay applies with the show's narration policy.

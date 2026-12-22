@@ -264,7 +264,7 @@ pub(super) fn ui(
 
     // Colours.
     for (i, resp) in swatches.iter().enumerate() {
-        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered());
+        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered(), resp.has_focus());
     }
 }
 
@@ -302,6 +302,9 @@ fn paint_nav(ui: &Ui, resp: &egui::Response, glyph: &str, enabled: bool) {
     if resp.hovered() && enabled {
         ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_gray(48));
     }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, Color32::from_rgb(120, 170, 255)), egui::StrokeKind::Inside);
+    }
     let col = if enabled { Color32::from_gray(230) } else { Color32::from_gray(96) };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, glyph, theme::font(15.0), col);
 }
@@ -331,11 +334,14 @@ fn paint_tool(ui: &Ui, rect: Rect, icon: crate::icons::Icon, resp: &egui::Respon
     if bg != Color32::TRANSPARENT {
         p.rect_filled(rect, CornerRadius::same(6), bg);
     }
+    if resp.has_focus() {
+        p.rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.5, Color32::from_rgb(120, 170, 255)), egui::StrokeKind::Inside);
+    }
     let ink = if on { Color32::WHITE } else { Color32::from_gray(220) };
     crate::icons::paint(p, rect.shrink(7.0), icon, ink, !enabled);
 }
 
-fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool) {
+fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool, focused: bool) {
     let p = ui.painter();
     let c = rect.center();
     let radius = rect.width() * 0.5;
@@ -344,6 +350,9 @@ fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bo
     }
     if hovered {
         p.circle_stroke(c, radius + 1.0, Stroke::new(1.0, Color32::from_gray(180)));
+    }
+    if focused {
+        p.circle_stroke(c, radius + 3.5, Stroke::new(1.5, Color32::from_rgb(120, 170, 255)));
     }
     p.circle_filled(c, radius, color);
     // A dark swatch on the dark bar needs an edge; white and yellow read without one.

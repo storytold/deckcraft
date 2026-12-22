@@ -550,7 +550,10 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         let same_doc = app.session.active().is_some_and(|d| d.uid == show.doc_uid);
         if same_doc {
             if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
-                crate::show::save_take(app, &mut show, &doc, now);
+                let recorded = crate::show::save_take(app, &mut show, &doc, now);
+                if show.rehearse && recorded {
+                    app.set_status("Slide timings recorded.");
+                }
             }
         } else {
             // Never leave the app-owned microphone capturing after the show closes, even when the
@@ -562,10 +565,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             host.close();
         }
         app.media.stop_owned(crate::media::Owner::Show);
-        if show.rehearse && same_doc {
-            // `save_take` already wrote every timing in one batch; only the status remains.
-            app.set_status("Slide timings recorded.");
-        }
+
         if same_doc {
             let last = show.state.slide;
             let _ = app.run("slide.go", json!({"index": last}));

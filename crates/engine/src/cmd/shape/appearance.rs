@@ -266,6 +266,23 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
         "miter" => deckcraft_model::style::LineJoin::Miter,
         _ => deckcraft_model::style::LineJoin::Round,
     });
+    // Shapes whose effective line already gets a width from a style or placeholder must not have
+    // a hard 1 pt override written over it.
+    let inherited_widths: std::collections::HashSet<deckcraft_model::ShapeId> = {
+        let doc = s.doc()?.doc.clone();
+        let mut set = std::collections::HashSet::new();
+        for sl in &doc.slides {
+            if let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&doc, sl) {
+                deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+                    let (line, _) = deckcraft_model::resolve::line(&ctx, sh);
+                    if line.width.is_some() {
+                        set.insert(sh.id);
+                    }
+                });
+            }
+        }
+        set
+    };
     edit_group_appearance(s, p, "shape.line", |sh| {
         if reset {
             sh.line = None;
@@ -282,7 +299,7 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
             // A Cameo's outline with no direct or style-inherited width gets PowerPoint's 1 pt.
             // A style line reference already supplies a width; replacing it with 1 pt would
             // discard the theme's value.
-            let inherited_width = sh.style.as_ref().is_some_and(|st| st.line_ref.0 != 0);
+            let inherited_width = sh.style.as_ref().is_some_and(|st| st.line_ref.0 != 0) || inherited_widths.contains(&sh.id);
             if cameo && l.width.is_none() && !none && !inherited_width {
                 l.width = Some(1.0);
             }
