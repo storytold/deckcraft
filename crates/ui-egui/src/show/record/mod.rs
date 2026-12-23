@@ -75,6 +75,8 @@ impl Default for InkState {
 /// state, and it is kept on the show so it travels with the recording instance.
 pub(crate) struct RecordView {
     pub(super) status: RecordStatus,
+    /// A Pause this frame must drain even if a later Resume changes the net status back.
+    pub(super) pause_pending: bool,
     pub(super) timer: PresenterTimer,
     /// The deck's timed length in seconds: the sum of the slides' recorded advance times.
     pub(super) total: f64,
@@ -113,6 +115,7 @@ impl Default for RecordView {
     fn default() -> Self {
         RecordView {
             status: RecordStatus::Idle,
+            pause_pending: false,
             // A paused clock reads zero until the first take starts it.
             timer: PresenterTimer::paused_at_zero(),
             total: 0.0,
@@ -176,6 +179,7 @@ impl RecordView {
         self.undo_elapsed = None;
         self.captured = true;
         self.ink.active = false;
+        self.pause_pending = false;
         self.teleprompter.rewind();
         show.begin_recording(now);
     }
@@ -185,6 +189,7 @@ impl RecordView {
         if self.status == RecordStatus::Recording {
             self.timer.toggle(now);
             self.status = RecordStatus::Paused;
+            self.pause_pending = true;
             show.pause_recording(now);
         }
     }
@@ -358,7 +363,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
     // narration, its ink, its laser trace and its time — moves into the take now, and nothing
     // gathered afterwards may join it. Resume starts a fresh microphone buffer.
-    if was_recording && rec.status != RecordStatus::Recording {
+    if was_recording && (rec.status != RecordStatus::Recording || rec.pause_pending) {
         // A microphone this take never started cannot have failed for it.
         show.drain_pending_narration(app.services.mic.as_deref_mut());
         if show.mic_tried
@@ -372,6 +377,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.stash_ink(doc, show.state.slide, true, now);
         show.stash_laser(show.state.slide, true);
         show.end_take_timing(now);
+        rec.pause_pending = false;
     }
     // The microphone follows the take's lifecycle: open it for a new recording, report a
     // device that failed or filled while capturing, and close it when capture pauses or stops.
