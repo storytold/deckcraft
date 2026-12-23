@@ -103,6 +103,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     if rec.notes_edit.slide != slide_id || rec.notes_edit.doc != Some(uid) {
         edit::flush(app, rec, doc, slide);
         rec.notes_edit.reset_in(uid, slide_id);
+        // Clear the shared editor's undo history so Ctrl+Z cannot restore another slide's text.
+        ui.ctx().data_mut(|d| d.remove::<egui::text_edit::TextEditState>(edit::editor_id()));
         if let Some(s) = doc.slides.get(slide) {
             rec.notes_edit.load_notes(&s.notes);
         }

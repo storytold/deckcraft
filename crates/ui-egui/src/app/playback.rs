@@ -181,6 +181,9 @@ impl SlideApp {
         // A delayed clip must start while hidden too; otherwise it waits for a visible frame. The
         // hold applies to media as it does on screen, so pass the held show clock, not raw time.
         let clock_time = show.clock(show_time);
+        // Queue the current slide's entry media before dispatching pending/cues, matching the
+        // visible path so a slide change under hidden playback starts the right slide's clips.
+        crate::show::queue_entry_media(self, &mut show, doc_uid, &doc, clock_time);
         crate::show::run_pending_media_hidden(self, &mut show, doc_uid, &doc, clock_time);
         // A pending clip's deadline is a logic deadline too: without it a manual-advance slide
         // would never wake at the clip's start while the window is hidden.
