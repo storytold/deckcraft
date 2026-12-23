@@ -517,6 +517,17 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
 /// The overlay texture for the shapes stacked above `live` (a prefix of the slide's live layers,
 /// in paint order), rendered once per skip list and cached. `None` when nothing is above them.
 pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView, ctx: &egui::Context, live: &[ShapeId]) -> Option<TextureHandle> {
+    overlay_for_band(app, view, ctx, live, &[])
+}
+
+/// Overlay for an intermediate live prefix, limited to the band below the next live layer.
+pub(crate) fn overlay_for_band(
+    app: &mut SlideApp,
+    view: &craft::behavior::CanvasView,
+    ctx: &egui::Context,
+    live: &[ShapeId],
+    upper: &[ShapeId],
+) -> Option<TextureHandle> {
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
@@ -526,7 +537,7 @@ pub(crate) fn overlay_for(app: &mut SlideApp, view: &craft::behavior::CanvasView
         _ => return None,
     };
     let ptr = ptr?;
-    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, live)
+    overlay_texture(app, view, &doc, idx, ptr, editing, ctx, live, upper)
 }
 
 /// The editor overlay of the shapes stacked above `live`, at the slide texture's pixel size so it
@@ -542,8 +553,9 @@ fn overlay_texture(
     editing: Option<ShapeId>,
     ctx: &egui::Context,
     live: &[ShapeId],
+    upper: &[ShapeId],
 ) -> Option<TextureHandle> {
-    let skip = crate::show::render::below_live(doc, idx, live);
+    let skip = crate::show::render::between_live(doc, idx, live, upper);
     if skip.is_empty() {
         return None;
     }

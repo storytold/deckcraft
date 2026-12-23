@@ -133,6 +133,25 @@ pub(super) fn below_playing_video(doc: &Presentation, idx: usize, videos: &[Shap
 /// child are left to the live layer, while children above it stay out of the skip list and are
 /// drawn over the frame. (The group's own fill, when it has one, still rides in the overlay; a
 /// live child's frame is normally the only content above it.)
+/// Skip list for an intermediate overlay: content at/below `lower` and at/above `upper` is
+/// excluded, leaving only the band between consecutive live layers.
+pub(crate) fn between_live(doc: &Presentation, idx: usize, lower: &[ShapeId], upper: &[ShapeId]) -> Vec<ShapeId> {
+    if upper.is_empty() {
+        return below_live(doc, idx, lower);
+    }
+    let Some(slide) = doc.slides.get(idx) else { return vec![] };
+    let mut skip = below_live(doc, idx, lower);
+    let mut all = Vec::new();
+    deckcraft_model::walk(&slide.shapes, &mut |sh, _| all.push(sh.id));
+    let Some(pos) = all.iter().position(|id| upper.contains(id)) else { return skip };
+    for id in &all[pos..] {
+        if !lower.contains(id) {
+            skip.push(*id);
+        }
+    }
+    skip
+}
+
 pub(crate) fn below_live(doc: &Presentation, idx: usize, live: &[ShapeId]) -> Vec<ShapeId> {
     let Some(slide) = doc.slides.get(idx) else { return vec![] };
     if live.is_empty() {

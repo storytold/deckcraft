@@ -60,7 +60,8 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let mut meshes = Vec::new();
     let mut rects = Vec::new();
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
-        if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids[..k])
+        let next_live: &[deckcraft_model::ShapeId] = live_ids.get(k..=k).unwrap_or(&[]);
+        if let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live)
             && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
         {
             shapes.push(over);
