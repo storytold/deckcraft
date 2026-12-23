@@ -149,7 +149,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Diagram",
             ["Insert", "Illustrations"],
             None,
-            "{kind: list|process|cycle|hierarchy|pyramid|matrix, items?: [text] (leading tabs = sub-points), nodes?: [{text, level}]} → {id}",
+            "{kind: list|process|cycle|hierarchy|pyramid|matrix, items?: [text] (leading tabs = sub-points), nodes?: [{text, level}]} → {id, ids: the generated shapes}",
             has_slide,
             smart_art
         ),

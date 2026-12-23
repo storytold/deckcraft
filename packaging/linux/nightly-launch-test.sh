@@ -69,7 +69,7 @@ expect "$flat/deckcraft" "$(printf '<%s>\n' "${launcher_line[@]}")" "${launcher_
 # does not answer (`--help`) and a profile line that does not open the arguments.
 expect "$flat/deckcraft" "$(tar_argv; printf '<%s>\n' --help)" --help
 expect "$flat/deckcraft" "$(tar_argv; printf '<%s>\n' --profile-root "$work/launcher" --)" --profile-root "$work/launcher" --
-test ! -e "$tar_profile"
+[[ ! -e "$tar_profile" ]]
 # The launcher resolves its own folder physically and starts only the GUI beside it.
 linked="$work/linked/bin"
 mkdir -p "$(dirname "$linked")"
@@ -94,7 +94,7 @@ expect "$appdir/AppRun" "$(nightly_argv; printf '<%s>\n' book.pptx)" book.pptx
 cp "$package_launcher" "$appdir/usr/bin/deckcraft-nightly"
 chmod 755 "$appdir/usr/bin/deckcraft-nightly"
 expect "$appdir/usr/bin/deckcraft-nightly" "$(nightly_argv; printf '<%s>\n' book.pptx)" book.pptx
-test ! -e "$profile"
+[[ ! -e "$profile" ]]
 
 # ---- the distro tree tarball: bin/deckcraft-nightly beside bin/deckcraft-bin ----
 tree="$work/tree/bin"
@@ -103,7 +103,7 @@ cp "$package_launcher" "$tree/deckcraft-nightly"
 chmod 755 "$tree/deckcraft-nightly"
 actual=$(PATH="$tree:$PATH" deckcraft-nightly book.pptx)
 [[ "$actual" == "$(nightly_argv; printf '<%s>\n' book.pptx)" ]] || { printf 'a PATH invocation printed:\n%s\n' "$actual" >&2; exit 1; }
-test ! -e "$profile"
+[[ ! -e "$profile" ]]
 
 # ---- a missing GUI fails closed, and so does a tree with no data folder ----
 empty="$work/empty"

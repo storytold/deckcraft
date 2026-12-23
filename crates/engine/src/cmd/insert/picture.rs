@@ -92,10 +92,29 @@ fn audio_content_type(ct: &'static str) -> &'static str {
     }
 }
 
+/// Whether a metafile's parsed size is a frame in points. Only a placeable WMF's frame and an EMF
+/// frame with its device calibration are physical; any other metafile measures its drawing in
+/// logical or device units, which are not the picture's natural size.
+fn has_frame_in_points(bytes: &[u8]) -> bool {
+    matches!(
+        craft_metafile::unit_facts(bytes),
+        Some(craft_metafile::UnitFacts::WmfPlaceableFrame) | Some(craft_metafile::UnitFacts::Emf { has_frame: true, device: Some(_) })
+    )
+}
+
 /// Natural size of an image in points (96 dpi), fitted inside the slide.
 fn fitted(s: &Session, bytes: &[u8]) -> (f64, f64) {
-    // Rasters report 96-dpi pixels, SVG pictures their own size; metafiles keep the default.
-    let (w, h) = deckcraft_render::natural_size(bytes).map(|(w, h)| (w * 0.75, h * 0.75)).unwrap_or((288.0, 216.0));
+    // A metafile's frame gives its size in points; the raster reader can't read EMF or WMF, so
+    // without it every metafile would take the 4:3 fallback size below, whatever its frame.
+    let metafile = has_frame_in_points(bytes)
+        .then(|| craft_metafile::parse(bytes))
+        .and_then(|parsed| parsed.ok())
+        .filter(|pic| pic.has_size())
+        .map(|pic| (f64::from(pic.width), f64::from(pic.height)));
+    let (w, h) = metafile
+        // Rasters report 96-dpi pixels, SVG pictures their own size.
+        .or_else(|| deckcraft_render::natural_size(bytes).map(|(w, h)| (w * 0.75, h * 0.75)))
+        .unwrap_or((288.0, 216.0));
     let size = s.active().map(|d| d.doc.slide_size).unwrap_or(deckcraft_model::defaults::WIDE);
     let k = (size.width * 0.9 / w.max(1.0)).min(size.height * 0.9 / h.max(1.0)).min(1.0);
     (w * k, h * k)

@@ -9,8 +9,8 @@ use deckcraft_model::{ColorRef, Effects, Fill, Geom, Line, ShapeId, ShapeStyle};
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, edit_geometry, edit_shapes, f64_param, has_selection,
-    has_slide, id_param, ok, opt_usize_param, require_any, str_param, targets, usize_param, with_param, xfrm_of,
+    CommandSpec, NO_ID_SPACE, bad, bool_or, bool_param, cmd, color_param, color_value, current_shapes, edit_geometry, edit_shapes, f64_param,
+    has_selection, has_slide, id_param, ok, opt_usize_param, require_any, str_param, target_selection, targets, usize_param, with_param, xfrm_of,
 };
 use crate::{Result, Session};
 
@@ -62,12 +62,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move",
             [],
             None,
-            "{dx?: pt (relative), dy?: pt (relative), ids?} | {x?: pt (absolute), y?: pt (absolute), ids?}",
+            "{dx?: pt (relative), dy?: pt (relative), id? | ids?, slide?: zero-based index (requires id or ids; defaults to current slide)} | {x?: pt (absolute), y?: pt (absolute), id? | ids?, slide?: zero-based index (requires id or ids; defaults to current slide)}",
             has_selection,
             move_by
         ),
         cmd!("shape.resize", "Size", ["Shape Format", "Size"], None, "{w?: pt, h?: pt, lockAspect?: bool, ids?}", has_selection, resize),
-        cmd!("shape.setBounds", "Position and Size", [], None, "{x, y, w, h, ids?}", has_selection, set_bounds),
+        cmd!(
+            "shape.setBounds",
+            "Position and Size",
+            [],
+            None,
+            "{x, y, w, h, id? | ids?, slide?: zero-based index (requires id or ids; defaults to current slide)}",
+            has_selection,
+            set_bounds
+        ),
         cmd!(
             "shape.rotate",
             "Rotation",
@@ -103,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Shape Fill",
             ["Shape Format", "Shape Styles"],
             None,
-            "{color? | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]], kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} | transparency?: 0..1 | reset?: true, ids?}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
+            "{color? | none?: true | background?: true (the slide background shows through; shapes and text boxes only) | gradient?: {stops: [[pos 0..1, color]], kind?: linear|radial|rectangular|path, angle?: deg (linear), focus?: [l, t, r, b] fractions (radial, rectangular and path: where the first stop sits), rotateWithShape?: bool (false keeps linear and radial gradients upright on the slide; rectangular and path gradients turn with the shape when drawn)} | picture?: base64 | pattern?: {preset, fg, bg} | transparency?: 0..1 | reset?: true, id? | ids?, slide?: zero-based index (requires id or ids; defaults to current slide)}; pictureProps?: {tile?: bool, offsetX?, offsetY?: pt, scaleX?, scaleY?: 0..10, align?: tl|t|tr|l|ctr|r|bl|b|br, mirror?: none|x|y|xy, stretch?: [l, t, r, b] fractions, rotateWithShape?: bool} adjusts a picture fill; a group also formats its members",
             has_selection,
             fill
         ),
@@ -296,12 +304,13 @@ fn requested_fill(s: &mut Session, p: &Value) -> Result<Option<Option<Fill>>> {
 }
 
 /// The effective fill of each targeted shape, for a transparency change on an inherited (style) fill.
-fn inherited_fills(s: &Session, p: &Value) -> Result<HashMap<ShapeId, Option<Fill>>> {
+fn inherited_fills(s: &Session, p: &Value, selection: &crate::Selection) -> Result<HashMap<ShapeId, Option<Fill>>> {
     let st = s.doc()?;
-    let ctx = super::text::ctx_for(&st.doc, &st.selection);
+    let ctx = super::text::ctx_for(&st.doc, selection);
     let mut fills = HashMap::new();
+    let shapes = current_shapes(&st.doc, selection);
     for id in targets(s, p)? {
-        if let Some(sh) = st.shape(id) {
+        if let Some(sh) = shapes.and_then(|shapes| deckcraft_model::find_shape(shapes, id)) {
             deckcraft_model::walk(std::slice::from_ref(sh), &mut |sh, _| {
                 let fill = ctx.as_ref().and_then(|c| {
                     let (f, ph) = deckcraft_model::resolve::fill(c, sh);

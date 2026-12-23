@@ -6,6 +6,8 @@
 >
 > **Previously (2026-11-14):** SVG pictures are saved with a PNG fallback beside the vector, so readers without SVG support draw them; text, real gradient ramps and markers already draw. Filters, masks and clip paths are not read, so the row stays Partial. Pictures 64%, weighted breadth unchanged.
 >
+> **Previously (2026-11-04):** Slide-size scaling now includes default-size table text and table content on masters/layouts; slide-size row remains D. Summary scores unchanged.
+>
 > **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
 >
 > **Previously (2026-11-02):** Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P. Scores unchanged.
@@ -254,6 +256,8 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | 2026-11-14 | minor | SVG pictures save a PNG fallback beside the vector; row stays Partial for the filters, masks and clip paths |
 | 2026-11-13 | minor | SVG pictures draw text, real gradient ramps and markers; row stays Partial for the filters, masks, clip paths and the missing raster fallback |
 | 2026-11-13 | minor | SVG pictures insert, render as vectors and import their vector original; row Missing → Partial, Pictures 60 → 64%, weighted breadth unchanged |
+| 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
+| 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |
 | 2026-11-03 | trivial | Reuse Slides transfers referenced custom table styles; row remains P because other reuse behavior is still partial, summary scores unchanged |
 | 2026-11-02 | trivial | Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P and summary scores are unchanged |

@@ -2,8 +2,11 @@
 //! and Tabs… edits stops then returns to Paragraph.
 
 use deckcraft_engine::Session;
+use deckcraft_geom::Unit;
+use egui::accesskit::Role;
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
@@ -26,6 +29,31 @@ fn align_of(h: &Harness<'_, SlideApp>) -> Option<String> {
         .and_then(|p| p.props.align.map(|a| a.xml().to_string()))
 }
 
+fn indents(h: &Harness<'_, SlideApp>) -> [Option<f64>; 3] {
+    let state = h.state().session.active().unwrap();
+    let props = &state.selected_shapes()[0].text.as_ref().unwrap().paragraphs[0].props;
+    [props.margin_left, props.margin_right, props.indent]
+}
+
+fn assert_indent(h: &Harness<'_, SlideApp>, label: &str, unit: Unit, number: f64) {
+    let field = h.get_by_role_and_label(Role::SpinButton, label);
+    let value = field.value().unwrap();
+    let suffix_matches = if unit == Unit::Centimeters { value.ends_with("cm") } else { value.ends_with(['"', '″']) || value.ends_with("in") };
+    assert!(suffix_matches, "{label}: {value:?} should use {unit:?}");
+    let displayed = field.accesskit_node().numeric_value().unwrap();
+    assert!((displayed - number).abs() < 0.000_001, "{label}: {value:?} should show {number}");
+}
+
+fn type_indent(h: &mut Harness<'_, SlideApp>, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::SpinButton, label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.get_by_role_and_label(Role::SpinButton, label).type_text(text);
+    h.run_steps(2);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+}
+
 fn tabs_of(h: &Harness<'_, SlideApp>) -> Vec<(f64, String)> {
     let st = h.state().session.active().unwrap();
     st.selected_shapes()
@@ -37,6 +65,48 @@ fn tabs_of(h: &Harness<'_, SlideApp>) -> Vec<(f64, String)> {
         .into_iter()
         .map(|t| (t.pos, t.align))
         .collect()
+}
+
+#[test]
+fn paragraph_margins_show_the_preferred_unit_and_commit_points() {
+    for (unit, shown_before, shown_after, before, after, after_points) in
+        [(Unit::Centimeters, 2.54, 1.27, "5.08", "3.81", 108.0), (Unit::default(), 1.0, 0.5, "2", "-0.5", 0.0)]
+    {
+        let mut h = harness();
+        let session = &mut h.state_mut().session;
+        session.prefs.units = unit;
+        session.execute("format.paragraphDialog", &json!({"indentLeft": 72.0, "indentRight": 36.0})).unwrap();
+        h.get_by_label("Paragraph…").click();
+        h.run_steps(3);
+        assert_indent(&h, "Before text", unit, shown_before);
+        assert_indent(&h, "After text", unit, shown_after);
+
+        type_indent(&mut h, "Before text", before);
+        type_indent(&mut h, "After text", after);
+        assert_eq!(indents(&h)[..2], [Some(72.0), Some(36.0)], "typing only updates the draft");
+        h.get_by_role_and_label(Role::Dialog, "Paragraph").get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+        assert_eq!(indents(&h)[..2], [Some(144.0), Some(after_points)]);
+    }
+}
+
+#[test]
+fn paragraph_special_indent_uses_centimeters_and_preserves_its_sign() {
+    for (special, points) in [("first", 36.0), ("hanging", -36.0)] {
+        let mut h = harness();
+        let session = &mut h.state_mut().session;
+        session.prefs.units = Unit::Centimeters;
+        session.execute("format.paragraphDialog", &json!({"special": special, "specialBy": 18.0})).unwrap();
+        h.get_by_label("Paragraph…").click();
+        h.run_steps(3);
+        type_indent(&mut h, "By", "1.27");
+        assert_indent(&h, "By", Unit::Centimeters, 1.27);
+        h.get_by_role_and_label(Role::Dialog, "Paragraph").get_by_role_and_label(Role::Button, "OK").click();
+        h.run_steps(4);
+        assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
+        assert_eq!(indents(&h)[2], Some(points));
+    }
 }
 
 #[test]
@@ -74,7 +144,9 @@ fn paragraph_button_aligns_text_in_one_undo() {
 #[test]
 fn opening_fields_as_the_earlier_dialog_took_them_apply() {
     let mut h = harness();
+    h.state_mut().session.prefs.units = Unit::Centimeters;
     dialog(&mut h, "ui.dialog.open", json!({"id": "paragraph", "fields": {"before": "0.5", "align": "right"}}));
+    assert_indent(&h, "Before text", Unit::Centimeters, 1.27);
     dialog(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert!(super::open_keys(&h.ctx).is_empty(), "status {:?}", h.state().status);
     assert_eq!(align_of(&h).as_deref(), Some(deckcraft_model::text::Align::Right.xml()));
@@ -86,13 +158,19 @@ fn opening_fields_as_the_earlier_dialog_took_them_apply() {
 #[test]
 fn tabs_from_paragraph_applies_a_stop_and_returns() {
     let mut h = harness();
+    h.state_mut().session.prefs.units = Unit::Centimeters;
     h.get_by_label("Paragraph…").click();
     h.run_steps(2);
     let before = align_of(&h);
+    let before_indents = indents(&h);
     let undo = h.state().session.active().unwrap().history.undo.len();
     let label = h.state().session.commands().into_iter().find(|cmd| cmd.id == "format.tabs").unwrap().label;
     let draft = json!("Right");
-    dialog(&mut h, "ui.dialog.set", json!({"dialog": "top", "field": "align", "value": draft}));
+    dialog(
+        &mut h,
+        "ui.dialog.set",
+        json!({"dialog": "top", "fields": [{"field": "align", "value": draft}, {"field": "before_text", "value": 72.0}]}),
+    );
     h.get_by_label("Tabs…").click();
     h.run_steps(4);
     assert!(super::open_keys(&h.ctx).iter().any(|key| key == "tabs"), "status {:?}", h.state().status);
@@ -107,6 +185,9 @@ fn tabs_from_paragraph_applies_a_stop_and_returns() {
     let id = craft::ui::dialog::dialog_id("paragraph").value().to_string();
     let paragraph = dialogs.as_array().unwrap().iter().find(|dialog| dialog["id"] == id).unwrap();
     assert_eq!(paragraph["fields"]["align"], draft);
+    assert_eq!(paragraph["fields"]["before_text"], 72.0);
+    assert_indent(&h, "Before text", Unit::Centimeters, 2.54);
+    assert_eq!(indents(&h), before_indents, "the indent still belongs to the unapplied draft");
     assert_eq!(tabs_of(&h), vec![(position, "ctr".into())]);
     let st = h.state().session.active().unwrap();
     assert_eq!(st.history.undo.len(), undo + 1);
@@ -119,7 +200,6 @@ fn tabs_from_paragraph_applies_a_stop_and_returns() {
 /// The Tabs dialog shows its lengths in the document's unit, as the ruler that opens it does.
 #[test]
 fn tabs_shows_lengths_in_the_document_unit() {
-    use deckcraft_geom::Unit;
     for unit in [Unit::Inches, Unit::Centimeters] {
         let mut h = harness();
         h.state_mut().session.prefs.units = unit;
