@@ -7,7 +7,7 @@ use deckcraft_model::Shape;
 use deckcraft_model::chart::{Chart, ChartType, TrendlineType, axis_scale};
 use deckcraft_model::resolve::Ctx;
 use deckcraft_model::style::{ColorRef, Fill};
-use deckcraft_model::text::{Align, Anchor, Bullet, TextBody};
+use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, TextBody};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::RenderContext;
 
@@ -239,6 +239,7 @@ fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, te
     body.body.inset_b = Some(0.0);
     body.body.anchor = Some(anchor);
     body.body.wrap = Some(true);
+    body.body.autofit = Some(AutoFit::Shrink { font_scale: Some(1.0), line_reduction: 0.0 });
     for p in &mut body.paragraphs {
         p.props.align = Some(align);
         p.props.bullet = Some(Bullet::None);
@@ -926,8 +927,8 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
     for (i, name) in c.categories.iter().enumerate().filter(|_| xscale.is_none()) {
         let mid = if horiz { plot.y0 + band * (slot(i) + 0.5) } else { plot.x0 + band * (slot(i) + 0.5) };
         if horiz {
-            let half_h = (band * 0.48).max(base);
-            let label_rect = Rect::new(area.x0, (mid - half_h).max(area.y0), (plot.x0 - base * 0.4).max(area.x0 + 1.0), (mid + half_h).min(area.y1));
+            let half_h = band * 0.48;
+            let label_rect = Rect::new(area.x0, (mid - half_h).max(plot.y0), (plot.x0 - base * 0.4).max(area.x0 + 1.0), (mid + half_h).min(plot.y1));
             draw_clipped_wrapped_label(
                 ctx,
                 rctx,

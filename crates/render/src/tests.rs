@@ -3899,14 +3899,62 @@ fn bar_chart_long_category_labels_stay_inside_frame() {
                 assert!(!is_ink(x, y), "category label leaked outside chart frame at ({x}, {y}): {:?}", img.pixel(x, y));
             }
         }
+        // Scan strictly inside the category gutter (area.x0 = 120, min plot.x0 = 201, plot.y = 76..415.2)
+        // so the plot axis and value-axis tick labels below plot.y1 cannot satisfy this check.
         let mut inside_ink = 0usize;
-        for y in 60..460 {
-            for x in 100..350 {
+        for y in 76..414 {
+            for x in 120..199 {
                 if is_ink(x, y) {
                     inside_ink += 1;
                 }
             }
         }
         assert!(inside_ink > 0, "expected category labels to render inside the chart frame");
+    }
+}
+
+#[test]
+fn bar_chart_dense_multiline_category_labels_stay_in_bands() {
+    let n = 12usize;
+    let cats: Vec<String> = (0..n).map(|i| if i % 2 == 0 { "North\nAmerica\nSales".into() } else { String::new() }).collect();
+    let c = Chart {
+        kind: ChartType::Bar,
+        title: None,
+        legend: None,
+        categories: cats,
+        series: vec![deckcraft_model::chart::Series { name: "Series 1".into(), values: vec![Some(20.0); n], ..Default::default() }],
+        ..Default::default()
+    };
+    let sh = Shape { id: ShapeId(911), xfrm: Some(Xfrm::new(100.0, 60.0, 500.0, 400.0)), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() };
+    let img = render_slide(&deck_with(vec![sh]), 0, &RenderOpts { scale: 1.0, ..Default::default() });
+    let is_ink = |x: u32, y: u32| {
+        let p = img.pixel(x, y);
+        p[0] < 235 || p[1] < 235 || p[2] < 235
+    };
+    for y in 60..460 {
+        for x in 0..99 {
+            assert!(!is_ink(x, y), "dense category label leaked outside chart frame at ({x}, {y}): {:?}", img.pixel(x, y));
+        }
+    }
+    // Plot area y is 76..415.2; horizontal bar charts place category i at visual slot n - 1 - i.
+    let plot_y0 = 76.0_f64;
+    let band = (415.2 - plot_y0) / n as f64;
+    for i in 0..n {
+        let s = (n - 1 - i) as f64;
+        let y0 = (plot_y0 + (s + 0.05) * band).ceil() as u32;
+        let y1 = (plot_y0 + (s + 0.95) * band).floor() as u32;
+        let mut band_ink = 0usize;
+        for y in y0..y1 {
+            for x in 120..199 {
+                if is_ink(x, y) {
+                    band_ink += 1;
+                }
+            }
+        }
+        if i % 2 == 0 {
+            assert!(band_ink > 0, "expected shrunk multiline category label in band {i} (y {y0}..{y1})");
+        } else {
+            assert_eq!(band_ink, 0, "neighbouring category label bled into empty band {i} (y {y0}..{y1})");
+        }
     }
 }
