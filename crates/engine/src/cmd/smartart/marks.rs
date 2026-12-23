@@ -147,8 +147,8 @@ fn word_edge(s: &[char], i: usize) -> bool {
 /// The part of `new` that a correction of `old` covers: as many words as `old` had, counted from
 /// each end. Two or more characters left at an end of `old` (`start`, `end`) keep that end whole.
 fn corrected_words(old: &[char], new: &[char], start: usize, end: usize) -> (usize, usize) {
-    // Only the spacing changed: nothing was added.
-    let letters = |s: &[char]| s.iter().copied().filter(|c| !c.is_whitespace()).collect::<Vec<_>>();
+    // Only the spacing and capitals changed: nothing was added.
+    let letters = |s: &[char]| s.iter().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect::<Vec<_>>();
     if letters(old) == letters(new) {
         return (0, new.len());
     }
@@ -314,8 +314,8 @@ mod tests {
     }
 
     #[test]
-    fn spacing_alone_added_or_removed_keeps_the_whole_link() {
-        for (old, new) in [("Alot", "A lot"), ("abit", "a bit"), ("Ina", "In a"), ("A lot", "Alot")] {
+    fn a_correction_of_spacing_and_capitals_keeps_the_whole_link() {
+        for (old, new) in [("Alot", "A lot"), ("alot", "A lot"), ("infact", "In fact"), ("abit", "a bit"), ("Ina", "In a"), ("A lot", "Alot")] {
             assert_eq!(typed(&[(old, link())], new).0, new);
         }
     }
