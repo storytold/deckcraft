@@ -481,6 +481,23 @@ fn setup_slide_show_range_retains_an_unavailable_name_during_narration_edit() {
 }
 
 #[test]
+fn setup_slide_show_range_replaces_an_active_named_show_when_selected() {
+    let mut harness = slide_show_range_harness(&[]);
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+
+    open_slide_show_setup(&mut harness);
+    select_slide_show_scope(&mut harness, "Slides 2–2");
+    apply_slide_show_setup(&mut harness);
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.custom_show, None);
+    assert_eq!(doc.show.range, Some((2, 2)));
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+}
+
+#[test]
 fn setup_slide_show_range_keeps_only_one_all_slides_choice_with_an_empty_show_name() {
     use egui_kittest::kittest::Queryable;
 
