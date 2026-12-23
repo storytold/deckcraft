@@ -45,7 +45,7 @@ fn luma(p: &Rgba<u8>) -> f32 {
 fn gray(img: &RgbaImage) -> GrayImage {
     GrayImage::from_fn(img.width(), img.height(), |x, y| {
         let p = img.get_pixel(x, y);
-        image::Luma([if p[3] == 0 { 0 } else { luma(p).round().clamp(0.0, 255.0) as u8 }])
+        image::Luma([(luma(p) * (f32::from(p[3]) / 255.0)).round().clamp(0.0, 255.0) as u8])
     })
 }
 
@@ -95,7 +95,9 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
         "artisticBlur" => blur_visible(img, (6.0 * scale).max(1.0)),
         "artisticPencilGrayscale" | "artisticLineDrawing" | "artisticPhotocopy" => {
             let sigma = (0.8 * scale).max(0.5);
-            let soft = if img.pixels().all(|p| p[3] == 255) { image::imageops::blur(&gray(img), sigma) } else { gray(&blur_visible(img, sigma)) };
+            // Keep the silhouette in the edge signal, without hidden RGB or unpremultiplication
+            // extending a cutout's straight color into its transparent surroundings.
+            let soft = image::imageops::blur(&gray(img), sigma);
             let e = edges(&soft);
             RgbaImage::from_fn(w, h, |x, y| {
                 let ev = e.get_pixel(x, y)[0] as f32;
@@ -156,16 +158,47 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
     Some(out)
 }
 
+/// Area-average premultiplied samples directly from the byte source. Only the output is allocated:
+/// the generic float thumbnail path adds integer-rounding bias and needs a source-sized float copy.
+fn thumbnail_visible(img: &RgbaImage, width: u32, height: u32) -> RgbaImage {
+    let sx = f64::from(img.width()) / f64::from(width);
+    let sy = f64::from(img.height()) / f64::from(height);
+    RgbaImage::from_fn(width, height, |x, y| {
+        let (left, top) = (f64::from(x) * sx, f64::from(y) * sy);
+        let (right, bottom) = (f64::from(x + 1) * sx, f64::from(y + 1) * sy);
+        let mut sum = [0.0; 4];
+        for iy in top.floor() as u32..(bottom.ceil() as u32).min(img.height()) {
+            let wy = bottom.min(f64::from(iy + 1)) - top.max(f64::from(iy));
+            for ix in left.floor() as u32..(right.ceil() as u32).min(img.width()) {
+                let weight = wy * (right.min(f64::from(ix + 1)) - left.max(f64::from(ix)));
+                let p = img.get_pixel(ix, iy);
+                let alpha = f64::from(p[3]) * weight;
+                for channel in 0..3 {
+                    sum[channel] += f64::from(p[channel]) * alpha;
+                }
+                sum[3] += alpha;
+            }
+        }
+        let color = |channel: usize| if sum[3] > 0.0 { (sum[channel] / sum[3]).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        Rgba([color(0), color(1), color(2), (sum[3] / ((right - left) * (bottom - top))).round().clamp(0.0, 255.0) as u8])
+    })
+}
+
 /// Decodes `data`, applies `effect` and encodes a PNG.
 fn process(effect: &str, data: &[u8]) -> Result<Vec<u8>> {
     let img = image::load_from_memory(data).map_err(|_| bad("picture.artisticEffect", "this picture's format can't be processed"))?;
     let side = img.width().max(img.height());
     let img = if side > MAX_SIDE {
         if img.color().has_alpha() {
-            let scale = f64::from(MAX_SIDE) / f64::from(side);
-            let width = (f64::from(img.width()) * scale).round().max(1.0) as u32;
-            let height = (f64::from(img.height()) * scale).round().max(1.0) as u32;
-            straight(&image::imageops::thumbnail(&premultiplied(&img.into_rgba8()), width, height))
+            let img = img.into_rgba8();
+            if img.pixels().all(|p| p[3] == 255) {
+                image::DynamicImage::ImageRgba8(img).thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()
+            } else {
+                let scale = f64::from(MAX_SIDE) / f64::from(side);
+                let width = (f64::from(img.width()) * scale).round().max(1.0) as u32;
+                let height = (f64::from(img.height()) * scale).round().max(1.0) as u32;
+                thumbnail_visible(&img, width, height)
+            }
         } else {
             img.thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()
         }
@@ -287,14 +320,48 @@ mod tests {
     }
 
     #[test]
+    fn edge_effects_outline_the_visible_cutout_rim() {
+        let img = cutout(255);
+        for effect in ["artisticPencilGrayscale", "artisticLineDrawing", "artisticPhotocopy"] {
+            let out = apply(effect, &img).unwrap();
+            assert!(out.get_pixel(35, 20)[0] < out.get_pixel(24, 20)[0], "{effect}: silhouette must be darker than the interior");
+            assert_eq!(out.get_pixel(35, 20)[3], img.get_pixel(35, 20)[3]);
+        }
+    }
+
+    #[test]
+    fn downscaling_preserves_clear_background_and_faint_color() {
+        let img = RgbaImage::from_fn(6, 4, |x, _| if x < 3 { Rgba([220, 30, 20, 8]) } else { Rgba([255, 255, 255, 0]) });
+        let out = super::thumbnail_visible(&img, 3, 2);
+        assert!(out.get_pixel(1, 0)[3] > 0 && out.get_pixel(1, 0)[3] < img.get_pixel(0, 0)[3]);
+        assert_eq!(&out.get_pixel(1, 0).0[..3], &[220, 30, 20]);
+        assert_eq!(out.get_pixel(2, 0)[3], 0);
+    }
+
+    #[test]
+    fn opaque_rgba_downscaling_keeps_the_existing_processing_path() {
+        let img = RgbaImage::from_fn(MAX_SIDE + 1, 2, |x, y| Rgba([(x % 251) as u8, (x % 127) as u8, y as u8, 255]));
+        let expected = apply("artisticFilmGrain", &image::DynamicImage::ImageRgba8(img.clone()).thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()).unwrap();
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+        let actual = image::load_from_memory(&process("artisticFilmGrain", &bytes).unwrap()).unwrap().to_rgba8();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn artistic_downscaling_ignores_color_under_clear_pixels() {
         let render = |hidden| {
-            let img =
-                RgbaImage::from_fn(MAX_SIDE + 1, 2, |x, _| if x % 2 == 0 { Rgba([220, 30, 20, 255]) } else { Rgba([hidden, hidden, hidden, 0]) });
+            let img = RgbaImage::from_fn(MAX_SIDE * 2, 4, |x, _| {
+                if x < MAX_SIDE && x % 2 == 0 { Rgba([220, 30, 20, 255]) } else { Rgba([hidden, hidden, hidden, 0]) }
+            });
             let mut bytes = Vec::new();
             image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
             image::load_from_memory(&process("artisticFilmGrain", &bytes).unwrap()).unwrap().to_rgba8()
         };
-        assert_same_visible(&render(0), &render(255), "downscaled film grain");
+        let dark = render(0);
+        let light = render(255);
+        assert_same_visible(&dark, &light, "downscaled film grain");
+        assert!(dark.pixels().take((MAX_SIDE / 2) as usize).any(|p| p[3] > 0));
+        assert_eq!(dark.get_pixel(MAX_SIDE - 1, 0)[3], 0, "processing must not make the clear background visible");
     }
 }
