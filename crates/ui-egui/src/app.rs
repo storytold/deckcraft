@@ -254,6 +254,7 @@ impl SlideApp {
                             self.stop_mic();
                         }
                         self.media.stop_owned(crate::media::Owner::Show);
+                        show.held_media = true;
                         show.hold_after_failed_close(show.close_time());
                         let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
                         show.set_record_notice(msg);
@@ -281,6 +282,7 @@ impl SlideApp {
                         self.stop_mic();
                     }
                     self.media.stop_owned(crate::media::Owner::Show);
+                    show.held_media = true;
                     show.hold_after_failed_close(show.close_time());
                     let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
                     show.set_record_notice(msg);

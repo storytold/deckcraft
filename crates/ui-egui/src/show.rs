@@ -105,6 +105,8 @@ pub struct Show {
     record_paused_at: Option<f64>,
     /// Last `save_take` fell back to an in-memory pending payload (no recovery file on disk).
     save_memory_only: bool,
+    /// A held close stopped show-owned media; Record Resume must restart autoplay media.
+    pub(crate) held_media: bool,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
@@ -356,6 +358,7 @@ impl Show {
             record_view: record::RecordView::default(),
             record_paused_at: None,
             save_memory_only: false,
+            held_media: false,
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,

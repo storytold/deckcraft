@@ -435,6 +435,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
         rec.devices.mic.failed = true;
     }
+    if show.held_media && rec.status == RecordStatus::Recording {
+        // A held close stopped show-owned media; resuming capture restarts the slide's autoplay.
+        show.held_media = false;
+        let uid = show.doc_uid;
+        for (id, _, clip) in crate::media::slide_media(doc, show.state.slide) {
+            if clip.autoplay {
+                app.media.play(uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
+            }
+        }
+    }
     views::ui(ui, &mut rec, layout);
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
     // narration, its ink, its laser trace and its time — moves into the take now, and nothing
