@@ -449,9 +449,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         app.stop_mic();
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         show.paused_recorded_len = show.recorded.len();
-        show.paused_gesture_prefix = show.gesture_down && !show.ink_strokes.is_empty();
+        let current_gesture_recorded = show.ink_strokes.last().is_some_and(|s| s.in_take && s.points.len() >= 2);
+        show.paused_gesture_prefix = show.gesture_down && !show.ink_strokes.is_empty() && current_gesture_recorded;
         show.stash_ink(doc, show.state.slide, true, now);
-        if show.recorded.len() <= show.paused_recorded_len {
+        if !current_gesture_recorded || show.recorded.len() <= show.paused_recorded_len {
             show.paused_gesture_prefix = false;
         }
         show.stash_laser(show.state.slide, true);

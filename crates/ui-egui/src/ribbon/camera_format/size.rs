@@ -29,10 +29,16 @@ fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::Body
         }
         cx.request_close();
     }
-    for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
-        if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v}))).label(label).show(ui).ran
-        {
-            cx.request_close();
+    let ids = super::cameo_ids(app);
+    if !ids.is_empty() {
+        for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
+            if MenuItem::command(CommandRef::with_params("picture.crop", json!({"left": v, "top": v, "right": v, "bottom": v, "ids": ids})))
+                .label(label)
+                .show(ui)
+                .ran
+            {
+                cx.request_close();
+            }
         }
     }
 }

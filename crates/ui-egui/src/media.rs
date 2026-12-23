@@ -91,7 +91,7 @@ pub(crate) fn collect_pictures<'a>(
             None => x,
         };
         match &sh.kind {
-            ShapeKind::Picture { .. } if !hidden => out.push((sh, x)),
+            ShapeKind::Picture { .. } => out.push((sh, x)),
             ShapeKind::Group { children, child } => collect_pictures(children, Some((x, *child)), hidden, depth + 1, out),
             _ => {}
         }
