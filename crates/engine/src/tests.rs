@@ -1586,17 +1586,81 @@ fn command_space_edits_leave_locked_group_members_unchanged() {
 }
 
 #[test]
+fn grouped_align_then_nudge_keeps_large_local_positions_and_slide_limits() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [group], "w": 1})).unwrap();
+    s.execute("arrange.align", &json!({"ids": [a], "edge": "right", "to": "slide"})).unwrap();
+    let slide = s.doc().unwrap().selection.slide;
+    let before = command_space_sites(&s, a, slide);
+    assert!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap().x > 100_000.0);
+    for dx in [0.0, 1.0] {
+        s.execute("arrange.nudge", &json!({"ids": [a], "dx": dx})).unwrap();
+        assert!(before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - deckcraft_geom::Vec2::new(dx, 0.0)).hypot() < 1e-6));
+    }
+    s.execute("shape.move", &json!({"ids": [a], "dx": 1_000_000})).unwrap();
+    assert!(command_space_bounds(&s, a).x0 <= 100_000.0 + 1e-6);
+    s.execute("shape.move", &json!({"ids": [a], "x": 1_000_000})).unwrap();
+    assert!(s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap().x <= 100_000.0);
+}
+
+#[test]
+fn command_space_overlap_ignores_locked_targets() {
+    for locked_group in [false, true] {
+        for (command, mut params) in [
+            ("shape.move", json!({"dx": 13})),
+            ("arrange.align", json!({"edge": "left", "to": "slide"})),
+            ("arrange.distribute", json!({"dir": "horizontal", "to": "slide"})),
+        ] {
+            let (mut s, [a, _, _, inner, _]) = command_space_fixture();
+            let locked = if locked_group { inner } else { a };
+            s.execute("shape.lock", &json!({"ids": [locked], "locked": true})).unwrap();
+            if locked_group {
+                s.execute("shape.lock", &json!({"ids": [a], "locked": false})).unwrap();
+            }
+            let slide = s.doc().unwrap().selection.slide;
+            let before = command_space_sites(&s, a, slide);
+            params["ids"] = json!([inner, a]);
+            s.execute(command, &params).unwrap();
+            assert!(before.iter().zip(command_space_sites(&s, a, slide)).any(|(p, q)| (*p - q).hypot() > 1e-6), "{command}");
+            assert!(s.doc().unwrap().shape(ShapeId(locked as u32)).unwrap().locked);
+        }
+    }
+}
+
+#[test]
+fn absolute_member_positions_do_not_require_an_invertible_group_mapping() {
+    let (mut s, [a, _, _, inner, _]) = command_space_fixture();
+    {
+        let st = s.doc_mut().unwrap();
+        let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
+        deckcraft_model::find_shape_mut(shapes, ShapeId(inner as u32)).unwrap().xfrm.as_mut().unwrap().w = 0.0;
+    }
+    let before = s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap();
+    s.execute("shape.move", &json!({"ids": [a], "x": before.x + 10.0})).unwrap();
+    let after = s.doc().unwrap().shape(ShapeId(a as u32)).unwrap().xfrm.unwrap();
+    assert!((after.x - before.x - 10.0).abs() < 1e-6);
+    assert_eq!((after.y, after.w, after.h), (before.y, before.w, before.h));
+}
+
+#[test]
 fn command_space_failures_refuse_all_targets_before_mutation() {
     for command in ["shape.move", "arrange.align", "arrange.distribute"] {
-        for failure in ["collapsed", "nonfinite", "overlap"] {
+        for failure in ["collapsed", "nonfinite", "overlap", "missing"] {
             let (mut s, [a, _, c, inner, outer]) = command_space_fixture();
-            if failure != "overlap" {
+            if failure == "collapsed" || failure == "nonfinite" {
                 let st = s.doc_mut().unwrap();
                 let shapes = crate::shapes_mut(std::sync::Arc::make_mut(&mut st.doc), &st.selection).unwrap();
                 let shape = deckcraft_model::find_shape_mut(shapes, ShapeId(u32::try_from(inner).unwrap())).unwrap();
                 shape.xfrm.as_mut().unwrap().w = if failure == "collapsed" { 0.0 } else { f64::INFINITY };
             }
-            let ids = if failure == "overlap" { [outer, a] } else { [c, a] };
+            let ids = match failure {
+                "overlap" => [outer, a],
+                "missing" => [c, u64::from(u32::MAX)],
+                _ => [c, a],
+            };
             let before = s.doc().unwrap().doc.clone();
             let history = s.doc().unwrap().history.undo.len();
             let revision = s.doc().unwrap().revision;

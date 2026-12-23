@@ -215,12 +215,26 @@ pub fn specs() -> Vec<CommandSpec> {
 fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (f64_param(p, "dx"), f64_param(p, "dy"));
     let (ax, ay) = (f64_param(p, "x"), f64_param(p, "y"));
-    let (target, targets) = command_space_targets(s, p, "shape.move")?;
+    let relative = dx.is_some() || dy.is_some();
+    let (target, targets) = command_space_targets(s, p, "shape.move", relative)?;
     edit_command_positions(s, &target, "shape.move", &targets, |sh| {
-        let delta = sh.local_delta("shape.move", dx.unwrap_or(0.0), dy.unwrap_or(0.0))?;
-        // Absolute positions are containing-space coordinates (also used by the format pane).
-        // Relative moves and keyboard nudges, unlike those positions, are slide-point vectors.
-        Ok(deckcraft_geom::Point::new(clamp_pos(ax.unwrap_or(sh.xfrm.x) + delta.x), clamp_pos(ay.unwrap_or(sh.xfrm.y) + delta.y)))
+        let delta = if relative {
+            let origin = sh.slide_origin();
+            let bounded = |pos: f64, delta: f64| {
+                let next = pos + delta;
+                let limited = clamp_pos(next);
+                if limited == next { delta } else { limited - pos }
+            };
+            sh.local_delta("shape.move", bounded(origin.x, dx.unwrap_or(0.0)), bounded(origin.y, dy.unwrap_or(0.0)))?
+        } else {
+            deckcraft_geom::Vec2::ZERO
+        };
+        // Relative limits are slide-space limits: group-local coordinates can legitimately
+        // exceed them after alignment and refitting. Absolute positions keep containing units.
+        Ok(deckcraft_geom::Point::new(
+            ax.map_or(sh.xfrm.x + delta.x, |x| clamp_pos(x + delta.x)),
+            ay.map_or(sh.xfrm.y + delta.y, |y| clamp_pos(y + delta.y)),
+        ))
     })
 }
 

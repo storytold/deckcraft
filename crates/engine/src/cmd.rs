@@ -607,6 +607,10 @@ impl CommandSpaceTarget {
         if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) { Ok(b) } else { Err(bad(cmd, "the object's slide-space bounds are not finite")) }
     }
 
+    pub fn slide_origin(&self) -> deckcraft_geom::Point {
+        self.to_slide * deckcraft_geom::Point::new(self.xfrm.x, self.xfrm.y)
+    }
+
     pub fn local_delta(&self, cmd: &str, dx: f64, dy: f64) -> Result<deckcraft_geom::Vec2> {
         let [a, b, c, d, _, _] = self.from_slide.as_coeffs();
         // A displacement is a vector: do not apply the inverse's translation (or subtract two
@@ -618,7 +622,7 @@ impl CommandSpaceTarget {
 
 /// Resolve the complete target set before mutation, including explicit off-screen slide targets.
 /// Locked objects remain reference objects for arrangement, but are never moved.
-pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str) -> Result<(crate::Selection, Vec<CommandSpaceTarget>)> {
+pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str, relative: bool) -> Result<(crate::Selection, Vec<CommandSpaceTarget>)> {
     let mut ids = targets(s, p)?;
     let mut seen = std::collections::HashSet::with_capacity(ids.len());
     ids.retain(|id| seen.insert(*id));
@@ -632,20 +636,23 @@ pub(crate) fn command_space_targets(s: &Session, p: &Value, cmd: &str) -> Result
     for id in ids {
         let (shape, to_slide) = crate::connect::locate(&st.doc, &target, shapes, id).ok_or_else(|| bad(cmd, format!("no shape {id}")))?;
         let mut overlapping = false;
-        deckcraft_model::walk(shape.children(), &mut |child, _| overlapping |= seen.contains(&child.id));
+        if !shape.locked {
+            deckcraft_model::walk(shape.children(), &mut |child, _| overlapping |= !child.locked && seen.contains(&child.id));
+        }
         if overlapping {
             return Err(bad(cmd, "cannot move a group and its member in the same command"));
         }
         // Measure growing rows without replacing the stored rotation/reflection centre.
         let xfrm = shape.xfrm.unwrap_or_else(|| ctx_xfrm(&st.doc, &target, shape));
         let drawn_height = drawn_shape_height(&st.doc, &target, shape, xfrm.h);
-        let from_slide = to_slide.inverse();
+        let from_slide = if relative { to_slide.inverse() } else { deckcraft_geom::Affine::IDENTITY };
         let determinant = to_slide.determinant();
         if ![xfrm.x, xfrm.y, xfrm.w, xfrm.h, xfrm.rot].iter().all(|v| v.is_finite())
-            || !to_slide.as_coeffs().iter().all(|v| v.is_finite())
-            || !from_slide.as_coeffs().iter().all(|v| v.is_finite())
-            || !determinant.is_finite()
-            || determinant == 0.0
+            || (relative
+                && (!to_slide.as_coeffs().iter().all(|v| v.is_finite())
+                    || !from_slide.as_coeffs().iter().all(|v| v.is_finite())
+                    || !determinant.is_finite()
+                    || determinant == 0.0))
         {
             return Err(bad(cmd, "the object's group transform is collapsed or not finite"));
         }

@@ -436,7 +436,7 @@ fn align(s: &mut Session, p: &Value) -> Result<Value> {
         _ => return Err(bad("arrange.align", "`edge` must be left, center, right, top, middle or bottom")),
     };
     let to = align_to("arrange.align", p)?;
-    let (target, targets) = command_space_targets(s, p, "arrange.align")?;
+    let (target, targets) = command_space_targets(s, p, "arrange.align", true)?;
     let size = s.doc()?.doc.slide_size;
     let boxes: std::collections::HashMap<ShapeId, Rect> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.align")?))).collect::<Result<_>>()?;
     let to_slide = to.unwrap_or(boxes.len() < 2);
@@ -465,7 +465,7 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad("arrange.distribute", "`dir` must be horizontal or vertical")),
     };
     let to = align_to("arrange.distribute", p)?;
-    let (target, targets) = command_space_targets(s, p, "arrange.distribute")?;
+    let (target, targets) = command_space_targets(s, p, "arrange.distribute", true)?;
     let size = s.doc()?.doc.slide_size;
     let mut boxes: Vec<(ShapeId, Rect)> = targets.iter().map(|x| Ok((x.id, x.bounds("arrange.distribute")?))).collect::<Result<_>>()?;
     let to_slide = to == Some(true) || boxes.len() < 3;
