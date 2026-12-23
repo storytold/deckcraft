@@ -187,6 +187,15 @@ impl RecordView {
         }
     }
 
+    /// Mark a taken capture paused without touching the cached recovery payload (used when a
+    /// failed close holds Show with capture disabled).
+    pub(super) fn hold_paused(&mut self, now: f64) {
+        if self.status == RecordStatus::Recording {
+            self.timer.toggle(now);
+            self.status = RecordStatus::Paused;
+        }
+    }
+
     /// Hold the capture clock. The slide clock is held by the show's pause bookkeeping.
     pub(super) fn pause(&mut self, show: &mut Show, now: f64) {
         if self.status == RecordStatus::Recording {
@@ -437,8 +446,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         {
             show.mic_error = Some(e);
         }
-        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         app.stop_mic();
+        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
         show.paused_recorded_len = show.recorded.len();
         show.paused_gesture_prefix = show.gesture_down && !show.ink_strokes.is_empty();
         show.stash_ink(doc, show.state.slide, true, now);

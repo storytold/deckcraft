@@ -364,13 +364,11 @@ impl MicIn for CpalIn {
 
     fn take(&mut self) -> (u32, Vec<f32>) {
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
-        if g.stopped {
-            g.samples.clear();
-            return (0, Vec::new());
-        }
+        // Samples accepted before stop are still part of the take; return them even when the
+        // worker is stopped. `start()` clears the buffer for the next take.
         let rate = g.rate;
         let samples = std::mem::take(&mut g.samples);
-        (rate, samples)
+        if samples.is_empty() { (0, Vec::new()) } else { (rate, samples) }
     }
 
     fn captured(&self) -> usize {
@@ -421,7 +419,6 @@ impl MicIn for CpalIn {
         self.report();
         {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
-            g.samples.clear();
             g.stopped = true;
         }
     }

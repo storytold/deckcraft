@@ -667,6 +667,15 @@ impl Show {
         self.record_view.notice = Some(message.to_string());
     }
 
+    /// After a failed native close holds Show with capture disabled, align the Record view:
+    /// pause its timer/status and reset mic bookkeeping without invalidating the held recovery.
+    pub(crate) fn hold_after_failed_close(&mut self, now: f64) {
+        self.record_view.hold_paused(now);
+        self.mic_tried = false;
+        self.mic_ok = false;
+        self.capturing = false;
+    }
+
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     /// Record that narration capture is muted; `elapsed` is the take's active recording clock,
     /// so a pause between mute and unmute is not counted as muted time.
@@ -1697,9 +1706,11 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         show.mic_error = Some(e);
     }
     if show.record {
+        if show.mic_tried {
+            app.stop_mic();
+        }
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
-    }
-    if show.mic_tried {
+    } else if show.mic_tried {
         app.stop_mic();
     }
     show.stash_ink(doc, show.state.slide, live, now);
