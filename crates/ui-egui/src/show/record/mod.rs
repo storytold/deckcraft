@@ -381,7 +381,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     // device that failed or filled while capturing, and close it when capture pauses or stops.
     if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
         if !show.mic_tried {
-            show.open_mic(app.services.mic.as_deref_mut());
+            show.open_mic(app.services.mic.as_deref_mut(), now);
             if !show.mic_ok {
                 rec.devices.mic.status = devices::DeviceStatus::Unavailable;
                 rec.devices.mic.failed = true;

@@ -180,6 +180,8 @@ pub struct Show {
     narration_cut: bool,
     pub(crate) mic_tried: bool,
     pub(crate) mic_ok: bool,
+    /// Slide and capture-clock millisecond where the current microphone buffer began.
+    mic_started_ms: Option<(usize, u32)>,
     /// Digits typed for Go to Slide, shown until Enter, Esc, or a short pause.
     goto: String,
     goto_at: f64,
@@ -386,6 +388,7 @@ impl Show {
             narration_cut: false,
             mic_tried: false,
             mic_ok: false,
+            mic_started_ms: None,
             goto: String::new(),
             goto_at: 0.0,
             started: false,
@@ -676,7 +679,7 @@ impl Show {
 
     /// Open the microphone for a take. A failed start is remembered for the status line and
     /// does not retry every frame until the user asks for it again.
-    pub(crate) fn open_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>) {
+    pub(crate) fn open_mic(&mut self, mic: Option<&mut (dyn MicIn + 'static)>, now: f64) {
         if self.mic_tried {
             return;
         }
@@ -687,6 +690,8 @@ impl Show {
         match mic.start() {
             Ok(()) => {
                 self.mic_ok = true;
+                let ms = ((now - self.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32;
+                self.mic_started_ms = Some((self.state.slide, ms));
                 self.mic_error = None;
             }
             Err(e) => self.mic_error = Some(e),
@@ -699,6 +704,7 @@ impl Show {
             mic.stop();
         }
         self.mic_ok = false;
+        self.mic_started_ms = None;
     }
 
     /// Drain the microphone buffer into the slide the show departed from. Navigation mutates
@@ -739,6 +745,7 @@ impl Show {
         self.laser_saved.clear();
         self.narration.clear();
         self.narration_cut = false;
+        self.mic_started_ms = None;
         self.ink_strokes.clear();
         self.laser_live.clear();
     }
@@ -783,6 +790,7 @@ impl Show {
         self.record_paused_at = None;
         self.pause_slide = None;
         self.pause_entered = false;
+        self.mic_started_ms = None;
     }
 
     /// Leave a failed save's take stopped for retry: no live capture may resume until the
@@ -1378,8 +1386,16 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
+    let started_ms = show.mic_started_ms.filter(|(s, _)| *s == slide).map(|(_, ms)| ms);
+    let prefix = started_ms.map_or(0, |ms| (u64::from(rate) * u64::from(ms) / 1000) as usize);
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
+            if let Some(prefix) = started_ms.map(|ms| (u64::from(rate) * u64::from(ms) / 1000) as usize)
+                && kept.len() < prefix
+            {
+                let gap = prefix - kept.len();
+                kept.extend(std::iter::repeat_n(0.0, gap.min(narration_sample_cap().saturating_sub(kept.len()))));
+            }
             let room = narration_room(rate, kept.len());
             if samples.len() > room {
                 show.narration_cut = true;
@@ -1387,16 +1403,20 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
             kept.extend(samples.into_iter().take(room));
         }
         Some(entry) => {
-            if !entry.2.is_empty() || samples.len() > narration_sample_cap() {
+            let mut next = vec![0.0; prefix.min(narration_sample_cap())];
+            if !entry.2.is_empty() || prefix + samples.len() > narration_sample_cap() {
                 show.narration_cut = true;
             }
-            *entry = (slide, rate, samples.into_iter().take(narration_sample_cap()).collect());
+            next.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(next.len())));
+            *entry = (slide, rate, next);
         }
         None => {
-            if samples.len() > narration_sample_cap() {
+            let mut next = vec![0.0; prefix.min(narration_sample_cap())];
+            if prefix + samples.len() > narration_sample_cap() {
                 show.narration_cut = true;
             }
-            show.narration.push((slide, rate, samples.into_iter().take(narration_sample_cap()).collect()));
+            next.extend(samples.into_iter().take(narration_sample_cap().saturating_sub(next.len())));
+            show.narration.push((slide, rate, next));
         }
     }
 }

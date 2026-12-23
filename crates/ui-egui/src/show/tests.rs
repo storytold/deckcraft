@@ -348,6 +348,49 @@ fn closing_with_a_finished_quit_discard_drops_the_active_take() {
     assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "no take is committed");
 }
 
+/// Muted microphone time stays as leading/gap silence on the slide's narration timeline.
+#[test]
+fn narration_pads_muted_intervals_on_the_capture_clock() {
+    struct FakeMic {
+        rate: u32,
+        samples: Vec<f32>,
+        started: bool,
+    }
+    impl deckcraft_media::MicIn for FakeMic {
+        fn start(&mut self) -> Result<(), String> {
+            self.started = true;
+            Ok(())
+        }
+        fn take(&mut self) -> (u32, Vec<f32>) {
+            if self.started { (self.rate, std::mem::take(&mut self.samples)) } else { (0, vec![]) }
+        }
+        fn stop(&mut self) {
+            self.started = false;
+        }
+    }
+    let session = deckcraft_engine::Session::with_new();
+    let doc = session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.record = true;
+    show.capturing = true;
+    show.begin_recording(0.0);
+    let mut mic = FakeMic { rate: 8_000, samples: vec![0.25; 800], started: false };
+    show.open_mic(Some(&mut mic), 5.0);
+    super::take_narration(Some(&mut mic), &mut show, 0);
+    let (_, rate, samples) = &show.narration[0];
+    assert_eq!((*rate, samples.len()), (8_000, 5 * 8_000 + 800), "five muted seconds lead the clip");
+    assert!(samples[..5 * 8_000].iter().all(|s| *s == 0.0));
+    show.close_mic(Some(&mut mic));
+    show.mic_tried = false;
+    mic.samples = vec![0.5; 800];
+    show.open_mic(Some(&mut mic), 8.0);
+    super::take_narration(Some(&mut mic), &mut show, 0);
+    let (_, _, samples) = &show.narration[0];
+    assert_eq!(samples.len(), 8 * 8_000 + 800, "the off interval is a silent gap");
+    assert!(samples[5 * 8_000 + 800..8 * 8_000].iter().all(|s| *s == 0.0));
+    assert_eq!(samples[8 * 8_000], 0.5);
+}
+
 /// Navigating to the same slide during a take keeps the narration sealed for that visit.
 #[test]
 fn same_slide_navigation_keeps_the_takes_narration() {
