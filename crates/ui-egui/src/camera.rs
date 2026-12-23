@@ -426,16 +426,40 @@ pub(crate) fn capture_hides_live(app: &SlideApp) -> bool {
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
 /// Cameo shapes whose live camera frame is currently available for the active editor slide; the
 /// base render skips their placeholder so it cannot show through a translucent live frame.
-pub(crate) fn live_cameo_ids(app: &SlideApp) -> Vec<ShapeId> {
+pub(crate) fn live_cameo_ids(app: &mut SlideApp) -> Vec<ShapeId> {
     if capture_hides_live(app) || !app.camera.preview_on() || app.camera.texture().is_none() {
         return Vec::new();
     }
+    // Match preview_layers: Cameos hidden/faded by the animation preview are not painted, so the
+    // base render must keep their placeholders and upper content.
+    let frame = app.anim_preview_draw();
     let Some(d) = app.session.active() else { return Vec::new() };
     if d.selection.target != deckcraft_engine::Target::Slides {
         return Vec::new();
     }
     let Some(slide) = d.doc.slides.get(d.selection.slide) else { return Vec::new() };
-    cameo_boxes(&slide.shapes).into_iter().map(|c| c.shape.id).collect()
+    cameo_boxes(&slide.shapes)
+        .into_iter()
+        .filter(|b| {
+            if live_alpha(b.shape) <= 0.0 {
+                return false;
+            }
+            if let Some((tl, t)) = frame.as_ref() {
+                let st = crate::canvas::preview::shape_state_at(tl, b.shape.id, *t);
+                if !st.visible || st.opacity <= 0.0 {
+                    return false;
+                }
+                for ancestor in &b.ancestors {
+                    let g = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
+                    if !g.visible || g.opacity <= 0.0 {
+                        return false;
+                    }
+                }
+            }
+            true
+        })
+        .map(|c| c.shape.id)
+        .collect()
 }
 
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
