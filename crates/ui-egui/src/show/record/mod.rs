@@ -355,12 +355,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     keep &= !top.close;
     // The script scrolls with the take, so it follows this frame's Record/Pause click.
     notes::tick(ui.ctx(), &mut rec);
-    bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
-    canvas::bubble(ui, &rec, layout);
-    views::ui(ui, &mut rec, layout);
-    // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
-    // narration, its ink, its laser trace and its time — moves into the take now, and nothing
-    // gathered afterwards may join it. Resume starts a fresh microphone buffer.
+    // Pause or Stop ends capture. Seal the departing slide before the bottom strip can navigate,
+    // so buffered narration, ink, laser and timing never land on the destination slide. Resume
+    // starts a fresh microphone buffer; paused navigation still works after settlement.
     if was_recording && (rec.status != RecordStatus::Recording || rec.pause_pending) {
         // A microphone this take never started cannot have failed for it.
         show.drain_pending_narration(app.services.mic.as_deref_mut());
@@ -377,6 +374,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         show.end_take_timing(now);
         rec.pause_pending = false;
     }
+    bottom::ui(&mut app.services.mic, ui, show, &mut rec, doc, now, layout);
+    canvas::bubble(ui, &rec, layout);
+    views::ui(ui, &mut rec, layout);
     // The microphone follows the take's lifecycle: open it for a new recording, report a
     // device that failed or filled while capturing, and close it when capture pauses or stops.
     if rec.status == RecordStatus::Recording && rec.devices.mic.status == devices::DeviceStatus::On {
