@@ -415,6 +415,20 @@ pub(crate) fn capture_hides_live(app: &SlideApp) -> bool {
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
+/// Cameo shapes whose live camera frame is currently available for the active editor slide; the
+/// base render skips their placeholder so it cannot show through a translucent live frame.
+pub(crate) fn live_cameo_ids(app: &SlideApp) -> Vec<ShapeId> {
+    if !app.camera.preview_on() || app.camera.texture().is_none() {
+        return Vec::new();
+    }
+    let Some(d) = app.session.active() else { return Vec::new() };
+    if d.selection.target != deckcraft_engine::Target::Slides {
+        return Vec::new();
+    }
+    let Some(slide) = d.doc.slides.get(d.selection.slide) else { return Vec::new() };
+    cameo_boxes(&slide.shapes).into_iter().map(|c| c.shape.id).collect()
+}
+
 pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
     // A screenshot captures the window as painted: never paint the live camera into it, or the
     // presenter's image would be written wherever the screenshot is saved or sent.
