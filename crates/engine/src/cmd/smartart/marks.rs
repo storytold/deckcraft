@@ -163,10 +163,11 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     }
     let before = head.checked_sub(1).and_then(|k| marks.get(k)).copied();
     let after = marks.get(m - tail).copied();
-    // Punctuation or a space left over is no neighbour to take a language from.
-    let word = |s: &[char]| s.iter().any(|c| c.is_alphanumeric());
-    let neighbour = before.filter(|_| word(&old[..head])).or(after.filter(|_| word(&old[m - tail..])));
-    let mut typed = neighbour.cloned().unwrap_or_default();
+    // The language comes from the nearest letter or digit kept on either side: punctuation or a
+    // space left over is no neighbour to take one from.
+    let letter = |c: &char| c.is_alphanumeric();
+    let neighbour = old[..head].iter().rposition(letter).or_else(|| old[m - tail..].iter().position(letter).map(|k| m - tail + k));
+    let mut typed = neighbour.and_then(|k| marks.get(k)).map(|p| (*p).clone()).unwrap_or_default();
     // Characters of the replaced words that are still there: half or more makes it a correction.
     let replaced = head..m - tail;
     let survive = (same_start - head) + same_end.min(m.min(n) - same_start).saturating_sub(tail);
@@ -272,6 +273,14 @@ mod tests {
     #[test]
     fn punctuation_alone_passes_no_language_on() {
         assert_eq!(typed(&[("Home.", lang("en-GB", RunProps::default()))], "Shape.").1, ".....\u{2e}");
+    }
+
+    #[test]
+    fn replaced_words_take_the_language_across_an_unmarked_space() {
+        let gb = || lang("en-GB", RunProps::default());
+        let runs = [("Hello", gb()), (" ", RunProps::default()), ("world", gb())];
+        assert_eq!(typed(&runs, "Hi world").1, "Hi.world");
+        assert_eq!(typed(&runs, "Hello there").1, "Hello.there");
     }
 
     #[test]
