@@ -49,6 +49,129 @@ fn move_to(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Point) {
 }
 
 #[test]
+fn ordinary_text_hover_runs_its_owner_or_ancestor_action_but_not_in_blank_space() {
+    for ancestor in [false, true] {
+        let mut text = shape(730, (!ancestor).then_some(Action::NextSlide));
+        text.fill = None;
+        text.line = Some(deckcraft_model::style::Line::none());
+        text.text = Some(TextBody::from_text("Visible owner text"));
+        let target = if ancestor {
+            text.xfrm = Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 300.0, 150.0));
+            let mut group = shape(731, Some(Action::NextSlide));
+            group.kind = ShapeKind::Group { children: vec![text], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 300.0, 150.0) };
+            group
+        } else {
+            text
+        };
+        let mut harness = show_with(vec![target], vec![]);
+        move_to(&mut harness, Point::new(390.0, 240.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "blank text/group space is not entry");
+        let doc = &harness.state().session.active().unwrap().doc;
+        let placed = deckcraft_render::place_slide(doc, 0);
+        let text = &placed.texts[0];
+        let line = &text.layout.lines[0];
+        let (left, right) = line.spans(0, 1)[0];
+        let at = text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0);
+        move_to(&mut harness, at);
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "ordinary text activates its owner/ancestor, not just run links");
+    }
+}
+
+#[test]
+fn picture_paint_blocks_lower_hover_actions_and_can_own_an_action() {
+    for actionable in [false, true] {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.new", &json!({})).unwrap();
+        session
+            .edit(|doc, _| {
+                let bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><path fill="#c81414" d="M0 0H2V2H0Z"/></svg>"##;
+                let media = doc.add_media("hover.svg", "image/svg+xml", bytes.to_vec()).unwrap();
+                let mut picture = shape(733, actionable.then_some(Action::NextSlide));
+                picture.fill = None;
+                picture.line = Some(deckcraft_model::style::Line::none());
+                picture.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
+                Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(732, Some(Action::NextSlide)), picture];
+                Ok(())
+            })
+            .unwrap();
+        let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+        harness.state_mut().ui.presenter_view = false;
+        harness.state_mut().start_show(0, false);
+        harness.run_steps(3);
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        assert_eq!(
+            harness.state().show.as_ref().unwrap().state.slide,
+            usize::from(actionable),
+            "the top picture owns the hit, even without shape fill"
+        );
+    }
+}
+
+#[test]
+fn same_slide_grid_dismissal_refreshes_live_pointer_occupancy() {
+    for leave in [false, true] {
+        let mut harness = show_with(vec![shape(734, Some(Action::Url { url: "https://example.org/grid-hover".into() }))], vec![]);
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        assert_eq!(url_requests(&harness), 1);
+        harness.key_press(egui::Key::G);
+        harness.run_steps(2);
+        assert!(harness.state().show.as_ref().unwrap().grid);
+        if leave {
+            move_to(&mut harness, Point::new(500.0, 300.0));
+        }
+        harness.key_press(egui::Key::Escape);
+        harness.step();
+        assert!(!harness.state().show.as_ref().unwrap().grid);
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
+        move_to(&mut harness, Point::new(205.0, 152.0));
+        assert_eq!(url_requests(&harness), usize::from(leave), "only a genuine exit during the grid permits re-entry");
+    }
+}
+
+#[test]
+fn fullscreen_video_coverage_suppresses_hover_without_forgetting_occupancy() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("slide.new", &json!({})).unwrap();
+    session
+        .edit(|doc, _| {
+            let media = doc.add_media("clip.mp4", "video/mp4", include_bytes!("../../../media/tests/fixtures/clip-h264.mp4").to_vec()).unwrap();
+            let clip = deckcraft_model::MediaClip { media, video: true, full_screen: true, loop_play: true, volume: 0.0, ..Default::default() };
+            let mut video = shape(736, None);
+            video.xfrm = Some(deckcraft_geom::Xfrm::new(700.0, 350.0, 100.0, 100.0));
+            video.kind = ShapeKind::Media(clip);
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(735, Some(Action::Url { url: "https://example.org/covered-hover".into() })), video];
+            doc.show.show_media_controls = false;
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+    harness.state_mut().ui.presenter_view = false;
+    harness.state_mut().start_show(0, false);
+    harness.run_steps(3);
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 1, "a full-screen flag without a playing frame does not cover the slide");
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    let active = harness.state().session.active().unwrap();
+    let (uid, doc) = (active.uid, active.doc.clone());
+    let clip = crate::media::clip_on(&doc, 0, ShapeId(736)).unwrap();
+    harness.state_mut().media.play(uid, &doc, ShapeId(736), &clip, None, crate::media::Owner::Show);
+    assert!(harness.state_mut().media.wait_for_video(ShapeId(736)), "the existing authored fixture must decode a real video frame");
+    let ctx = harness.ctx.clone();
+    harness.state_mut().media.sync_video_textures(&ctx);
+    harness.step();
+    assert!(harness.state().media.texture(ShapeId(736)).is_some());
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 0, "full-screen video and its opaque letterbox cover authored targets elsewhere on the slide");
+    assert!(harness.state().show.as_ref().unwrap().hover.is_some(), "coverage suppresses dispatch, not occupancy");
+    harness.state_mut().media.pause(ShapeId(736));
+    move_to(&mut harness, Point::new(205.0, 152.0));
+    assert_eq!(url_requests(&harness), 0, "uncovering the occupied target is not entry");
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 1, "a genuine re-entry after playback resumes normal hover");
+}
+
+#[test]
 fn wheel_navigation_with_movement_seeds_the_landing_target_in_the_same_pass() {
     for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
         let mut harness = show_with(vec![shape(701, None)], vec![shape(702, Some(Action::PreviousSlide))]);
@@ -343,7 +466,8 @@ fn media_controls_cover_mouse_over_targets_without_changing_shape_clicks() {
     harness.step();
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "the actual playback bar owns this hover");
     move_to(&mut harness, Point::new(500.0, 300.0));
-    move_to(&mut harness, Point::new(200.0, 120.0));
+    // Audio paints the speaker, not the empty corners of its authored frame.
+    move_to(&mut harness, Point::new(230.0, 170.0));
     assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "uncovered media-shape hover still follows its action");
 }
 

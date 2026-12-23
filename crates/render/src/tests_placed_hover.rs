@@ -148,18 +148,97 @@ fn warped_text_hover_follows_painted_words_not_the_original_line_box() {
     let mut ink = 0;
     let mut hit = 0;
     let mut displaced = 0;
+    let mut blank = 0;
+    let mut blank_hits = 0;
     for y in (90..320).step_by(2) {
         for x in (90..520).step_by(2) {
+            let at = Point::new(f64::from(x), f64::from(y));
+            let contains = placed.hovers.iter().any(|h| h.contains(at));
             if image.pixel(x, y)[0] < 128 {
                 ink += 1;
-                let at = Point::new(f64::from(x), f64::from(y));
-                hit += usize::from(placed.hovers.iter().any(|h| h.contains(at)));
+                hit += usize::from(contains);
                 displaced += usize::from(!placed.hovers.iter().any(|h| h.transform.transform_rect_bbox(h.rect).contains(at)));
+            } else {
+                blank += 1;
+                blank_hits += usize::from(contains);
             }
         }
     }
     assert!(displaced > 0, "the warp really moved painted text outside the original line");
     assert!(hit * 10 > ink * 9, "warped hover regions cover the visible text ({hit}/{ink})");
+    assert!(blank_hits * 2 < blank, "empty box space is not a warped text target ({blank_hits}/{blank})");
+}
+
+#[test]
+fn ordinary_text_is_a_shape_hover_hit_without_run_actions_or_blank_interiors() {
+    let mut body = TextBody::from_text("Visible words");
+    body.paragraphs[0].runs[0].props.size = Some(32.0);
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(719),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 300.0, 150.0)),
+        fill: None,
+        line: Some(Line::none()),
+        text: Some(body),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    assert!(placed.hovers.is_empty(), "ordinary text must not acquire synthetic run actions");
+    let text = &placed.texts[0];
+    let line = &text.layout.lines[0];
+    let (left, right) = line.spans(0, 1)[0];
+    let at = text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0);
+    let shape = &placed.shapes[0];
+    assert!(shape.contains(at), "visible text supplies its shape's hit");
+    assert!(!shape.contains(Point::new(390.0, 240.0)), "empty text-box interior stays unpainted");
+    let (left, right) = line.spans(7, 8)[0];
+    assert!(!shape.contains(text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)), "spaces are not paint");
+    assert!(!shape.contains_with(at, |_| ParaState { visible: false, ..Default::default() }));
+    assert!(!shape.contains_with(at, |_| ParaState { opacity: 0.0, ..Default::default() }));
+    let offset = kurbo::Vec2::new(0.0, 70.0);
+    assert!(!shape.contains_with(at, |_| ParaState { offset, ..Default::default() }));
+    assert!(shape.contains_with(at + offset, |_| ParaState { offset, ..Default::default() }));
+}
+
+#[test]
+fn object_paint_supplies_hover_hits_without_an_ordinary_shape_fill() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 20, 20]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut doc = Presentation::default();
+    let media = doc.add_media("hover.png", "image/png", png.into_inner()).unwrap();
+    let mut chart = deckcraft_model::Chart::sample(deckcraft_model::chart::ChartType::Column);
+    chart.chart_fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(200, 20, 20))));
+    let kinds = [
+        ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } },
+        ShapeKind::Chart(Box::new(chart)),
+        ShapeKind::Media(deckcraft_model::MediaClip { video: true, ..Default::default() }),
+        ShapeKind::Media(deckcraft_model::MediaClip { video: true, poster: Some(media), ..Default::default() }),
+        ShapeKind::Media(deckcraft_model::MediaClip::default()),
+        ShapeKind::Opaque { xml: String::new(), preview: Some(media), label: String::new(), parts: vec![] },
+    ];
+    for kind in kinds {
+        let audio = matches!(&kind, ShapeKind::Media(clip) if !clip.video);
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+            id: ShapeId(720),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+            fill: None,
+            line: Some(Line::none()),
+            hover: Some(hover()),
+            kind,
+            ..Default::default()
+        }];
+        let placed = place_slide(&doc, 0);
+        let image = render_slide(&doc, 0, &RenderOpts::default());
+        assert_ne!(image.pixel(200, 150), [255, 255, 255, 255], "the object really paints independently of shape fill");
+        assert!(placed.shapes[0].contains(Point::new(200.0, 150.0)));
+        assert!(!placed.shapes[0].contains(Point::new(350.0, 150.0)));
+        if audio {
+            assert!(!placed.shapes[0].contains(Point::new(105.0, 105.0)), "a speaker glyph does not paint its whole frame");
+        }
+    }
+    Arc::make_mut(&mut doc.slides[0]).shapes[0].kind = ShapeKind::Opaque { xml: String::new(), preview: None, label: String::new(), parts: vec![] };
+    assert!(!place_slide(&doc, 0).shapes[0].contains(Point::new(200.0, 150.0)), "an absent opaque preview paints no interior");
 }
 
 fn hover() -> Hyperlink {

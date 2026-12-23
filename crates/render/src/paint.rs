@@ -377,7 +377,17 @@ pub fn media_glyph(ctx: &mut RenderContext, video: bool, b: Rect) {
         ctx.fill_path(&tri);
         return;
     }
-    let k = s / 48.0;
+    let (speaker, waves, width) = audio_paths(b);
+    ctx.set_paint(peniko::Color::from_rgba8(0x2E, 0x6F, 0xD8, 255));
+    ctx.fill_path(&speaker);
+    ctx.set_stroke(kurbo::Stroke::new(width).with_caps(kurbo::Cap::Round));
+    ctx.stroke_path(&waves);
+}
+
+/// The speaker's actual painted paths, shared with Mouse Over placement.
+pub(crate) fn audio_paths(b: Rect) -> (BezPath, BezPath, f64) {
+    let k = b.width().min(b.height()) / 48.0;
+    let c = b.center();
     let mut p = BezPath::new();
     p.move_to((c.x - 14.0 * k, c.y - 6.0 * k));
     p.line_to((c.x - 6.0 * k, c.y - 6.0 * k));
@@ -386,15 +396,12 @@ pub fn media_glyph(ctx: &mut RenderContext, video: bool, b: Rect) {
     p.line_to((c.x - 6.0 * k, c.y + 6.0 * k));
     p.line_to((c.x - 14.0 * k, c.y + 6.0 * k));
     p.close_path();
-    ctx.set_paint(peniko::Color::from_rgba8(0x2E, 0x6F, 0xD8, 255));
-    ctx.fill_path(&p);
     let mut w = BezPath::new();
     for r in [9.0, 15.0] {
         let arc = kurbo::Arc::new((c.x + 4.0 * k, c.y), (r * k, r * k), -0.8, 1.6, 0.0);
         w.extend(arc.path_elements(0.1));
     }
-    ctx.set_stroke(kurbo::Stroke::new(2.5 * k).with_caps(kurbo::Cap::Round));
-    ctx.stroke_path(&w);
+    (p, w, 2.5 * k)
 }
 
 /// A content-type icon drawn in empty picture/chart/table placeholders.

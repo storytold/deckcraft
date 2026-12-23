@@ -575,6 +575,14 @@ fn prepare_transition(
     ctx.request_repaint();
 }
 
+/// A decoded, playing full-screen video paints an opaque letterbox over the whole view.
+pub(super) fn covers_slide(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, slide: usize) -> bool {
+    let Some(hidden) = frames.hidden(slide) else { return false };
+    crate::media::slide_media(doc, slide)
+        .iter()
+        .any(|(id, _, clip)| clip.video && clip.full_screen && !hidden.contains(id) && media.is_playing(*id) && media.texture(*id).is_some())
+}
+
 /// Paints this pass's frame and media through the document view, followed by transition layers.
 pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc: &Presentation, cx: &ContentPainterCx<'_>, view: CanvasView) {
     let (Some(store), Some(frame)) = (&frames.store, &frames.prepared) else { return };

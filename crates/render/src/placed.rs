@@ -62,6 +62,25 @@ impl PlacedHover {
     }
 }
 
+/// Visible character areas, independent of whether the run has an action.
+struct TextHit {
+    rect: Rect,
+    inverse: Option<Affine>,
+    path: Option<kurbo::BezPath>,
+    para: usize,
+}
+
+impl TextHit {
+    fn contains(&self, at: Point, para: crate::ParaState) -> bool {
+        para.visible
+            && para.opacity > 0.001
+            && self.inverse.is_some_and(|inverse| {
+                let at = inverse * at - para.offset;
+                self.path.as_ref().map_or_else(|| self.rect.contains(at), |path| path.winding(at) != 0)
+            })
+    }
+}
+
 /// A shape of the slide itself (not of its layout or master) with its slide-space bounding box:
 /// what a click in a slide show lands on.
 pub struct PlacedShape {
@@ -82,6 +101,9 @@ pub struct PlacedShape {
     hit_bounds: Rect,
     table: bool,
     filled: bool,
+    object_frame: bool,
+    audio: Option<(kurbo::BezPath, kurbo::BezPath, f64)>,
+    text: Vec<TextHit>,
     geometry: deckcraft_geom::preset::Geometry,
     stroke_paths: Vec<kurbo::BezPath>,
     stroke_inverse: Option<Affine>,
@@ -93,6 +115,11 @@ impl PlacedShape {
     /// Test the actual transformed outline, not the axis-aligned click bounding box. Click
     /// placement is deliberately unchanged; Mouse Over uses this more precise geometry.
     pub fn contains(&self, at: Point) -> bool {
+        self.contains_with(at, |_| crate::ParaState::default())
+    }
+
+    /// Include ordinary visible text, with the same paragraph animation as the raster.
+    pub fn contains_with(&self, at: Point, para: impl Fn(usize) -> crate::ParaState) -> bool {
         let Some(inverse) = self.inverse else { return false };
         let local = inverse * at;
         if self.is_group {
@@ -100,12 +127,18 @@ impl PlacedShape {
         }
         let inside = self.hit_bounds.contains(local)
             && (self.table
+                || self.object_frame
                 || (self.filled
                     && self.geometry.paths.iter().any(|p| {
                         let winding = p.path.winding(local);
                         p.fill != deckcraft_geom::preset::FillMode::None && if p.even_odd { winding % 2 != 0 } else { winding != 0 }
                     })));
         inside
+            || self
+                .audio
+                .as_ref()
+                .is_some_and(|(speaker, waves, width)| speaker.winding(local) != 0 || deckcraft_geom::dist_to_path(waves, local) <= width / 2.0)
+            || self.text.iter().any(|text| text.contains(at, para(text.para)))
             || (self.stroke_width > 0.0
                 && self.stroke_inverse.is_some_and(|inverse| {
                     let at = inverse * at;
@@ -285,7 +318,16 @@ fn place(
             bounds: Rect::new(0.0, 0.0, x.w, x.h),
             hit_bounds: Rect::new(0.0, 0.0, x.w, x.h),
             table: matches!(s.kind, ShapeKind::Table(_)),
-            filled: resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
+            filled: match &s.kind {
+                ShapeKind::Picture { .. } => true,
+                ShapeKind::Media(clip) => clip.poster.is_some(),
+                ShapeKind::Chart(_) | ShapeKind::Opaque { preview: Some(_), .. } => false,
+                _ => resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
+            },
+            object_frame: matches!(&s.kind, ShapeKind::Chart(_) | ShapeKind::Opaque { preview: Some(_), .. })
+                || matches!(&s.kind, ShapeKind::Media(clip) if clip.video && clip.poster.is_none()),
+            audio: matches!(&s.kind, ShapeKind::Media(clip) if !clip.video).then(|| crate::paint::audio_paths(Rect::new(0.0, 0.0, x.w, x.h))),
+            text: Vec::new(),
             geometry,
             inverse: inverse(m * camera),
             stroke_paths,
@@ -318,7 +360,7 @@ fn place(
                 let Some(cell) = t.cell(r, c).filter(|cell| !cell.text.is_empty()) else { continue };
                 let body = table::cell_body_with_def(rctx, def, t, r, c, cell);
                 let tmp = Shape::table_cell(body.clone());
-                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, None, own);
+                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, None, me);
             }
         }
         ShapeKind::Chart(_) | ShapeKind::Ink { .. } => {}
@@ -332,7 +374,7 @@ fn place(
             // boxes in that unanimated space, not a scaled copy of the authored layout.
             let hm = inverse(animated).map(|back| hovered * back * hm).unwrap_or(hm);
             let htr = if (hw, hh) == (tw, th) { tr } else { shape_geometry(s, hw, hh).text_rect };
-            place_text(out, rctx, fields, s.id, s, body, tr, tm, Some((htr, hm)), own);
+            place_text(out, rctx, fields, s.id, s, body, tr, tm, Some((htr, hm)), me);
         }
     }
 }
@@ -349,7 +391,7 @@ fn place_text(
     tr: Rect,
     m: Affine,
     hover_space: Option<(Rect, Affine)>,
-    own: bool,
+    owner_index: Option<usize>,
 ) {
     let layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields, prompt_color: None, no_shrink: false });
     let (hover_rect, hover_m) = hover_space.unwrap_or((tr, m));
@@ -379,10 +421,12 @@ fn place_text(
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
-    if own && placed.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.props.hover.is_some())) {
+    if let Some(index) = owner_index {
         if hover_rect == tr {
             let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| layout.rotation == 0.0);
-            place_hovers(out, owner, &placed, &layout, crate::text_transform(hover_m, hover_rect, layout.rotation), warp.as_ref());
+            let transform = crate::text_transform(hover_m, hover_rect, layout.rotation);
+            place_text_hits(&mut out.shapes[index].text, &layout, transform, warp.as_ref());
+            place_hovers(out, owner, &placed, &layout, transform, warp.as_ref());
         } else {
             // A grouped camera can change the rendered text's point-size box. Keep legacy
             // click/export placement intact; only this genuinely different hover box needs
@@ -390,10 +434,56 @@ fn place_text(
             let hover_layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false });
             let hover_m = crate::text_transform(hover_m, hover_rect, hover_layout.rotation);
             let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| hover_layout.rotation == 0.0);
+            place_text_hits(&mut out.shapes[index].text, &hover_layout, hover_m, warp.as_ref());
             place_hovers(out, owner, &placed, &hover_layout, hover_m, warp.as_ref());
         }
     }
     out.texts.push(PlacedText { layout, transform: m, body: placed });
+}
+
+/// Character boxes exclude whitespace and transparent runs, but retain paragraph identity so
+/// hidden/moving text cannot activate its owner or cover another target.
+fn place_text_hits(out: &mut Vec<TextHit>, layout: &TextLayout, transform: Affine, warp: Option<&deckcraft_geom::warp::Warp>) {
+    let inverse = inverse(transform);
+    let first = out.len();
+    let mut regions = Vec::new();
+    for run in &layout.runs {
+        if (run.alpha <= 0.0 || run.color.a == 0) && run.outline.is_none() {
+            continue;
+        }
+        for &(at, ch) in &run.cells {
+            if ch.is_whitespace() {
+                continue;
+            }
+            for (index, line) in layout.lines.iter().enumerate().filter(|(_, l)| l.para == run.para && l.start <= at && at < l.end) {
+                for (x0, x1) in line.spans(at, at + 1) {
+                    if x1 <= x0 {
+                        continue;
+                    }
+                    if let Some(last) = out[first..]
+                        .last_mut()
+                        .filter(|last| last.para == run.para && last.rect.y0 == line.top && last.rect.y1 == line.bottom && last.rect.x1 == x0)
+                    {
+                        last.rect.x1 = x1;
+                        if let Some((_, rect)) = regions.last_mut() {
+                            *rect = last.rect;
+                        }
+                    } else {
+                        let rect = Rect::new(x0, line.top, x1, line.bottom);
+                        out.push(TextHit { rect, inverse, path: None, para: run.para });
+                        if warp.is_some() {
+                            regions.push((index, rect));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(warp) = warp {
+        for (hit, path) in out[first..].iter_mut().zip(crate::warp::hover_paths(layout, warp, &regions)) {
+            hit.path = Some(path);
+        }
+    }
 }
 
 /// Coalesce adjoining model runs only, not matching actions elsewhere in a paragraph. Shaping
