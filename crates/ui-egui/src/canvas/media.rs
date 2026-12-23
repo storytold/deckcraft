@@ -63,7 +63,8 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
         let next_live: &[deckcraft_model::ShapeId] = live_ids.get(k..=k).unwrap_or(&[]);
         if let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live) {
-            if has_cameo {
+            let prefix_cameo = live_ids[..k].iter().any(|id| cameo_ids.contains(id));
+            if has_cameo && prefix_cameo {
                 if k > 0 {
                     shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
                 }

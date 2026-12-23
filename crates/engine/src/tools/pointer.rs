@@ -210,6 +210,31 @@ impl Session {
         }
     }
 
+    /// Settle a live pointer drag from an automation/batch command through the same completion
+    /// path as a pointer Up: a resize refits autofit text on changed shapes before committing.
+    pub(crate) fn complete_pointer_drag(&mut self) -> Result<()> {
+        let Some(drag) = self.tool.drag.take() else {
+            self.tool.end_drag();
+            return Ok(());
+        };
+        if let Drag::Resize { origs, .. } = drag {
+            let changed: Vec<ShapeId> = origs
+                .iter()
+                .filter_map(|(id, orig)| {
+                    let current = self.active().and_then(|st| st.shape(*id).map(|s| xfrm_of(&st.doc, &st.selection, s)))?;
+                    (current != *orig).then_some(*id)
+                })
+                .collect();
+            for id in changed {
+                let _ = cmd::text::fit_text_box(self, id);
+                self.refit_after_resize(id)?;
+            }
+        }
+        self.commit();
+        self.tool.end_drag();
+        Ok(())
+    }
+
     /// Cancels a point or handle drag in Edit Points when Esc is pressed (`cancel_drag`). Returns whether a drag was
     /// cancelled.
     pub(crate) fn cancel_point_drag(&mut self) -> bool {

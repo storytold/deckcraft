@@ -560,7 +560,20 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         if same_doc {
             if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
                 recorded = crate::show::save_take(app, &mut show, &doc, now);
-                if show.rehearse && recorded {
+                if !recorded {
+                    // Memory-only/refused recovery: keep the paused Show alive so storage can be
+                    // retried instead of dropping the take with the view.
+                    show.take_saved = false;
+                    show.capturing = false;
+                    app.stop_mic();
+                    show.hold_after_failed_close(now);
+                    let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+                    show.set_record_notice(msg);
+                    app.show = Some(show);
+                    app.set_status(msg);
+                    return;
+                }
+                if show.rehearse {
                     app.set_status("Slide timings recorded.");
                 }
             }
@@ -568,6 +581,17 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
             // Keep the take recoverable even though its deck is no longer active; never leave the
             // app-owned microphone capturing after the show closes.
             let kept = crate::show::stage_detached_take(app, &mut show, now);
+            if kept.contains("no recovery file was written") {
+                show.take_saved = false;
+                show.capturing = false;
+                app.stop_mic();
+                show.hold_after_failed_close(now);
+                let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+                show.set_record_notice(msg);
+                app.show = Some(show);
+                app.set_status(msg);
+                return;
+            }
             app.stop_mic();
             app.set_status(format!("The recording was not saved into the active deck: its presentation is no longer active{kept}"));
         }
