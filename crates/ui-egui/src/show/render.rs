@@ -253,11 +253,12 @@ pub(super) fn part_textures(
     to: usize,
     size: (u32, u32),
     ink_until_ms: Option<u32>,
+    old_ink_until_ms: Option<u32>,
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
     let threads = render_threads();
     let tex = |i: usize, part: SlidePart| {
-        let ink = if i == to { ink_until_ms } else { ink_until_ms.map(|_| u32::MAX) };
+        let ink = if i == to { ink_until_ms } else { old_ink_until_ms };
         let opts =
             RenderOpts { scale: size.0 as f64 / doc.slide_size.width.max(1.0), size: Some(size), threads, ink_until_ms: ink, ..Default::default() };
         let img = deckcraft_render::render_slide_part(doc, i, part, &opts);

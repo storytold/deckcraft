@@ -752,9 +752,8 @@ fn prepare_transition(
             state: Some(&state),
             threads: render_threads(),
             ink_until_ms,
-            // The outgoing slide's strokes were already drawn before its own clock ended; keep
-            // them visible throughout the Morph while new strokes stay on the incoming clock.
-            old_ink_until_ms: ink_until_ms.map(|_| u32::MAX),
+            // The outgoing slide keeps the cutoff it had at departure.
+            old_ink_until_ms: tr.old_ink_until_ms.or(ink_until_ms.map(|_| u32::MAX)),
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -786,7 +785,8 @@ fn prepare_transition(
                     .enumerate()
                     .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, ink_until_ms)) {
+                let old_ink = tr.old_ink_until_ms.or(ink_until_ms.map(|_| u32::MAX));
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, ink_until_ms, old_ink)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }

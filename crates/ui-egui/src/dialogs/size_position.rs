@@ -31,6 +31,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
     let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
+    if let Some(ids) = params.get("ids") {
+        fields.set("ids", serde_json::to_string(ids).unwrap_or_default());
+    }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {
         fields.set(key, value);
@@ -120,9 +123,12 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 /// Applies resolved dimensions without asking the engine to reapply the document's original ratio.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
-    app.run(
-        "shape.sizePosition",
-        json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false}),
-    )
-    .map(|_| ())
+    let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
+    if let Some(craft::ui::patterns::form_dialogs::FieldValue::Text(raw)) = fields.get("ids")
+        && let Ok(ids) = serde_json::from_str::<Value>(raw)
+        && ids.is_array()
+    {
+        params["ids"] = ids;
+    }
+    app.run("shape.sizePosition", params).map(|_| ())
 }

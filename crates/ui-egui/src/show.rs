@@ -264,6 +264,8 @@ struct Transition {
     /// Going back: the transition of the slide left behind plays from its end to its start, so
     /// the old slide takes the new slide's part (#1531).
     reverse: bool,
+    /// The departing slide's recording-preview ink cutoff (ms), frozen when the transition began.
+    old_ink_until_ms: Option<u32>,
 }
 
 impl Transition {
@@ -413,7 +415,17 @@ impl Show {
             .map(|t| (t.kind.clone(), t.option.clone(), t.duration_ms as f64 / 1000.0))
             .unwrap_or(("none".into(), String::new(), 0.0));
         self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-            Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse: false })
+            Some(Transition {
+                from,
+                start: now,
+                clock: None,
+                primed: false,
+                kind,
+                option,
+                dur,
+                reverse: false,
+                old_ink_until_ms: self.recording_preview.then(|| ((now - self.slide_start).max(0.0) * 1000.0) as u32),
+            })
         } else {
             None
         };
@@ -768,6 +780,9 @@ impl Show {
         if dt.is_finite() {
             self.show_start += dt;
             self.last_move += dt;
+            if let Some(last) = self.state.last_now.as_mut() {
+                *last += dt;
+            }
         }
     }
 
@@ -967,7 +982,17 @@ impl Show {
                 // reversed Morph.
                 let reverse = back && kind != "morph";
                 self.trans = if kind != "none" && dur > 0.0 && !doc.show.without_animation {
-                    Some(Transition { from, start: now, clock: None, primed: false, kind, option, dur, reverse })
+                    Some(Transition {
+                        from,
+                        start: now,
+                        clock: None,
+                        primed: false,
+                        kind,
+                        option,
+                        dur,
+                        reverse,
+                        old_ink_until_ms: self.recording_preview.then(|| ((now - self.slide_start).max(0.0) * 1000.0) as u32),
+                    })
                 } else {
                     None
                 };
