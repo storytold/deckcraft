@@ -68,15 +68,39 @@ fn lock_path(dir: &Path, owner: u64) -> PathBuf {
 fn claim_dir(dir: &Path) -> Result<()> {
     static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
     let mut held = HELD.lock().map_err(|e| EngineError::Other(format!("recovery: could not acquire instance lock: {e}")))?;
-    if held.iter().any(|(d, _)| d == dir) {
+    let previous = held.iter().position(|(d, _)| d == dir);
+    let path = lock_path(dir, instance_id());
+    if previous.is_some() && path.is_file() {
         return Ok(());
     }
-    let path = lock_path(dir, instance_id());
     let file = File::create(&path)
         .and_then(|f| f.try_lock().map(|()| f).map_err(std::io::Error::other))
         .map_err(|e| EngineError::Other(format!("recovery: could not lock {}: {e}", path.display())))?;
-    held.push((dir.to_path_buf(), file));
+    if let Some(previous) = previous {
+        held[previous].1 = file;
+    } else {
+        held.push((dir.to_path_buf(), file));
+    }
     Ok(())
+}
+
+/// Serialize owner inspection and takeover across instances; absent folders have no entries.
+fn takeover_lock(dir: &Path) -> Result<Option<File>> {
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let path = dir.join("takeover.lock");
+    if std::fs::metadata(&path).is_ok_and(|metadata| !metadata.is_file()) {
+        return Err(EngineError::Other("Recovery coordination requires a regular lock file; check the recovery folder".into()));
+    }
+    let file = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| EngineError::Other(format!("Could not coordinate recovery: {e}")))?;
+    file.try_lock().map_err(|e| EngineError::Other(format!("Could not coordinate recovery: {e}; close other instances and try again")))?;
+    Ok(Some(file))
 }
 
 /// Whether another running instance holds `owner`'s lock in `dir`.
@@ -108,7 +132,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 pub const MAX_REOPEN: usize = 32;
 /// Largest entry read back.
 const MAX_ENTRY_BYTES: u64 = 2 << 30;
-const MAX_META_BYTES: u64 = 64 << 10;
+const MAX_META_BYTES: u64 = 8 << 20;
+
+/// Writers must not create a sidecar the bounded reader would discard.
+fn metadata_bytes(meta: &Value) -> Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(meta).map_err(|e| EngineError::Other(format!("recovery metadata: {e}")))?;
+    if bytes.len() as u64 > MAX_META_BYTES {
+        return Err(EngineError::Other("Recovery metadata is too large; the previous checkpoint was preserved".into()));
+    }
+    Ok(bytes)
+}
 
 /// `p` as bytes when it's a regular file no bigger than `max`: reading a FIFO left where an
 /// entry belongs would block start-up forever.
@@ -157,10 +190,11 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
             continue;
         }
         let (doc, meta) = files(dir, d.uid);
+        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id(), "damagedMedia": d.recovery_damage});
+        let metadata = metadata_bytes(&m)?;
         let bytes = deckcraft_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
         write_atomic(&doc, &bytes)?;
-        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id(), "damagedMedia": d.recovery_damage});
-        write_atomic(&meta, m.to_string().as_bytes())?;
+        write_atomic(&meta, &metadata)?;
         n += 1;
     }
     Ok(n)
@@ -196,6 +230,16 @@ pub fn list(dir: &Path) -> Vec<(u64, Value)> {
 pub struct OpenReport {
     pub opened: Vec<usize>,
     pub damaged_documents: Vec<RecoveredDamage>,
+    pub failed_entries: Vec<RecoveryFailure>,
+}
+
+/// A checkpoint preserved on disk because its ownership could not safely be taken.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryFailure {
+    pub uid: u64,
+    pub title: String,
+    pub message: String,
 }
 
 /// Damage in an opened checkpoint, identified by its document index.
@@ -217,10 +261,13 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
     let me = instance_id();
     let mut report = OpenReport::default();
     let mut notices = Vec::new();
+    // Different instance locks do not serialize simultaneous takeovers. Hold one stable
+    // folder lock while reading owners and committing ownership; the next opener re-reads.
+    let _takeover = takeover_lock(dir)?;
     let mut entries = list(dir);
     entries.sort_by_key(|(uid, meta)| std::cmp::Reverse((meta.get("saved").and_then(Value::as_u64).unwrap_or(0), *uid)));
     for (uid, mut meta) in entries {
-        if report.opened.len() >= MAX_REOPEN {
+        if report.opened.len() + report.failed_entries.len() >= MAX_REOPEN {
             break;
         }
         if s.documents().iter().any(|d| d.uid == uid) {
@@ -247,6 +294,8 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
         // snapshot until this one writes a newer one.
         if let Err(e) = claim_dir(dir) {
             log::warn!("{e}");
+            notices.push(format!("Could not recover {title}: {e}. Check the recovery folder's permissions and try again."));
+            report.failed_entries.push(RecoveryFailure { uid, title, message: e.to_string() });
             continue;
         }
         if let Some(o) = meta.as_object_mut() {
@@ -256,8 +305,10 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
             o.insert("path".into(), json!(path));
             o.insert("damagedMedia".into(), json!(damaged.media));
         }
-        if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
+        if let Err(e) = metadata_bytes(&meta).and_then(|bytes| write_atomic(&meta_path, &bytes)) {
             log::warn!("recovery: {e}");
+            notices.push(format!("Could not recover {title}: {e}. Check the recovery folder's permissions and try again."));
+            report.failed_entries.push(RecoveryFailure { uid, title, message: e.to_string() });
             continue;
         }
         let mut st = DocState::new(d, path, format!("{title} (Recovered)"));
@@ -434,7 +485,13 @@ mod tests {
         let lock = lock_path(&dir, instance_id());
         std::fs::create_dir(&lock).unwrap();
         let mut recovered = Session::new();
-        assert!(open(&mut recovered, &dir).unwrap().opened.is_empty());
+        let failed = open(&mut recovered, &dir).unwrap();
+        assert!(failed.opened.is_empty());
+        assert_eq!(failed.failed_entries.len(), 1);
+        assert_eq!(failed.failed_entries[0].uid, uid);
+        assert!(
+            recovered.ui_requests.iter().any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Could not recover")))
+        );
         assert!(recovered.documents().is_empty());
         assert!(save(&source, &dir).is_err());
         assert_eq!(std::fs::read(&checkpoint).unwrap(), bytes);
@@ -442,12 +499,92 @@ mod tests {
         std::fs::remove_dir(lock).unwrap();
         let temporary = metadata.with_extension("json.tmp");
         std::fs::create_dir(&temporary).unwrap();
-        assert!(open(&mut recovered, &dir).unwrap().opened.is_empty());
+        let failed = open(&mut recovered, &dir).unwrap();
+        assert!(failed.opened.is_empty());
+        assert_eq!(failed.failed_entries.len(), 1);
+        assert_eq!(failed.failed_entries[0].uid, uid);
         assert!(recovered.documents().is_empty());
         assert_eq!(std::fs::read(&checkpoint).unwrap(), bytes);
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), before);
         std::fs::remove_dir(temporary).unwrap();
         assert_eq!(open(&mut recovered, &dir).unwrap().opened, vec![0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_rejects_a_fifo_takeover_lock_without_waiting() {
+        let dir = temp("recovery-fifo-takeover-lock");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(dir.join("takeover.lock")).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let recovery = dir.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open(&mut Session::new(), &recovery).is_err());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(2)).expect("recovery blocked on a nonregular lock file"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_reclaims_a_recreated_directory_and_serializes_takeover() {
+        let dir = temp("recovery-recreated-directory");
+        let mut source = Session::with_new();
+        source.execute("slide.notes", &json!({"text": "recovery ownership"})).unwrap();
+        save(&source, &dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        save(&source, &dir).unwrap();
+        assert!(owner_alive(&dir, instance_id()), "the recreated folder must contain the live instance lock");
+        let lock = File::create(dir.join("takeover.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let before = list(&dir);
+        assert!(open(&mut Session::new(), &dir).is_err(), "another takeover must not inspect or claim entries concurrently");
+        assert_eq!(list(&dir), before);
+        lock.unlock().unwrap();
+        assert_eq!(open(&mut Session::new(), &dir).unwrap().opened.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_retains_large_loss_reports_and_refuses_unreadable_metadata_before_writing() {
+        let dir = temp("recovery-large-diagnostics");
+        let mut source = Session::with_new();
+        source.execute("slide.notes", &json!({"text": "old checkpoint"})).unwrap();
+        source.doc_mut().unwrap().recovery_damage = (0..2000).map(|i| format!("Missing chart member media/charts/{i}.xml")).collect();
+        save(&source, &dir).unwrap();
+        let uid = source.doc().unwrap().uid;
+        let (checkpoint, metadata) = files(&dir, uid);
+        assert!(std::fs::metadata(&metadata).unwrap().len() > 64 << 10);
+        let mut recovered = Session::new();
+        let report = open(&mut recovered, &dir).unwrap();
+        assert_eq!(report.damaged_documents[0].damaged_media.len(), 2000);
+        assert!(recovered.doc().unwrap().path.is_none());
+        let before = (std::fs::read(&checkpoint).unwrap(), std::fs::read(&metadata).unwrap());
+        source.doc_mut().unwrap().recovery_damage = vec!["x".repeat(MAX_META_BYTES as usize)];
+        source.execute("slide.notes", &json!({"text": "must not replace checkpoint"})).unwrap();
+        assert!(save(&source, &dir).is_err());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), before.0);
+        assert_eq!(std::fs::read(&metadata).unwrap(), before.1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reverting_a_repaired_recovery_keeps_its_checkpoint_until_explicit_save() {
+        let dir = temp("recovery-repaired-revert");
+        let (_, _, uid, member) = checkpoint_with_picture(&dir, false);
+        let (checkpoint, _) = files(&dir, uid);
+        remove_checkpoint_member(&checkpoint, &member);
+        let mut recovered = Session::new();
+        recovered.recovery_dir = Some(dir.clone());
+        recovered.execute("file.recovery.open", &json!({})).unwrap();
+        recovered.execute("file.revert", &json!({})).unwrap();
+        assert!(recovered.doc().unwrap().is_dirty(), "a repaired copy has no acknowledged saved baseline");
+        recovered.execute("file.recovery.save", &json!({})).unwrap();
+        assert!(checkpoint.exists());
+        let repaired = dir.join("accepted-repaired.deckcraft");
+        recovered.execute("file.saveAs", &json!({"path": repaired.to_string_lossy()})).unwrap();
+        assert!(!recovered.doc().unwrap().is_dirty());
+        assert!(!checkpoint.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

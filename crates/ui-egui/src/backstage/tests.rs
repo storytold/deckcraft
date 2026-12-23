@@ -106,6 +106,32 @@ fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
 }
 
 #[test]
+fn recovery_takeover_failure_keeps_an_actionable_notice_in_the_file_page() {
+    let dir = temp_dir("recovery-takeover-failure");
+    let mut source = Session::with_new();
+    source.recovery_dir = Some(dir.clone());
+    source.execute("slide.notes", &json!({"text": "recoverable work"})).unwrap();
+    source.execute("file.recovery.save", &json!({})).unwrap();
+    let uid = source.active().unwrap().uid;
+    std::fs::create_dir(dir.join(format!("{uid}.json.tmp"))).unwrap();
+    let mut session = Session::new();
+    session.recovery_dir = Some(dir.clone());
+    let mut h = harness(session, Arc::new(ScriptedFiles::new()));
+    h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
+    h.run_steps(3);
+    page_button(&h, "Recover Unsaved Presentations").click();
+    h.run_steps(3);
+    let status = h.state().fresh_status().unwrap();
+    assert!(status.contains("Could not recover"), "{status}");
+    assert!(status.contains("permissions"), "{status}");
+    assert!(!status.contains("There are no unsaved"), "{status}");
+    assert!(h.query_all_by_label_contains("Could not recover").next().is_some(), "the rendered accessibility tree exposes the failure");
+    assert!(h.state().session.documents().is_empty());
+    assert!(dir.join(format!("{uid}.deckcraft")).is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn every_page_renders() {
     let mut h = new_app();
     let checks = [

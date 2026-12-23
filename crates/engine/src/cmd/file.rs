@@ -70,7 +70,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.recovery.save", "Save AutoRecover Information", [], None, "{} → {written}", has_doc, recovery_save),
         cmd!(query "file.recovery.list", "Recovered Presentations", [], None, "{} → [{uid, path, title, saved}]", always, recovery_list),
-        cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index], damagedDocuments: [{document, damagedMedia: [message]}]}", always, recovery_open),
+        cmd!(noundo "file.recovery.open", "Open Recovered Presentations", [], None, "{} → {opened: [document index], damagedDocuments: [{document, damagedMedia: [message]}], failedEntries: [{uid, title, message}]}", always, recovery_open),
         cmd!(noundo "file.recovery.discard", "Discard Recovered Presentations", [], None, "{uid?: one entry (else all)}", always, recovery_discard),
         cmd!(noundo "file.revert", "Revert", [], None, "{}", has_doc, revert),
         cmd!(noundo "window.next", "Next Window", ["Window"], Some("Cmd+`"), "{index?}", has_doc, next_window),
@@ -1049,7 +1049,7 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
         st.opened_format = None;
     }
     st.revision += 1;
-    if !st.is_dirty() {
+    if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc) {
         st.recovery_damage.clear();
         if let Some(dir) = &s.recovery_dir {
             crate::recovery::discard(dir, uid);

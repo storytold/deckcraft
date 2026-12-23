@@ -290,7 +290,7 @@ impl DocState {
         }
     }
     pub fn is_dirty(&self) -> bool {
-        !Arc::ptr_eq(&self.doc, &self.saved_doc)
+        !Arc::ptr_eq(&self.doc, &self.saved_doc) || !self.recovery_damage.is_empty()
     }
     pub fn title(&self) -> String {
         self.path
