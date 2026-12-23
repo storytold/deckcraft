@@ -1854,6 +1854,20 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
     }
 }
 
+const INK_TIMING_TAG: &str = "deckcraft.ink.at_ms";
+
+fn shape_tags_to(s: &deckcraft_model::Shape) -> Vec<(String, String)> {
+    let mut tags = s.tags.clone();
+    if let deckcraft_model::ShapeKind::Ink { strokes } = &s.kind
+        && strokes.iter().any(|stroke| stroke.at_ms.is_some())
+    {
+        tags.retain(|(name, _)| name != INK_TIMING_TAG);
+        let value = strokes.iter().map(|stroke| stroke.at_ms.map(|at| at.to_string()).unwrap_or_default()).collect::<Vec<_>>().join(",");
+        tags.push((INK_TIMING_TAG.to_string(), value));
+    }
+    tags
+}
+
 fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
     craft_pptx::Shape {
         id: shape_id_to(s.id),
@@ -1881,18 +1895,21 @@ fn shape_to(s: &deckcraft_model::Shape) -> craft_pptx::Shape {
         decorative: s.decorative,
         click: s.click.as_ref().map(hyperlink_to),
         hover: s.hover.as_ref().map(hyperlink_to),
-        tags: s.tags.clone(),
+        tags: shape_tags_to(s),
         raw_ext: s.raw_ext.clone(),
         diagram: s.diagram.as_ref().map(diagram_to),
     }
 }
 
 fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
-    deckcraft_model::Shape {
+    let mut tags = s.tags;
+    let timing = tags.iter().position(|(name, _)| name == INK_TIMING_TAG).map(|at| tags.remove(at).1);
+    let kind = shape_kind_from(s.kind);
+    let mut shape = deckcraft_model::Shape {
         id: shape_id_from(s.id),
         name: s.name,
         xfrm: s.xfrm,
-        kind: shape_kind_from(s.kind),
+        kind,
         cameo: None,
         geom: geom_from(s.geom),
         ph: s.ph.map(|p| deckcraft_model::Placeholder {
@@ -1915,10 +1932,16 @@ fn shape_from(s: craft_pptx::Shape) -> deckcraft_model::Shape {
         decorative: s.decorative,
         click: s.click.map(hyperlink_from),
         hover: s.hover.map(hyperlink_from),
-        tags: s.tags,
+        tags,
         raw_ext: s.raw_ext,
         diagram: s.diagram.map(diagram_from),
+    };
+    if let (deckcraft_model::ShapeKind::Ink { strokes }, Some(timing)) = (&mut shape.kind, timing) {
+        for (stroke, at) in strokes.iter_mut().zip(timing.split(',')) {
+            stroke.at_ms = at.parse().ok();
+        }
     }
+    shape
 }
 
 fn background_to(b: &deckcraft_model::Background) -> craft_pptx::Background {
@@ -2330,5 +2353,26 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn recorded_ink_timing_round_trips_shape_tags() {
+        let shape = deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(1),
+            kind: deckcraft_model::ShapeKind::Ink {
+                strokes: vec![
+                    deckcraft_model::InkStroke { at_ms: Some(1200), ..Default::default() },
+                    deckcraft_model::InkStroke { at_ms: None, ..Default::default() },
+                ],
+            },
+            ..Default::default()
+        };
+        let back = super::shape_from(super::shape_to(&shape));
+        let deckcraft_model::ShapeKind::Ink { strokes } = back.kind else { panic!("ink kind") };
+        assert_eq!(strokes.iter().map(|s| s.at_ms).collect::<Vec<_>>(), vec![Some(1200), None]);
+        assert!(!back.tags.iter().any(|(key, _)| key == super::INK_TIMING_TAG), "internal tag is consumed");
     }
 }
