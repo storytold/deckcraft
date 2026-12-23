@@ -228,8 +228,10 @@ impl SlideApp {
                         if kept.contains("no recovery file was written") {
                             show.take_saved = false;
                             show.capturing = false;
+                            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+                            show.set_record_notice(msg);
                             self.show = Some(show);
-                            self.set_status("Could not save the take to disk; close is held until recovery storage is available.");
+                            self.set_status(msg);
                             return;
                         }
                         if show.mic_tried {
@@ -259,8 +261,10 @@ impl SlideApp {
                         if kept.contains("no recovery file was written") {
                             show.take_saved = false;
                             show.capturing = false;
+                            let msg = "Could not save the take to disk; close is held until recovery storage is available.";
+                            show.set_record_notice(msg);
                             self.show = Some(show);
-                            self.set_status("Could not save the take to disk; close is held until recovery storage is available.");
+                            self.set_status(msg);
                             return;
                         }
                         if show.mic_tried {

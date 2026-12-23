@@ -271,17 +271,35 @@ pub(super) fn line(s: &mut Session, p: &Value) -> Result<Value> {
     let inherited_widths: std::collections::HashSet<deckcraft_model::ShapeId> = if color.is_some() {
         let st = s.doc()?;
         let slide_index = st.selection.slide;
+        let target = st.selection.target;
         let doc = st.doc.clone();
         let mut set = std::collections::HashSet::new();
-        if let Some(sl) = doc.slides.get(slide_index)
-            && let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&doc, sl)
-        {
-            deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
-                let (line, _) = deckcraft_model::resolve::line(&ctx, sh);
+        let mut collect = |ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &[deckcraft_model::Shape]| {
+            deckcraft_model::walk(shapes, &mut |sh, _| {
+                let (line, _) = deckcraft_model::resolve::line(ctx, sh);
                 if line.width.is_some() {
                     set.insert(sh.id);
                 }
             });
+        };
+        match target {
+            crate::Target::Layout { master, layout }
+                if let Some(m) = doc.masters.get(master)
+                    && let Some(l) = m.layouts.get(layout) =>
+            {
+                collect(&deckcraft_model::resolve::Ctx::for_layout(&doc, m, l), &l.shapes);
+            }
+            crate::Target::Master { master } if let Some(m) = doc.masters.get(master) => {
+                collect(&deckcraft_model::resolve::Ctx::for_master(&doc, m), &m.shapes);
+            }
+            crate::Target::Slides => {
+                if let Some(sl) = doc.slides.get(slide_index)
+                    && let Some(ctx) = deckcraft_model::resolve::Ctx::for_slide(&doc, sl)
+                {
+                    collect(&ctx, &sl.shapes);
+                }
+            }
+            _ => {}
         }
         set
     } else {

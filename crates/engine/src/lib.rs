@@ -459,7 +459,7 @@ pub enum UiRequest {
     },
     /// Camera Format ▸ Camera ▸ Preview (`cameo.preview`). The UI host owns the camera source;
     /// `on` is `Some` for an explicit start/stop and `None` for a toggle, and `device` names the
-    /// camera to open (the source's default when absent).
+    /// camera to open when present (omitting `device` preserves the currently selected camera).
     CameraPreview {
         on: Option<bool>,
         device: Option<String>,

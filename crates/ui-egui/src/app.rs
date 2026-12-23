@@ -253,8 +253,10 @@ impl SlideApp {
                         if show.mic_tried {
                             self.stop_mic();
                         }
+                        let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
+                        show.set_record_notice(msg);
                         self.show = Some(show);
-                        self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
+                        self.set_status(msg);
                         return embed::CloseDecision::Hold;
                     }
                     if show.mic_tried {
@@ -275,8 +277,10 @@ impl SlideApp {
                     if show.mic_tried {
                         self.stop_mic();
                     }
+                    let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
+                    show.set_record_notice(msg);
                     self.show = Some(show);
-                    self.set_status("Could not save the take to disk; exit is held until recovery storage is available.");
+                    self.set_status(msg);
                     return embed::CloseDecision::Hold;
                 }
                 if show.mic_tried {

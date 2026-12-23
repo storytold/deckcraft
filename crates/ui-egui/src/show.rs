@@ -659,6 +659,11 @@ impl Show {
         clear_pending_slot(&mut self.detached_pending);
     }
 
+    /// Show a recovery/error sentence in the Record view's notice slot (visible in Show).
+    pub(crate) fn set_record_notice(&mut self, message: &str) {
+        self.record_view.notice = Some(message.to_string());
+    }
+
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     /// Record that narration capture is muted; `elapsed` is the take's active recording clock,
     /// so a pause between mute and unmute is not counted as muted time.
