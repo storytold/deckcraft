@@ -422,7 +422,7 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
 struct RegroupPlan {
     before: std::sync::Arc<deckcraft_model::Presentation>,
     selection: crate::Selection,
-    ungrouped: Vec<ShapeId>,
+    ungrouped: std::sync::Arc<[ShapeId]>,
     group: ShapeId,
     members: Vec<ShapeId>,
 }
@@ -451,6 +451,11 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
         let Some(before) = super::current_shapes(&entry.doc, &page) else { continue };
         let mut roots = Vec::new();
         regroup_roots(before, &current, &provenance.ids, &mut roots, 0);
+        if roots.is_empty() {
+            continue;
+        }
+        // Every candidate from this entry shares one copy of its Ungroup targets.
+        let ungrouped: std::sync::Arc<[ShapeId]> = provenance.ids.as_slice().into();
         for root in roots {
             if by_group.contains_key(&root.id) {
                 continue;
@@ -482,13 +487,7 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
             // Keep unselected candidates too: an enclosing plan may need a missing wrapper
             // that a later Ungroup freed, even when only an outer-only member was selected.
             by_group.insert(root.id, plans.len());
-            plans.push(RegroupPlan {
-                before: entry.doc.clone(),
-                selection: page.clone(),
-                ungrouped: provenance.ids.clone(),
-                group: root.id,
-                members,
-            });
+            plans.push(RegroupPlan { before: entry.doc.clone(), selection: page.clone(), ungrouped: ungrouped.clone(), group: root.id, members });
         }
         if pending.is_empty() {
             break;
