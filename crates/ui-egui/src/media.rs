@@ -606,17 +606,16 @@ pub fn cameo_clip(shape: &Shape) -> Option<MediaClip> {
     let ShapeKind::Picture { fill } = &shape.kind else { return None };
     let cameo = shape.cameo.as_ref()?;
     let media = cameo.recorded?;
-    Some(MediaClip {
-        media,
-        video: true,
-        crop: fill.crop,
-        autoplay: cameo.autoplay,
-        // The length `show.cameo` accepted, so the show stops where the command said it would.
-        duration_ms: cameo.duration_ms.unwrap_or(0),
-        // A take this app recorded has no audio track (silent); an imported Cameo keeps its level.
-        volume: cameo.volume.unwrap_or(0.0),
-        ..Default::default()
-    })
+    let mut clip = cameo.playback.clone().unwrap_or_default();
+    clip.media = media;
+    clip.video = true;
+    clip.crop = fill.crop;
+    clip.autoplay = cameo.autoplay;
+    // The length `show.cameo` accepted, so the show stops where the command said it would.
+    clip.duration_ms = cameo.duration_ms.unwrap_or(0);
+    // A take this app recorded has no audio track (silent); an imported Cameo keeps its level.
+    clip.volume = cameo.volume.unwrap_or(0.0);
+    Some(clip)
 }
 
 /// Whether the voice `id`, playing `clip` (the clip it was started with), keeps playing on slide
@@ -1263,9 +1262,12 @@ mod tests {
     #[test]
     fn a_recorded_cameo_plays_its_clip_inside_its_picture_frame() {
         let (mut doc, id, media) = cameo_deck(true, true);
-        std::sync::Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("shape").cameo.as_mut().expect("cameo").volume = Some(0.4);
-        // The length `show.cameo` accepted is the playback limit, not just a JSON answer.
-        std::sync::Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("shape").cameo.as_mut().expect("cameo").duration_ms = Some(2_500);
+        {
+            let cameo = std::sync::Arc::make_mut(&mut doc.slides[0]).shape_mut(id).expect("shape").cameo.as_mut().expect("cameo");
+            cameo.volume = Some(0.4);
+            cameo.duration_ms = Some(2_500);
+            cameo.playback = Some(MediaClip { trim_start_ms: 100, trim_end_ms: 200, fade_in_ms: 50, fade_out_ms: 75, ..Default::default() });
+        }
         let listed = slide_media(&doc, 0);
         let (_, x, clip) = listed.iter().find(|(i, _, _)| *i == id).expect("a recorded Cameo is a playing clip");
         assert_eq!((x.x, x.y, x.w, x.h), (10.0, 20.0, 120.0, 100.0), "the picture's frame");
@@ -1275,6 +1277,11 @@ mod tests {
         assert_eq!(clip.crop, [0.1, 0.0, 0.1, 0.0], "the picture's crop still applies");
         assert_eq!(clip.volume, 0.4, "an imported level is kept, so the clip's sound plays");
         assert_eq!(clip.duration_ms, 2_500, "the accepted length limits playback");
+        assert_eq!(
+            (clip.trim_start_ms, clip.trim_end_ms, clip.fade_in_ms, clip.fade_out_ms),
+            (100, 200, 50, 75),
+            "imported clip playback metadata is kept"
+        );
         assert_eq!(find_clip(&doc, id, None).map(|c| c.media), Some(media), "a media cue finds it too");
         let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 100.0));
         let mask = cameo_clip_mask(&doc, 0, id, *x, rect, [0.0; 4]).expect("a round Camera Shape clips its playing frame");

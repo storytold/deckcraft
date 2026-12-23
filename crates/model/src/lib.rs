@@ -290,6 +290,9 @@ pub struct Cameo {
     /// recorded, which has no audio track; an imported Cameo keeps its own level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume: Option<f64>,
+    /// Playback metadata from an imported or retained media clip (trim, fades, looping, delays).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playback: Option<MediaClip>,
 }
 
 impl Cameo {

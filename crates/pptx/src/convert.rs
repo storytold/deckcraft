@@ -1855,9 +1855,18 @@ fn shape_kind_from(k: craft_pptx::ShapeKind) -> deckcraft_model::ShapeKind {
 }
 
 const INK_TIMING_TAG: &str = "deckcraft.ink.at_ms";
+const CAMEO_CLIP_TAG: &str = "deckcraft.cameo.clip";
 
 fn shape_tags_to(s: &deckcraft_model::Shape) -> Vec<(String, String)> {
     let mut tags = s.tags.clone();
+    if let Some(cameo) = &s.cameo
+        && let Some(clip) = &cameo.playback
+    {
+        tags.retain(|(name, _)| name != CAMEO_CLIP_TAG);
+        if let Ok(value) = serde_json::to_string(clip) {
+            tags.push((CAMEO_CLIP_TAG.to_string(), value));
+        }
+    }
     if let deckcraft_model::ShapeKind::Ink { strokes } = &s.kind
         && strokes.iter().any(|stroke| stroke.at_ms.is_some())
     {
@@ -2374,5 +2383,32 @@ mod tests {
         let deckcraft_model::ShapeKind::Ink { strokes } = back.kind else { panic!("ink kind") };
         assert_eq!(strokes.iter().map(|s| s.at_ms).collect::<Vec<_>>(), vec![Some(1200), None]);
         assert!(!back.tags.iter().any(|(key, _)| key == super::INK_TIMING_TAG), "internal tag is consumed");
+    }
+
+    #[test]
+    fn cameo_clip_playback_metadata_round_trips_shape_tags() {
+        let playback = deckcraft_model::MediaClip {
+            trim_start_ms: 100,
+            trim_end_ms: 200,
+            fade_in_ms: 50,
+            fade_out_ms: 75,
+            loop_play: true,
+            ..Default::default()
+        };
+        let shape = deckcraft_model::Shape {
+            id: deckcraft_model::ShapeId(2),
+            kind: deckcraft_model::ShapeKind::Picture { fill: Default::default() },
+            cameo: Some(deckcraft_model::Cameo {
+                recorded: Some(deckcraft_model::MediaId(7)),
+                playback: Some(playback.clone()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let craft = super::shape_to(&shape);
+        let value = craft.tags.iter().find(|(key, _)| key == super::CAMEO_CLIP_TAG).map(|(_, value)| value).expect("clip tag");
+        assert_eq!(serde_json::from_str::<deckcraft_model::MediaClip>(value).expect("clip json"), playback);
+        let back = super::shape_from(craft);
+        assert!(back.tags.iter().any(|(key, _)| key == super::CAMEO_CLIP_TAG), "the importer keeps the tag for apply_cameo_marks");
     }
 }

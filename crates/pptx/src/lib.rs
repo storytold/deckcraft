@@ -785,7 +785,14 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
         }
         let Some(slide_arc) = pres.slides.get_mut(slide_idx) else { break };
         let Some(shape) = std::sync::Arc::make_mut(slide_arc).shape_mut(id) else { continue };
+        let stored_clip = shape
+            .tags
+            .iter()
+            .position(|(name, _)| name == "deckcraft.cameo.clip")
+            .map(|at| shape.tags.remove(at).1)
+            .and_then(|value| serde_json::from_str::<deckcraft_model::MediaClip>(&value).ok());
         let mut recorded = recorded;
+        let mut playback = stored_clip;
         // Built as a value so the shape's kind is free to be replaced afterwards.
         let new_kind = match &shape.kind {
             // The recording as a media shape: its blipFill poster (or a fallback for a file whose
@@ -794,6 +801,7 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                 let media = clip.poster.or(poster).or(svg);
                 let Some(media) = media else { continue };
                 recorded = Some(clip.media);
+                playback = Some(clip.clone());
                 Some(ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, crop: clip.crop, ..Default::default() } })
             }
             ShapeKind::Picture { .. } => None,
@@ -806,6 +814,7 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
         }
         let c = shape.cameo.get_or_insert_with(deckcraft_model::Cameo::default);
         c.raw = Some(mark.raw);
+        c.playback = playback;
         if let Some(rec) = recorded {
             c.live = false;
             c.recorded = Some(rec);
