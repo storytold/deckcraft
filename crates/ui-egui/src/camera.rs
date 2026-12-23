@@ -424,7 +424,7 @@ pub(crate) fn capture_hides_live(app: &SlideApp) -> bool {
 /// Cameo shapes whose live camera frame is currently available for the active editor slide; the
 /// base render skips their placeholder so it cannot show through a translucent live frame.
 pub(crate) fn live_cameo_ids(app: &SlideApp) -> Vec<ShapeId> {
-    if !app.camera.preview_on() || app.camera.texture().is_none() {
+    if capture_hides_live(app) || !app.camera.preview_on() || app.camera.texture().is_none() {
         return Vec::new();
     }
     let Some(d) = app.session.active() else { return Vec::new() };

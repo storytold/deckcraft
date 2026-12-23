@@ -185,7 +185,7 @@ impl SlideApp {
         // A pending clip's deadline is a logic deadline too: without it a manual-advance slide
         // would never wake at the clip's start while the window is hidden.
         let next = show.next_wake(&doc, show_time);
-        let pending = show.pending_media.iter().map(|(_, due)| *due).reduce(f64::min);
+        let pending = if show.is_held() { None } else { show.pending_media.iter().map(|(_, due)| *due).reduce(f64::min) };
         let deadline = match (next, pending) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),

@@ -333,10 +333,11 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.pop();
             self.show.ink_strokes.pop();
             self.show.ink_display.pop();
-            if self.show.paused_gesture_prefix && self.show.gesture_down {
+            if self.show.paused_gesture_prefix && self.show.gesture_down && self.show.recorded.len() > self.show.paused_recorded_len {
                 self.show.recorded.pop();
             }
             self.show.paused_gesture_prefix = false;
+            self.show.paused_recorded_len = 0;
             self.show.gesture_down = false;
             cx.request_repaint();
         }

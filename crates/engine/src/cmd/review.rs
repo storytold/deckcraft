@@ -1215,6 +1215,9 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
             if let ShapeKind::Media(old) = &sh.kind {
                 replaced.push(old.media);
+                if let Some(poster) = old.poster {
+                    replaced.push(poster);
+                }
             }
             sh.name = "Narration".into();
             sh.hidden = true;
@@ -1232,6 +1235,9 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
                     && let ShapeKind::Media(old) = &sh.kind
                 {
                     replaced.push(old.media);
+                    if let Some(poster) = old.poster {
+                        replaced.push(poster);
+                    }
                 }
             });
             remove_shapes_and_animations(sl, &extras);

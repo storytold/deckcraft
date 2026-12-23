@@ -110,6 +110,8 @@ pub struct Show {
     /// A pause stashed the gesture currently under the pointer into `recorded`; a subsequent
     /// cancel must remove that prefix too.
     pub(crate) paused_gesture_prefix: bool,
+    /// `recorded.len()` before the pause's stash, so cancel never removes an older stroke.
+    pub(crate) paused_recorded_len: usize,
     /// The pointer is currently down for a pen gesture (cleared on release/cancel).
     pub(crate) gesture_down: bool,
     /// Why the microphone stopped on its own during the take.
@@ -346,6 +348,7 @@ impl Show {
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,
+            paused_recorded_len: 0,
             gesture_down: false,
             mic_error: None,
             mic_first_samples: None,
@@ -768,6 +771,8 @@ impl Show {
             self.step_start += dt;
             self.slide_start += dt;
             self.step_end += dt;
+        }
+        if dt.is_finite() {
             // Absolute deadlines move with the origins, so a clip due during the hold keeps its
             // remaining active delay instead of firing immediately on Resume.
             for (_, due) in &mut self.pending_media {
@@ -1236,6 +1241,11 @@ impl Show {
     /// Holds every clock `t` seconds after the show's start; `None` lets them run again.
     pub(crate) fn set_hold(&mut self, t: Option<f64>) {
         self.hold = t.filter(|t| t.is_finite());
+    }
+
+    /// Whether the show clock is held by the control channel.
+    pub(crate) fn is_held(&self) -> bool {
+        self.hold.is_some() && self.started
     }
 
     /// A time anchor for closing the show outside a paint pass.
