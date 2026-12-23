@@ -381,6 +381,10 @@ impl MicIn for CpalIn {
         self.buf.lock().unwrap_or_else(PoisonError::into_inner).samples.len()
     }
 
+    fn sample_rate(&self) -> u32 {
+        self.buf.lock().unwrap_or_else(PoisonError::into_inner).rate
+    }
+
     fn dropped(&self) -> bool {
         self.dropped.load(Ordering::Relaxed)
     }

@@ -388,18 +388,8 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     }
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
-    if rec.status == RecordStatus::Recording
-        && show.mic_ok
-        && show.mic_first_samples.is_none()
-        && !show.mic_silence_done
-        && let Some(pending) = app.services.mic.as_ref().filter(|mic| mic.captured() > 0)
-    {
-        let elapsed = (now - show.slide_start).max(0.0);
-        let retained = show.narration.iter().find(|(i, _, _)| *i == show.state.slide);
-        let rate = retained.map_or(48_000, |(_, rate, _)| (*rate).max(1));
-        let retained_secs = retained.map_or(0.0, |(_, _, samples)| samples.len() as f64 / f64::from(rate));
-        let pending_secs = pending.captured() as f64 / f64::from(rate);
-        show.mic_first_samples = Some((show.state.slide, (elapsed - retained_secs - pending_secs).max(0.0)));
+    if rec.status == RecordStatus::Recording {
+        crate::show::observe_mic_start(show, app.services.mic.as_deref(), now);
     }
     let top = top::ui(app, ui, show, &mut rec, now, layout);
     keep &= !top.close;

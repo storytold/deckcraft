@@ -192,6 +192,9 @@ pub(super) fn ui(
     }
 
     // Clicks first, so the count, progress and swatch rings show the new state this frame.
+    if (prev.clicked() && prev_on) || (next.clicked() && next_on) {
+        crate::show::observe_mic_start(show, mic.as_deref(), now);
+    }
     if prev.clicked() && prev_on {
         let action = show.state.prev(doc);
         // The chevrons are the Record view's main navigation: the take ends here, on the slide

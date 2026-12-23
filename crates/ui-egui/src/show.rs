@@ -121,6 +121,9 @@ pub struct Show {
     pub(crate) mic_first_samples: Option<(usize, f64)>,
     /// Leading-silence measurement is done for this microphone attempt.
     pub(crate) mic_silence_done: bool,
+    /// Detached recovery commands retained after a memory-only close attempt, so retries reuse
+    /// the same payload instead of copying private recording data again.
+    detached_recovery: Option<(Vec<serde_json::Value>, String)>,
     /// Set Up Slide Show ▸ Keep mouse cursor visible: a still pointer is not hidden (#1445).
     pub keep_cursor: bool,
     timeline: Option<(usize, Timeline)>,
@@ -353,6 +356,7 @@ impl Show {
             mic_error: None,
             mic_first_samples: None,
             mic_silence_done: false,
+            detached_recovery: None,
             timeline: None,
             step_start: 0.0,
             slide_start: 0.0,
@@ -1536,6 +1540,23 @@ pub(crate) fn flush_record_notes(app: &mut SlideApp, show: &mut Show, slide: usi
 }
 
 pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64) -> String {
+    if let Some((commands, kept)) = show.detached_recovery.take() {
+        if !kept.contains("no recovery file was written") {
+            show.detached_recovery = Some((commands, kept.clone()));
+            return kept;
+        }
+        // Retry only the durable write of the already-built payload; never rebuild or append a
+        // second in-memory copy.
+        let recovery_dir = app.session.recovery_dir.clone();
+        for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
+            if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
+                let msg = format!("; the take was kept at {}", path.display());
+                return msg;
+            }
+        }
+        show.detached_recovery = Some((commands, kept.clone()));
+        return kept;
+    }
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
         return String::new();
     }
@@ -1590,8 +1611,25 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
         }
     }
     let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    pending.push(commands);
-    format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len())
+    pending.push(commands.clone());
+    let kept = format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len());
+    drop(pending);
+    show.detached_recovery = Some((commands, kept.clone()));
+    kept
+}
+
+/// Observe the first captured microphone samples and record the uncovered startup interval.
+pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'static)>, now: f64) {
+    if !show.mic_ok || show.mic_first_samples.is_some() || show.mic_silence_done {
+        return;
+    }
+    let Some(pending) = mic.filter(|m| m.captured() > 0) else { return };
+    let elapsed = (now - show.slide_start).max(0.0);
+    let retained = show.narration.iter().find(|(i, _, _)| *i == show.state.slide);
+    let rate = pending.sample_rate().max(retained.map_or(0, |(_, rate, _)| *rate)).max(1);
+    let retained_secs = retained.map_or(0.0, |(_, _, samples)| samples.len() as f64 / f64::from(rate));
+    let pending_secs = pending.captured() as f64 / f64::from(rate);
+    show.mic_first_samples = Some((show.state.slide, (elapsed - retained_secs - pending_secs).max(0.0)));
 }
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.

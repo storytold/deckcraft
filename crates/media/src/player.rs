@@ -46,6 +46,10 @@ pub trait MicIn {
     fn captured(&self) -> usize {
         0
     }
+    /// Current capture sample rate, when known (0 when not opened).
+    fn sample_rate(&self) -> u32 {
+        0
+    }
     /// Whether the device's buffer filled and later samples were dropped (a slide longer than the
     /// take allowance). `take` cannot see them, so the recorder asks here.
     fn dropped(&self) -> bool {
