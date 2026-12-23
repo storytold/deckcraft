@@ -261,6 +261,9 @@ fn substitute_effects(effects: &mut Effects, ph: Option<Rgba>) {
 
 fn copy_format(from: &Shape, line: &Line, effects: Option<&Effects>, to: &mut Shape) {
     to.geom = from.geom.clone();
+    if let Some(st) = to.style.as_mut() {
+        st.line_ref.0 = 0;
+    }
     // Only a source whose resolved line is genuinely unset suppresses the target's own line; an
     // outline inherited from its placeholder is preserved.
     let unframed = from.line.is_none() && from.style.is_none() && line.width.is_none() && line.fill.is_none();

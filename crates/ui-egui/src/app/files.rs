@@ -222,7 +222,7 @@ impl SlideApp {
                 let uid = d.uid;
                 let mut preserved = None;
                 if let Some(mut show) = self.show.take() {
-                    if show.doc_uid == uid && !show.ended {
+                    if show.doc_uid == uid && (!show.ended || show.has_unsaved_take()) {
                         let now = show.close_time();
                         let kept = crate::show::stage_detached_take(self, &mut show, now);
                         if kept.contains("no recovery file was written") {
@@ -250,7 +250,7 @@ impl SlideApp {
                 // stage it as a recovery payload before the document disappears.
                 let uid = self.session.active().map(|d| d.uid);
                 if let Some(mut show) = self.show.take() {
-                    let same = uid.is_some_and(|uid| uid == show.doc_uid) && !show.ended;
+                    let same = uid.is_some_and(|uid| uid == show.doc_uid) && (!show.ended || show.has_unsaved_take());
                     if !same {
                         self.show = Some(show);
                     } else {

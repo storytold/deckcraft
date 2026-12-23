@@ -17,7 +17,7 @@ and **Custom** (a replacement picture). A Cameo is an ordinary picture with the 
 | Offscreen pipeline proof | `cameo.backgroundPreview` (base64 `frame` in, base64 PNG out) and `deckcraft-cli camera-background` |
 | Native inference | `crates/matte-rten`: RTen 0.27 on a worker thread, CPU only |
 | Live camera capture (raw frames in a Cameo) | yes on supported desktop hosts: `SystemCamera` and Enable Camera Preview draw the raw feed |
-| Live background compositing over the capture | **not yet**: issue #1837 owns the live composited preview. `Services.matte` exposes `MatteService::process` for the seam; the UI says so |
+| Live background compositing over the capture | **not yet**: issue #1837 owns the live composited preview. `SlideApp.matte` exposes `MatteService::process` for the seam; the UI says so |
 
 The background mode is document state and never needs the model: `cameo.background` stores
 Normal, Removed, Blur or Custom (a PPTX can import Blur or Removed) with or without one.

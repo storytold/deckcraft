@@ -1659,7 +1659,7 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
     let elapsed = (now - show.slide_start).max(0.0);
     let retained = show.narration.iter().find(|(i, _, _)| *i == show.state.slide);
     let retained_secs = retained.map_or(0.0, |(_, rate, samples)| samples.len() as f64 / f64::from((*rate).max(1)));
-    let pending_rate = pending.sample_rate().max(retained.map_or(0, |(_, rate, _)| *rate)).max(1);
+    let pending_rate = pending.sample_rate().max(1);
     let pending_secs = pending.captured() as f64 / f64::from(pending_rate);
     show.mic_first_samples = Some((show.state.slide, (elapsed - retained_secs - pending_secs).max(0.0)));
 }
