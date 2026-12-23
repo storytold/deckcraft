@@ -1728,6 +1728,8 @@ fn diagram_from(d: cd_dgm::Diagram) -> deckcraft_model::Diagram {
                 picture: n.picture.map(media_id_from),
                 assistant: n.assistant,
                 title: n.title,
+                // The file has no place for the marks of parts the layout doesn't show.
+                kept_marks: Default::default(),
             })
             .collect(),
         style: d.style,

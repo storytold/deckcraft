@@ -12,7 +12,7 @@ use deckcraft_geom::Xfrm;
 use deckcraft_model::style::{Gradient, GradientShape, GradientStop, Shadow};
 use deckcraft_model::text::{Align, AutoFit, Paragraph, TextBody};
 use deckcraft_model::{
-    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle,
+    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, NodeMarks, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle,
 };
 use serde_json::{Value, json};
 
@@ -309,7 +309,7 @@ mod tests {
         levels
             .iter()
             .enumerate()
-            .map(|(i, l)| DiagramNode { text: format!("n{i}"), level: *l, picture: None, assistant: false, title: String::new() })
+            .map(|(i, l)| DiagramNode { text: format!("n{i}"), level: *l, picture: None, assistant: false, ..Default::default() })
             .collect()
     }
 
@@ -445,6 +445,7 @@ mod tests {
             let p = children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).filter(|p| p.text() == text).nth(nth);
             let r = p.and_then(|p| p.runs.first_mut()).ok_or_else(|| EngineError::Other("no node text".into()))?;
             r.props.link = Some(link.clone());
+            r.props.hover = Some(link.clone());
             r.props.lang = Some("en-GB".into());
             Ok(())
         })
@@ -516,6 +517,142 @@ mod tests {
         s.execute("smartArt.style", &json!({"id": gid.0, "style": "subtle"}))?;
         assert_eq!(linked(&s, gid)?, before);
         assert_eq!(before.iter().filter(|b| **b).count(), 2);
+        Ok(())
+    }
+
+    /// Every paragraph as (text, linked parts, hover parts, parts with a language).
+    fn marked(s: &Session, gid: ShapeId) -> Result<Vec<(String, String, String, String)>> {
+        let g = shape_of(s, gid)?;
+        let paragraphs = g.children().iter().filter_map(|c| c.text.as_ref()).flat_map(|b| &b.paragraphs);
+        Ok(paragraphs
+            .map(|p| {
+                let pick = |has: &dyn Fn(&deckcraft_model::text::RunProps) -> bool| {
+                    p.runs.iter().filter(|r| has(&r.props)).map(|r| r.text.as_str()).collect::<String>()
+                };
+                (p.text(), pick(&|m| m.link.is_some()), pick(&|m| m.hover.is_some()), pick(&|m| m.lang.is_some()))
+            })
+            .collect())
+    }
+
+    /// The texts whose link, hover action and language are all on the whole of them.
+    fn whole(s: &Session, gid: ShapeId) -> Result<Vec<String>> {
+        let all = marked(s, gid)?;
+        assert!(all.iter().all(|(t, l, h, g)| [l, h, g].iter().all(|m| m.is_empty()) || [l, h, g].iter().all(|m| *m == t)), "{all:?}");
+        Ok(all.into_iter().filter(|m| !m.1.is_empty()).map(|m| m.0).collect())
+    }
+
+    fn layout_to(s: &mut Session, gid: ShapeId, kind: &str) -> Result<()> {
+        s.execute("smartArt.layout", &json!({"id": gid.0, "kind": kind}))?;
+        Ok(())
+    }
+
+    /// A process of five steps with marks on B, D and E; "gear" shows the first three only.
+    fn five_steps() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = graphic("process", &["A", "B", "C", "D", "E"])?;
+        for t in ["B", "D", "E"] {
+            mark(&mut s, gid, t, 0)?;
+        }
+        Ok((s, gid))
+    }
+
+    #[test]
+    fn hidden_nodes_keep_their_marks_through_layout_switches_and_undo() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        let before = marked(&s, gid)?;
+        layout_to(&mut s, gid, "gear")?;
+        assert_eq!(whole(&s, gid)?, ["B"]);
+        // The outline the command shows doesn't carry them.
+        assert!(!s.execute("smartArt.nodes", &json!({"id": gid.0}))?.to_string().contains("keptMarks"));
+        s.execute("edit.undo", &json!({}))?;
+        assert_eq!(marked(&s, gid)?, before);
+        s.execute("edit.redo", &json!({}))?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(marked(&s, gid)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn job_titles_and_names_keep_their_marks_through_hiding_layouts() -> Result<()> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Ann", "Bo", "Cy", "Di"])?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 1, "title": "Lead"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "title": "Ops"}))?;
+        for t in ["Lead", "Ops", "Ann", "Di"] {
+            mark(&mut s, gid, t, 0)?;
+        }
+        let before = marked(&s, gid)?;
+        layout_to(&mut s, gid, "orgChart")?;
+        assert_eq!(whole(&s, gid)?, ["Ann", "Di"]);
+        layout_to(&mut s, gid, "nameTitleOrgChart")?;
+        assert_eq!(marked(&s, gid)?, before);
+        // Two hiding layouts in a row: titles are hidden first, then the fourth node too.
+        layout_to(&mut s, gid, "orgChart")?;
+        layout_to(&mut s, gid, "gear")?;
+        assert_eq!(whole(&s, gid)?, ["Ann"]);
+        layout_to(&mut s, gid, "nameTitleOrgChart")?;
+        assert_eq!(marked(&s, gid)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn outline_edits_carry_the_marks_of_hidden_nodes() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        // Removing a shown node brings "D" into view, with its marks.
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 0}))?;
+        assert_eq!(whole(&s, gid)?, ["B", "D"]);
+        s.execute("smartArt.addNode", &json!({"id": gid.0, "index": 0, "position": "before", "text": "New"}))?;
+        s.execute("smartArt.demote", &json!({"id": gid.0, "index": 4}))?;
+        s.execute("smartArt.promote", &json!({"id": gid.0, "index": 4}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "D", "E"]);
+        // Removing a hidden node takes its marks along and leaves the others'.
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.removeNode", &json!({"id": gid.0, "index": 3}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "lines": ["X", "New", "B", "C", "E"]}))?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
+        Ok(())
+    }
+
+    #[test]
+    fn typing_over_a_hidden_node_treats_its_marks_like_shown_ones() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 4, "text": "E more"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "text": "Shape"}))?;
+        s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": 3, "text": "D"}))?;
+        layout_to(&mut s, gid, "process")?;
+        let all = marked(&s, gid)?;
+        let e = all.iter().find(|m| m.0 == "E more").map(|m| (m.1.as_str(), m.2.as_str()));
+        assert_eq!(e, Some(("E", "E")));
+        assert!(all.iter().any(|m| m.0 == "D" && m.1.is_empty() && m.2.is_empty()), "{all:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_link_removed_while_shown_does_not_come_back() -> Result<()> {
+        let (mut s, gid) = five_steps()?;
+        layout_to(&mut s, gid, "gear")?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "D", "E"]);
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            for p in children.iter_mut().filter_map(|c| c.text.as_mut()).flat_map(|b| &mut b.paragraphs).filter(|p| p.text() == "D") {
+                for r in &mut p.runs {
+                    (r.props.link, r.props.hover, r.props.lang) = (None, None, None);
+                }
+            }
+            Ok(())
+        })?;
+        layout_to(&mut s, gid, "gear")?;
+        layout_to(&mut s, gid, "process")?;
+        assert_eq!(whole(&s, gid)?, ["B", "E"]);
         Ok(())
     }
 

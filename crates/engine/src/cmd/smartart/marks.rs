@@ -5,19 +5,13 @@
 use std::collections::{HashMap, VecDeque};
 
 use deckcraft_model::text::{Hyperlink, Paragraph, Run, RunKind, RunProps};
+use deckcraft_model::{MarkedText, NodeMarks};
 
 use super::paint::layout_items;
 use super::{Diagram, DiagramNode, Shape, Xfrm};
 
 /// A paragraph as it was typed: each run's text and marks.
-type Runs = Vec<(String, RunProps)>;
-
-/// The marked text of one node: its name and, in a name-and-title chart, its job title.
-#[derive(Clone, Default)]
-pub(super) struct NodeMarks {
-    text: Runs,
-    title: Runs,
-}
+type Runs = MarkedText;
 
 /// A paragraph that shows a node's text: (shape, paragraph, node, is the job title).
 type Slot = (usize, usize, usize, bool);
@@ -89,15 +83,31 @@ fn slots_by_text(d: &Diagram, shapes: &[Shape]) -> Vec<Slot> {
     out
 }
 
-/// The marks on the text of each node of `d`, as `shapes` show it.
+/// The marked text of the name or job title of a node.
+fn part(node: &mut NodeMarks, title: bool) -> &mut Runs {
+    if title { &mut node.title } else { &mut node.text }
+}
+
+/// Drop the marks of the parts that `slots` show: the shapes hold those.
+fn forget_shown(marks: &mut [NodeMarks], slots: &[Slot]) {
+    for &(_, _, n, title) in slots {
+        if let Some(node) = marks.get_mut(n) {
+            part(node, title).clear();
+        }
+    }
+}
+
+/// The marks on the text of each node of `d`: as `shapes` show it, else as the node kept them.
 pub(super) fn capture(d: &Diagram, shapes: &[Shape]) -> Vec<NodeMarks> {
-    let mut out = vec![NodeMarks::default(); d.nodes.len()];
-    for (s, p, n, title) in slots(d, shapes) {
+    let mut out: Vec<NodeMarks> = d.nodes.iter().map(|n| n.kept_marks.clone()).collect();
+    let slots = slots(d, shapes);
+    forget_shown(&mut out, &slots);
+    for (s, p, n, title) in slots {
         let (Some(para), Some(node)) = (paragraph(shapes, s, p), out.get_mut(n)) else { continue };
         if para.runs.iter().any(|r| r.kind != RunKind::Text) {
             continue;
         }
-        let into = if title { &mut node.title } else { &mut node.text };
+        let into = part(node, title);
         if into.is_empty() && para.runs.iter().any(|r| run_marks(&r.props) != RunProps::default()) {
             *into = para.runs.iter().map(|r| (r.text.clone(), run_marks(&r.props))).collect();
         }
@@ -291,18 +301,47 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     out
 }
 
-/// The layout's one run split where the marks change, each part keeping the layout's size and
-/// colour.
-fn marked_runs(layout: &Run, runs: &Runs) -> Vec<Run> {
-    let chars: Vec<char> = layout.text.chars().collect();
-    let mut parts: Vec<(String, RunProps)> = vec![];
-    for (c, m) in chars.iter().zip(char_marks(runs, &chars)) {
+/// `chars` as runs, split where the marks change.
+fn split_runs(chars: &[char], marks: Vec<RunProps>) -> Runs {
+    let mut parts = Runs::new();
+    for (c, m) in chars.iter().zip(marks) {
         match parts.last_mut() {
             Some((text, last)) if *last == m => text.push(*c),
             _ => parts.push((c.to_string(), m)),
         }
     }
     parts
+}
+
+/// Carry kept marks over to the node's `text` as it is now, by the rules for shown text.
+fn follow(runs: &mut Runs, text: &str) {
+    if runs.is_empty() || runs.iter().flat_map(|(t, _)| t.chars()).eq(text.chars()) {
+        return;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    *runs = split_runs(&chars, char_marks(runs, &chars));
+    if runs.iter().all(|(_, m)| *m == RunProps::default()) {
+        runs.clear();
+    }
+}
+
+/// Keep on the nodes of `d` the marks that its new `shapes` have no place for.
+pub(super) fn keep_hidden(d: &mut Diagram, shapes: &[Shape], mut marks: Vec<NodeMarks>) {
+    forget_shown(&mut marks, &slots(d, shapes));
+    let mut marks = marks.into_iter();
+    for node in &mut d.nodes {
+        let mut kept = marks.next().unwrap_or_default();
+        follow(&mut kept.text, &node.text);
+        follow(&mut kept.title, &node.title);
+        node.kept_marks = kept;
+    }
+}
+
+/// The layout's one run split where the marks change, each part keeping the layout's size and
+/// colour.
+fn marked_runs(layout: &Run, runs: &Runs) -> Vec<Run> {
+    let chars: Vec<char> = layout.text.chars().collect();
+    split_runs(&chars, char_marks(runs, &chars))
         .into_iter()
         .map(|(text, m)| {
             let mut r = layout.clone();
@@ -464,7 +503,8 @@ mod tests {
 
     #[test]
     fn a_renamed_node_leaves_its_equal_sibling_its_marks() {
-        let node = |t: &str| DiagramNode { text: t.into(), level: 0, picture: None, assistant: false, title: String::new() };
+        let node =
+            |t: &str| DiagramNode { text: t.into(), level: 0, picture: None, assistant: false, title: String::new(), kept_marks: Default::default() };
         let marked = NodeMarks { text: vec![("Test".into(), link())], title: vec![] };
         let out = realign(&[node("Test"), node("Test")], &[node("Tests"), node("Test")], vec![marked, NodeMarks::default()]);
         assert_eq!(out.iter().map(|m| !m.text.is_empty()).collect::<Vec<_>>(), [true, false]);
@@ -472,7 +512,8 @@ mod tests {
 
     #[test]
     fn equal_texts_keep_their_order_when_other_nodes_come_and_go() {
-        let node = |t: &str| DiagramNode { text: t.into(), level: 0, picture: None, assistant: false, title: String::new() };
+        let node =
+            |t: &str| DiagramNode { text: t.into(), level: 0, picture: None, assistant: false, title: String::new(), kept_marks: Default::default() };
         let marked = || NodeMarks { text: vec![("A".into(), link())], title: vec![] };
         let linked = |m: Vec<NodeMarks>| m.iter().map(|m| !m.text.is_empty()).collect::<Vec<_>>();
         let out = realign(&[node("B"), node("A"), node("A")], &[node("A"), node("A")], vec![NodeMarks::default(), marked()]);

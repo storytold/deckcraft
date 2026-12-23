@@ -1,9 +1,9 @@
-use super::marks::{self, NodeMarks};
+use super::marks;
 use super::nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove, sync_text};
 use super::paint::layout;
 use super::{
-    AutoFit, COLORS, Diagram, DiagramNode, EngineError, Geom, MAX_LEVEL, NO_ID_SPACE, Paragraph, Presentation, Result, STYLES, Session, Shape,
-    ShapeId, ShapeKind, TextBody, Value, Xfrm, bad, bool_or, current_shapes, is_kind, json, shape_of, str_param, targets, xfrm_of,
+    AutoFit, COLORS, Diagram, DiagramNode, EngineError, Geom, MAX_LEVEL, NO_ID_SPACE, NodeMarks, Paragraph, Presentation, Result, STYLES, Session,
+    Shape, ShapeId, ShapeKind, TextBody, Value, Xfrm, bad, bool_or, current_shapes, is_kind, json, shape_of, str_param, targets, xfrm_of,
 };
 
 /// The SmartArt group that `id` is, or is inside.
@@ -65,6 +65,7 @@ fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Di
         d.imported = false;
         let mut kids = regenerate(cmd, doc, &d, child)?;
         marks::restore(&d, &mut kids, &kept);
+        marks::keep_hidden(&mut d, &kids, kept);
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
@@ -83,7 +84,9 @@ fn index(p: &Value, cmd: &str) -> Result<usize> {
 pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Result<Value> {
     let kind = if is_kind(kind) { kind } else { "process" };
     if nodes.is_empty() {
-        nodes = (0..3).map(|_| DiagramNode { text: "Text".into(), level: 0, picture: None, assistant: false, title: String::new() }).collect();
+        nodes = (0..3)
+            .map(|_| DiagramNode { text: "Text".into(), level: 0, picture: None, assistant: false, title: String::new(), ..Default::default() })
+            .collect();
     }
     normalize(&mut nodes);
     let d = Diagram { kind: kind.into(), nodes, ..Default::default() };
@@ -114,6 +117,9 @@ pub(super) fn nodes(s: &mut Session, p: &Value) -> Result<Value> {
     let mut d = g.diagram.unwrap_or_default();
     if let ShapeKind::Group { children, .. } = &g.kind {
         sync_text(&mut d, children);
+    }
+    for n in &mut d.nodes {
+        n.kept_marks = NodeMarks::default();
     }
     Ok(json!({"id": gid.0, "kind": d.kind, "nodes": d.nodes}))
 }

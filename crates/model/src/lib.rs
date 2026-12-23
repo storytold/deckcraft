@@ -419,6 +419,28 @@ pub struct DiagramNode {
     /// The job title under the name (Name and Title Organization Chart).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub title: String,
+    /// Marks on the parts of this node that the layout doesn't show; shown ones live on the shapes.
+    #[serde(skip_serializing_if = "NodeMarks::is_empty")]
+    pub kept_marks: NodeMarks,
+}
+
+/// Text as runs, each with its links and language.
+pub type MarkedText = Vec<(String, text::RunProps)>;
+
+/// The marked name and job title of one SmartArt node.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct NodeMarks {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub text: MarkedText,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub title: MarkedText,
+}
+
+impl NodeMarks {
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.title.is_empty()
+    }
 }
 
 impl Default for Shape {
