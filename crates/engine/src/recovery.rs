@@ -65,17 +65,18 @@ fn lock_path(dir: &Path, owner: u64) -> PathBuf {
 }
 
 /// Hold this instance's lock in `dir` for the rest of the process (once per folder).
-fn claim_dir(dir: &Path) {
+fn claim_dir(dir: &Path) -> Result<()> {
     static HELD: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
-    let Ok(mut held) = HELD.lock() else { return };
+    let mut held = HELD.lock().map_err(|e| EngineError::Other(format!("recovery: could not acquire instance lock: {e}")))?;
     if held.iter().any(|(d, _)| d == dir) {
-        return;
+        return Ok(());
     }
     let path = lock_path(dir, instance_id());
-    match File::create(&path).and_then(|f| f.try_lock().map(|()| f).map_err(std::io::Error::other)) {
-        Ok(f) => held.push((dir.to_path_buf(), f)),
-        Err(e) => log::warn!("recovery: could not lock {}: {e}", path.display()),
-    }
+    let file = File::create(&path)
+        .and_then(|f| f.try_lock().map(|()| f).map_err(std::io::Error::other))
+        .map_err(|e| EngineError::Other(format!("recovery: could not lock {}: {e}", path.display())))?;
+    held.push((dir.to_path_buf(), file));
+    Ok(())
 }
 
 /// Whether another running instance holds `owner`'s lock in `dir`.
@@ -148,7 +149,7 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
-    claim_dir(dir);
+    claim_dir(dir)?;
     let mut n = 0;
     for d in s.documents() {
         if !d.is_dirty() {
@@ -158,7 +159,7 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
         let (doc, meta) = files(dir, d.uid);
         let bytes = deckcraft_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
         write_atomic(&doc, &bytes)?;
-        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id()});
+        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id(), "damagedMedia": d.recovery_damage});
         write_atomic(&meta, m.to_string().as_bytes())?;
         n += 1;
     }
@@ -215,6 +216,7 @@ pub struct RecoveredDamage {
 pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
     let me = instance_id();
     let mut report = OpenReport::default();
+    let mut notices = Vec::new();
     let mut entries = list(dir);
     entries.sort_by_key(|(uid, meta)| std::cmp::Reverse((meta.get("saved").and_then(Value::as_u64).unwrap_or(0), *uid)));
     for (uid, mut meta) in entries {
@@ -232,30 +234,50 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
         }
         let (doc, meta_path) = files(dir, uid);
         let Some(bytes) = read_regular(&doc, MAX_ENTRY_BYTES) else { continue };
-        let Ok((d, media)) = deckcraft_format::load_checked(&bytes) else { continue };
+        let Ok((d, mut media)) = deckcraft_format::load_checked(&bytes) else { continue };
+        if let Some(previous) = meta.get("damagedMedia").and_then(Value::as_array) {
+            media.extend(previous.iter().filter_map(Value::as_str).map(str::to_string));
+            media.sort_unstable();
+            media.dedup();
+        }
         let damaged = crate::cmd::file::Damage { media, ..Default::default() };
         let path = meta.get("path").and_then(Value::as_str).filter(|_| damaged.is_empty()).map(str::to_string);
         let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
         // Take the entry over (so another instance starting now leaves it alone), keeping its
         // snapshot until this one writes a newer one.
-        claim_dir(dir);
+        if let Err(e) = claim_dir(dir) {
+            log::warn!("{e}");
+            continue;
+        }
         if let Some(o) = meta.as_object_mut() {
             o.insert("owner".into(), json!(me));
+            // Detachment and loss diagnostics must reach disk before a later checkpoint
+            // can replace the damaged package with a clean serialization of the repaired model.
+            o.insert("path".into(), json!(path));
+            o.insert("damagedMedia".into(), json!(damaged.media));
         }
         if let Err(e) = write_atomic(&meta_path, meta.to_string().as_bytes()) {
             log::warn!("recovery: {e}");
+            continue;
         }
         let mut st = DocState::new(d, path, format!("{title} (Recovered)"));
+        if !damaged.is_empty() {
+            notices.push(format!("{title}: {}", crate::cmd::file::damage_message(&damaged)));
+            st.title.push_str(" (Repaired)");
+            st.recovery_damage.clone_from(&damaged.media);
+        }
         st.uid = uid;
         // Unsaved: the copy on disk (if any) is older than what was recovered.
         st.saved_doc = std::sync::Arc::new((*st.doc).clone());
         st.revision += 1;
         let document = s.add_document(st);
         report.opened.push(document);
-        crate::cmd::file::report_damage(s, &damaged)?;
         if !damaged.is_empty() {
             report.damaged_documents.push(RecoveredDamage { document, damaged_media: damaged.media });
         }
+    }
+    if !notices.is_empty() {
+        s.ui_requests.push(crate::UiRequest::Message { text: notices.join("\n\n") });
     }
     remove_stale_locks(dir);
     Ok(report)
@@ -314,12 +336,8 @@ mod tests {
         (original, original_bytes, st.uid, format!("media/{}", st.doc.media[0].id.0))
     }
 
-    #[test]
-    fn damaged_recovery_reports_loss_and_cannot_save_over_the_original() {
-        let dir = temp("recovery-damaged-media");
-        let (original, original_bytes, uid, member) = checkpoint_with_picture(&dir, false);
-        let (checkpoint, metadata) = files(&dir, uid);
-        let mut input = zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&checkpoint).unwrap())).unwrap();
+    fn remove_checkpoint_member(checkpoint: &Path, member: &str) {
+        let mut input = zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(checkpoint).unwrap())).unwrap();
         let mut output = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for i in 0..input.len() {
             let entry = input.by_index(i).unwrap();
@@ -327,7 +345,15 @@ mod tests {
                 output.raw_copy_file(entry).unwrap();
             }
         }
-        std::fs::write(&checkpoint, output.finish().unwrap().into_inner()).unwrap();
+        std::fs::write(checkpoint, output.finish().unwrap().into_inner()).unwrap();
+    }
+
+    #[test]
+    fn damaged_recovery_reports_loss_and_cannot_save_over_the_original() {
+        let dir = temp("recovery-damaged-media");
+        let (original, original_bytes, uid, member) = checkpoint_with_picture(&dir, false);
+        let (checkpoint, metadata) = files(&dir, uid);
+        remove_checkpoint_member(&checkpoint, &member);
         let damaged_bytes = std::fs::read(&checkpoint).unwrap();
         let mut s = Session::new();
         s.recovery_dir = Some(dir.clone());
@@ -356,6 +382,104 @@ mod tests {
         assert!(!checkpoint.exists());
         assert!(!metadata.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repaired_recovery_keeps_detachment_and_loss_after_checkpoint_replacement() {
+        for fail_metadata in [false, true] {
+            let dir = temp(if fail_metadata { "recovery-repair-meta-failure" } else { "recovery-repair-checkpoint" });
+            let (original, original_bytes, uid, member) = checkpoint_with_picture(&dir, false);
+            let (checkpoint, metadata) = files(&dir, uid);
+            remove_checkpoint_member(&checkpoint, &member);
+            let mut s = Session::new();
+            s.recovery_dir = Some(dir.clone());
+            s.execute("file.recovery.open", &json!({})).unwrap();
+            let persisted: Value = serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();
+            assert!(persisted["path"].is_null(), "detachment must precede replacement of the damaged package");
+            assert!(persisted["damagedMedia"].as_array().unwrap().iter().any(|value| value.as_str().unwrap().contains(&member)));
+            if fail_metadata {
+                std::fs::create_dir(metadata.with_extension("json.tmp")).unwrap();
+            }
+            assert_eq!(s.execute("file.recovery.save", &json!({})).is_err(), fail_metadata);
+            let (_, damage) = deckcraft_format::load_checked(&std::fs::read(&checkpoint).unwrap()).unwrap();
+            assert!(damage.is_empty(), "the repaired model no longer contains the original damage evidence");
+            if fail_metadata {
+                std::fs::remove_dir(metadata.with_extension("json.tmp")).unwrap();
+            }
+            let mut resumed = Session::new();
+            resumed.recovery_dir = Some(dir.clone());
+            let reply = resumed.execute("file.recovery.open", &json!({})).unwrap();
+            assert!(resumed.doc().unwrap().path.is_none());
+            assert!(reply["damagedDocuments"][0]["damagedMedia"].as_array().unwrap().iter().any(|value| value.as_str().unwrap().contains(&member)));
+            assert_eq!(resumed.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+            assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+            let repaired = dir.join("accepted-repaired.deckcraft");
+            resumed.execute("file.saveAs", &json!({"path": repaired.to_string_lossy()})).unwrap();
+            assert!(resumed.doc().unwrap().recovery_damage.is_empty());
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn recovery_skips_entries_when_lock_or_owner_metadata_cannot_be_written() {
+        let dir = temp("recovery-claim-failure");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Session::with_new();
+        let uid = source.doc().unwrap().uid;
+        let (checkpoint, metadata) = files(&dir, uid);
+        let bytes = deckcraft_format::save(&source.doc().unwrap().doc).unwrap();
+        std::fs::write(&checkpoint, &bytes).unwrap();
+        let before = json!({"path": "original.deckcraft", "owner": 0}).to_string();
+        std::fs::write(&metadata, &before).unwrap();
+        let lock = lock_path(&dir, instance_id());
+        std::fs::create_dir(&lock).unwrap();
+        let mut recovered = Session::new();
+        assert!(open(&mut recovered, &dir).unwrap().opened.is_empty());
+        assert!(recovered.documents().is_empty());
+        assert!(save(&source, &dir).is_err());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), bytes);
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), before);
+        std::fs::remove_dir(lock).unwrap();
+        let temporary = metadata.with_extension("json.tmp");
+        std::fs::create_dir(&temporary).unwrap();
+        assert!(open(&mut recovered, &dir).unwrap().opened.is_empty());
+        assert!(recovered.documents().is_empty());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), bytes);
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), before);
+        std::fs::remove_dir(temporary).unwrap();
+        assert_eq!(open(&mut recovered, &dir).unwrap().opened, vec![0]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_queues_one_notice_containing_each_repaired_document() {
+        let dir = temp("recovery-batch-damage");
+        let (_, _, uid, member) = checkpoint_with_picture(&dir, false);
+        let (checkpoint, metadata) = files(&dir, uid);
+        remove_checkpoint_member(&checkpoint, &member);
+        let other_uid = uid + 1;
+        let (other_checkpoint, other_metadata) = files(&dir, other_uid);
+        std::fs::copy(&checkpoint, other_checkpoint).unwrap();
+        let mut first: Value = serde_json::from_slice(&std::fs::read(&metadata).unwrap()).unwrap();
+        first["title"] = json!("First repaired presentation");
+        std::fs::write(&metadata, first.to_string()).unwrap();
+        first["title"] = json!("Second repaired presentation");
+        std::fs::write(other_metadata, first.to_string()).unwrap();
+        let mut s = Session::new();
+        let report = open(&mut s, &dir).unwrap();
+        assert_eq!(report.damaged_documents.len(), 2);
+        let notices: Vec<_> = s
+            .ui_requests
+            .iter()
+            .filter_map(|request| match request {
+                crate::UiRequest::Message { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert!(notices[0].contains("First repaired presentation"));
+        assert!(notices[0].contains("Second repaired presentation"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

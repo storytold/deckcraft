@@ -427,6 +427,12 @@ pub(crate) fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     }
     let st = s.doc_mut()?;
     st.title = format!("{} (Repaired)", st.title);
+    st.recovery_damage.clone_from(&damaged.media);
+    s.ui_requests.push(crate::UiRequest::Message { text: damage_message(damaged) });
+    Ok(())
+}
+
+pub(crate) fn damage_message(damaged: &Damage) -> String {
     let mut text = String::new();
     let n = damaged.media.len();
     if n > 0 {
@@ -450,8 +456,7 @@ pub(crate) fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
         text.push_str(". ");
     }
     text.push_str("It was opened as a repaired copy; save it under a new name to keep the original file.");
-    s.ui_requests.push(crate::UiRequest::Message { text });
-    Ok(())
+    text
 }
 
 /// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
@@ -1044,10 +1049,11 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
         st.opened_format = None;
     }
     st.revision += 1;
-    if !st.is_dirty()
-        && let Some(dir) = &s.recovery_dir
-    {
-        crate::recovery::discard(dir, uid);
+    if !st.is_dirty() {
+        st.recovery_damage.clear();
+        if let Some(dir) = &s.recovery_dir {
+            crate::recovery::discard(dir, uid);
+        }
     }
     Ok(())
 }

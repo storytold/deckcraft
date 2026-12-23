@@ -233,6 +233,8 @@ pub struct DocState {
     /// Fonts the file's text uses that aren't installed, found when it was opened (empty for new
     /// documents); the app mentions them once.
     pub missing_fonts: Vec<String>,
+    /// Media loss retained across recovery checkpoints until the repaired copy is saved.
+    pub(crate) recovery_damage: Vec<String>,
     /// An input method's composition in progress ([`Composition`]).
     pub composition: Option<Composition>,
     /// Review › Compare in progress: the revised copy.
@@ -277,6 +279,7 @@ impl DocState {
             title,
             opened_format: None,
             missing_fonts: Vec::new(),
+            recovery_damage: Vec::new(),
             composition: None,
             compare: None,
             last_duplicate: None,
