@@ -627,15 +627,15 @@ fn ensure_cameo_poster(pres: &mut Presentation) -> Option<deckcraft_model::Media
 /// An SVG placeholder the shared importer could not read (PowerPoint embeds it as `asvg:svgBlip`
 /// with no `r:embed` on the blip): register the part as image media, bounded like any XML part.
 fn register_svg(pkg: &mut craft_opc::LazyPackage, pres: &mut Presentation, part: &str) -> Option<deckcraft_model::MediaId> {
-    if let Some(id) = media_by_part(pres, part) {
-        return Some(id);
-    }
     if !part.to_ascii_lowercase().ends_with(".svg") {
-        return None;
+        return media_by_part(pres, part);
     }
     let Ok(Some(bytes)) = pkg.read_limited(part, craft_pptx::MAX_XML_PART as u64) else {
         return None;
     };
+    if let Some(item) = pres.media.iter().find(|m| m.link.is_none() && m.content_type == "image/svg+xml" && m.data.as_ref() == bytes.as_slice()) {
+        return Some(item.id);
+    }
     let id = deckcraft_model::MediaId(pres.alloc_id()?);
     pres.media.push(deckcraft_model::MediaItem {
         id,
@@ -730,14 +730,19 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
         entry_media_calls(timing, &mut started, false, 0);
     }
     let mut poster: Option<deckcraft_model::MediaId> = None;
+    let mut svg_parts: std::collections::HashMap<String, deckcraft_model::MediaId> = std::collections::HashMap::new();
     for mark in marks {
         let id = deckcraft_model::ShapeId(mark.spid);
         // Resolve every media id before the mutable shape pass below borrows the document.
         let recorded = mark.recorded.as_deref().and_then(|part| media_by_part(pres, part));
-        let svg = mark
-            .svg
-            .as_deref()
-            .and_then(|part| if media_by_part(pres, part).is_some() { media_by_part(pres, part) } else { register_svg(pkg, pres, part) });
+        let svg = mark.svg.as_deref().and_then(|part| {
+            if let Some(id) = svg_parts.get(part) {
+                return Some(*id);
+            }
+            let id = register_svg(pkg, pres, part)?;
+            svg_parts.insert(part.to_string(), id);
+            Some(id)
+        });
         let needs_poster = match pres.slides.get(slide_idx).and_then(|sl| sl.shape(id)) {
             Some(sh) => match &sh.kind {
                 ShapeKind::Media(clip) => clip.poster.is_none(),
@@ -1328,26 +1333,36 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             }
         }
         if let Some(media) = cam.recorded {
-            let (Some((_, after, pic_end)), Some(part)) = (locate(&xml), cameo_media_part(&mut *cp, media)) else { continue };
-            let target = format!("../{}", &part[part.find("media/").unwrap_or(0)..]);
+            let Some((_, after, pic_end)) = locate(&xml) else { continue };
+            let link = cp.pres.media(media).and_then(|m| m.link.clone());
+            let (target, embed) = if let Some(link) = link {
+                (link, false)
+            } else {
+                let Some(part) = cameo_media_part(&mut *cp, media) else { continue };
+                (format!("../{}", &part[part.find("media/").unwrap_or(0)..]), true)
+            };
             let r1 = next_rid(rels, &mut taken);
-            let r2 = next_rid(rels, &mut taken);
+            let r2 = embed.then(|| next_rid(rels, &mut taken));
             if let Some(pos) = rels.rfind("</Relationships>") {
-                rels.insert_str(
-                    pos,
-                    &format!(
+                let rel = if let Some(r2) = r2 {
+                    format!(
                         "<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target}\"/><Relationship Id=\"rId{r2}\" Type=\"{}\" Target=\"{target}\"/>",
                         crate::cameo::RT_VIDEO,
                         crate::cameo::RT_MEDIA
-                    ),
-                );
+                    )
+                } else {
+                    format!("<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target}\" TargetMode=\"External\"/>", crate::cameo::RT_VIDEO)
+                };
+                rels.insert_str(pos, &rel);
             }
             let vf = format!(r#"<a:videoFile r:link="rId{r1}"/>"#);
-            let ext_frag = format!(
-                "<p:extLst><p:ext uri=\"{}\"><p14:media xmlns:p14=\"{}\" r:embed=\"rId{r2}\"/></p:ext></p:extLst>",
-                crate::cameo::P14_MEDIA_URI,
-                crate::cameo::NS_P14
-            );
+            let ext_frag = r2.map_or_else(String::new, |r2| {
+                format!(
+                    "<p:extLst><p:ext uri=\"{}\"><p14:media xmlns:p14=\"{}\" r:embed=\"rId{r2}\"/></p:ext></p:extLst>",
+                    crate::cameo::P14_MEDIA_URI,
+                    crate::cameo::NS_P14
+                )
+            });
             if let Some(nv) = xml.get(after..pic_end).and_then(|r| r.find("<p:nvPr")).map(|o| o + after)
                 && let Some(open) = xml[nv..].find('>').map(|o| nv + o)
             {

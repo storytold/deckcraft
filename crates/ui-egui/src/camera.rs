@@ -659,12 +659,15 @@ fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, t
         return vec![];
     }
     // A dark backing over the same triangles, so a frame that arrives with transparency or not at
-    // all still reads as a camera and never covers the slide outside the Camera Shape. `PathShape`
-    // fill would only be correct for convex outlines, and Camera Shape offers concave presets.
+    // all still reads as a camera and never covers the slide outside the Camera Shape. Under a
+    // fade the opaque frame is painted once at the animation opacity, without double-darkening
+    // the background through a second translucent backing.
+    if opacity < 1.0 {
+        return vec![egui::Shape::mesh(mesh)];
+    }
     let mut backing = Mesh::default();
     backing.indices.clone_from(&mesh.indices);
-    backing.vertices =
-        mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_black_alpha(tint.a()) }).collect();
+    backing.vertices = mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::BLACK }).collect();
     vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
 }
 
