@@ -851,9 +851,27 @@ fn resolves_to_livefeed(prefix: &str, chain: &[&craft_xml::El]) -> bool {
 const MAX_INHERITED_NAMESPACES: usize = 32;
 const MAX_INHERITED_NAMESPACE_BYTES: usize = 4096;
 
+fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut usize, target: usize, cameo: &deckcraft_model::Cameo) -> bool {
+    for s in shapes.iter_mut() {
+        if matches!(s.kind, deckcraft_model::ShapeKind::Picture { .. }) {
+            if *counter == target {
+                s.cameo = Some(cameo.clone());
+                return true;
+            }
+            *counter += 1;
+        }
+        if let deckcraft_model::ShapeKind::Group { children, .. } = &mut s.kind
+            && set_cameo_nth_picture(children, counter, target, cameo)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
-    for pic in el.find_all(craft_xml::Local("pic")).take(10_000) {
+    for (pic_index, pic) in el.find_all(craft_xml::Local("pic")).take(10_000).enumerate() {
         let id = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
         let Some(id) = id else { continue };
         // Only a live-feed extension under `p:cNvPicPr/a:extLst`, named by PowerPoint's URI or the
@@ -950,7 +968,13 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };
-        set_cameo_by_id(shapes, id, cameo);
+        if !set_cameo_by_id(shapes, id, cameo.clone()) {
+            // The reader keeps a valid in-range cNvPr id, but assigns fresh model IDs when the
+            // file id is 0/1, out of range or duplicated on the part. Pictures preserve XML
+            // order, so restore by the picture's ordinal in the slide.
+            let mut counter = 0usize;
+            set_cameo_nth_picture(shapes, &mut counter, pic_index, &cameo);
+        }
     }
 }
 

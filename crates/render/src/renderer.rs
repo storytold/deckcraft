@@ -768,6 +768,9 @@ impl Renderer {
     }
 
     fn draw_fill(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+        if d.f.opts.skip_fill.contains(&d.s.id) {
+            return;
+        }
         let m = d.m;
         let w = d.w;
         let h = d.h;
