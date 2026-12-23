@@ -144,21 +144,53 @@ fn word_edge(s: &[char], i: usize) -> bool {
     }
 }
 
-/// The part of `new` that a correction of `old` covers: as many words as `old` had, counted from
-/// each end. Two or more characters left at an end of `old` (`start`, `end`) keep that end whole.
-fn corrected_words(old: &[char], new: &[char], start: usize, end: usize) -> (usize, usize) {
-    // Only the spacing and capitals changed: nothing was added.
-    let letters = |s: &[char]| s.iter().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect::<Vec<_>>();
-    if letters(old) == letters(new) {
-        return (0, new.len());
+/// The letters and digits of `s`, without their case: what a correction is judged on.
+fn letters(s: &[char]) -> Vec<char> {
+    s.iter().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
+/// The part of `new` that a correction of `old` covers: the run of words that has the most of
+/// `old`'s letters, in order, for its length. Words added beside them add length and no letters.
+fn corrected_words(old: &[char], new: &[char]) -> (usize, usize) {
+    let all = (0, new.len());
+    let old = letters(old);
+    // Long texts are not searched: the cost grows with the square of their length.
+    if old.is_empty() || old.len().saturating_mul(new.len()) > 10_000 {
+        return all;
     }
     let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
     let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
     let ends: Vec<usize> = (1..=new.len()).filter(|&i| space(i) && !space(i - 1)).collect();
-    let words = old.split(|c| c.is_whitespace()).filter(|w| !w.is_empty()).count();
-    let from = starts.len().checked_sub(words).and_then(|k| starts.get(k)).filter(|_| start < 2);
-    let to = words.checked_sub(1).and_then(|k| ends.get(k)).filter(|_| end < 2);
-    (from.copied().unwrap_or(0), to.copied().unwrap_or(new.len()))
+    let mut best = (0, all);
+    for (w, &from) in starts.iter().enumerate() {
+        // common[k]: the longest common subsequence of old[..k] and the words from `from` on.
+        let mut common = vec![0; old.len() + 1];
+        let (mut at, mut length) = (from, 0);
+        for (e, &to) in ends.iter().enumerate().skip(w) {
+            for c in letters(new.get(at..to).unwrap_or_default()) {
+                let mut diagonal = 0;
+                let mut left = 0;
+                for (k, cell) in old.iter().zip(common.iter_mut().skip(1)) {
+                    let up = *cell;
+                    *cell = if *k == c { diagonal + 1 } else { up.max(left) };
+                    (diagonal, left) = (up, *cell);
+                }
+                length += 1;
+            }
+            at = to;
+            // A letter of `old` found is worth up to three letters that are not in it.
+            let score = 4 * common.last().copied().unwrap_or(0_usize);
+            if score > length + best.0 {
+                let first = if w == 0 { 0 } else { from };
+                let last = if e + 1 == ends.len() { new.len() } else { to };
+                best = (score - length, (first, last));
+            }
+            if length > 4 * old.len() {
+                break;
+            }
+        }
+    }
+    best.1
 }
 
 /// The marks of each character of `text`: the unchanged words at its start and end keep theirs.
@@ -195,7 +227,9 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let replaced = head..m - tail;
     let (start, end) = (same_start - head, same_end.min(m.min(n) - same_start).saturating_sub(tail));
     let survive = start + end;
-    let corrected = survive * 2 >= replaced.len();
+    // The same letters with other spacing, capitals or punctuation are a correction too.
+    let same = old.get(replaced.clone()).map(letters).is_some_and(|l| !l.is_empty() && Some(l) == text.get(head..n - tail).map(letters));
+    let corrected = survive * 2 >= replaced.len() || same;
     let inherit = |get: &dyn Fn(&RunProps) -> &Option<Hyperlink>| {
         let (b, a) = (before.and_then(|p| get(p).as_ref()), after.and_then(|p| get(p).as_ref()));
         let Some(first) = marks.get(replaced.clone()).and_then(|r| r.first()) else {
@@ -211,7 +245,7 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let mut out: Vec<RunProps> = marks.iter().take(head).map(|p| (*p).clone()).collect();
     out.resize(n - tail, typed);
     if corrected && !replaced.is_empty() {
-        let (from, to) = corrected_words(&old[replaced], &text[head..n - tail], start, end);
+        let (from, to) = corrected_words(&old[replaced], &text[head..n - tail]);
         // A side where the same action goes on has no added words to leave out.
         let goes_on = |side: Option<&RunProps>, p: &RunProps| (side.is_some_and(|s| s.link == p.link), side.is_some_and(|s| s.hover == p.hover));
         for (i, p) in out.iter_mut().skip(head).enumerate() {
@@ -303,21 +337,41 @@ mod tests {
     }
 
     #[test]
-    fn a_correction_does_not_carry_a_link_onto_new_words() {
-        assert_eq!(typed(&[("Home", link())], "Homework page").0, "Homework.....");
-        assert_eq!(typed(&[("Home", link())], "New Hoome").0, "....Hoome");
+    fn a_corrected_link_covers_the_corrected_words_only() {
+        // The linked text, what is typed over it and the part of that which stays linked.
+        let cases = [
+            ("Home", "Hoome", "Hoome"),
+            ("Home", "Homework page", "Homework....."),
+            ("Home", "New Hoome", "....Hoome"),
+            ("Home", "Hoome theme", "Hoome......"),
+            ("Home", "Hot Hoome", "....Hoome"),
+            ("Home Pag", "Homes Pages", "Homes Pages"),
+            ("Homepage", "Home page", "Home page"),
+            ("Homepage", "Home pages", "Home pages"),
+            ("Homepag", "Home page", "Home page"),
+            ("cant", "can not", "can not"),
+            ("Alot", "A lot", "A lot"),
+            ("alot", "A lot", "A lot"),
+            ("alot", "A lot.", "A lot."),
+            ("infact", "In fact", "In fact"),
+            ("infact", "In fact,", "In fact,"),
+            ("abit", "a bit", "a bit"),
+            ("Ina", "In a", "In a"),
+            ("A lot", "Alot", "Alot"),
+        ];
+        for (old, new, linked) in cases {
+            assert_eq!(typed(&[(old, link())], new).0, linked, "{old} -> {new}");
+        }
         let runs = [("Read my ", link()), ("Home", link()), (" now", RunProps::default())];
         assert_eq!(typed(&runs, "Read my Homework page now").0, "Read my Homework.........");
-        // Every word of a linked phrase keeps the link, also one with nothing left at its end.
-        assert_eq!(typed(&[("Home Pag", link())], "Homes Pages").0, "Homes Pages");
-        assert_eq!(typed(&[("Homepage", link())], "Home page").0, "Home page");
     }
 
     #[test]
-    fn a_correction_of_spacing_and_capitals_keeps_the_whole_link() {
-        for (old, new) in [("Alot", "A lot"), ("alot", "A lot"), ("infact", "In fact"), ("abit", "a bit"), ("Ina", "In a"), ("A lot", "Alot")] {
-            assert_eq!(typed(&[(old, link())], new).0, new);
-        }
+    fn a_corrected_hover_action_leaves_added_words_out() {
+        let hover = RunProps { hover: link().link, ..RunProps::default() };
+        let chars: Vec<char> = "Hoome theme".chars().collect();
+        let marks = char_marks(&vec![("Home".into(), hover)], &chars);
+        assert_eq!(marks.iter().map(|m| m.hover.is_some()).collect::<Vec<_>>(), [[true; 5].as_slice(), &[false; 6]].concat());
     }
 
     #[test]
