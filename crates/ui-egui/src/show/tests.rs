@@ -453,6 +453,61 @@ fn setup_slide_show_range_control_opens_with_a_name_matching_the_keep_id() {
     assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
 }
 
+fn retry_deleted_setup_show_on_fresh_dialog(prefill: bool) {
+    // Original synthetic deck with two named shows and a saved range.
+    let mut harness = slide_show_range_harness(&["range"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "custom", "value": "range"}));
+    assert_eq!(crate::dialogs::inspect(&harness.ctx)[0]["fields"]["custom"], "range");
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    harness.state_mut().run("show.setup", json!({"from": 2, "to": 2})).unwrap();
+    harness.state_mut().run("show.customShow", json!({"name": "range", "delete": true})).unwrap();
+    let opening = harness.state().session.active().unwrap().doc.show.clone();
+
+    let (method, params) = if prefill {
+        ("ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": "range", "nn": true, "kc": true}}))
+    } else {
+        open_slide_show_setup(&mut harness);
+        (
+            "ui.dialog.set",
+            json!({"dialog": "top", "fields": [
+                {"field": "nn", "value": true}, {"field": "custom", "value": "range"}, {"field": "kc", "value": true}
+            ]}),
+        )
+    };
+    let ctx = harness.ctx.clone();
+    let reply = crate::dialogs::control(harness.state_mut(), &ctx, method, &params).unwrap();
+    assert!(reply.is_err(), "the deleted raw show name should be refused");
+    harness.run_steps(3);
+    let fields = &crate::dialogs::inspect(&ctx)[0]["fields"];
+    assert_eq!(fields["custom"], "Finale");
+    assert_eq!(fields["nn"], false);
+    assert_eq!(fields["kc"], false);
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show, opening);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![2, 0]);
+
+    harness.state_mut().run("show.setup", json!({"custom": "", "from": 2, "to": 2})).unwrap();
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(deckcraft_anim::show_order(doc), vec![1]);
+    slide_show_setup_control(&mut harness, "ui.dialog.open", json!({"id": "setupShow", "fields": {"custom": ""}}));
+    slide_show_setup_control(&mut harness, "ui.dialog.confirm", json!({"dialog": "top"}));
+    let doc = &harness.state().session.active().unwrap().doc;
+    assert_eq!(doc.show.range, None);
+    assert_eq!(deckcraft_anim::show_order(doc), vec![0, 1, 2]);
+}
+
+#[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_name_on_set() {
+    retry_deleted_setup_show_on_fresh_dialog(false);
+}
+
+#[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_name_on_open() {
+    retry_deleted_setup_show_on_fresh_dialog(true);
+}
+
 #[test]
 fn setup_slide_show_range_retains_an_unavailable_name_during_narration_edit() {
     use egui_kittest::kittest::Queryable;
@@ -547,7 +602,7 @@ fn reject_late_show_using_staged_scope_id(harness: &mut egui_kittest::Harness<'s
     slide_show_setup_control(
         harness,
         "ui.dialog.set",
-        json!({"dialog": "top", "fields": [{"field": "custom", "value": id}, {"field": "nn", "value": true}, {"field": "kc", "value": true}]}),
+        json!({"dialog": "top", "fields": [{"field": "nn", "value": true}, {"field": "kc", "value": true}]}),
     );
     slide_show_setup_control(harness, "ui.dialog.confirm", json!({"dialog": "top"}));
     assert_eq!(harness.state().session.active().unwrap().doc.show, opening);

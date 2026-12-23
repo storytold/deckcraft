@@ -68,6 +68,11 @@ pub(super) fn typed(key: &str, current: &Value, tab: &str, fields: Vec<(String, 
     for (field, value) in fields {
         let slide = field.strip_prefix("off").and_then(|index| index.parse::<u64>().ok());
         match (key, field.as_str()) {
+            // A custom show name may outlive its deck entry in an automation script. Keep it
+            // from resolving to a built-in choice ID that a new dialog reused.
+            ("setupShow", "custom") if current.get("rangeId") == Some(&value) || current.get("unavailableId") == Some(&value) => {
+                return Err(tl!("This slide show selection is unavailable.").to_owned());
+            }
             ("reuseSlides", _) if slide.is_some() => {
                 let off = as_typed(Some(&json!(false)), value.clone());
                 unticked.push((slide.unwrap_or_default(), off.as_bool().ok_or_else(|| format!("`{field}` must be 1 or 0"))?));
