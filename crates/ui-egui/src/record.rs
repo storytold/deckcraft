@@ -161,10 +161,13 @@ impl Recorder {
         {
             return Err(e);
         }
-        let Some(take) = self.take.take() else { return Err("No recording is in progress".into()) };
-        if let Some(mic) = mic {
+        if let Some(mic) = mic.as_deref_mut() {
             mic.stop();
         }
+        if let Some(mic) = mic.as_deref_mut() {
+            self.tick(Some(mic));
+        }
+        let Some(take) = self.take.take() else { return Err("No recording is in progress".into()) };
         match encode(take.rate, &take.samples) {
             Ok(wav) => Ok((wav, take.target)),
             Err(e) => {

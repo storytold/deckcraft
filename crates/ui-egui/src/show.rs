@@ -1806,6 +1806,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
                 if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
                     kept = Some(format!("; the take was kept at {}", path.display()));
+                    clear_pending_slot(&mut show.detached_pending);
                     break;
                 }
             }
@@ -1846,6 +1847,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
             if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
                 kept = Some(format!("; the take was kept at {}", path.display()));
+                clear_pending_slot(&mut show.detached_pending);
                 break;
             }
         }

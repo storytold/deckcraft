@@ -7,3 +7,6 @@ use craft::menu::ribbon::RibbonRow;
 pub(super) fn arrange_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     arrange_group(app, row);
 }
+
+#[cfg(test)]
+mod tests;

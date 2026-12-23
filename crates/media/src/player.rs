@@ -38,8 +38,9 @@ pub trait MicIn {
     /// Open the default input device. Capture runs on the device's own callback thread; this call
     /// only sets the stream up and may report why a device or permission is unavailable.
     fn start(&mut self) -> Result<(), String>;
-    /// Mono samples captured since the last take, and their sample rate. `(0, empty)` when the
-    /// microphone is not running.
+    /// Mono samples captured since the last take, and their sample rate. Implementations may
+    /// retain samples accepted before `stop()`, so calling `take` after stop returns the final
+    /// buffered samples; `(0, empty)` means no samples are available.
     fn take(&mut self) -> (u32, Vec<f32>);
     /// Samples waiting to be taken. The record bar and recording badge use this to show the
     /// microphone is live.

@@ -574,7 +574,7 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
                     app.set_status(msg);
                     return;
                 }
-                if show.rehearse {
+                if show.rehearse && recorded {
                     app.set_status("Slide timings recorded.");
                 }
             }

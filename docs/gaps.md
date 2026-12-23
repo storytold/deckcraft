@@ -295,8 +295,9 @@ and starts at that effect. The pane has an advanced timeline with draggable bars
   ([camera-backgrounds.md](camera-backgrounds.md)). Raw camera capture runs on supported desktop
   hosts (`SystemCamera`, Enable Camera Preview); the live composited preview is still missing, and
   issue #1837 owns that seam (`MatteService::process` is the hook it feeds).
-- **Impact:** a background can be chosen and saved (and imported from PowerPoint) but not seen on a
-  live feed yet. On wasm the controls are disabled with the message.
+- **Impact:** a Custom background's image or colour does not survive PPTX export and reimport; only its
+  mode does. Within `.deckcraft` a background can be chosen and saved, and the mode is imported from
+  PowerPoint, but it is not seen on a live feed yet. On wasm the controls are disabled with the message.
 - **Estimate:** capture is #1837's scope; wiring its frames through the existing `MatteService` seam
   is a small follow-up (2–4 h). Not a beta blocker for file exchange.
 
