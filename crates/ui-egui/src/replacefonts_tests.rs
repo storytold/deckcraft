@@ -113,7 +113,8 @@ fn reopening_and_cancelling_replace_fonts_preserves_each_instances_owner() {
     let from = run_font(&h).unwrap();
     open_replace(&mut h, &from, "Lato");
     add_font_document(&mut h);
-    let other_before = h.state().session.documents()[0].doc.clone();
+    let other = &h.state().session.documents()[0];
+    let (other_before, other_undo, other_redo) = (other.doc.clone(), other.history.undo.len(), other.history.redo.len());
     let undo = h.state().session.active().unwrap().history.undo.len();
     // Reopening replaces the old held form and belongs to the newly active document.
     open_replace(&mut h, &from, "Lato");
@@ -122,15 +123,22 @@ fn reopening_and_cancelling_replace_fonts_preserves_each_instances_owner() {
     assert_eq!(run_font(&h).as_deref(), Some("Lato"));
     assert_eq!(h.state().session.active().unwrap().history.undo.len(), undo + 1);
     assert!(Arc::ptr_eq(&h.state().session.documents()[0].doc, &other_before));
+    assert_eq!(h.state().session.documents()[0].history.undo.len(), other_undo);
+    assert_eq!(h.state().session.documents()[0].history.redo.len(), other_redo);
     request(&mut h, "ui.dialog.cancel", json!({"dialog": "top"}));
     h.run_steps(3);
     command(&mut h, "window.next", json!({"index": 0}));
-    let other_before = h.state().session.documents()[1].doc.clone();
+    let other = &h.state().session.documents()[1];
+    let (other_before, other_undo, other_redo) = (other.doc.clone(), other.history.undo.len(), other.history.redo.len());
+    let undo = h.state().session.active().unwrap().history.undo.len();
     open_replace(&mut h, &from, "Lato");
     request(&mut h, "ui.dialog.confirm", json!({"dialog": "top"}));
     h.run_steps(3);
     assert_eq!(run_font(&h).as_deref(), Some("Lato"));
     assert!(Arc::ptr_eq(&h.state().session.documents()[1].doc, &other_before));
+    assert_eq!(h.state().session.documents()[1].history.undo.len(), other_undo);
+    assert_eq!(h.state().session.documents()[1].history.redo.len(), other_redo);
+    assert_eq!(h.state().session.active().unwrap().history.undo.len(), undo + 1);
 }
 
 #[test]
