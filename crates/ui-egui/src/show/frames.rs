@@ -16,6 +16,8 @@ use std::time::Duration;
 pub(super) enum FrameKey {
     /// A slide at a settled step and media state.
     Frame(Key),
+    /// An outgoing slide frame filtered by a recording-preview ink cutoff (ms).
+    Filtered(Key, u32),
     /// Shapes stacked above videos with decoded frames. The live prefix is part of the identity:
     /// the band image has that prefix's coverage baked into its alpha.
     Overlay(Key, Vec<ShapeId>, Vec<ShapeId>),
@@ -799,7 +801,10 @@ fn prepare_transition(
             let mut key = entry_key(doc, from, size);
             key.step = step;
             key.hidden.clear();
-            let key = FrameKey::Frame(key);
+            let key = match tr.old_ink_until_ms {
+                Some(ink) => FrameKey::Filtered(key, ink),
+                None => FrameKey::Frame(key),
+            };
             if store.state(ctx, &key, key.revision()).shown().is_none() {
                 let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], tr.old_ink_until_ms, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
