@@ -674,6 +674,12 @@ impl Show {
         self.mic_tried = false;
         self.mic_ok = false;
         self.capturing = false;
+        if self.record_paused_at.is_none() {
+            self.record_paused_at = Some(now);
+            if self.pause_slide.is_none() {
+                self.pause_slide = Some(self.state.slide);
+            }
+        }
     }
 
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
@@ -1606,6 +1612,9 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     let size = show.document_size;
     show.stash_ink_size(size, true, now);
     if show.record {
+        if show.mic_tried {
+            app.stop_mic();
+        }
         take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
     }
     let mut commands: Vec<serde_json::Value> = Vec::new();

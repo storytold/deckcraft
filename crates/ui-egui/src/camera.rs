@@ -535,7 +535,10 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, st.as_ref().and_then(|s| s.clip), &to_screen)));
+        let shapes = cameo_shapes(&texture, shape, x, opacity, st.as_ref().and_then(|s| s.clip), &to_screen);
+        if !shapes.is_empty() {
+            layers.push((shape.id, shapes));
+        }
     }
     let _ = (ptr, editing);
     layers

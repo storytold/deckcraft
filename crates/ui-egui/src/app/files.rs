@@ -228,6 +228,11 @@ impl SlideApp {
                         if kept.contains("no recovery file was written") {
                             show.take_saved = false;
                             show.capturing = false;
+                            if show.mic_tried {
+                                self.stop_mic();
+                                self.media.stop_owned(crate::media::Owner::Show);
+                            }
+                            show.hold_after_failed_close(show.close_time());
                             let msg = "Could not save the take to disk; close is held until recovery storage is available.";
                             show.set_record_notice(msg);
                             self.show = Some(show);
@@ -261,6 +266,11 @@ impl SlideApp {
                         if kept.contains("no recovery file was written") {
                             show.take_saved = false;
                             show.capturing = false;
+                            if show.mic_tried {
+                                self.stop_mic();
+                                self.media.stop_owned(crate::media::Owner::Show);
+                            }
+                            show.hold_after_failed_close(show.close_time());
                             let msg = "Could not save the take to disk; close is held until recovery storage is available.";
                             show.set_record_notice(msg);
                             self.show = Some(show);

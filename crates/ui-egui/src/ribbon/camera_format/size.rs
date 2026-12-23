@@ -23,7 +23,10 @@ pub(super) fn size_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
 fn crop_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut craft::ui::contract::BodyCx<'_>) {
     MenuItem::heading("Crop to Shape").show(ui);
     if let Some(preset) = shapes_gallery_presets(ui, cx) {
-        let _ = app.run("shape.change", json!({"preset": preset}));
+        let ids = super::cameo_ids(app);
+        if !ids.is_empty() {
+            let _ = app.run("shape.change", json!({"preset": preset, "ids": ids}));
+        }
         cx.request_close();
     }
     for (label, v) in [("Crop 10% each side", 0.1), ("Crop 20% each side", 0.2), ("Reset Crop", 0.0)] {
