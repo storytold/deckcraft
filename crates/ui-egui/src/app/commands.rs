@@ -38,6 +38,9 @@ impl SlideApp {
         }
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
+        let show_doc = self.show.as_ref().map(|s| (s.doc_uid, s.state.slide));
+        let old_slide_ids: Option<Vec<deckcraft_model::SlideId>> =
+            show_doc.and_then(|(uid, _)| self.session.active().filter(|d| d.uid == uid).map(|d| d.doc.slides.iter().map(|s| s.id).collect()));
         let r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none() {
@@ -57,6 +60,13 @@ impl SlideApp {
         } else {
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
+        if let Some(old_ids) = old_slide_ids
+            && let Some(show) = self.show.as_mut()
+            && self.session.active().is_some_and(|d| d.uid == show.doc_uid)
+        {
+            let new_ids: Vec<_> = self.session.active().map(|d| d.doc.slides.iter().map(|s| s.id).collect()).unwrap_or_default();
+            show.remap_slide_order(&old_ids, &new_ids);
+        }
         match &r {
             Ok(v) if matches!(id, "comment.next" | "comment.prev") => {
                 if let (Some(slide), Some(index)) = (

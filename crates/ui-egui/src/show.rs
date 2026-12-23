@@ -862,6 +862,43 @@ impl Show {
         self.narration_slide = self.state.slide;
     }
 
+    /// Remap captured take content after a slide reorder, keying by displayed slide identity so
+    /// `slide.move` during a take cannot send timing/ink/narration to the slide that replaced it.
+    pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId]) {
+        if old_ids.len() != new_ids.len() || old_ids.is_empty() || old_ids.iter().any(|id| !new_ids.contains(id)) || old_ids == new_ids {
+            return;
+        }
+        let map: Vec<usize> = old_ids.iter().map(|id| new_ids.iter().position(|new| new == id).unwrap_or(0)).collect();
+        let m = |i: usize| map.get(i).copied().unwrap_or(i);
+        for (slide, _) in &mut self.timings {
+            *slide = m(*slide);
+        }
+        for (slide, ..) in &mut self.recorded {
+            *slide = m(*slide);
+        }
+        for (slide, ..) in &mut self.narration {
+            *slide = m(*slide);
+        }
+        for (slide, _) in &mut self.laser_saved {
+            *slide = m(*slide);
+        }
+        for stroke in self.ink_strokes.iter_mut().chain(self.ink_display.iter_mut()) {
+            stroke.slide = m(stroke.slide);
+        }
+        self.narration_slide = m(self.narration_slide);
+        self.timing_slide = m(self.timing_slide);
+        if let Some((slide, _)) = &mut self.narration_muted {
+            *slide = m(*slide);
+        }
+        if let Some((slide, _)) = &mut self.mic_first_samples {
+            *slide = m(*slide);
+        }
+        if let Some(slide) = &mut self.pause_slide {
+            *slide = m(*slide);
+        }
+        self.take_slide_ids = new_ids.to_vec();
+    }
+
     pub(crate) fn end_take_timing(&mut self, now: f64) {
         let secs = now - self.slide_start;
         if secs.is_finite() && secs >= 0.0 {
