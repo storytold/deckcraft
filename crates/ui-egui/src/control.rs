@@ -663,6 +663,9 @@ fn open_context_menu(app: &mut SlideApp, ctx: &egui::Context, params: &Value) ->
         "notes-word" => (crate::ViewMode::Normal, None),
         _ => return Err(format!("unknown part `{part}`")),
     };
+    if part == "sorter-section" {
+        app.sorter.menu_section = document.doc.sections.get(index).map(|section| (document.uid, section.clone()));
+    }
     app.ui.view = view;
     if let Some(pane) = pane {
         app.ui.pane = Some(pane.into());

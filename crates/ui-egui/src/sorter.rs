@@ -21,7 +21,7 @@ use craft::ui::runtime::env::{Env, Label};
 use craft::ui::style::{DataColor, FieldLook, Ink, SurfaceKind, TypeRole};
 use craft::ui::text::TextField;
 use craft::ui::tile_grid::{CaptionPlace, GridEvent, GridZoom, GroupHeads, PictureEdge, Tile, TileGrid, TileGroup, TileZoom};
-use deckcraft_model::{Presentation, SlideId};
+use deckcraft_model::{Presentation, Section, SlideId};
 use egui::{Color32, CornerRadius, Rect, Ui, vec2};
 use serde_json::json;
 
@@ -59,6 +59,8 @@ pub struct State {
     pub collapsed: HashSet<(u64, u32)>,
     /// A section whose title the next pass opens for editing, set by the automation interface.
     pub renaming: Option<usize>,
+    /// The document and section the open section menu acts on. The menu closes when its index holds another section.
+    pub menu_section: Option<(u64, Section)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -246,6 +248,7 @@ pub fn show(app: &mut SlideApp, ui: &mut Ui) {
                 }
                 GridEvent::GroupMenu { group, .. } => {
                     if let Some(Key::Section(index)) = heads.get(group).map(|head| head.key) {
+                        app.sorter.menu_section = doc.sections.get(index).map(|section| (uid, section.clone()));
                         app.pane_menu = Some((SECTION_MENU.into(), index as u64));
                     }
                 }
@@ -281,7 +284,8 @@ fn select_slides(app: &mut SlideApp, doc: &Presentation, selection: &Selection<K
 /// Shows the requested menu of section `index`, hanging from its `header`, until it closes.
 fn section_menu(app: &mut SlideApp, ui: &mut Ui, index: usize, opener: &egui::Response, header: Option<Rect>, words: &SorterWords) {
     let Some(st) = app.session.active() else { return };
-    let Some(section) = st.doc.sections.get(index) else {
+    let held = app.sorter.menu_section.as_ref();
+    let Some(section) = st.doc.sections.get(index).filter(|section| held.is_some_and(|(uid, held)| *uid == st.uid && held == *section)) else {
         app.pane_menu = None;
         return;
     };

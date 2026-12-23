@@ -382,22 +382,46 @@ fn a_right_click_on_a_section_header_opens_its_menu() {
     assert!(menu_item(&h, "Move Section Up").is_none(), "a chosen row closes the menu");
 }
 
+/// Asks for a section's menu as an automation client does.
+fn request_section_menu(h: &mut Harness<'_, Framed>, index: usize) {
+    let ctx = h.ctx.clone();
+    let params = json!({"part": "sorter-section", "key": index});
+    let (request, _) = craft::automation::control::ControlRequest::new("ui.contextMenu", params);
+    let _ = crate::control::handle(h.state_mut(), &ctx, &request);
+    h.run_steps(4);
+}
+
 /// The menu the control protocol asks for with `ui.contextMenu` hangs from the section it names.
 #[test]
 fn a_requested_section_menu_opens_at_its_header() {
     let mut h = harness(true);
-    h.state_mut().pane_menu = Some((super::SECTION_MENU.into(), 1));
-    h.run_steps(4);
+    request_section_menu(&mut h, 1);
     let menu = h.get_by_role(Role::Menu).rect();
     let (own, other) = (header_rect(&h, 1), header_rect(&h, 0));
     assert!((menu.top() - own.bottom()).abs() < (menu.top() - other.bottom()).abs(), "{menu:?} hangs from {own:?}");
 }
 
-/// A section menu asked for while another view is up is dropped, so it does not reopen on the way back to the Sorter.
+/// An open section menu acts on the section it was opened for, so it closes when its index comes to mean another one.
+#[test]
+fn a_section_menu_closes_when_its_section_moves_away() {
+    let mut h = harness(true);
+    request_section_menu(&mut h, 1);
+    assert!(menu_item(&h, "Remove Section & Slides").is_some());
+    h.state_mut().run("section.move", json!({"index": 1, "to": 0})).unwrap();
+    h.run_steps(4);
+    assert_eq!(section_names(&h), ["Beta", "Alpha"]);
+    assert!(menu_item(&h, "Remove Section & Slides").is_none(), "the menu would remove Alpha's slides");
+
+    request_section_menu(&mut h, 1);
+    assert!(menu_item(&h, "Remove Section & Slides").is_some(), "a new request opens the menu of the section now there");
+}
+
+/// Leaving the Sorter drops its open section menu, so it does not reopen on the way back.
 #[test]
 fn a_section_menu_request_does_not_outlive_the_sorter_view() {
     let mut h = harness(true);
-    h.state_mut().pane_menu = Some((super::SECTION_MENU.into(), 1));
+    request_section_menu(&mut h, 1);
+    assert!(menu_item(&h, "Rename Section…").is_some());
     h.state_mut().ui.view = crate::ViewMode::Normal;
     h.run_steps(4);
     h.state_mut().ui.view = crate::ViewMode::Sorter;
