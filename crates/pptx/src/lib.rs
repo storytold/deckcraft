@@ -853,7 +853,10 @@ const MAX_INHERITED_NAMESPACE_BYTES: usize = 4096;
 
 fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut usize, target: usize, cameo: &deckcraft_model::Cameo) -> bool {
     for s in shapes.iter_mut() {
-        if matches!(s.kind, deckcraft_model::ShapeKind::Picture { .. } | deckcraft_model::ShapeKind::Media(_)) {
+        if matches!(
+            s.kind,
+            deckcraft_model::ShapeKind::Picture { .. } | deckcraft_model::ShapeKind::Media(_) | deckcraft_model::ShapeKind::Model3d { .. }
+        ) {
             if *counter == target {
                 s.cameo = Some(cameo.clone());
                 return true;
