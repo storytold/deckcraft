@@ -187,7 +187,7 @@ fn click_row_with(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::Pointer
 }
 
 #[test]
-fn moving_an_effect_forgets_the_clicked_row() {
+fn a_moved_effect_stays_picked() {
     let mut h = harness();
     let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
     h.state_mut().session.execute("edit.select", &json!({"ids": [first]})).unwrap();
@@ -203,7 +203,7 @@ fn moving_an_effect_forgets_the_clicked_row() {
     let effects: Vec<String> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.effect.clone()).collect();
     assert_eq!(effects[2..], ["spin", "pulse"]);
     let at = play(&mut h, "▶ Play From");
-    assert!(at < 0.1, "back to the shape's first effect, not the spin now in that row: {at}");
+    assert!((at - 4.0).abs() < 0.1, "from the pulse in its new row, after fade, zoom and spin: {at}");
 }
 
 #[test]
@@ -355,4 +355,19 @@ fn a_row_picked_before_the_objects_were_deselected_does_not_come_back() {
     press(&mut h, egui::Key::Delete);
     // Selected on the slide again, the object stands for both of its effects.
     assert_eq!(effects(&h), ["zoom", "spin"]);
+}
+
+#[test]
+fn delete_after_a_move_removes_only_the_moved_effect() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    // Right-click moves a row other than the picked one: the moved row is what stays picked.
+    click_row(&mut h, 1, PRIMARY);
+    click_row(&mut h, 3, egui::PointerButton::Secondary);
+    h.get_by_label("Move Up").click();
+    h.run_steps(3);
+    assert_eq!(effects(&h), ["fade", "pulse", "zoom", "spin"]);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "zoom", "spin"]);
+    assert_eq!(shape_count(&h), shapes);
 }

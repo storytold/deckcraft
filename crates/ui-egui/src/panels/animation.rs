@@ -242,8 +242,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             Divider::horizontal().show(ui);
             for (label, to) in [("Move Up", i.saturating_sub(1)), ("Move Down", i + 1)] {
                 if MenuItem::new(tl!(label)).show(ui).ran {
-                    app.anim_pane.picked = None;
-                    run(app, "animation.move", json!({"index": i, "to": to}));
+                    move_row(app, uid, slide_index, i, to);
                 }
             }
             if MenuItem::new(tl!("Remove")).show(ui).ran {
@@ -269,6 +268,16 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: S
     let Some(st) = app.session.active() else { return };
     let shapes = st.selection.shapes.clone();
     app.anim_pane.picked = Some(Picked { doc, slide, effects: effect_ids(anims), shapes, rows });
+}
+
+/// Moves the effect in row `from` to row `to` and leaves it, alone, picked.
+fn move_row(app: &mut SlideApp, doc: u64, slide: usize, from: usize, to: usize) {
+    app.anim_pane.picked = None;
+    run(app, "animation.move", json!({"index": from, "to": to}));
+    let Some(anims) = app.session.active().and_then(|st| st.current_slide()).map(|s| s.animations.clone()) else { return };
+    // The command puts a row moved past the end last.
+    let to = to.min(anims.len().saturating_sub(1));
+    pick(app, doc, slide, &anims, Selection::new(vec![to], Some(to), Some(to)));
 }
 
 /// Removes the effects in `rows` as one undo step.
