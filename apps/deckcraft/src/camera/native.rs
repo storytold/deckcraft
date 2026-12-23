@@ -214,20 +214,9 @@ fn next_command(commands: &Receiver<Command>, running: bool) -> Option<Command> 
 
 /// The reported stream rate: the request clamped to the format's range, or the request itself
 /// when the device-reported bounds are malformed (inverted, non-finite) and `clamp` would panic.
+#[cfg(test)]
 fn clamp_fps(wanted: f64, min: f64, max: f64) -> f64 {
     if min.is_finite() && max.is_finite() && min <= max { wanted.clamp(min, max) } else { wanted }
-}
-
-/// The rate macOS actually enforces: its backend picks the format's minimum frame duration, which
-/// caps capture at the range's maximum rather than the requested rate.
-fn reported_fps(wanted: f64, min: f64, max: f64) -> f32 {
-    #[cfg(target_os = "macos")]
-    {
-        if max.is_finite() && max > 0.0 {
-            return max as f32;
-        }
-    }
-    clamp_fps(wanted, min, max) as f32
 }
 
 /// JPEG SOF dimensions from an MJPEG frame, before the decoder allocates its output.
@@ -289,12 +278,9 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
     let wanted = stream_config(request);
     // The closest format the device really has; no format list at all leaves the request as is and
     // lets the backend report `FormatNotSupported`.
-    let (config, fps) = match cameras::best_format(&capabilities, &wanted) {
-        Some(found) => (
-            cameras::StreamConfig { resolution: found.resolution, framerate: wanted.framerate, pixel_format: found.pixel_format },
-            reported_fps(wanted.framerate as f64, found.framerate_range.min, found.framerate_range.max),
-        ),
-        None => (wanted, wanted.framerate as f32),
+    let config = match cameras::best_format(&capabilities, &wanted) {
+        Some(found) => cameras::StreamConfig { resolution: found.resolution, framerate: wanted.framerate, pixel_format: found.pixel_format },
+        None => wanted,
     };
     let camera = match cameras::open(device, config) {
         Ok(camera) => camera,
@@ -303,6 +289,7 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
             return None;
         }
     };
+    let fps = camera.config.framerate as f32;
     Some(Running { camera, events, device: desc(device), fps, seq: 0, opened: false })
 }
 

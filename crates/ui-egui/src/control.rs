@@ -937,6 +937,9 @@ pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), S
         let ext = std::path::Path::new(&name).extension().unwrap_or_default().to_string_lossy();
         return Err(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
     }
+    if doc.path.is_none() && show_take_on_document(app, uid) && !app.host.files().saves_to_page() {
+        return Err("Finish or discard the recording before Save As".into());
+    }
     if let Some(error) = command_write_error(
         app,
         "file.save",

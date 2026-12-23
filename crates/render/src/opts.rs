@@ -116,6 +116,31 @@ pub struct RenderOpts<'a> {
     pub ink_until_ms: Option<u32>,
 }
 
+impl RenderOpts<'_> {
+    /// The same options without the recording-preview ink cutoff, for the departing slide of a
+    /// morph transition: its ink has already been revealed and must remain visible while fading.
+    pub fn without_ink_cutoff(&self) -> RenderOpts<'_> {
+        RenderOpts {
+            scale: self.scale,
+            edit: self.edit,
+            show_hidden: self.show_hidden,
+            state: self.state,
+            skip: self.skip,
+            skip_text: self.skip_text,
+            editing_text: self.editing_text,
+            gif_times: self.gif_times,
+            threads: self.threads,
+            offset: self.offset,
+            size: self.size,
+            clear: self.clear,
+            date_text: self.date_text.clone(),
+            now: self.now,
+            transparent_background: self.transparent_background,
+            ink_until_ms: None,
+        }
+    }
+}
+
 impl Default for RenderOpts<'_> {
     fn default() -> Self {
         RenderOpts {

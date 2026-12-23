@@ -7,7 +7,7 @@
 > **Previously (2026-11-03):** Recorded Cameo row added (P2, partial): a camera clip per slide is committed by `show.cameo`; summary regenerated over 192 features, breadth 84%.
 >
 > **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
-> **Previously (2026-11-03, Record):** Record ▸ Audio records a default-microphone take onto the slide it started on (desktop only), so the audio/screen recording row is partial; P2 parity 56% → 57%.
+> **Previously (2026-11-03, Record):** Record Slide Show narration records a default-microphone take per slide (desktop only); the standalone Record ▸ Audio helper is not wired to a UI action, so the audio/screen recording row remains partial; P2 parity 56% → 57%.
 >
 > **Previously (2026-11-02):** Tiled picture fills keep their size in scaled groups and upright tiles (#1693); Picture and texture fill row remains P. Scores unchanged.
 >
