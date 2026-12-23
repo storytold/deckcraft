@@ -1389,9 +1389,10 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     } else {
         samples
     };
+    let dur_cap = (600.0 * f64::from(rate)) as usize;
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {
-            let room = narration_room(rate, kept.len());
+            let room = narration_room(rate, kept.len()).min(dur_cap.saturating_sub(kept.len()));
             if samples.len() > room {
                 show.narration_cut = true;
             }
