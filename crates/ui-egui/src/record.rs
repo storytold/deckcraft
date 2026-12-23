@@ -81,6 +81,9 @@ struct Take {
 #[derive(Default)]
 pub(crate) struct Recorder {
     take: Option<Take>,
+    /// A finished WAV whose insertion failed (e.g. the last presentation closed); retained so a
+    /// retry can insert it instead of dropping the only copy.
+    pending: Option<(Vec<u8>, crate::FileTarget)>,
 }
 
 impl Recorder {
@@ -242,6 +245,15 @@ impl SlideApp {
 
     /// Stop the take, validate it and insert it as audio on the current slide (one undo step).
     pub(crate) fn stop_audio_recording(&mut self) -> Result<(), String> {
+        if let Some((wav, target)) = self.record.pending.take() {
+            return match self.insert_recording(&wav, target) {
+                Ok(()) => Ok(()),
+                Err(e) => {
+                    self.record.pending = Some((wav, target));
+                    Err(e)
+                }
+            };
+        }
         let (wav, target) = match self.record.finish(self.services.mic.as_deref_mut()) {
             Ok(done) => done,
             Err(e) => {
@@ -249,8 +261,18 @@ impl SlideApp {
                 return Err(e);
             }
         };
+        match self.insert_recording(&wav, target) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.record.pending = Some((wav, target));
+                Err(e)
+            }
+        }
+    }
+
+    fn insert_recording(&mut self, wav: &[u8], target: crate::FileTarget) -> Result<(), String> {
         let name = self.next_recording_name();
-        let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(&wav)});
+        let params = serde_json::json!({"name": name, "data": deckcraft_engine::cmd::base64_encode(wav)});
         // Inserted where the take started, not where the user happens to be now. When that slide
         // or its presentation has gone the audio is still real, so keep the take on the slide in
         // view; any other failure keeps its own error.
