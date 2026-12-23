@@ -494,14 +494,49 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         let (x, parent) = (cameo.xfrm, cameo.parent);
         let mut st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
         let mut group_hidden = false;
+        let mut inherited_clip: Option<[f64; 4]> = None;
         if let (Some(state), Some((tl, t))) = (st.as_mut(), frame.as_ref()) {
-            for ancestor in &cameo.ancestors {
+            let mut prefix = deckcraft_geom::Affine::IDENTITY;
+            let inv_cameo = x.affine().inverse() * parent.inverse();
+            for (ancestor, group_xfrm, child_map) in &cameo.groups {
                 let group = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
                 if !group.visible || group.opacity <= 0.0 {
                     group_hidden = true;
                     break;
                 }
                 state.opacity *= group.opacity;
+                if let Some(c) = group.clip {
+                    // Map the group's reveal rectangle from group-local box coordinates into the
+                    // Cameo's local box and intersect; axis-aligned reveals stay exact, rotated
+                    // reveals use the conservative local bounding box.
+                    let (gw, gh) = (group_xfrm.w, group_xfrm.h);
+                    let to_cameo = inv_cameo * prefix * group_xfrm.affine();
+                    let mut lo = (f64::INFINITY, f64::INFINITY);
+                    let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+                    for (u, v) in [(c[0] * gw, c[1] * gh), (c[2] * gw, c[1] * gh), (c[2] * gw, c[3] * gh), (c[0] * gw, c[3] * gh)] {
+                        let q = to_cameo * deckcraft_geom::Point::new(u, v);
+                        lo.0 = lo.0.min(q.x);
+                        lo.1 = lo.1.min(q.y);
+                        hi.0 = hi.0.max(q.x);
+                        hi.1 = hi.1.max(q.y);
+                    }
+                    let fx0 = (lo.0 / x.w).clamp(0.0, 1.0);
+                    let fy0 = (lo.1 / x.h).clamp(0.0, 1.0);
+                    let fx1 = (hi.0 / x.w).clamp(0.0, 1.0);
+                    let fy1 = (hi.1 / x.h).clamp(0.0, 1.0);
+                    let cur = inherited_clip.unwrap_or([0.0, 0.0, 1.0, 1.0]);
+                    let next = [cur[0].max(fx0), cur[1].max(fy0), cur[2].min(fx1), cur[3].min(fy1)];
+                    inherited_clip = Some(next);
+                }
+                prefix = prefix * *child_map;
+            }
+        }
+        if let Some(c) = inherited_clip {
+            if let Some(state) = st.as_mut() {
+                state.clip = Some(match state.clip {
+                    Some(own) => [own[0].max(c[0]), own[1].max(c[1]), own[2].min(c[2]), own[3].min(c[3])],
+                    None => c,
+                });
             }
         }
         if group_hidden {
