@@ -12,7 +12,7 @@ use crate::SlideApp;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const NIGHTLY_UPDATES: &str = "DeckCraft Nightly is updated by ArtCraft Launcher";
-const FLATPAK_UPDATES: &str = "Update DeckCraft using your software manager or run flatpak update outside the sandbox.";
+const FLATPAK_UPDATES: &str = "Update DeckCraft using your software manager or run flatpak update outside the sandbox. For a standalone .flatpak bundle without an update remote, download the newer bundle and install it outside the sandbox with flatpak install --user --reinstall <new-file.flatpak>.";
 
 pub(crate) struct Runtime {
     /// Managed installs keep only their notice, without even the constructor's version-override
@@ -49,7 +49,7 @@ pub(crate) fn enable(app: &mut SlideApp) {
 
 /// Help > Check for Updates…: checks native Stable, or explains how a managed install is updated.
 pub(crate) fn request_check(app: &mut SlideApp) -> Result<(), String> {
-    let updater = app.updates_rt.updater.as_ref().map_err(|notice| tl!(notice).to_owned())?;
+    let updater = app.updates_rt.updater.as_ref().map_err(|notice| (*notice).to_owned())?;
     if !matches!(updater.status(), Status::Checking) {
         app.updates_rt.check_requested = true;
     }
@@ -129,7 +129,7 @@ fn apply_action(app: &mut SlideApp, ctx: &egui::Context, action: Action) {
 
 /// Offers a native Stable update or returns the managed install's update instruction.
 pub(crate) fn offer(app: &mut SlideApp, tag: &str) -> Result<(), String> {
-    let updater = app.updates_rt.updater.as_mut().map_err(|notice| tl!(notice).to_owned())?;
+    let updater = app.updates_rt.updater.as_mut().map_err(|notice| (*notice).to_owned())?;
     // The release's page is the app's release on GitHub, which the prompt's What's new link opens.
     let html_url = format!("https://github.com/{}/releases/tag/{tag}", crate::UPDATE_APP.repo);
     updater.offer(craft::update::Release { tag: tag.into(), html_url, ..Default::default() });
@@ -146,12 +146,12 @@ mod tests {
         let mut h = crate::test_harness::harness(deckcraft_engine::Session::new(), crate::Services::default());
         let ctx = h.ctx.clone();
         let app = h.state_mut();
-        for (stable_services, flatpak) in [(true, true), (false, true), (false, false)] {
+        for (stable_services, flatpak, notice) in [(true, true, FLATPAK_UPDATES), (false, true, FLATPAK_UPDATES), (false, false, NIGHTLY_UPDATES)] {
             app.updates_rt = Runtime::new(stable_services, flatpak);
             enable(app);
-            assert!(app.run("app.checkUpdates", serde_json::json!({})).is_err());
+            assert_eq!(app.run("app.checkUpdates", serde_json::json!({})).unwrap_err(), notice);
             assert!(!app.updates_rt.check_requested, "a refused check must not be queued");
-            assert!(offer(app, "v99.0.0").is_err());
+            assert_eq!(offer(app, "v99.0.0").unwrap_err(), notice);
             start_pending_update(app);
             let mut host = DialogHost::new();
             ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -160,7 +160,7 @@ mod tests {
             })
             .textures_delta
             .clear();
-            assert!(app.updates_rt.updater.is_err(), "managed installs have no self-updater");
+            assert_eq!(app.updates_rt.updater.as_ref().err(), Some(&notice), "managed installs have no self-updater");
             assert!(!host.is_open::<UpdateCheckDialog>());
         }
     }

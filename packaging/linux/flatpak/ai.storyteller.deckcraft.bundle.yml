@@ -10,7 +10,7 @@
 # of them, and the GPU driver comes from its org.freedesktop.Platform.GL extension.
 #
 # ai.storyteller.deckcraft.yml (same directory) is the from-source manifest for Flathub. Keep
-# runtime-version and finish-args identical in both (packaging-lint checks this).
+# runtime-version and finish-args identical in both (flatpak_updates checks permissions).
 id: ai.storyteller.deckcraft
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'

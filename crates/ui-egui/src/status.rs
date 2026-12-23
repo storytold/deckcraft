@@ -83,7 +83,7 @@ pub fn status_bar(app: &mut SlideApp, ui: &mut Ui) {
             );
             open_language |= link.clicked();
             if let Some(message) = &message {
-                StatusMessage::new(message.clone()).tone(Tone::Accent).show(ui);
+                StatusMessage::new(tl!(message).to_owned()).tone(Tone::Accent).show(ui);
                 if expiring {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
