@@ -429,10 +429,12 @@ pub(crate) fn flush_record_notes(app: &mut SlideApp) {
 }
 
 pub(crate) fn flush_notes(app: &mut SlideApp, show: &mut Show) {
-    let Some((uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
-    if show.doc_uid != 0 && show.doc_uid != uid {
-        return;
-    }
+    let doc = if show.doc_uid != 0 {
+        app.session.documents().iter().find(|d| d.uid == show.doc_uid).map(|d| (d.uid, d.doc.clone()))
+    } else {
+        app.session.active().map(|d| (d.uid, d.doc.clone()))
+    };
+    let Some((_uid, doc)) = doc else { return };
     notes::flush(app, &mut show.record_view, &doc, show.state.slide);
 }
 

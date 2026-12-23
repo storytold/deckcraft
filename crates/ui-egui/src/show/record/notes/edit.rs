@@ -112,8 +112,10 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
     // Resolve the draft's slide id against the document as it is now. A slide deleted meanwhile
     // means the edit has nowhere to go: skip it rather than write to whichever slide took the
     // index.
-    let index = match (rec.notes_edit.slide, app.session.active()) {
-        (Some(id), Some(d)) if rec.notes_edit.doc.is_none_or(|uid| uid == d.uid) => match d.doc.slide_index(id) {
+    let owning = rec.notes_edit.doc.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid));
+    let owning = owning.or_else(|| if rec.notes_edit.doc.is_none() { app.session.active() } else { None });
+    let index = match (rec.notes_edit.slide, owning) {
+        (Some(id), Some(d)) => match d.doc.slide_index(id) {
             Some(i) => {
                 let current_ptr = d.doc.slides.get(i).map(|s| Arc::as_ptr(s) as usize);
                 if rec.notes_edit.slide_ptr.is_some_and(|ptr| Some(ptr) != current_ptr) {
@@ -129,10 +131,8 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
                 return;
             }
         },
-        // The draft belongs to another presentation: writing it here would overwrite a fresh
-        // slide that happens to reuse the id.
-        (Some(_), Some(_)) => {
-            log::warn!("record notes: the draft belongs to another presentation; the edit is dropped");
+        (Some(_), None) => {
+            log::warn!("record notes: the presentation this edit belonged to is closed; the edit is dropped");
             rec.notes_edit.draft.edited = false;
             return;
         }

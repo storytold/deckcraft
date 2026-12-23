@@ -664,13 +664,31 @@ fn starts_late(e: &craft_xml::El) -> bool {
 /// Shapes a slide-entry media call starts (`p:cmd type="call" cmd="playFrom(0.0)"`), which is how
 /// PowerPoint writes an automatic video. A call inside a click step is not the slide's entry.
 fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>, click: bool, depth: usize) {
+    entry_media_calls_with(e, out, click, depth, None);
+}
+
+fn entry_media_calls_with(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>, click: bool, depth: usize, main_seq: Option<u32>) {
     if depth > 32 || out.len() >= 10_000 {
         return;
     }
-    let click = click || starts_late(e);
+    let mut click = click;
+    let mut main_seq = main_seq;
+    if e.is(craft_xml::Local("cTn")) {
+        if e.attr("nodeType") == Some("mainSeq") && !click {
+            main_seq = e.attr("id").and_then(craft_xml::value::to_u32_lossy);
+        }
+        if let Some(st) = e.child(craft_xml::Local("stCondLst"))
+            && !(main_seq.is_some_and(|id| is_main_seq_auto(st, Some(id))) && !starts_on_click(e))
+            && defers_start(st)
+        {
+            click = true;
+        }
+    }
     if e.is(craft_xml::Local("cmd"))
         && !click
-        && !e.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("cTn")]).is_some_and(starts_late)
+        && !e
+            .path(&[craft_xml::Local("cBhvr"), craft_xml::Local("cTn"), craft_xml::Local("stCondLst")])
+            .is_some_and(|st| !main_seq.is_some_and(|id| is_main_seq_auto(st, Some(id))) && defers_start(st))
         && e.attr("cmd").is_some_and(|c| c.trim().starts_with("playFrom"))
         && let Some(spid) =
             e.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("tgtEl"), craft_xml::Local("spTgt")]).and_then(|t| t.attr_u32("spid"))
@@ -678,7 +696,7 @@ fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>
         out.insert(spid);
     }
     for c in e.elements() {
-        entry_media_calls(c, out, click, depth + 1);
+        entry_media_calls_with(c, out, click, depth + 1, main_seq);
     }
 }
 

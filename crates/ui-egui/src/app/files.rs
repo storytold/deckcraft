@@ -471,6 +471,7 @@ impl SlideApp {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
         crate::panels::flush_alt_text(self);
+        crate::show::record::flush_record_notes(self);
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };

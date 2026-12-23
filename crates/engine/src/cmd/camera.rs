@@ -295,11 +295,6 @@ pub(crate) struct Recorded {
     pub rect: Option<Xfrm>,
 }
 
-/// Does `add` more media keep the deck inside [`crate::cameo::MAX_TOTAL_BYTES`]?
-fn media_fits(held: usize, add: usize) -> bool {
-    held.saturating_add(add) <= crate::cameo::MAX_TOTAL_BYTES
-}
-
 /// Commit recorded clip bytes as the slide's Cameo: the picture keeps its frame and format, its
 /// fill becomes the poster (first frame), and the MP4 plays from the slide's start.
 ///
@@ -394,11 +389,12 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
         // Drop them before the new parts are added: identical bytes would otherwise be deduplicated
         // onto a part that is about to go, leaving the new Cameo pointing at nothing.
         doc.media.retain(|m| !free.contains(&m.id));
-        // The show's copies of every part, not just camera clips, may not pass the cap: a deck
-        // that keeps every recording in memory must not grow without bound. The parts this take
-        // replaces are already its own, so they do not count.
+        // The cap is checked after the parts are added, so media deduplicated onto existing items
+        // is not charged twice; a failed edit rolls the added parts back.
+        let media = doc.add_media_shared(&name, ct, data).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+        let poster_media = doc.add_media(&format!("{name}-poster.png"), poster_ct, poster.clone()).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
         let held: usize = doc.media.iter().map(|m| m.data.len()).sum();
-        if !media_fits(held, data.len().saturating_add(poster.len())) {
+        if held > crate::cameo::MAX_TOTAL_BYTES {
             return Err(bad(
                 "show.cameo",
                 format!(
@@ -408,12 +404,24 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
                 ),
             ));
         }
-        let media = doc.add_media_shared(&name, ct, data).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
-        let poster_media = doc.add_media(&format!("{name}-poster.png"), poster_ct, poster).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
         // Allocate an id only when a shape is really going to be added.
         let new_id = match existing {
             Some(_) => None,
             None => Some(ShapeId(doc.alloc_id().ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?)),
+        };
+        let existing_fill = existing.and_then(|id| doc.slides.get(target).and_then(|slide| slide.shape(id))).and_then(|shape| match &shape.kind {
+            ShapeKind::Picture { fill } => Some(fill.clone()),
+            _ => None,
+        });
+        let artistic_replacement = match existing_fill.as_ref().and_then(|fill| fill.artistic.clone()) {
+            Some(artistic) => {
+                let png = super::artistic::process(&artistic.effect, &poster)?;
+                let media = doc
+                    .add_media(&format!("{}-{}.png", name.rsplit_once('.').map_or(name.as_str(), |x| x.0), artistic.effect), "image/png", png)
+                    .ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+                Some((media, artistic.effect))
+            }
+            None => None,
         };
         let slide = Arc::make_mut(&mut doc.slides[target]);
         let id = match existing {
@@ -425,7 +433,10 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
                     ShapeKind::Picture { fill } => fill.clone(),
                     _ => PictureFill::default(),
                 };
-                fill.media = poster_media;
+                fill.media = artistic_replacement.as_ref().map_or(poster_media, |(media, _)| *media);
+                if let Some((_, effect)) = artistic_replacement {
+                    fill.artistic = Some(deckcraft_model::style::Artistic { effect, original: poster_media });
+                }
                 sh.kind = ShapeKind::Picture { fill };
                 // Keep the imported feed (background in `raw`, device) with the new recording.
                 let kept = sh.cameo.take().unwrap_or_default();
