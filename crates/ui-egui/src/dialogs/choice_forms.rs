@@ -52,21 +52,23 @@ pub(crate) mod setup_show {
         }
         let custom_exists = show.custom_show.as_deref().is_some_and(|name| names.contains(name));
         fields.set("openingCustomExists", custom_exists);
-        let unavailable_label = show
-            .custom_show
-            .as_ref()
-            .filter(|_| !custom_exists && range_label.is_none())
-            .map(|name| tl!("Keep unavailable custom show ({name})").replace("{name}", name));
-        if let Some(label) = &unavailable_label {
+        let keep_custom_label = match show.custom_show.as_deref() {
+            Some("") if custom_exists => Some(tl!("Keep unnamed custom show").to_owned()),
+            Some(name) if !custom_exists && range_label.is_none() => Some(tl!("Keep unavailable custom show ({name})").replace("{name}", name)),
+            _ => None,
+        };
+        if let Some(label) = &keep_custom_label {
             selected = distinct_id("unavailable");
             fields.set("unavailableId", selected.clone());
             shows.push((selected.clone(), label.clone().into()));
         }
+        // The empty control value selects All slides. An already active unnamed show can be kept above.
+        let named_shows = custom_shows.iter().filter(|named| !named.name.is_empty());
         // Qualify all custom names in the same list if any would share a built-in label.
-        let qualify_names = custom_shows
-            .iter()
-            .any(|named| named.name == all_label || range_label.as_ref() == Some(&named.name) || unavailable_label.as_ref() == Some(&named.name));
-        for named in custom_shows {
+        let qualify_names = named_shows
+            .clone()
+            .any(|named| named.name == all_label || range_label.as_ref() == Some(&named.name) || keep_custom_label.as_ref() == Some(&named.name));
+        for named in named_shows {
             if show.custom_show.as_deref() == Some(named.name.as_str()) {
                 selected.clone_from(&named.name);
             }
@@ -125,15 +127,23 @@ pub(crate) mod setup_show {
             "useTimings": fields.bool("ut"),
         });
         let unavailable = || tl!("This slide show selection is unavailable.").to_owned();
-        match fields.text("custom").ok_or_else(unavailable)? {
+        let selection = fields.text("custom").ok_or_else(unavailable)?;
+        let keeps_custom = Some(selection) == fields.text("unavailableId");
+        let selects_range = Some(selection) == fields.text("rangeId");
+        if (keeps_custom || selects_range) && custom_exists(selection) {
+            return Err(stale());
+        }
+        match selection {
             "" => setup["all"] = json!(true),
-            // Applying another preference keeps the unavailable saved name until the user chooses a different scope.
-            id if Some(id) == fields.text("unavailableId") => {}
-            id if Some(id) == fields.text("rangeId") => {
+            _ if keeps_custom => {}
+            _ if selects_range => {
                 let (from, to) = range.ok_or_else(unavailable)?;
                 setup["from"] = json!(from);
                 setup["to"] = json!(to);
-                setup["custom"] = json!("");
+                // A dangling name already falls back to the range. Keep it on range confirmation.
+                if opening_custom.is_some_and(custom_exists) {
+                    setup["custom"] = json!("");
+                }
             }
             name => {
                 if !custom_exists(name) {
