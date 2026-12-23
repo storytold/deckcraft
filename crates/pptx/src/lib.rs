@@ -1249,6 +1249,9 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
     // Match by namespace, not by a literal prefix: a processor may rename the prefix and keep the
     // extension's namespace URI, and a sibling may rebind `dc` for another URI.
     let (start, tag_end, _, scope) = find_ns_tag(&xml, &[], "laser", NS_DC)?;
+    if xml[start..=tag_end].trim_end().ends_with("/>") {
+        return None;
+    }
     let tag = &xml[start..=tag_end];
     let attr = |name: &str| -> u8 { attr_value(tag, name).and_then(|v| v.parse::<u16>().ok()).map(|v| v.min(255) as u8).unwrap_or(255) };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
@@ -1286,6 +1289,14 @@ mod laser_read_tests {
         assert_eq!(trace.color, deckcraft_model::Rgba::rgb(12, 34, 56));
         assert_eq!(trace.points.len(), 2);
         assert_eq!(trace.points[1].t_ms, 600);
+    }
+
+    #[test]
+    fn a_self_closing_laser_element_imports_no_trace() {
+        let xml = format!(
+            "<p:sld xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" xmlns:dc=\"{NS_DC}\"><p:cSld><p:extLst><p:ext uri=\"{LASER_EXT_URI}\"><dc:laser r=\"1\" g=\"2\" b=\"3\"/><dc:laser><dc:pt x=\"1\" y=\"2\" t=\"3\"/></dc:laser></p:ext></p:extLst></p:cSld></p:sld>"
+        );
+        assert!(read_slide_laser(xml.as_bytes()).is_none());
     }
 }
 fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {

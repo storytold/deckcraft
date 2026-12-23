@@ -864,6 +864,7 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(st) = s.active_mut()
         && let Some(interaction) = st.interaction.take()
+        && !std::sync::Arc::ptr_eq(&interaction.doc, &st.doc)
     {
         push_undo(
             st,
