@@ -210,3 +210,39 @@ fn chart_data_patches_a_large_cache_in_linear_time() {
     assert!(took.as_secs() < 60, "{took:?}");
     println!("patched {N} points in {took:?}");
 }
+
+fn linked_chart() -> Chart {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    first_chart(&deck_with_workbook(&chart))
+}
+
+fn with_new_values(old: &Chart) -> Chart {
+    let mut new = old.clone();
+    new.series[0].values = vec![Some(1.0), Some(2.0), Some(3.0)];
+    new
+}
+
+/// A part another relationship of the chart still reaches stays, with that relationship.
+#[test]
+fn chart_data_keeps_a_part_a_remaining_relationship_still_reaches() {
+    let mut old = linked_chart();
+    let mut other = old.kept.rels.iter().find(|r| r.id == "rId1").expect("workbook relationship").clone();
+    other.id = "rId2".into();
+    other.part = other.part.to_uppercase();
+    old.kept.rels.push(other);
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(!patched.raw.as_deref().unwrap_or_default().contains("externalData"));
+    assert_eq!(patched.kept.rels.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["rId2"]);
+    assert!(patched.kept.parts.iter().any(|p| p.bytes == WORKBOOK), "the part the other relationship needs was dropped");
+}
+
+/// A relationship and its part that differ only by case are the same part: the workbook goes.
+#[test]
+fn chart_data_drops_a_workbook_whose_name_differs_by_case() {
+    let mut old = linked_chart();
+    for p in &mut old.kept.parts {
+        p.name = p.name.to_uppercase();
+    }
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(patched.kept.rels.is_empty() && patched.kept.parts.is_empty(), "{:?}", patched.kept);
+}

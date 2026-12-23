@@ -2,6 +2,7 @@
 //! model holds, so number formats, text sizes and an automatic title would be lost.
 
 use craft_drawingml::{chart as cd_chart, xmlx};
+use craft_opc::normalize;
 use craft_xml::{El, Local, Node};
 use deckcraft_model::Chart;
 use std::collections::HashMap;
@@ -66,9 +67,15 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     }
     out.raw = Some(xml);
     out.kept.clone_from(&old.kept);
-    let stale: Vec<String> = out.kept.rels.iter().filter(|r| workbook.contains(&r.id)).map(|r| r.part.clone()).collect();
+    // Part names are compared the way the writer does (case-insensitive, no leading `/`), and a part
+    // that another relationship of the chart still reaches stays.
+    let stale: Vec<String> = out.kept.rels.iter().filter(|r| !r.external && workbook.contains(&r.id)).map(|r| normalize(&r.part)).collect();
     out.kept.rels.retain(|r| !workbook.contains(&r.id));
-    out.kept.parts.retain(|p| !stale.contains(&p.name));
+    let used: Vec<String> = out.kept.rels.iter().filter(|r| !r.external).map(|r| normalize(&r.part)).collect();
+    out.kept.parts.retain(|p| {
+        let name = normalize(&p.name);
+        !stale.contains(&name) || used.contains(&name)
+    });
     Some(out)
 }
 
