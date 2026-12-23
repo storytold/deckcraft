@@ -99,9 +99,27 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
             // extending a cutout's straight color into its transparent surroundings.
             let soft = image::imageops::blur(&gray(img), sigma);
             let e = edges(&soft);
+            // Coverage belongs in the edge signal, not the paper tone. Blur luminance and
+            // coverage together, then divide before rounding so faint light colors stay light.
+            let tones = if effect != "artisticLineDrawing" && img.pixels().any(|p| p[3] != 255) {
+                let premul = image::ImageBuffer::<image::LumaA<f32>, Vec<f32>>::from_fn(w, h, |x, y| {
+                    let p = img.get_pixel(x, y);
+                    let a = f32::from(p[3]) / 255.0;
+                    image::LumaA([luma(p) / 255.0 * a, a])
+                });
+                Some(image::imageops::blur(&premul, sigma))
+            } else {
+                None
+            };
             RgbaImage::from_fn(w, h, |x, y| {
                 let ev = e.get_pixel(x, y)[0] as f32;
-                let gv = soft.get_pixel(x, y)[0] as f32;
+                let gv = tones.as_ref().map_or_else(
+                    || f32::from(soft.get_pixel(x, y)[0]),
+                    |tones| {
+                        let p = tones.get_pixel(x, y);
+                        if p[1] > 0.0 { (p[0] / p[1] * 255.0).clamp(0.0, 255.0) } else { 0.0 }
+                    },
+                );
                 let v = match effect {
                     "artisticPencilGrayscale" => 255.0 - ev * 2.0 - (255.0 - gv) * 0.25,
                     "artisticLineDrawing" => {
@@ -184,23 +202,30 @@ fn thumbnail_visible(img: &RgbaImage, width: u32, height: u32) -> RgbaImage {
     })
 }
 
+/// Inspect native alpha samples without converting or copying the decoded source.
+fn is_opaque(img: &image::DynamicImage) -> bool {
+    match img {
+        image::DynamicImage::ImageLumaA8(img) => img.pixels().all(|p| p[1] == u8::MAX),
+        image::DynamicImage::ImageRgba8(img) => img.pixels().all(|p| p[3] == u8::MAX),
+        image::DynamicImage::ImageLumaA16(img) => img.pixels().all(|p| p[1] == u16::MAX),
+        image::DynamicImage::ImageRgba16(img) => img.pixels().all(|p| p[3] == u16::MAX),
+        image::DynamicImage::ImageRgba32F(img) => img.pixels().all(|p| p[3] == 1.0),
+        _ => true,
+    }
+}
+
 /// Decodes `data`, applies `effect` and encodes a PNG.
 fn process(effect: &str, data: &[u8]) -> Result<Vec<u8>> {
     let img = image::load_from_memory(data).map_err(|_| bad("picture.artisticEffect", "this picture's format can't be processed"))?;
     let side = img.width().max(img.height());
     let img = if side > MAX_SIDE {
-        if img.color().has_alpha() {
-            let img = img.into_rgba8();
-            if img.pixels().all(|p| p[3] == 255) {
-                image::DynamicImage::ImageRgba8(img).thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()
-            } else {
-                let scale = f64::from(MAX_SIDE) / f64::from(side);
-                let width = (f64::from(img.width()) * scale).round().max(1.0) as u32;
-                let height = (f64::from(img.height()) * scale).round().max(1.0) as u32;
-                thumbnail_visible(&img, width, height)
-            }
-        } else {
+        if is_opaque(&img) {
             img.thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()
+        } else {
+            let scale = f64::from(MAX_SIDE) / f64::from(side);
+            let width = (f64::from(img.width()) * scale).round().max(1.0) as u32;
+            let height = (f64::from(img.height()) * scale).round().max(1.0) as u32;
+            thumbnail_visible(&img.into_rgba8(), width, height)
         }
     } else {
         img.into_rgba8()
@@ -330,6 +355,21 @@ mod tests {
     }
 
     #[test]
+    fn translucent_light_tones_do_not_turn_dark() {
+        for (tone, alpha) in [(255, 1), (255, 8), (255, 64), (128, 64)] {
+            let faint = RgbaImage::from_pixel(9, 9, Rgba([tone, tone, tone, alpha]));
+            let opaque = RgbaImage::from_pixel(9, 9, Rgba([tone, tone, tone, 255]));
+            for effect in ["artisticPencilGrayscale", "artisticPhotocopy"] {
+                let faint = apply(effect, &faint).unwrap();
+                let opaque = apply(effect, &opaque).unwrap();
+                let (faint, opaque) = (faint.get_pixel(4, 4), opaque.get_pixel(4, 4));
+                assert!(faint[0].abs_diff(opaque[0]) <= 1, "{effect}: coverage must not darken the tone: {faint:?} vs {opaque:?}");
+                assert_eq!(faint[3], alpha);
+            }
+        }
+    }
+
+    #[test]
     fn downscaling_preserves_clear_background_and_faint_color() {
         let img = RgbaImage::from_fn(6, 4, |x, _| if x < 3 { Rgba([220, 30, 20, 8]) } else { Rgba([255, 255, 255, 0]) });
         let out = super::thumbnail_visible(&img, 3, 2);
@@ -340,12 +380,17 @@ mod tests {
 
     #[test]
     fn opaque_rgba_downscaling_keeps_the_existing_processing_path() {
-        let img = RgbaImage::from_fn(MAX_SIDE + 1, 2, |x, y| Rgba([(x % 251) as u8, (x % 127) as u8, y as u8, 255]));
-        let expected = apply("artisticFilmGrain", &image::DynamicImage::ImageRgba8(img.clone()).thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()).unwrap();
-        let mut bytes = Vec::new();
-        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
-        let actual = image::load_from_memory(&process("artisticFilmGrain", &bytes).unwrap()).unwrap().to_rgba8();
-        assert_eq!(actual, expected);
+        let byte = RgbaImage::from_fn(MAX_SIDE + 1, 2, |x, y| Rgba([(x % 251) as u8, (x % 127) as u8, y as u8, 255]));
+        let native = image::ImageBuffer::<Rgba<u16>, Vec<u16>>::from_fn(MAX_SIDE * 2, 2, |_, y| {
+            Rgba([if y == 0 { 25700 } else { 25829 }, 40000, 10000, u16::MAX])
+        });
+        for img in [image::DynamicImage::ImageRgba8(byte), image::DynamicImage::ImageRgba16(native)] {
+            let expected = apply("artisticFilmGrain", &img.thumbnail(MAX_SIDE, MAX_SIDE).into_rgba8()).unwrap();
+            let mut bytes = Vec::new();
+            img.write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png).unwrap();
+            let actual = image::load_from_memory(&process("artisticFilmGrain", &bytes).unwrap()).unwrap().to_rgba8();
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
