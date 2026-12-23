@@ -144,9 +144,21 @@ fn word_edge(s: &[char], i: usize) -> bool {
     }
 }
 
+/// The part of `new` that a correction of `old` covers: as many words as `old` had, counted from
+/// each end. Two or more characters left at an end of `old` (`start`, `end`) keep that end whole.
+fn corrected_words(old: &[char], new: &[char], start: usize, end: usize) -> (usize, usize) {
+    let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
+    let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
+    let ends: Vec<usize> = (1..=new.len()).filter(|&i| space(i) && !space(i - 1)).collect();
+    let words = old.split(|c| c.is_whitespace()).filter(|w| !w.is_empty()).count();
+    let from = starts.len().checked_sub(words).and_then(|k| starts.get(k)).filter(|_| start < 2);
+    let to = words.checked_sub(1).and_then(|k| ends.get(k)).filter(|_| end < 2);
+    (from.copied().unwrap_or(0), to.copied().unwrap_or(new.len()))
+}
+
 /// The marks of each character of `text`: the unchanged words at its start and end keep theirs.
 /// Typed text takes the language of a neighbouring word, and a link or hover action only when
-/// typed inside one.
+/// typed inside one. A corrected word keeps its action, but words added beside it do not.
 fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let old: Vec<char> = runs.iter().flat_map(|(t, _)| t.chars()).collect();
     let marks: Vec<&RunProps> = runs.iter().flat_map(|(t, m)| t.chars().map(move |_| m)).collect();
@@ -170,7 +182,8 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let mut typed = neighbour.and_then(|k| marks.get(k)).map(|p| (*p).clone()).unwrap_or_default();
     // Characters of the replaced words that are still there: half or more makes it a correction.
     let replaced = head..m - tail;
-    let survive = (same_start - head) + same_end.min(m.min(n) - same_start).saturating_sub(tail);
+    let (start, end) = (same_start - head, same_end.min(m.min(n) - same_start).saturating_sub(tail));
+    let survive = start + end;
     let corrected = survive * 2 >= replaced.len();
     let inherit = |get: &dyn Fn(&RunProps) -> &Option<Hyperlink>| {
         let (b, a) = (before.and_then(|p| get(p).as_ref()), after.and_then(|p| get(p).as_ref()));
@@ -186,6 +199,20 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     typed.hover = inherit(&|p| &p.hover);
     let mut out: Vec<RunProps> = marks.iter().take(head).map(|p| (*p).clone()).collect();
     out.resize(n - tail, typed);
+    if corrected && !replaced.is_empty() {
+        let (from, to) = corrected_words(&old[replaced], &text[head..n - tail], start, end);
+        // A side where the same action goes on has no added words to leave out.
+        let goes_on = |side: Option<&RunProps>, p: &RunProps| (side.is_some_and(|s| s.link == p.link), side.is_some_and(|s| s.hover == p.hover));
+        for (i, p) in out.iter_mut().skip(head).enumerate() {
+            let (before, after) = (goes_on(before, p), goes_on(after, p));
+            if (i < from && !before.0) || (i >= to && !after.0) {
+                p.link = None;
+            }
+            if (i < from && !before.1) || (i >= to && !after.1) {
+                p.hover = None;
+            }
+        }
+    }
     out.extend(marks.iter().skip(m - tail).map(|p| (*p).clone()));
     out
 }
@@ -262,6 +289,17 @@ mod tests {
         // Another language on one side does not end the link.
         let runs = [("Read ", link()), ("guide", lang("en-GB", link()))];
         assert_eq!(typed(&runs, "Read new guide").0, "Read new guide");
+    }
+
+    #[test]
+    fn a_correction_does_not_carry_a_link_onto_new_words() {
+        assert_eq!(typed(&[("Home", link())], "Homework page").0, "Homework.....");
+        assert_eq!(typed(&[("Home", link())], "New Hoome").0, "....Hoome");
+        let runs = [("Read my ", link()), ("Home", link()), (" now", RunProps::default())];
+        assert_eq!(typed(&runs, "Read my Homework page now").0, "Read my Homework.........");
+        // Every word of a linked phrase keeps the link, also one with nothing left at its end.
+        assert_eq!(typed(&[("Home Pag", link())], "Homes Pages").0, "Homes Pages");
+        assert_eq!(typed(&[("Homepage", link())], "Home page").0, "Home page");
     }
 
     #[test]
