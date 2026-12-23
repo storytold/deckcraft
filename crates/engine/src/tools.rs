@@ -299,6 +299,12 @@ impl ToolState {
         self.drag.is_some()
     }
 
+    /// Drop a live pointer drag (settled by an automation/batch command).
+    pub fn end_drag(&mut self) {
+        self.drag = None;
+        self.preview = None;
+    }
+
     /// The shape in Edit Points, while it is still the one selected shape.
     pub fn editing_points(&self, st: &crate::DocState) -> Option<ShapeId> {
         // Only a freeform has points: after Undo takes the conversion back, Edit Points is over.

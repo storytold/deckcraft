@@ -859,6 +859,9 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("edit.batch", "each command needs an `id`"));
     }
     // Validate before settling an active gesture: an invalid request must not consume it.
+    if s.active().is_some_and(|st| st.interaction.is_some()) {
+        s.tool.end_drag();
+    }
     if let Some(st) = s.active_mut()
         && let Some(interaction) = st.interaction.take()
     {
