@@ -327,6 +327,21 @@ pub fn master_page(doc: &Presentation, t: Target) -> Option<Presentation> {
     Some(p)
 }
 
+/// The language the deck's text is in: that of its first text marked with one.
+pub fn deck_lang(doc: &Presentation) -> Option<String> {
+    doc.slides.iter().find_map(|sl| {
+        let mut found = None;
+        deckcraft_model::walk(&sl.shapes, &mut |sh, _| {
+            if found.is_none()
+                && let Some(t) = &sh.text
+            {
+                found = t.paragraphs.iter().flat_map(|p| &p.runs).find_map(|r| r.props.lang.clone());
+            }
+        });
+        found
+    })
+}
+
 /// The edited shape tree of a presentation, read without unsharing its slide or master.
 pub fn shapes_of<'a>(doc: &'a Presentation, sel: &Selection) -> &'a [Shape] {
     match sel.target {

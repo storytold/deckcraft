@@ -235,8 +235,9 @@ pub(crate) fn label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, 
     );
 }
 
-fn fmt_num(v: f64) -> String {
-    if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
+/// `v` with at most one decimal, in the chart's language.
+fn fmt_num(v: f64, lang: Option<&str>) -> String {
+    if (v - v.round()).abs() < 1e-9 { format!("{}", v.round() as i64) } else { deckcraft_model::numfmt::format("0.0", v, lang) }
 }
 
 /// A scatter or bubble chart's value x axis (min, max, major unit): one scale over every series'
@@ -847,7 +848,7 @@ fn draw_category_labels(ctx: &mut RenderContext, draw: &CategoryLabelDrawing<'_,
                 ctx,
                 rctx,
                 m,
-                &fmt_num(v),
+                &fmt_num(v, c.lang.as_deref()),
                 Rect::new(pos - 30.0, plot.y1 + 3.0, pos + 30.0, plot.y1 + base * 1.6),
                 LabelStyle { size: base, align: Align::Center, anchor: Anchor::Top, col: text_col, bold: false },
             );

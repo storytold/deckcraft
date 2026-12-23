@@ -54,6 +54,8 @@ pub(super) fn chart(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(t) = p.get("title") {
         c.title = t.as_str().map(String::from);
     }
+    // Its numbers read like the rest of the deck's.
+    c.lang = crate::deck_lang(&s.doc()?.doc);
     let size = s.doc()?.doc.slide_size;
     let rect = rect_param(p, "rect").unwrap_or(Xfrm::new(size.width * 0.15, size.height * 0.15, size.width * 0.7, size.height * 0.7));
     let id = add_shape(s, "insert.chart", Shape { xfrm: Some(rect), kind: ShapeKind::Chart(Box::new(c)), ..Default::default() }, true)?;

@@ -102,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Date & Time",
             ["Insert", "Text"],
             None,
-            "{format?: datetime1..datetime13, update?: bool, language?: en-US|en-GB|fr-FR|ja-JP|sv-SE} — no keys opens the dialog; in the Handout or Notes Master view it fills the selected date placeholder (else the master's own) and answers where: \"master\"",
+            "{format?: datetime1..datetime13, update?: bool, language?: en-US|en-GB|fr-FR|de-DE|de-AT|de-CH|ja-JP|sv-SE} — no keys opens the dialog; in the Handout or Notes Master view it fills the selected date placeholder (else the master's own) and answers where: \"master\"",
             has_slide,
             date_time
         ),
@@ -468,6 +468,30 @@ mod tests {
     }
 
     #[test]
+    fn dates_and_charts_follow_a_german_deck() {
+        let mut s = session();
+        edit_title(&mut s);
+        let v = s.execute("insert.dateTime", &json!({"format": "datetime2", "update": false, "language": "de-DE"})).unwrap();
+        assert!(v["text"].as_str().is_some_and(|t| t.contains("tag, ") || t.contains("Mittwoch, ")), "{v}");
+        s.execute("edit.deselect", &json!({})).unwrap();
+        // The footer date and a new chart take the language the deck's text is in.
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime1"})).unwrap();
+        let slide = s.doc().unwrap().current_slide().unwrap().clone();
+        let date = slide.shapes.iter().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+        let run = date.text.as_ref().unwrap().paragraphs[0].runs[0].clone();
+        let now = deckcraft_text::datetime::DateTime::now_local().unwrap();
+        assert_eq!(run.props.lang.as_deref(), Some("de-DE"));
+        assert_eq!(Some(run.text), deckcraft_text::datetime::field_text("datetime1", Some("de-DE"), now));
+        s.execute("insert.chart", &json!({"type": "column"})).unwrap();
+        let slide = s.doc().unwrap().current_slide().unwrap().clone();
+        let chart = slide.shapes.iter().find_map(|x| match &x.kind {
+            deckcraft_model::ShapeKind::Chart(c) => Some(c.clone()),
+            _ => None,
+        });
+        assert_eq!(chart.unwrap().axis_label(false, 2.5), "2,5");
+    }
+
+    #[test]
     fn a_named_format_in_french_and_a_bad_value_change_nothing() {
         let mut s = session();
         edit_title(&mut s);
@@ -481,7 +505,7 @@ mod tests {
             json!({"format": "datetime14"}),
             json!({"format": "nope"}),
             json!({"update": "yes"}),
-            json!({"language": "de-DE"}),
+            json!({"language": "nl-NL"}),
             json!({"language": ""}),
         ] {
             let err = s.execute("insert.dateTime", &p).unwrap_err();

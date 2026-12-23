@@ -188,6 +188,7 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
             hf.hide_on_title = v;
         }
         let hf = hf.clone();
+        let lang = crate::deck_lang(doc);
         let date_given = str_param(p, "dateText").is_some();
         let format_given = str_param(p, "dateFormat").is_some();
         let all = bool_or(p, "all", true);
@@ -235,8 +236,8 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
                             PhType::Date if hf.date_text.is_empty() => TextBody {
                                 paragraphs: vec![deckcraft_model::Paragraph {
                                     runs: vec![Run {
-                                        text: date_now(&hf.date_format),
-                                        props: Default::default(),
+                                        text: date_now(&hf.date_format, lang.as_deref()),
+                                        props: deckcraft_model::text::RunProps { lang: lang.clone(), ..Default::default() },
                                         kind: RunKind::Field { field: date_kind(&hf.date_format).into() },
                                     }],
                                     ..Default::default()
@@ -264,7 +265,7 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
                             // The deck's format always travels; whether the caller asked for it
                             // is what decides if it may rewrite a field the slide already has
                             // (see `set_date`).
-                            set_date(sh, &hf.date_text, &hf.date_format, format_given);
+                            set_date(sh, &hf.date_text, &hf.date_format, format_given, lang.as_deref());
                         }
                     }
                     _ => {}
@@ -282,9 +283,9 @@ fn date_kind(format: &str) -> &str {
 }
 
 /// The saved text of a date field of `format`, as it shows now.
-fn date_now(format: &str) -> String {
+fn date_now(format: &str, lang: Option<&str>) -> String {
     let kind = date_kind(format);
-    deckcraft_text::datetime::DateTime::now_local().and_then(|now| deckcraft_text::datetime::field_text(kind, None, now)).unwrap_or_else(today)
+    deckcraft_text::datetime::DateTime::now_local().and_then(|now| deckcraft_text::datetime::field_text(kind, lang, now)).unwrap_or_else(today)
 }
 
 /// Point a slide's date placeholder at a fixed date (its own plain text) or, for an empty
@@ -300,21 +301,26 @@ fn date_now(format: &str) -> String {
 /// build a `datetime1`: a slide that went from `datetime11` to fixed text and back came away on
 /// the short date. With nothing to preserve, the deck's remembered format is the right one to
 /// take (noted in review).
-fn set_date(sh: &mut Shape, fixed: &str, format: &str, format_given: bool) {
+///
+/// The date is in the placeholder's own language, else in the deck's, `lang`.
+fn set_date(sh: &mut Shape, fixed: &str, format: &str, format_given: bool, lang: Option<&str>) {
     let runs = || sh.text.iter().flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs);
     let field_now = runs().find_map(|r| match &r.kind {
         RunKind::Field { field } if deckcraft_text::datetime::is_date_field(field) => Some(field.clone()),
         _ => None,
     });
     let has_field = field_now.is_some();
-    let props = runs().next().map(|r| r.props.clone()).unwrap_or_default();
+    let mut props = runs().next().map(|r| r.props.clone()).unwrap_or_default();
+    if props.lang.is_none() {
+        props.lang = lang.map(str::to_owned);
+    }
     let format = if format_given || !has_field { format } else { "" };
     let want = date_kind(format);
     let (text, kind) = match fixed {
         // Automatic: keep the field, but follow a format that has changed.
         "" if field_now.as_deref() == Some(want) => return,
         "" if has_field && format.is_empty() => return,
-        "" => (date_now(format), RunKind::Field { field: want.into() }),
+        "" => (date_now(format, props.lang.as_deref()), RunKind::Field { field: want.into() }),
         _ if !has_field && sh.text.as_ref().is_some_and(|t| t.text() == fixed) => return,
         _ => (fixed.to_string(), RunKind::Text),
     };
