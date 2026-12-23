@@ -79,6 +79,19 @@ pub struct ShowState {
     pub(crate) force_timings: bool,
 }
 
+impl ShowState {
+    /// Move visited-slide run state with reordered slides; entries whose slide disappeared are
+    /// dropped (or mapped by `map`'s `Some`).
+    pub fn remap_runs(&mut self, map: &[Option<usize>]) {
+        let old = std::mem::take(&mut self.runs);
+        for (slide, run) in old {
+            if let Some(Some(next)) = map.get(slide).copied() {
+                self.runs.insert(next, run);
+            }
+        }
+    }
+}
+
 /// Index of each slide by id (the first slide wins a duplicate id), so resolving a custom show
 /// costs the sum of its two lists, not their product.
 fn slide_indices(pres: &Presentation) -> HashMap<SlideId, usize> {

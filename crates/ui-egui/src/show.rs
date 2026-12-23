@@ -895,16 +895,16 @@ impl Show {
             *slide = cm(*slide);
         }
         for stroke in &mut self.ink_strokes {
-            stroke.slide = dm(stroke.slide);
+            stroke.slide = cm(stroke.slide);
         }
         for stroke in &mut self.ink_display {
             stroke.slide = dm(stroke.slide);
         }
         self.state.slide = dm(self.state.slide);
-        self.media_slide = self.media_slide.map(dm);
-        self.last_viewed = self.last_viewed.map(dm);
+        self.state.remap_runs(&dmap);
+        self.media_slide = self.media_slide.and_then(|i| dmap.get(i).copied().flatten());
+        self.last_viewed = self.last_viewed.and_then(|i| dmap.get(i).copied().flatten());
         self.links = self.links.take().map(|(slide, a, b)| (dm(slide), a, b));
-        self.media_clock = self.media_clock.map(|(slide, t)| (dm(slide), t));
         self.narration_slide = dm(self.narration_slide);
         self.timing_slide = dm(self.timing_slide);
         if let Some((slide, _)) = &mut self.narration_muted {
