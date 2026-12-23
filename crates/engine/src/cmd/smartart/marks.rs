@@ -151,7 +151,8 @@ fn letters(s: &[char]) -> Vec<char> {
 
 /// The part of `new` that a correction of `old` covers: the run of words that has the most of
 /// `old`'s letters, in order, for its length. `None` when that can't be told: another run of words
-/// is about as close, or the text is too long to search. `same` says both hold the same letters.
+/// is about as close or holds all the old letters, or the text is too long to search. `same` says
+/// both hold the same letters.
 fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
     let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
     let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
@@ -209,10 +210,10 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     });
     let (first, last, near) = best?;
     let mut rival = false;
-    scan(&mut |from, to, _, distance, length| {
+    scan(&mut |from, to, common, distance, length| {
         let apart = to <= first || from >= last;
-        // Hardly further from the old letters than the best.
-        let close = distance <= near.max(1) && 2 * distance <= old.len();
+        // All the old letters, or hardly further from them than the best.
+        let close = common == old.len() || (distance <= near.max(1) && 2 * distance <= old.len());
         rival |= apart && close && length <= 2 * old.len();
     });
     let whole = |i: usize, all: usize| if starts.first() == Some(&i) || ends.last() == Some(&i) { all } else { i };
@@ -398,7 +399,7 @@ mod tests {
     fn an_action_never_moves_to_another_word() {
         let long = "a".repeat(100);
         let appended = format!("{}b word", "a".repeat(99));
-        let cases = [("Home", "Hoome home"), ("Home", "Hone homes"), (long.as_str(), appended.as_str())];
+        let cases = [("Home", "Hoome home"), ("Home", "Hone homes"), ("Home", "Homework home"), (long.as_str(), appended.as_str())];
         for (old, new) in cases {
             let none = ".".repeat(new.chars().count());
             assert_eq!(typed(&[(old, link())], new).0, none, "{old} -> {new}");
