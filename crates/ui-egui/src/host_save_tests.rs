@@ -159,8 +159,8 @@ fn a_failed_save_says_so_in_the_interface_language() {
 }
 
 /// Saves from File > Save As with the Save button, the page in German and the first files failing
-/// at once, then gives the files still open the `later` answers, and returns the status as shown
-/// and in English.
+/// at once, then gives the oldest files still open the `later` answers, and returns the status as
+/// shown and in English.
 fn fail_from_the_save_as_page<const N: usize>(
     files: ScriptedFiles,
     slides: usize,
@@ -189,13 +189,13 @@ fn fail_from_the_save_as_page<const N: usize>(
     }
     page(&h, "Save");
     h.run_steps(3);
+    assert_eq!(got.requests().len(), slides, "one save per file");
     for picked in later {
         let ticket = h.state().pending_files.first().expect("a file still open").ticket;
         assert!(got.answer_to(ticket, picked));
         h.state_mut().take_file_answers();
         h.run_steps(3);
     }
-    assert!(h.state().pending_files.is_empty(), "every file has answered");
     let app = h.state_mut();
     assert!(app.backstage.is_some(), "a failed save leaves the File view open");
     let shown = app.shown_status();
@@ -225,8 +225,8 @@ fn the_first_of_several_failed_files_is_reported_in_the_interface_language() {
     assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
 }
 
-/// A later file that downloads after the first one failed doesn't turn the save into a success,
-/// whether the failure came at once or was delayed as well (#2111).
+/// A later file that downloads or is cancelled doesn't replace the first failure, whether that
+/// came at once or was delayed, also while other files are still open (#2111).
 #[test]
 fn a_later_download_does_not_hide_the_first_failed_file() {
     let failed = || Picked::Failed("first".into());
@@ -242,6 +242,13 @@ fn a_later_download_does_not_hide_the_first_failed_file() {
     check(fail_from_the_save_as_page(files, 2, png, [downloaded()]));
     let files = ScriptedFiles::held().in_browser().hosted();
     check(fail_from_the_save_as_page(files, 2, png, [failed(), downloaded()]));
+    for later in [[failed(), Picked::Cancelled], [Picked::Cancelled, failed()]] {
+        let files = ScriptedFiles::held().in_browser().hosted();
+        check(fail_from_the_save_as_page(files, 2, png, later));
+    }
+    // The third file has not answered yet.
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 3, png, [failed(), downloaded()]));
 }
 
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
