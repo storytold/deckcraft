@@ -744,6 +744,7 @@ fn collapse_split_undo(app: &mut SlideApp, state: Option<SplitUndo>) {
         return;
     }
     app.session.truncate_undo(state.uid, state.before_len);
+    app.session.retain_undo_known(state.uid, &state.before_undo);
     let changed = app.session.documents().iter().find(|d| d.uid == state.uid).is_some_and(|d| !Arc::ptr_eq(&state.before, &d.doc));
     if changed {
         app.session.push_undo_state(state.uid, state.before, state.selection, state.vertex_kind, "Batch Edit");

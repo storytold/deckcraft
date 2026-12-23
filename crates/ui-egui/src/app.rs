@@ -243,7 +243,11 @@ impl SlideApp {
             .as_ref()
             .filter(|show| show.has_unsaved_take())
             .and_then(|show| (show.doc_uid != 0).then_some(show.doc_uid).or_else(|| self.session.active().map(|doc| doc.uid)));
-        let discard_take = owner.is_some_and(|uid| self.dialogs.discarded_document(uid));
+        let discard_take = owner.is_some_and(|uid| {
+            let take =
+                self.show.as_ref().filter(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid)).map(|show| show.instance);
+            self.dialogs.discarded_document(uid, take)
+        });
         if discard_take {
             if self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
                 self.media.stop_owned(crate::media::Owner::Show);

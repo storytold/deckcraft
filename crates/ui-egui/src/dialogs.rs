@@ -112,8 +112,8 @@ impl DialogState {
     }
 
     /// Whether the closing transaction explicitly discarded the take's owning document.
-    pub(crate) fn discarded_document(&self, uid: u64) -> bool {
-        self.closing.as_ref().is_some_and(|closing| closing.discarded_document(uid))
+    pub(crate) fn discarded_document(&self, uid: u64, take: Option<u64>) -> bool {
+        self.closing.as_ref().is_some_and(|closing| closing.discarded_document(uid, take))
     }
 }
 

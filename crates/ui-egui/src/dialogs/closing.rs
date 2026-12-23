@@ -103,7 +103,7 @@ pub(crate) fn pump(app: &mut SlideApp, ctx: &Context, host: &mut DialogHost) {
                 if closing.scope != CloseScope::Close {
                     // Recovery stays until the Quit commits: a later Cancel keeps this presentation open.
                     if let Some(doc) = live_snapshot(app, uid) {
-                        closing.answered.push(Answered { uid, doc, discard: true });
+                        closing.answered.push(Answered { uid, doc, discard: true, take: take_instance_for(app, uid) });
                     }
                     closing.guard.discarded()
                 } else if let Err(reason) = close_document(app, uid) {
@@ -187,6 +187,19 @@ struct Answered {
     doc: Arc<Presentation>,
     /// Don't Save: its recovery files go when the Quit commits.
     discard: bool,
+    /// The staged take that existed when this answer was given, so a successor take is not
+    /// discarded by an earlier answer.
+    take: Option<u64>,
+}
+
+fn take_instance_for(app: &SlideApp, uid: u64) -> Option<u64> {
+    app.show
+        .as_ref()
+        .filter(|show| {
+            show.has_unsaved_take()
+                && (show.doc_uid != 0 && show.doc_uid == uid || show.doc_uid == 0 && app.session.active().is_some_and(|d| d.uid == uid))
+        })
+        .map(|show| show.instance)
 }
 
 impl SlideApp {
@@ -222,7 +235,7 @@ impl SlideApp {
             .documents()
             .iter()
             .filter(|doc| doc.is_dirty())
-            .map(|doc| Answered { uid: doc.uid, doc: doc.doc.clone(), discard: true })
+            .map(|doc| Answered { uid: doc.uid, doc: doc.doc.clone(), discard: true, take: take_instance_for(self, doc.uid) })
             .collect();
         if let Some(closing) = self.dialogs.closing.as_mut() {
             closing.answered = answers;
@@ -254,11 +267,11 @@ impl Closing {
     }
 
     /// Whether the guard holds a completed, uncancelled Quit decision to discard `uid`.
-    pub(crate) fn discarded_document(&self, uid: u64) -> bool {
+    pub(crate) fn discarded_document(&self, uid: u64, take: Option<u64>) -> bool {
         self.scope == CloseScope::Quit
             && self.guard.is_finished()
             && !self.guard.is_cancelled()
-            && self.answered.iter().any(|answer| answer.uid == uid && answer.discard)
+            && self.answered.iter().any(|answer| answer.uid == uid && answer.discard && answer.take == take)
     }
 
     /// Whether every currently dirty document has an unchanged answer in this Quit guard.
@@ -298,7 +311,7 @@ fn completion_step(app: &mut SlideApp, closing: &mut Closing) -> Option<GuardSte
                 }
             } else {
                 if let Some(doc) = live {
-                    closing.answered.push(Answered { uid, doc, discard: false });
+                    closing.answered.push(Answered { uid, doc, discard: false, take: None });
                 }
                 closing.guard.saved()
             }
