@@ -110,6 +110,7 @@ pub(super) fn chart_data(s: &mut Session, p: &Value) -> Result<Value> {
             .collect()
     });
     with_chart(s, p, "chart.data", |c| {
+        let before = c.clone();
         if let Some(cs) = &cats {
             c.categories = cs.clone();
         }
@@ -130,7 +131,11 @@ pub(super) fn chart_data(s: &mut Session, p: &Value) -> Result<Value> {
                 })
                 .collect();
         }
-        c.raw = None;
+        // Keep the imported part (formats, text sizes, automatic title) when it can take the data.
+        match deckcraft_pptx::replace_chart_data(&before, c) {
+            Some(patched) => *c = patched,
+            None => c.raw = None,
+        }
         Ok(())
     })
 }

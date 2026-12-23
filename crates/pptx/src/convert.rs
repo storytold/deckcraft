@@ -1387,7 +1387,7 @@ fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut
     changed
 }
 
-fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
+pub(crate) fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
     let mut out = dm_chart::Chart {
         kind: chart_type_from(c.kind),
         title: c.title,

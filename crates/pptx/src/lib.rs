@@ -9,9 +9,11 @@
 
 mod audio;
 mod cfb;
+mod chart_patch;
 mod convert;
 mod xml;
 
+pub use chart_patch::replace_chart_data;
 pub use craft_pptx::MAX_TAG_BYTES;
 /// The bounded XML reader the importer uses, for callers that read kept fragments (a shape's
 /// 3-D settings) instead of scanning strings.
