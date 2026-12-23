@@ -789,7 +789,7 @@ struct ClipVertex {
 
 /// Clip every mesh triangle to the convex quad of the padded picture destination, interpolating
 /// positions and texture coordinates so negative crop stays padding during recorded playback.
-fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mesh {
+pub(crate) fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mesh {
     let area = (0..4)
         .map(|i| {
             let a = quad[i];

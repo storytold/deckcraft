@@ -424,6 +424,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }
+        let clip = st.as_ref().and_then(|s| s.clip);
         let (opacity, to_screen): (f64, Box<dyn Fn(Point) -> Pos2>) = match st.clone() {
             Some(s) => {
                 // Shape-local animation first, then the slide mapping, then the slide-space
@@ -449,7 +450,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, &to_screen)));
+        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, clip, &to_screen)));
     }
     let _ = (ptr, editing);
     layers
@@ -588,10 +589,22 @@ pub(crate) fn masked_overlay(
 }
 
 /// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
-pub(crate) fn cameo_mask(shape: &Shape, x: Xfrm, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
+pub(crate) fn cameo_mask_with_clip(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
     let fills = cameo_fills(shape, x.w, x.h);
     let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
+    let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
     (!mesh.is_empty()).then_some(mesh)
+}
+
+fn clip_live_mesh(mesh: &egui::Mesh, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
+    let Some([l, t, r, b]) = clip else { return mesh.clone() };
+    let quad = [
+        to_screen(Point::new(l * x.w, t * x.h)),
+        to_screen(Point::new(r * x.w, t * x.h)),
+        to_screen(Point::new(r * x.w, b * x.h)),
+        to_screen(Point::new(l * x.w, b * x.h)),
+    ];
+    crate::media::clip_mesh_to_quad(mesh, quad)
 }
 
 /// The first mesh among paint shapes (a Cameo's backing), used as overlay mask geometry.
@@ -642,14 +655,29 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
 
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
-fn paint_cameo(painter: &egui::Painter, texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) {
-    painter.extend(cameo_shapes(texture, shape, x, opacity, to_screen));
+fn paint_cameo(
+    painter: &egui::Painter,
+    texture: &TextureHandle,
+    shape: &Shape,
+    x: Xfrm,
+    opacity: f64,
+    clip: Option<[f64; 4]>,
+    to_screen: &dyn Fn(Point) -> Pos2,
+) {
+    painter.extend(cameo_shapes(texture, shape, x, opacity, clip, to_screen));
 }
 
 /// The live frame in one Cameo as paint shapes: a dark backing over the Camera Shape's own
 /// triangles, then the textured mesh. Holes in the Camera Shape (Donut, Frame) stay unpainted in
 /// both meshes.
-fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Vec<egui::Shape> {
+fn cameo_shapes(
+    texture: &TextureHandle,
+    shape: &Shape,
+    x: Xfrm,
+    opacity: f64,
+    clip: Option<[f64; 4]>,
+    to_screen: &dyn Fn(Point) -> Pos2,
+) -> Vec<egui::Shape> {
     let fills = cameo_fills(shape, x.w, x.h);
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
@@ -660,6 +688,7 @@ fn cameo_shapes(texture: &TextureHandle, shape: &Shape, x: Xfrm, opacity: f64, t
         _ => [0.0; 4],
     };
     let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
     if mesh.is_empty() {
         return vec![];
     }
@@ -684,9 +713,10 @@ pub(crate) fn paint_cameo_clipped(
     shape: &Shape,
     x: Xfrm,
     opacity: f64,
+    clip: Option<[f64; 4]>,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) {
-    paint_cameo(painter, texture, shape, x, opacity, to_screen);
+    paint_cameo(painter, texture, shape, x, opacity, clip, to_screen);
 }
 
 /// One filled group of the Camera Shape's outline: its contours in shape-local space (`0..w`,
