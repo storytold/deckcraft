@@ -648,6 +648,11 @@ impl Show {
         self.record && !self.recording_preview
     }
 
+    /// New capture invalidates any cached close-retry payload: it describes older work only.
+    fn invalidate_detached_recovery(&mut self) {
+        self.detached_recovery = None;
+    }
+
     /// The red Record button starts capture: restart the clocks and empty the take's buffers.
     /// Record that narration capture is muted; `elapsed` is the take's active recording clock,
     /// so a pause between mute and unmute is not counted as muted time.
@@ -701,6 +706,7 @@ impl Show {
             return;
         }
         self.mic_tried = true;
+        self.invalidate_detached_recovery();
         self.mic_first_samples = None;
         self.mic_silence_done = false;
         match mic.as_deref_mut() {
@@ -724,12 +730,14 @@ impl Show {
     /// Shared recording-start transition for control-channel takes: initializes the Record view
     /// status/timer and capture state together.
     pub(crate) fn start_take(&mut self, now: f64) {
+        self.invalidate_detached_recovery();
         let mut rec = std::mem::take(&mut self.record_view);
         rec.start(self, now);
         self.record_view = rec;
     }
 
     pub(crate) fn begin_recording(&mut self, now: f64) {
+        self.invalidate_detached_recovery();
         self.step_start = now;
         self.slide_start = now;
         self.step_end = now;
@@ -756,6 +764,7 @@ impl Show {
 
     /// Hold the slide clocks while the recording is paused, shifting them on resume.
     pub(crate) fn pause_recording(&mut self, now: f64) {
+        self.invalidate_detached_recovery();
         self.capturing = false;
         if self.record_paused_at.is_none() {
             self.record_paused_at = Some(now);
@@ -765,6 +774,7 @@ impl Show {
 
     pub(crate) fn resume_recording(&mut self, now: f64) {
         let Some(at) = self.record_paused_at.take() else { return };
+        self.invalidate_detached_recovery();
         self.capturing = true;
         let dt = (now - at).max(0.0);
         let moved = self.pause_slide.take().is_some_and(|held| held != self.state.slide);
