@@ -289,3 +289,15 @@ fn chart_data_keeps_a_workbook_a_kept_part_still_reaches() {
         assert!(kept.parts.iter().any(|p| p.bytes == WORKBOOK), "{target}: the drawing lost its workbook: {:?}", kept.parts);
     }
 }
+
+/// Import drops bytes over its budget; a kept part's relationships are then unknown.
+#[test]
+fn chart_data_keeps_the_workbook_when_a_kept_parts_relationships_are_unknown() {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    let mut old = first_chart(&deck_with_drawing_using_workbook(&chart, "../embeddings/Microsoft_Excel_Worksheet1.xlsx"));
+    for p in old.kept.parts.iter_mut().filter(|p| p.name.ends_with(".rels")) {
+        p.bytes.clear();
+    }
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(patched.kept.parts.iter().any(|p| p.bytes == WORKBOOK), "{:?}", patched.kept.parts);
+}

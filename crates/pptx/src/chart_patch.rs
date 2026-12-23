@@ -88,6 +88,10 @@ fn reached(kept: &ChartKept, stale: &[String]) -> HashSet<String> {
     let mut queue: Vec<String> = parts.keys().filter(|n| !stale.contains(n) || used.contains(*n)).cloned().collect();
     while let Some(source) = queue.pop() {
         let Some(rels) = parts.get(&normalize(&rels_path(&source))) else { continue };
+        // Over the import byte budget the bytes are missing: what this part needs is unknown.
+        if rels.is_empty() {
+            used.extend(stale.iter().cloned());
+        }
         for r in Rels::parse(rels, &source).list.into_iter().filter(|r| !r.external) {
             let target = normalize(&r.target);
             if used.insert(target.clone()) && stale.contains(&target) {
