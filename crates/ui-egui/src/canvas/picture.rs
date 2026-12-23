@@ -208,11 +208,24 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             }
             // The live stack paints upper shapes in slide-sized overlays. Pasteboard content
             // above the camera is outside those overlays, so take it from a full base render
-            // that does not skip upper shapes, and keep the skipped slide area.
-            if !upper_skip.is_empty() && region.beyond((size.0, size.1)) {
-                let (full, _) = render(region, &[]);
-                copy_pasteboard_from_full(&mut image, &full, region, (size.0, size.1));
+            // that does not skip upper shapes, and keep the skipped slide area. The full render
+            // also measures skipped upper text so its overflow can expand the region.
+            if !upper_skip.is_empty() {
+                let (full, full_drawn) = render(region, &[]);
                 picture.canvas_renders += 1;
+                drawn = drawn.union(full_drawn);
+                let expanded = region_for(source.estimate.union(source.drawn).union(drawn));
+                if !region.contains(&expanded) {
+                    region = expanded;
+                    let (skip_img, skip_drawn) = render(region, &upper_skip);
+                    image = skip_img;
+                    drawn = drawn.union(skip_drawn);
+                    let (full2, _) = render(region, &[]);
+                    copy_pasteboard_from_full(&mut image, &full2, region, (size.0, size.1));
+                    picture.canvas_renders += 2;
+                } else if region.beyond((size.0, size.1)) {
+                    copy_pasteboard_from_full(&mut image, &full, region, (size.0, size.1));
+                }
             }
             let revision = revision_of(region);
             source.drawn = source.drawn.union(drawn);
