@@ -660,6 +660,23 @@ impl Show {
         self.take_save_failed = false;
     }
 
+    /// Detect a slide reorder/replacement while a take is staged, not only at final save, so a
+    /// temporary order change cannot be hidden by restoring the deck before Stop.
+    pub(crate) fn check_take_slide_identity(&mut self, doc: &Presentation) {
+        if self.recording_preview || !(self.rehearse || (self.record && (self.capturing || self.record_view.captured))) {
+            return;
+        }
+        if self.take_slides.iter().enumerate().any(|(i, id)| doc.slides.get(i).map(|s| s.id) != Some(*id)) {
+            self.take_slide_mismatch = true;
+        }
+        if let Some(current) = doc.slides.get(self.current_slide) {
+            self.bind_take_slide(doc, self.current_slide);
+            if self.take_slide_ids.get(&self.current_slide).is_some_and(|id| *id != current.id) {
+                self.take_slide_mismatch = true;
+            }
+        }
+    }
+
     /// Bind a captured slide index to the slide identity current when it was captured.
     pub(crate) fn bind_take_slide(&mut self, doc: &Presentation, slide: usize) {
         if let Some(current) = doc.slides.get(slide) {

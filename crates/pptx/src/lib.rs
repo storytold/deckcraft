@@ -514,11 +514,15 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
     let Some(list) = pres_el.child(craft_xml::Local("sldIdLst")) else {
         return;
     };
-    for (i, s) in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES).enumerate() {
+    let mut imported = 0usize;
+    for s in list.children(craft_xml::Local("sldId")).take(MAX_SLIDE_ENTRIES) {
         let Some(target) = s.attr_local("r:id").and_then(|rid| pres_rels.target(rid)).map(str::to_string) else { continue };
         let Ok(Some(sb)) = pkg.read_limited(&target, craft_pptx::MAX_XML_PART as u64) else { continue };
         let Ok(se) = craft_drawingml::xmlx::parse(&sb) else { continue };
-        if need_ole && pres.slides.get(i).is_some_and(|sl| has_unpreviewed_ole_shapes(&sl.shapes)) {
+        let i = imported;
+        imported += 1;
+        let Some(slide_arc) = pres.slides.get_mut(i) else { break };
+        if need_ole && has_unpreviewed_ole_shapes(&slide_arc.shapes) {
             apply_ole_vml_previews(&mut pkg, &target, &se, pres, i);
         }
         apply_cameo_marks(&mut pkg, &target, &se, pres, i);

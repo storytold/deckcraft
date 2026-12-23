@@ -75,6 +75,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         return;
     };
     let Some(mut show) = app.show.take() else { return };
+    show.check_take_slide_identity(&doc);
     let now = show.clock(frame::clock(&ctx));
     show.observe_visible_frame(now, web_time::Instant::now());
     show.drain_pending_narration(app.services.mic.as_deref_mut());
