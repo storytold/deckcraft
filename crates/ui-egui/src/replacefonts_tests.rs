@@ -66,7 +66,13 @@ fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history(
         let mut h = harness();
         let from = run_font(&h).unwrap();
         add_font_document(&mut h);
+        // Give each document a nonempty Redo stack so the snapshot can detect a stale change to it.
         command(&mut h, "window.next", json!({"index": 0}));
+        command(&mut h, "edit.undo", json!({}));
+        command(&mut h, "window.next", json!({"index": 1}));
+        command(&mut h, "edit.undo", json!({}));
+        command(&mut h, "window.next", json!({"index": 0}));
+        assert!(h.state().session.documents().iter().all(|doc| !doc.history.redo.is_empty()), "{departure}");
         open_replace(&mut h, &from, "Lato");
         match departure {
             "switch" => {
