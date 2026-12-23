@@ -219,7 +219,7 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
     let (target, targets) = command_space_targets(s, p, "shape.move", relative)?;
     edit_command_positions(s, &target, "shape.move", &targets, |sh| {
         let delta = if relative {
-            let origin = sh.slide_origin();
+            let origin = sh.slide_position(deckcraft_geom::Point::new(ax.unwrap_or(sh.xfrm.x), ay.unwrap_or(sh.xfrm.y)));
             let bounded = |pos: f64, delta: f64| {
                 let next = pos + delta;
                 let limited = clamp_pos(next);

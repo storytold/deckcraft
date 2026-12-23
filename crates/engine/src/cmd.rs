@@ -607,8 +607,8 @@ impl CommandSpaceTarget {
         if [b.x0, b.y0, b.x1, b.y1].iter().all(|v| v.is_finite()) { Ok(b) } else { Err(bad(cmd, "the object's slide-space bounds are not finite")) }
     }
 
-    pub fn slide_origin(&self) -> deckcraft_geom::Point {
-        self.to_slide * deckcraft_geom::Point::new(self.xfrm.x, self.xfrm.y)
+    pub fn slide_position(&self, position: deckcraft_geom::Point) -> deckcraft_geom::Point {
+        self.to_slide * position
     }
 
     pub fn local_delta(&self, cmd: &str, dx: f64, dy: f64) -> Result<deckcraft_geom::Vec2> {

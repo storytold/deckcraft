@@ -1607,6 +1607,29 @@ fn grouped_align_then_nudge_keeps_large_local_positions_and_slide_limits() {
 }
 
 #[test]
+fn mixed_absolute_and_relative_moves_bound_the_replacement_position() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    for mut params in [
+        json!({"x": 0, "dx": 10}),
+        json!({"y": 0, "dy": -10}),
+        json!({"x": 0, "y": 0, "dx": 10, "dy": -10}),
+        json!({"x": -99999, "y": 99999, "dx": -10, "dy": 10}),
+    ] {
+        s.execute("shape.move", &json!({"ids": [id], "x": 99999, "y": -99999})).unwrap();
+        let before = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().xfrm.unwrap();
+        let expected = deckcraft_geom::Point::new(
+            (params["x"].as_f64().unwrap_or(before.x) + params["dx"].as_f64().unwrap_or(0.0)).clamp(-100_000.0, 100_000.0),
+            (params["y"].as_f64().unwrap_or(before.y) + params["dy"].as_f64().unwrap_or(0.0)).clamp(-100_000.0, 100_000.0),
+        );
+        params["ids"] = json!([id]);
+        s.execute("shape.move", &params).unwrap();
+        let after = s.doc().unwrap().shape(ShapeId(id as u32)).unwrap().xfrm.unwrap();
+        assert!((deckcraft_geom::Point::new(after.x, after.y) - expected).hypot() < 1e-6, "{params}: {after:?}");
+    }
+}
+
+#[test]
 fn command_space_overlap_ignores_locked_targets() {
     for locked_group in [false, true] {
         for (command, mut params) in [
