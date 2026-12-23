@@ -75,6 +75,35 @@ fn distribute_uses_its_default_until_a_scope_is_explicitly_chosen() {
 }
 
 #[test]
+fn an_explicit_scope_does_not_follow_matching_shape_ids_into_another_document() {
+    for label in ["Distribute Horizontally", "Distribute Vertically"] {
+        let (mut h, ids) = harness(&[0, 1]);
+        let original = h.state().session.active().unwrap().uid;
+        let original_index = h.state().session.active_index().unwrap();
+        let before = [pos(&h, ids[0]), pos(&h, ids[1])];
+        pick(&mut h, "Align Selected Objects");
+        h.state_mut().run("file.new", json!({})).unwrap();
+        h.state_mut().run("slide.new", json!({"layout": "blank"})).unwrap();
+        let other: Vec<u32> = [[100, 100], [300, 200], [500, 250]]
+            .into_iter()
+            .map(|[x, y]| {
+                h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [x, y, 80, 60]})).unwrap()["id"].as_u64().unwrap() as u32
+            })
+            .collect();
+        h.state_mut().run("selection.select", json!({"ids": &other[..2]})).unwrap();
+        assert_ne!(h.state().session.active().unwrap().uid, original);
+        assert_eq!(h.state().session.active().unwrap().selection.shapes, ids[..2]);
+        h.run_steps(3);
+        pick(&mut h, label);
+        assert_ne!([pos(&h, ids[0]), pos(&h, ids[1])], before, "the new document must use its default distribution scope");
+        h.state_mut().session.set_active(original_index);
+        h.run_steps(3);
+        pick(&mut h, label);
+        assert_eq!([pos(&h, ids[0]), pos(&h, ids[1])], before, "the original document retains its explicit selection scope");
+    }
+}
+
+#[test]
 fn the_choice_stays_until_the_selection_changes() {
     let (mut h, ids) = harness(&[0, 1]);
     let initial = marked(&mut h);

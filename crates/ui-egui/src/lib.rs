@@ -265,7 +265,7 @@ pub struct SlideApp {
     updates_rt: updates_ui::Runtime,
     /// Selection pane: folded groups and the Shift-run anchor.
     pub selpane: selpane::State,
-    pub(crate) align_to: Option<(Vec<deckcraft_model::ShapeId>, bool)>,
+    pub(crate) align_to: Option<(u64, Vec<deckcraft_model::ShapeId>, bool)>,
     /// The second document window, while open.
     pub doc_window: Option<doc_window::DocWindow>,
     /// Slide Sorter's folded sections and inline editing state.
