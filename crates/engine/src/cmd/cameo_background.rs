@@ -301,6 +301,7 @@ fn image_data(p: &Value, cmd: &str) -> Result<Option<(String, String, Vec<u8>)>>
         return Err(bad(cmd, "`imageData` must be a PNG or JPEG"));
     };
     header_dimensions(&bytes, "`imageData`", cmd)?;
+    image::load_from_memory(&bytes).map_err(|e| bad(cmd, format!("`imageData` could not be decoded: {e}")))?;
     Ok(Some((format!("cameo-background.{ext}"), mime.to_string(), bytes)))
 }
 
