@@ -183,7 +183,7 @@ pub(super) fn ui(
 
     let mut swatches = Vec::with_capacity(INK_COLORS.len());
     for (i, ink_name) in INK_NAMES.iter().enumerate() {
-        let name = format!("Ink colour {}", i + 1);
+        let name = format!("Ink colour {} {ink_name}", i + 1);
         let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
         let selected = rec.ink.color == i;
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));

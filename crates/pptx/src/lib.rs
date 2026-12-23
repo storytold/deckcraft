@@ -874,6 +874,11 @@ fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut us
 
 fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
     let Ok(el) = craft_drawingml::xmlx::parse(bytes) else { return };
+    let pic_ids: Vec<Option<u32>> = el
+        .find_all(craft_xml::Local("pic"))
+        .take(10_000)
+        .map(|pic| pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")))
+        .collect();
     for (pic_index, pic) in el.find_all(craft_xml::Local("pic")).take(10_000).enumerate() {
         let id = pic.child(craft_xml::Local("nvPicPr")).and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"));
         let Some(id) = id else { continue };
@@ -971,7 +976,8 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
             })
         });
         let cameo = deckcraft_model::Cameo { live: true, raw: Some(raw), background, ..Default::default() };
-        if !set_cameo_by_id(shapes, id, cameo.clone()) {
+        let duplicate_id = pic_ids.iter().filter(|other| **other == Some(id)).count() > 1;
+        if duplicate_id || !set_cameo_by_id(shapes, id, cameo.clone()) {
             // The reader keeps a valid in-range cNvPr id, but assigns fresh model IDs when the
             // file id is 0/1, out of range or duplicated on the part. Pictures preserve XML
             // order, so restore by the picture's ordinal in the slide.

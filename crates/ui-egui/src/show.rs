@@ -980,6 +980,7 @@ impl Show {
                 self.step_end = now;
             }
             ShowAction::Slide(i) => {
+                self.invalidate_detached_recovery();
                 self.ended = false;
                 // The next canvas pass has the current room and restores fit before painting.
                 self.zoomed = false;
@@ -1434,6 +1435,7 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
+    show.invalidate_detached_recovery();
     // The device may open long after `start()` returned; preserve the active time before the
     // first captured samples as leading silence so speech stays aligned with the take clock.
     let leading = match show.mic_first_samples.take() {
