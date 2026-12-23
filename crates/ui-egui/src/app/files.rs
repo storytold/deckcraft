@@ -253,10 +253,13 @@ impl SlideApp {
             "gif" => ("gif", "gif", false),
             other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
         };
-        if !matches!(format, "png" | "jpeg")
-            && let Err(message) = self.commit_take_before_save(Some(uid))
-        {
-            return self.file_failure(message);
+        if !matches!(format, "png" | "jpeg") {
+            if self.take_staged_for(uid) && !self.host.files().browser_saves() {
+                return self.file_failure("Finish or discard the recording before exporting".into());
+            }
+            if let Err(message) = self.commit_take_before_save(Some(uid)) {
+                return self.file_failure(message);
+            }
         }
         let Some((doc, slide, title)) = self.session.active().map(|d| (d.doc.clone(), d.selection.slide, d.title())) else {
             return SaveOutcome::Failed("no presentation is open".into());
@@ -507,6 +510,10 @@ impl SlideApp {
             .and_then(|show| if show.doc_uid == 0 { self.session.active().map(|doc| doc.uid) } else { Some(show.doc_uid) });
         if take_doc.is_some_and(|uid| self.document_save_pending(uid)) {
             self.set_status("A save of this presentation is still waiting");
+            return false;
+        }
+        if take_doc.is_some_and(|uid| self.save_needs_picker(uid)) {
+            self.set_status("Finish or discard the recording before Save As");
             return false;
         }
         if let Err(message) = self.commit_take_before_save(None) {
@@ -978,6 +985,25 @@ impl SlideApp {
         Ok(())
     }
 
+    fn take_staged_for(&self, uid: u64) -> bool {
+        let Some(show) = self.show.as_ref().filter(|show| show.has_unsaved_take()) else {
+            return false;
+        };
+        if show.doc_uid != 0 { show.doc_uid == uid } else { self.session.active().is_some_and(|doc| doc.uid == uid) }
+    }
+
+    /// Whether saving this document on this host will open a picker that can be cancelled.
+    fn save_needs_picker(&self, uid: u64) -> bool {
+        if self.host.files().browser_saves() {
+            return false;
+        }
+        self.session
+            .documents()
+            .iter()
+            .find(|doc| doc.uid == uid)
+            .is_some_and(|doc| doc.path.is_none() || save_target(doc.path.as_deref(), &doc.title()).2.is_some())
+    }
+
     /// Saves the named document without changing which document the user is viewing.
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
@@ -986,6 +1012,11 @@ impl SlideApp {
         crate::show::record::flush_record_notes(self);
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
+        }
+        if self.take_staged_for(uid) && self.save_needs_picker(uid) {
+            let outcome = self.file_failure("Finish or discard the recording before Save As".into());
+            self.save_settled(uid, outcome.clone());
+            return outcome;
         }
         if let Err(message) = self.commit_take_before_save(Some(uid)) {
             let outcome = SaveOutcome::Failed(message);

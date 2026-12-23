@@ -283,6 +283,29 @@ fn quit_dialog_commits_a_staged_take_before_prompting() {
     assert!(crate::dialogs::top_dialog(&h.ctx).is_some(), "the take makes the document prompt");
 }
 
+/// A staged take keeps the Record session when Save, Save All or a non-image export would open
+/// a cancellable picker.
+#[test]
+fn a_staged_take_survives_a_refused_picker_save() {
+    let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), Services::default());
+    let uid = app.session.active().expect("deck").uid;
+    app.session.execute("slide.new", &json!({})).unwrap();
+    let doc = app.session.active().unwrap().doc.clone();
+    let mut show = Show::new(&doc, 0, false, false);
+    show.doc_uid = uid;
+    show.record = true;
+    show.record_view.captured = true;
+    show.timings = vec![(0, 1.0)];
+    app.show = Some(show);
+    assert!(matches!(app.save_document(uid), crate::app::files::SaveOutcome::Failed(_)), "Save refuses an untitled picker");
+    assert!(app.show.is_some(), "the Record session stays open after Save is refused");
+    assert!(!app.save_all(), "Save All refuses the same picker");
+    assert!(app.show.is_some(), "the Record session stays open after Save All is refused");
+    assert!(!app.export_as("pdf", json!({})), "a non-image export refuses the picker");
+    assert!(app.show.is_some(), "the Record session stays open after export is refused");
+    assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "the take was not committed");
+}
+
 /// Save All refuses to lose a staged take while its document already has a save pending.
 #[test]
 fn save_all_refuses_while_the_take_documents_save_is_pending() {
