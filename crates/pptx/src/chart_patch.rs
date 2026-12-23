@@ -2,10 +2,11 @@
 //! model holds, so number formats, text sizes and an automatic title would be lost.
 
 use craft_drawingml::{chart as cd_chart, xmlx};
-use craft_opc::normalize;
+use craft_opc::{Rels, normalize, rels_path};
 use craft_xml::{El, Local, Node};
 use deckcraft_model::Chart;
-use std::collections::HashMap;
+use deckcraft_model::chart::ChartKept;
+use std::collections::{HashMap, HashSet};
 
 /// `new` (that is `old` with other series names, values or categories) written into `old`'s kept
 /// chart part. `None` when the part can't take it: there is none, the model already differs from
@@ -68,15 +69,33 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     out.raw = Some(xml);
     out.kept.clone_from(&old.kept);
     // Part names are compared the way the writer does (case-insensitive, no leading `/`), and a part
-    // that another relationship of the chart still reaches stays.
+    // that another relationship of the chart or of a kept part still reaches stays.
     let stale: Vec<String> = out.kept.rels.iter().filter(|r| !r.external && workbook.contains(&r.id)).map(|r| normalize(&r.part)).collect();
     out.kept.rels.retain(|r| !workbook.contains(&r.id));
-    let used: Vec<String> = out.kept.rels.iter().filter(|r| !r.external).map(|r| normalize(&r.part)).collect();
+    let used = reached(&out.kept, &stale);
     out.kept.parts.retain(|p| {
         let name = normalize(&p.name);
         !stale.contains(&name) || used.contains(&name)
     });
     Some(out)
+}
+
+/// The parts `kept` still reaches: from the chart's relationships and from the own `.rels` of every
+/// kept part. A `stale` part's `.rels` count only once something else reaches it.
+fn reached(kept: &ChartKept, stale: &[String]) -> HashSet<String> {
+    let parts: HashMap<String, &[u8]> = kept.parts.iter().map(|p| (normalize(&p.name), p.bytes.as_slice())).collect();
+    let mut used: HashSet<String> = kept.rels.iter().filter(|r| !r.external).map(|r| normalize(&r.part)).collect();
+    let mut queue: Vec<String> = parts.keys().filter(|n| !stale.contains(n) || used.contains(*n)).cloned().collect();
+    while let Some(source) = queue.pop() {
+        let Some(rels) = parts.get(&normalize(&rels_path(&source))) else { continue };
+        for r in Rels::parse(rels, &source).list.into_iter().filter(|r| !r.external) {
+            let target = normalize(&r.target);
+            if used.insert(target.clone()) && stale.contains(&target) {
+                queue.push(target);
+            }
+        }
+    }
+    used
 }
 
 /// Removes the links to the embedded workbook, also those inside `mc:AlternateContent`, and

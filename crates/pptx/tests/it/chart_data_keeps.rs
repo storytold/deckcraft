@@ -246,3 +246,46 @@ fn chart_data_drops_a_workbook_whose_name_differs_by_case() {
     let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
     assert!(patched.kept.rels.is_empty() && patched.kept.parts.is_empty(), "{:?}", patched.kept);
 }
+
+/// `deck_with_workbook` plus a kept drawing whose own relationship targets the workbook as `target`.
+fn deck_with_drawing_using_workbook(chart: &str, target: &str) -> Vec<u8> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(deck_with_workbook(chart))).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        let mut data = vec![];
+        f.read_to_end(&mut data).expect("read");
+        if name == "ppt/charts/_rels/chart1.xml.rels" {
+            let drawing = r#"<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartUserShapes" Target="../drawings/drawing1.xml"/></Relationships>"#;
+            data = String::from_utf8(data).expect("rels").replacen("</Relationships>", drawing, 1).into_bytes();
+        }
+        out.start_file(&name, opts).expect("start");
+        out.write_all(&data).expect("write");
+    }
+    out.start_file("ppt/drawings/drawing1.xml", opts).expect("drawing");
+    out.write_all(br#"<c:userShapes xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>"#).expect("drawing bytes");
+    out.start_file("ppt/drawings/_rels/drawing1.xml.rels", opts).expect("drawing rels");
+    let rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="{target}"/></Relationships>"#
+    );
+    out.write_all(rels.as_bytes()).expect("drawing rels bytes");
+    out.finish().expect("finish").into_inner()
+}
+
+/// A kept part that uses the workbook itself keeps it; only the chart's own link goes.
+#[test]
+fn chart_data_keeps_a_workbook_a_kept_part_still_reaches() {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    for target in ["../embeddings/Microsoft_Excel_Worksheet1.xlsx", "../Embeddings/MICROSOFT_EXCEL_WORKSHEET1.XLSX"] {
+        let src = deck_with_drawing_using_workbook(&chart, target);
+        let (saved, xml) = edit(&src, json!({"series": [{"name": "Q2", "values": [1.0, 2.0, 3.0]}]}));
+        assert!(!xml.contains("externalData"), "{xml}");
+        let (_, rels) = workbook_parts(&saved);
+        assert!(!rels.contains("embeddings") && rels.contains("drawing"), "{rels}");
+        let kept = first_chart(&saved).kept;
+        assert!(kept.parts.iter().any(|p| p.bytes == WORKBOOK), "{target}: the drawing lost its workbook: {:?}", kept.parts);
+    }
+}
