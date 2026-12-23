@@ -220,6 +220,18 @@ impl Session {
         true
     }
 
+    /// Cancels an ordinary shape transform on Escape. Other tools keep their own key handling.
+    pub(crate) fn cancel_shape_drag(&mut self) -> bool {
+        if !matches!(
+            self.tool.drag,
+            Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::LineEnd { .. } | Drag::Rotate { .. } | Drag::Adjust { .. } | Drag::Warp { .. })
+        ) {
+            return false;
+        }
+        self.cancel_drag();
+        true
+    }
+
     /// Abandons the pointer drag in progress, as a cancelled press does: ends the drag without committing it, clears
     /// its previews, puts back the document and selection saved at the press, and adds no undo step.
     pub fn cancel_drag(&mut self) {
@@ -229,6 +241,8 @@ impl Session {
         self.tool.preview = None;
         self.tool.marquee = None;
         self.tool.guides.clear();
+        self.tool.sites.clear();
+        self.tool.glue = None;
         self.tool.path_preview.clear();
         self.tool.path_closing = false;
         self.tool.ink_preview.clear();

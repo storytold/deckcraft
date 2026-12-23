@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Replace",
             ["Home", "Editing"],
             None,
-            "{text, with, matchCase?, wholeWords?, at?: a text.find match (replace just that one; default: replace all)} → {replaced}",
+            "{text, with, matchCase?, wholeWords?, at?: a text.find match (omitted/null: replace all)} → {replaced}. A non-null at must be a valid complete location (shape is required; null means speaker notes); malformed or partial targets are refused before any edit.",
             has_doc,
             replace
         ),
@@ -159,33 +159,75 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(Value::Array(out))
 }
 
+#[derive(Clone, Copy)]
+struct Target {
+    slide: usize,
+    loc: Loc,
+    para: usize,
+    start: usize,
+    end: Option<usize>,
+}
+
+impl Target {
+    fn from(p: &Value) -> Result<Option<Self>> {
+        let Some(v) = p.get("at").filter(|v| !v.is_null()) else {
+            return Ok(None);
+        };
+        if !v.is_object() {
+            return Err(bad("text.replace", "`at` must be an object or null"));
+        }
+        let index = |value: Option<&Value>, key: &str| {
+            value
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| bad("text.replace", format!("`at.{key}` must be a nonnegative integer index")))
+        };
+        let shape = match v.get("shape") {
+            None => return Err(bad("text.replace", "`at.shape` is required; use null for speaker notes")),
+            Some(Value::Null) => None,
+            Some(value) => Some(
+                value.as_u64().filter(|id| u32::try_from(*id).is_ok()).ok_or_else(|| bad("text.replace", "`at.shape` must be a shape ID or null"))?,
+            ),
+        };
+        let cell = match v.get("cell") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(c)) if c.len() == 2 => Some((index(c.first(), "cell[0]")?, index(c.get(1), "cell[1]")?)),
+            Some(_) => return Err(bad("text.replace", "`at.cell` must contain exactly two integer indices or be null")),
+        };
+        if cell.is_some() && shape.is_none() {
+            return Err(bad("text.replace", "`at.cell` requires a shape ID"));
+        }
+        let start = index(v.get("start"), "start")?;
+        let end = v.get("end").map(|value| index(Some(value), "end")).transpose()?;
+        if end.is_some_and(|end| end < start) {
+            return Err(bad("text.replace", "`at.end` must not precede `at.start`"));
+        }
+        Ok(Some(Self { slide: index(v.get("slide"), "slide")?, loc: Loc { shape, cell }, para: index(v.get("para"), "para")?, start, end }))
+    }
+}
+
 fn replace(s: &mut Session, p: &Value) -> Result<Value> {
     let o = Opts::from(p, "text.replace")?;
     let with = str_param(p, "with").unwrap_or("").to_string();
-    let at = p.get("at").filter(|v| v.is_object()).map(|v| -> Result<(usize, Loc, usize, usize)> {
-        let n = |k: &str| v.get(k).and_then(Value::as_u64).map(|x| x as usize).ok_or_else(|| bad("text.replace", format!("`at` needs `{k}`")));
-        let cell = v.get("cell").and_then(Value::as_array).and_then(|c| Some((c.first()?.as_u64()? as usize, c.get(1)?.as_u64()? as usize)));
-        Ok((n("slide")?, Loc { shape: v.get("shape").and_then(Value::as_u64), cell }, n("para")?, n("start")?))
-    });
-    let at = at.transpose()?;
+    let at = Target::from(p)?;
     let count = s.edit(|doc, _| {
         let mut count = 0;
         for (i, slp) in doc.slides.iter_mut().enumerate() {
-            if at.is_some_and(|a| a.0 != i) {
+            if at.is_some_and(|a| a.slide != i) {
                 continue;
             }
             let mut sl = (**slp).clone();
             let mut changed = 0;
             bodies(&mut sl, &mut |loc, t| {
-                if at.is_some_and(|a| a.1 != loc) {
+                if at.is_some_and(|a| a.loc != loc) {
                     return;
                 }
                 for (pi, para) in t.paragraphs.iter_mut().enumerate() {
-                    if at.is_some_and(|a| a.2 != pi) {
+                    if at.is_some_and(|a| a.para != pi) {
                         continue;
                     }
                     for (a, b) in para_matches(para, &o).into_iter().rev() {
-                        if at.is_some_and(|x| x.3 != a) {
+                        if at.is_some_and(|x| x.start != a || x.end.is_some_and(|end| end != b)) {
                             continue;
                         }
                         splice(para, a, b, &with);

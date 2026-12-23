@@ -146,3 +146,7 @@ rect, text}`, `shape.connect {from, to, preset}`, `shape.freeform {points, close
 `chart.*` (`chart.options {textColor}` colours a chart's title, axes, legend and labels), `table.*`, `file.export {path, layout}` (PDF) or `{path, width, secondsPerSlide, loop}`
 (GIF). `deckcraft-cli describe COMMAND` prints any
 command's parameters.
+
+`add_slide` and `slide.new` reject nonempty text when the layout has no matching placeholder.
+For example, Blank accepts neither title nor body text, and Title Only accepts just a title.
+The error identifies the unsupported field and no slide is added. Empty strings are allowed.

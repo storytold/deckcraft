@@ -350,7 +350,12 @@ pub fn level_style(ctx: &Ctx, shape: &Shape, level: u8) -> LevelStyle {
         out.run.inherit(&r);
     }
     add(&mut out, master_list_style(ctx, shape).level(level));
-    add(&mut out, ctx.pres.default_text_style.level(level));
+    // The presentation default fills what a table's other-text style leaves unset (as
+    // `cell_default_sizes` in the engine assumes). Other shapes already took it from
+    // `master_list_style`; a placeholder takes its master text style alone, as in PowerPoint.
+    if matches!(shape.kind, crate::ShapeKind::Table(_)) {
+        add(&mut out, ctx.pres.default_text_style.level(level));
+    }
     // Last resort.
     out.run.inherit(&RunProps { size: Some(18.0), font: Some("+mn-lt".into()), bold: Some(false), italic: Some(false), ..Default::default() });
     out.para.inherit(&ParaProps { margin_left: Some(0.0), indent: Some(0.0), align: Some(crate::text::Align::Left), ..Default::default() });
