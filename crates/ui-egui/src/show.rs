@@ -666,14 +666,11 @@ impl Show {
         if self.recording_preview || !(self.rehearse || (self.record && (self.capturing || self.record_view.captured))) {
             return;
         }
-        if self.take_slides.iter().enumerate().any(|(i, id)| doc.slides.get(i).map(|s| s.id) != Some(*id)) {
+        if self.take_slide_ids.iter().any(|(i, id)| doc.slides.get(*i).map(|s| s.id) != Some(*id)) {
             self.take_slide_mismatch = true;
         }
-        if let Some(current) = doc.slides.get(self.current_slide) {
-            self.bind_take_slide(doc, self.current_slide);
-            if self.take_slide_ids.get(&self.current_slide).is_some_and(|id| *id != current.id) {
-                self.take_slide_mismatch = true;
-            }
+        if self.take_slide_instances.iter().any(|(i, instance)| doc.slides.get(*i).map(|s| s.instance) != Some(*instance)) {
+            self.take_slide_mismatch = true;
         }
     }
 

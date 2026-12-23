@@ -210,14 +210,14 @@ pub(super) fn ui(
     }
 
     // Clicks first, so the count, progress and swatch rings show the new state this frame.
-    if prev.clicked() && prev_on {
+    if prev.clicked() && prev_on && !show.finish_transition(now) {
         let action = show.state.prev(doc);
         // The chevrons are the Record view's main navigation: the take ends here, on the slide
         // being left, exactly as the keyboard and the reading bar do it.
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);
     }
-    if next.clicked() && next_on {
+    if next.clicked() && next_on && !show.finish_transition(now) {
         let action = show.state.next(doc);
         super::super::before_slide_change_with(mic, show, &action);
         show.apply(action, doc, now);

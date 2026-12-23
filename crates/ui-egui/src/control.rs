@@ -762,7 +762,7 @@ fn apply_show_provenance(app: &mut SlideApp, created: bool, owner_uid: Option<u6
 
 fn command_has_undo(command: &Value) -> bool {
     match command.get("id").and_then(Value::as_str) {
-        Some("edit.undo") => true,
+        Some("edit.undo" | "edit.redo") => true,
         Some("edit.batch") => command.get("params").and_then(batch_commands).is_some_and(|commands| commands.iter().any(command_has_undo)),
         _ => false,
     }

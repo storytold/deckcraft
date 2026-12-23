@@ -162,6 +162,7 @@ pub fn style_of(sh: &Shape) -> Option<&'static str> {
                 Some(w) => sh.line.as_ref().is_some_and(|l| {
                     matches!(&l.fill, Some(Fill::Solid { color }) if color == &ColorRef::rgb(Rgba::WHITE))
                         && l.width.is_some_and(|v| (v - w).abs() < 0.01)
+                        && l.dash.is_none()
                 }),
                 None => no_line,
             };

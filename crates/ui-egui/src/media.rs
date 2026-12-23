@@ -614,7 +614,7 @@ pub fn cameo_clip(shape: &Shape) -> Option<MediaClip> {
     // The length `show.cameo` accepted, so the show stops where the command said it would.
     clip.duration_ms = cameo.duration_ms.unwrap_or(0);
     // A take this app recorded has no audio track (silent); an imported Cameo keeps its level.
-    clip.volume = cameo.volume.unwrap_or(0.0);
+    clip.volume = cameo.volume.unwrap_or_else(|| cameo.playback.as_ref().map_or(0.0, |clip| clip.volume));
     Some(clip)
 }
 

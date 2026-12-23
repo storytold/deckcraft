@@ -199,8 +199,8 @@ impl SlideApp {
     pub fn close_presentation(&mut self) {
         // A typed description in the Alt Text pane and a Record notes draft belong to the
         // document before the dirty check decides whether a close prompt is needed.
-        crate::panels::flush_alt_text(self);
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         if self.dialogs.closing_in_progress() {
             return;
         }
@@ -549,6 +549,7 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
+        crate::show::record::flush_record_notes(self);
         let blank = self.host_start.filter(|&uid| {
             self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty())
                 && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid))

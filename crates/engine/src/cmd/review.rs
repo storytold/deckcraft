@@ -1212,10 +1212,13 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         let Some(sl) = doc.slides.get_mut(index) else {
             return Err(bad("show.narration", format!("no slide {index}")));
         };
-        let mut replaced = None;
+        let mut replaced = Vec::new();
         if let Some(sh) = deckcraft_model::find_shape_mut(&mut Arc::make_mut(sl).shapes, id) {
             if let ShapeKind::Media(old) = &sh.kind {
-                replaced = Some(old.media);
+                replaced.push(old.media);
+                if let Some(poster) = old.poster {
+                    replaced.push(poster);
+                }
             }
             sh.name = "Narration".into();
             sh.hidden = true;
@@ -1224,8 +1227,8 @@ fn narration(s: &mut Session, p: &Value) -> Result<Value> {
         }
         // A replaced take's bytes go with it: the old clip's media would otherwise stay in the
         // file with nothing drawing it.
-        if let Some(old) = replaced {
-            drop_unused_media(doc, vec![old]);
+        if !replaced.is_empty() {
+            drop_unused_media(doc, replaced);
         }
         Ok(id.0)
     })?;

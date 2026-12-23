@@ -1446,7 +1446,12 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
             && let Some(pos) = xml[..tn_end].rfind("</p:childTnLst>")
         {
             xml.insert_str(pos, &timing);
-        } else if let Some(pos) = xml.rfind("</p:sld>") {
+        } else if let Some(mut pos) = xml.rfind("</p:sld>") {
+            if let Some(ext) = xml.rfind("<p:extLst")
+                && ext < pos
+            {
+                pos = ext;
+            }
             let syn = format!(
                 r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>{timing}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
             );

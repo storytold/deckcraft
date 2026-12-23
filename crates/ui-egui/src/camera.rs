@@ -598,6 +598,9 @@ pub(crate) fn cameo_mask_with_clip(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]
 
 fn clip_live_mesh(mesh: &egui::Mesh, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
     let Some([l, t, r, b]) = clip else { return mesh.clone() };
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+        return egui::Mesh::default();
+    }
     let quad = [
         to_screen(Point::new(l * x.w, t * x.h)),
         to_screen(Point::new(r * x.w, t * x.h)),
@@ -682,6 +685,11 @@ fn cameo_shapes(
     if fills.iter().all(|fill| fill.contours.is_empty()) {
         return vec![];
     }
+    let alpha = match &shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
+        _ => 1.0,
+    };
+    let opacity = opacity * alpha.clamp(0.0, 1.0);
     let tint = Color32::from_white_alpha((opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
     let crop = match &shape.kind {
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,

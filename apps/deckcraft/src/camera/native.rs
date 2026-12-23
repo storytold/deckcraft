@@ -230,8 +230,15 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             at += 1;
             continue;
         }
-        let marker = bytes[at + 1];
-        at += 2;
+        let mut marker_at = at + 1;
+        while marker_at < bytes.len() && bytes[marker_at] == 0xFF {
+            marker_at += 1;
+        }
+        if marker_at >= bytes.len() {
+            return None;
+        }
+        let marker = bytes[marker_at];
+        at = marker_at + 1;
         if matches!(marker, 0xD0..=0xD9) {
             continue;
         }

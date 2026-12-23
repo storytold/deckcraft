@@ -235,6 +235,9 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        if self.audio_recording() || self.record.has_pending() {
+            return embed::CloseDecision::Hold;
+        }
         crate::show::record::flush_record_notes(self);
         // Drop a staged take only when its owning document received an explicit Quit discard
         // answer; a take on an unanswered document still goes through the dirty scan.

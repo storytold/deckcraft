@@ -685,7 +685,7 @@ impl CameoRecorder {
         let elapsed = now_ms - self.start_ms;
         let want = (elapsed.saturating_mul(u64::from(self.fps)) / 1000).min(self.max_frames());
         self.target = self.target.max(want);
-        if elapsed >= u64::from(MAX_CLIP_MS) {
+        if elapsed >= u64::from(MAX_CLIP_MS) && self.capped.is_none() {
             self.capped = Some(CameoCap::Duration);
         }
     }
