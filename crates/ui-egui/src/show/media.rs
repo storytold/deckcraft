@@ -99,6 +99,7 @@ fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentati
     // The presenter took over the clip: a start scheduled for it must not fire later.
     let cancelled_start = cancel_pending_media(show, id);
     match effect {
+        "toggle" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "pause" if cancelled_start && !app.media.is_playing(id) => {}
         "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "stop" => app.media.stop(id),

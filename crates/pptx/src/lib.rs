@@ -980,9 +980,21 @@ fn apply_cameo(bytes: &[u8], shapes: &mut [deckcraft_model::Shape]) {
         if id.is_none() || duplicate_id || !set_cameo_by_id(shapes, id.unwrap_or(0), cameo.clone()) {
             // The reader keeps a valid in-range cNvPr id, but assigns fresh model IDs when the
             // file id is 0/1, out of range or duplicated on the part. Pictures preserve XML
-            // order, so restore by the picture's ordinal in the slide.
-            let mut counter = 0usize;
-            set_cameo_nth_picture(shapes, &mut counter, pic_index, &cameo);
+            // order, so restore by the picture's ordinal only when every p:pic maps to a
+            // countable picture/media/model shape; a malformed plain shape breaks the alignment.
+            let mut target_count = 0usize;
+            deckcraft_model::walk(shapes, &mut |sh, _| {
+                if matches!(
+                    sh.kind,
+                    deckcraft_model::ShapeKind::Picture { .. } | deckcraft_model::ShapeKind::Media(_) | deckcraft_model::ShapeKind::Model3d { .. }
+                ) {
+                    target_count += 1;
+                }
+            });
+            if target_count == pic_ids.len() {
+                let mut counter = 0usize;
+                set_cameo_nth_picture(shapes, &mut counter, pic_index, &cameo);
+            }
         }
     }
 }

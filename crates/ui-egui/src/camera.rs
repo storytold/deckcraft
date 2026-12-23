@@ -497,7 +497,12 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
         let mut inherited_clip: Option<[f64; 4]> = None;
         if let (Some(state), Some((tl, t))) = (st.as_mut(), frame.as_ref()) {
             let mut prefix = deckcraft_geom::Affine::IDENTITY;
-            let inv_cameo = x.affine().inverse() * parent.inverse();
+            let c = Point::new(x.w / 2.0, x.h / 2.0);
+            let around = deckcraft_geom::Affine::translate(c.to_vec2())
+                * deckcraft_geom::Affine::rotate(state.rotate.to_radians())
+                * deckcraft_geom::Affine::scale_non_uniform(state.scale.0, state.scale.1)
+                * deckcraft_geom::Affine::translate(-c.to_vec2());
+            let inv_cameo = around.inverse() * x.affine().inverse() * deckcraft_geom::Affine::translate(-state.offset) * parent.inverse();
             for (ancestor, group_xfrm, child_map) in &cameo.groups {
                 let group = crate::canvas::preview::shape_state_at(tl, *ancestor, *t);
                 if !group.visible || group.opacity <= 0.0 {

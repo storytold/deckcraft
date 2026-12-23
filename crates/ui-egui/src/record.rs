@@ -297,6 +297,7 @@ impl SlideApp {
     /// Cancel the take: stop the microphone and insert nothing.
     pub(crate) fn cancel_audio_recording(&mut self) {
         self.record.cancel(self.services.mic.as_deref_mut());
+        self.record.pending = None;
         self.set_status("Recording cancelled");
     }
 

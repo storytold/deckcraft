@@ -78,7 +78,7 @@ pub(crate) fn collect_pictures<'a>(
     group: Option<(Xfrm, Xfrm)>,
     group_hidden: bool,
     depth: usize,
-    out: &mut Vec<(&'a Shape, Xfrm)>,
+    out: &mut Vec<(&'a Shape, Xfrm, bool)>,
 ) {
     if depth > 32 {
         return;
@@ -91,7 +91,7 @@ pub(crate) fn collect_pictures<'a>(
             None => x,
         };
         match &sh.kind {
-            ShapeKind::Picture { .. } => out.push((sh, x)),
+            ShapeKind::Picture { .. } => out.push((sh, x, hidden)),
             ShapeKind::Group { children, child } => collect_pictures(children, Some((x, *child)), hidden, depth + 1, out),
             _ => {}
         }
@@ -177,7 +177,7 @@ impl MediaHost {
         let mut pictures = vec![];
         collect_pictures(&slide.shapes, None, false, 0, &mut pictures);
         let mut out = vec![];
-        for (sh, rect) in pictures {
+        for (sh, rect, hidden) in pictures {
             let ShapeKind::Picture { fill } = &sh.kind else { continue };
             let Some(item) = doc.media(fill.media).filter(|m| m.data.starts_with(b"GIF8")) else { continue };
             let p = paused.contains(&sh.id);
@@ -188,6 +188,9 @@ impl MediaHost {
                 c.0 = now - held;
             }
             let t = c.1.unwrap_or(now - c.0);
+            if hidden {
+                continue;
+            }
             if let Some((frame, next)) = deckcraft_render::gif_frame(&item.data, &fill.adjust, t) {
                 out.push(Gif { id: sh.id, rect, t, frame, next, paused: p });
             }
