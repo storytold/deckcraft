@@ -111,6 +111,15 @@ fn chart_data_drops_the_link_to_the_stale_workbook() {
     assert!(xml.contains(r#"sz="1800""#), "{xml}");
 }
 
+#[test]
+fn chart_data_drops_a_workbook_link_inside_alternate_content() {
+    let link = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="c14" xmlns:c14="http://schemas.microsoft.com/office/drawing/2007/8/2/chart"><c:externalData r:id="rId99"/></mc:Choice></mc:AlternateContent>"#;
+    let chart = chart_part("").replace("</c:chartSpace>", &format!("{link}</c:chartSpace>"));
+    let (_, xml) = edit(&deck(&chart), json!({"series": [{"name": "Q2", "values": [1.0, 2.0, 3.0]}]}));
+    assert!(!xml.contains("externalData"), "{xml}");
+    assert!(xml.contains(r#"sz="1800""#), "{xml}");
+}
+
 /// The old points are looked up by index, not searched for each new one (#1046).
 #[test]
 fn chart_data_patches_a_large_cache_in_linear_time() {

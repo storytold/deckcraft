@@ -25,8 +25,8 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     }
 
     let mut root = xmlx::parse(raw.as_bytes()).ok()?;
-    let workbook: Vec<String> = root.children(Local("externalData")).filter_map(|e| e.attr_local("id").map(str::to_string)).collect();
-    root.children.retain(|n| !matches!(n, Node::El(e) if e.local() == "externalData"));
+    let mut workbook = vec![];
+    drop_external_data(&mut root, &mut workbook);
     let plot = root.child_mut(Local("chart"))?.child_mut(Local("plotArea"))?;
     let series = plot.elements_mut().filter(|g| g.local().ends_with("Chart")).flat_map(|g| g.elements_mut().filter(|s| s.local() == "ser"));
     let mut patched = 0;
@@ -65,6 +65,22 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     out.kept.rels.retain(|r| !workbook.contains(&r.id));
     out.kept.parts.retain(|p| !stale.contains(&p.name));
     Some(out)
+}
+
+/// Removes the links to the embedded workbook, also those inside `mc:AlternateContent`, and
+/// collects their relationship ids.
+fn drop_external_data(el: &mut El, ids: &mut Vec<String>) {
+    el.children.retain_mut(|n| {
+        let Node::El(e) = n else { return true };
+        if e.local() == "externalData" {
+            ids.extend(e.attr_local("id").map(str::to_string));
+            return false;
+        }
+        if matches!(e.local(), "AlternateContent" | "Choice" | "Fallback") {
+            drop_external_data(e, ids);
+        }
+        true
+    });
 }
 
 fn read_part(xml: &str) -> Option<Chart> {
