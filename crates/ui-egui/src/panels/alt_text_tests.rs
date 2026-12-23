@@ -6,7 +6,7 @@ use deckcraft_model::ShapeId;
 use egui_kittest::Harness;
 use serde_json::json;
 
-use crate::state::AltTextDraft;
+use crate::state::{AltTextDraft, FilePlace};
 use crate::{Services, SlideApp};
 
 /// A slide with one selected Cameo and the Alt Text pane open.
@@ -31,7 +31,9 @@ fn a_pane_that_is_not_drawn_commits_its_draft() {
     let original = descr(&h, id);
     let uid = h.state().session.active().unwrap().uid;
     // The user typed a description; the pane still holds it and the document does not.
-    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "A webcam view of the speaker".into() });
+    let place = FilePlace::Slide(h.state().session.active().unwrap().current_slide().unwrap().id);
+    h.state_mut().ui.alt_text_draft =
+        Some(AltTextDraft { uid, shape: id.0, place, base: original.clone(), text: "A webcam view of the speaker".into() });
     assert_eq!(descr(&h, id), original);
     // The pane stops drawing: the frame commits what it held.
     h.state_mut().ui.pane = None;
@@ -47,7 +49,8 @@ fn a_save_writes_the_description_the_pane_holds() {
     let (mut h, id) = pane();
     let original = descr(&h, id);
     let uid = h.state().session.active().unwrap().uid;
-    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, base: original.clone(), text: "Kept on save".into() });
+    let place = FilePlace::Slide(h.state().session.active().unwrap().current_slide().unwrap().id);
+    h.state_mut().ui.alt_text_draft = Some(AltTextDraft { uid, shape: id.0, place, base: original.clone(), text: "Kept on save".into() });
     // The save snapshots the document, so the draft must be written before it.
     h.state_mut().save();
     assert_eq!(descr(&h, id), "Kept on save", "the save writes what the pane holds");

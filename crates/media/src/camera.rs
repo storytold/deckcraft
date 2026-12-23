@@ -18,6 +18,7 @@
 //! second conversion. The preview channel is deliberately latest-wins: if the UI falls behind,
 //! stale frames are dropped rather than queued, keeping live latency bounded.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
@@ -590,9 +591,9 @@ pub struct CameoRecorder {
     /// The frame the samples being written show, kept as the camera handed it over so a frame
     /// that is never sampled costs no fitting.
     image: Option<SrcFrame>,
-    /// A frame that arrived while the samples before it were still being written: it becomes
-    /// `image` once `target` is reached.
-    next_image: Option<SrcFrame>,
+    /// Frames that arrived while earlier samples were being written, each with the sample count
+    /// where it starts showing.
+    pending: VecDeque<(u64, SrcFrame)>,
     /// Once the clip is closing, the sample count it must reach and its duration: fixed on the
     /// first [`CameoRecorder::seal`] so a close spread over several passes agrees with itself.
     sealing: Option<(u64, u32)>,
@@ -635,7 +636,7 @@ impl CameoRecorder {
             written: 0,
             target: 0,
             image: None,
-            next_image: None,
+            pending: VecDeque::new(),
             sealing: None,
             #[cfg(test)]
             last_written: None,
@@ -699,11 +700,12 @@ impl CameoRecorder {
             // Nothing has been written yet, so there is no earlier image to repeat: the first
             // frame is the image from now on, never backdated to the slide's start.
             self.image = Some(src);
-        } else if self.written < self.target {
-            // The samples still due show the frame that was on screen; this one waits its turn.
-            self.next_image = Some(src);
-        } else {
+        } else if self.written >= self.target && self.pending.is_empty() {
             self.image = Some(src);
+        } else {
+            // The samples still due show earlier frames; this one waits for the boundary it
+            // arrived at, behind any frames already pending.
+            self.pending.push_back((self.target, src));
         }
         if elapsed >= u64::from(MAX_CLIP_MS) {
             self.capped = Some(CameoCap::Duration);
@@ -728,23 +730,19 @@ impl CameoRecorder {
         if self.capped == Some(CameoCap::Bytes) {
             return Ok(());
         }
+        self.promote_pending();
         if self.written >= want {
-            if self.written >= self.target
-                && let Some(next) = self.next_image.take()
-            {
-                self.image = Some(next);
-            }
             return Ok(());
         }
         let mut left = budget;
         loop {
+            self.promote_pending();
             if self.written >= want || left == 0 {
                 break;
             }
-            let boundary = if self.next_image.is_some() { self.target.min(want) } else { want };
+            let boundary = self.pending.front().map(|(boundary, _)| (*boundary).min(want)).unwrap_or(want);
             if self.written >= boundary {
-                if let Some(next) = self.next_image.take() {
-                    self.image = Some(next);
+                if self.pending.pop_front().is_some() {
                     continue;
                 }
                 break;
@@ -768,12 +766,16 @@ impl CameoRecorder {
                 break;
             }
         }
-        if self.written >= self.target
-            && let Some(next) = self.next_image.take()
-        {
-            self.image = Some(next);
-        }
+        self.promote_pending();
         Ok(())
+    }
+
+    fn promote_pending(&mut self) {
+        while self.pending.front().is_some_and(|(boundary, _)| *boundary <= self.written) {
+            if let Some((_, next)) = self.pending.pop_front() {
+                self.image = Some(next);
+            }
+        }
     }
 
     fn max_frames(&self) -> u64 {
@@ -847,6 +849,35 @@ impl CameoRecorder {
 /// Round up to the next even value at least 16.
 fn even(v: u32) -> u32 {
     (v.max(16) + 1) & !1
+}
+
+#[cfg(test)]
+mod recorder_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn frame(seq: u64, rgba: [u8; 4]) -> CameraFrame {
+        CameraFrame { seq, at: Instant::now(), source_t: None, width: 16, height: 16, rgba: Arc::from(rgba.repeat(16 * 16)) }
+    }
+
+    #[test]
+    fn a_pending_picture_keeps_its_sample_boundary() {
+        let mut rec = CameoRecorder::new((16, 16), 10, 30, 0).unwrap();
+        rec.push(&frame(0, [255, 0, 0, 255]), 0).unwrap();
+        rec.push(&frame(1, [0, 255, 0, 255]), 1_000).unwrap();
+        rec.tick(5).unwrap();
+        assert_eq!(rec.written, 5);
+        rec.push(&frame(2, [0, 0, 255, 255]), 2_000).unwrap();
+        rec.tick(5).unwrap();
+        assert_eq!(rec.written, 10);
+        let current = rec.image.as_ref().unwrap();
+        assert_eq!(&current.rgba[..4], &[0, 255, 0, 255], "the second frame becomes active at sample 10");
+        assert_eq!(rec.pending.len(), 1, "the third frame stays pending for sample 20");
+        rec.tick(10).unwrap();
+        assert_eq!(rec.written, 20);
+        assert_eq!(&rec.image.as_ref().unwrap().rgba[..4], &[0, 0, 255, 255], "the third frame waits its own boundary");
+    }
 }
 
 /// The settings a recorded-Cameo session asks for; the capture seam names the same request.

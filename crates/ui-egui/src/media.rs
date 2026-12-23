@@ -548,11 +548,8 @@ impl MediaHost {
                 true
             }
             "seek" => {
-                let new_voice = !live_matches;
                 self.seek(doc_uid, doc, id, &clip, t.unwrap_or(0.0), owner);
-                if new_voice {
-                    self.mark_voice_slide_in(doc_uid, id, slide_id);
-                }
+                self.mark_voice_slide_in(doc_uid, id, slide_id);
                 true
             }
             _ => false,

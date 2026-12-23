@@ -215,6 +215,20 @@ impl SlideApp {
         });
     }
 
+    /// Records automation's explicit no-prompt Quit as a discard answer for every dirty document.
+    pub(crate) fn authorize_quit_discard(&mut self) {
+        let answers: Vec<Answered> = self
+            .session
+            .documents()
+            .iter()
+            .filter(|doc| doc.is_dirty())
+            .map(|doc| Answered { uid: doc.uid, doc: doc.doc.clone(), discard: true })
+            .collect();
+        if let Some(closing) = self.dialogs.closing.as_mut() {
+            closing.answered = answers;
+        }
+    }
+
     /// Whether clean documents or a completed, uncancelled Quit guard allow the window to close.
     pub(crate) fn quit_allowed(&self) -> bool {
         let documents = self.session.documents();
@@ -339,6 +353,16 @@ mod tests {
             }
             None => assert!(host.cancel::<UnsavedChangesDialog>(&h.ctx)),
         });
+    }
+
+    #[test]
+    fn explicit_discard_authorizes_a_dirty_quit() {
+        let mut session = Session::with_new();
+        session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let mut h = harness(session, Services::default());
+        h.state_mut().start_closing(CloseScope::Quit, Vec::new());
+        h.state_mut().authorize_quit_discard();
+        assert!(h.state().quit_allowed(), "automation's explicit discard closes dirty documents");
     }
 
     #[test]

@@ -199,4 +199,11 @@ fn media_only_slide_exports_and_round_trips_video_and_audio_timing_nodes() {
     });
     assert!(!deferred_cmd_play[0].autoplay, "command-based Play under onClick ancestor is not autoplay");
     assert!(!deferred_cmd_play[1].autoplay, "command-based Play under onEnd ancestor is not autoplay");
+
+    let own_delayed_cmd_play = self::clips(|v, _| {
+        format!(
+            r#"<p:par><p:cTn id="2" fill="hold"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:par><p:cTn id="3" presetID="1" presetClass="mediacall" presetSubtype="0" fill="hold" nodeType="withEffect"><p:stCondLst><p:cond delay="0"/></p:stCondLst><p:childTnLst><p:cmd type="call" cmd="playFrom(0.0)"><p:cBhvr><p:cTn id="4" dur="1" fill="hold"><p:stCondLst><p:cond delay="indefinite"/></p:stCondLst></p:cTn><p:tgtEl><p:spTgt spid="{v}"/></p:tgtEl></p:cBhvr></p:cmd></p:childTnLst></p:cTn></p:par></p:childTnLst></p:cTn></p:par>"#
+        )
+    });
+    assert!(!own_delayed_cmd_play[0].autoplay, "a playFrom command with its own indefinite condition is not autoplay");
 }

@@ -674,6 +674,7 @@ fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>
     let click = click || starts_late(e);
     if e.is(craft_xml::Local("cmd"))
         && !click
+        && !e.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("cTn")]).is_some_and(starts_late)
         && e.attr("cmd").is_some_and(|c| c.trim().starts_with("playFrom"))
         && let Some(spid) =
             e.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("tgtEl"), craft_xml::Local("spTgt")]).and_then(|t| t.attr_u32("spid"))

@@ -27,6 +27,25 @@ fn selected(app: &SlideApp) -> Option<(u64, u32)> {
     Some((st.uid, id))
 }
 
+fn shape_at_place(doc: &deckcraft_model::Presentation, place: FilePlace, id: deckcraft_model::ShapeId) -> Option<deckcraft_model::Shape> {
+    match place {
+        FilePlace::Slide(slide_id) => doc.slide_index(slide_id).and_then(|i| doc.slides.get(i)).and_then(|slide| slide.shape(id)).cloned(),
+        FilePlace::Master(master_id) => {
+            doc.masters.iter().find(|master| master.id == master_id).and_then(|master| deckcraft_model::find_shape(&master.shapes, id)).cloned()
+        }
+        FilePlace::Layout { master, layout } => doc
+            .masters
+            .iter()
+            .find(|m| m.id == master)
+            .and_then(|m| m.layouts.iter().find(|l| l.id == layout))
+            .and_then(|l| deckcraft_model::find_shape(&l.shapes, id))
+            .cloned(),
+        FilePlace::NotesPage(target) => deckcraft_engine::master_page(doc, target)
+            .and_then(|page| page.masters.first().and_then(|m| deckcraft_model::find_shape(&m.shapes, id)).cloned()),
+        FilePlace::Unspecified => None,
+    }
+}
+
 /// Commit a description the pane holds but the document does not, when the pane is closing, a
 /// command is about to move its object, or another object takes over. The field cannot report
 /// `lost_focus` once it is no longer drawn, so without this a typed description would be dropped.
@@ -34,18 +53,17 @@ pub(crate) fn flush(app: &mut SlideApp) {
     let Some(draft) = app.ui.alt_text_draft.clone() else { return };
     let id = deckcraft_model::ShapeId(draft.shape);
     let target = app.session.documents().iter().find(|doc| doc.uid == draft.uid).and_then(|doc| {
-        let slide = doc.doc.slides.iter().find(|slide| slide.shape(id).is_some())?;
-        let shape = slide.shape(id)?;
+        let shape = shape_at_place(&doc.doc, draft.place, id)?;
         // Only a draft typed over the description the document still holds is written: an undo
         // or another edit wins, and a draft equal to the document's text is nothing to write.
         if shape.descr != draft.base || draft.text == draft.base {
             return None;
         }
-        Some((doc.uid, slide.id))
+        Some((doc.uid, draft.place))
     });
     app.ui.alt_text_draft = None;
-    let Some((owner, slide)) = target else { return };
-    let target = crate::FileTarget::Document { doc: owner, place: FilePlace::Slide(slide) };
+    let Some((owner, place)) = target else { return };
+    let target = crate::FileTarget::Document { doc: owner, place };
     let _ = app.execute_on_target(&target, "Alt Text", "shape.altText", &json!({ "text": draft.text, "ids": [draft.shape] }));
 }
 
@@ -62,6 +80,10 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     }
     let Some(st) = app.session.active() else { return };
     let uid = st.uid;
+    let place = match app.capture_file_target() {
+        crate::FileTarget::Document { doc, place } if doc == uid => place,
+        _ => FilePlace::Unspecified,
+    };
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
         ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
         return;
@@ -79,7 +101,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
         .add_enabled(!sh.decorative, egui::TextEdit::multiline(&mut draft).hint_text("Alt text").desired_rows(5).desired_width(f32::INFINITY))
         .labelled_by(l.id);
     let text_commit = r.lost_focus() && draft != sh.descr;
-    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, base: sh.descr.clone(), text: draft.clone() });
+    app.ui.alt_text_draft = Some(AltTextDraft { uid, shape: sh.id.0, place, base: sh.descr.clone(), text: draft.clone() });
 
     ui.add_space(6.0);
     let mut deco = sh.decorative;

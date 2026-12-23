@@ -157,6 +157,8 @@ pub struct Show {
     strokes: Vec<Vec<Point>>,
     /// Identity of each visible stroke, aligned with `strokes`.
     stroke_ids: Vec<Option<u64>>,
+    /// The style each visible stroke was drawn with, aligned with `strokes`.
+    stroke_styles: Vec<(InkMode, Rgba, f32)>,
     /// Allocator for stroke identities across takes.
     next_ink_id: u64,
     /// The ink tool selected for the show or the recording toolbar.
@@ -369,6 +371,7 @@ impl Show {
             laser: false,
             strokes: vec![],
             stroke_ids: vec![],
+            stroke_styles: vec![],
             next_ink_id: 1,
             ink_mode: InkMode::Arrow,
             ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
@@ -844,6 +847,9 @@ impl Show {
         });
         let Some(index) = hit else { return false };
         self.strokes.remove(index);
+        if index < self.stroke_styles.len() {
+            self.stroke_styles.remove(index);
+        }
         let id = if index < self.stroke_ids.len() { self.stroke_ids.remove(index) } else { None };
         if let Some(id) = id {
             if let Some(ink) = self.ink_strokes.iter().position(|ink| ink.id == Some(id)) {
@@ -1010,6 +1016,7 @@ impl Show {
                 self.media_clock = None;
                 self.strokes.clear();
                 self.stroke_ids.clear();
+                self.stroke_styles.clear();
                 if self.preview_only {
                     return false;
                 }

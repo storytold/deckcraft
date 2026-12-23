@@ -17,7 +17,7 @@ pub(crate) enum FilePurpose {
 /// Where in a presentation a file should land. Ids, not indices: slides can move while
 /// the browser is still reading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum FilePlace {
+pub enum FilePlace {
     Slide(SlideId),
     Master(MasterId),
     Layout {
@@ -104,6 +104,7 @@ pub struct UiState {
 pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
+    pub place: FilePlace,
     pub base: String,
     pub text: String,
 }

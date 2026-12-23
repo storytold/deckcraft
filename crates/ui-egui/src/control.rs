@@ -324,13 +324,15 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "ui.paneState" => wrap(set_pane_state(app, ctx, p)),
         "app.save" | "app.export" => {
             let command = if req.method.as_str() == "app.save" { "file.save" } else { "file.export" };
-            if let Err(message) = check_serializing_write_paths(app, command, p) {
+            let mut params = p.clone();
+            normalize_export_format(command, &mut params);
+            if let Err(message) = check_serializing_write_paths(app, command, &params) {
                 return err(message);
             }
-            if let Err(message) = prepare_serializing_request(app, command, p) {
+            if let Err(message) = prepare_serializing_request(app, command, &params) {
                 return err(message);
             }
-            wrap(app.run(command, p.clone()))
+            wrap(app.run(command, params))
         }
         "app.quit" => {
             // A description typed into the Alt Text pane is written before the quit saves.
@@ -359,6 +361,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
             }
             // An empty Quit guard records automation's decision to discard without a prompt.
             app.start_closing(craft::quit::CloseScope::Quit, Vec::new());
+            app.authorize_quit_discard();
             if !app.quit_allowed() {
                 return err("the closing guard has not finished");
             }
@@ -595,6 +598,7 @@ fn hold_show(app: &mut SlideApp, params: &Value) -> Result<Value, String> {
 fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let Some(id) = p.get("command").or_else(|| p.get("id")).and_then(Value::as_str) else { return err("missing `command`") };
     let mut params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
+    normalize_export_format(id, &mut params);
     if camera_preview_command_starts(id, &params) {
         return err("camera preview can only be enabled locally");
     }
@@ -807,6 +811,20 @@ fn resolved_save_target(
     doc_path.map(|path| (path.to_string(), format.map(str::to_string)))
 }
 
+fn normalize_export_format(id: &str, params: &mut Value) {
+    if id == "file.export"
+        && let Some(Value::String(format)) = params.get_mut("format")
+    {
+        *format = format.to_ascii_lowercase();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WriteCheck {
+    page_route: bool,
+    require_destination: bool,
+}
+
 fn command_write_error(
     app: &SlideApp,
     id: &str,
@@ -814,7 +832,7 @@ fn command_write_error(
     slides: usize,
     uid: Option<u64>,
     fallback_path: Option<&str>,
-    page_route: bool,
+    check: WriteCheck,
 ) -> Option<String> {
     if id == "file.export" {
         let Some(path) = params.get("path").and_then(Value::as_str) else { return Some("missing `path`".into()) };
@@ -834,13 +852,18 @@ fn command_write_error(
     } else if matches!(id, "file.save" | "file.saveAs") {
         let doc = app.session.documents().iter().find(|d| Some(d.uid) == uid);
         let title = if id == "file.save" { doc.map(|d| d.title()) } else { None };
-        let (path, format) = resolved_save_target(
-            page_route && app.host.files().saves_to_page(),
+        let Some((path, format)) = resolved_save_target(
+            check.page_route && app.host.files().saves_to_page(),
             params.get("path").and_then(Value::as_str),
             params.get("format").and_then(Value::as_str),
             if id == "file.save" { doc.and_then(|d| d.path.as_deref()).or(fallback_path) } else { None },
             title.as_deref(),
-        )?;
+        ) else {
+            if check.require_destination && uid.is_some_and(|uid| show_take_on_document(app, uid)) {
+                return Some("a recording take needs a save destination before it can settle".into());
+            }
+            return None;
+        };
         if let Err(error) = deckcraft_engine::file_access::check_write(&path) {
             return Some(error);
         }
@@ -901,7 +924,15 @@ pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), S
         let ext = std::path::Path::new(&name).extension().unwrap_or_default().to_string_lossy();
         return Err(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
     }
-    if let Some(error) = command_write_error(app, "file.save", &json!({}), doc.doc.slides.len(), Some(uid), doc.path.as_deref(), false) {
+    if let Some(error) = command_write_error(
+        app,
+        "file.save",
+        &json!({}),
+        doc.doc.slides.len(),
+        Some(uid),
+        doc.path.as_deref(),
+        WriteCheck { page_route: false, require_destination: false },
+    ) {
         return Err(error);
     }
     Ok(())
@@ -916,7 +947,15 @@ fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value,
     let slides = active.map(|d| d.doc.slides.len()).unwrap_or(1);
     let uid = active.map(|d| d.uid);
     let fallback_path = active.and_then(|d| d.path.as_deref());
-    if let Some(error) = command_write_error(app, id, params, slides, uid, fallback_path, top_level && id == "file.save") {
+    if let Some(error) = command_write_error(
+        app,
+        id,
+        params,
+        slides,
+        uid,
+        fallback_path,
+        WriteCheck { page_route: top_level && id == "file.save", require_destination: true },
+    ) {
         return Err(error);
     }
     if id == "edit.batch"
@@ -1148,7 +1187,15 @@ fn collect_serializing_targets(
         let settle_take = !(id == "file.export" && export_is_image(params));
         out.push(PreflightTarget {
             uid,
-            write_error: command_write_error(app, id, params, slides, uid, fallback_path, !in_batch && id == "file.save"),
+            write_error: command_write_error(
+                app,
+                id,
+                params,
+                slides,
+                uid,
+                fallback_path,
+                WriteCheck { page_route: !in_batch && id == "file.save", require_destination: true },
+            ),
             settle_take,
         });
     }
@@ -2132,6 +2179,13 @@ mod tests {
         assert_eq!(reply["ok"], false, "{reply}");
         assert!(harness.state().show.is_some(), "the command alias also keeps the staged take open");
         Ok(())
+    }
+
+    #[test]
+    fn export_format_is_normalized_for_execution() {
+        let mut params = json!({"format": "PPTX"});
+        normalize_export_format("file.export", &mut params);
+        assert_eq!(params["format"], "pptx");
     }
 
     #[test]

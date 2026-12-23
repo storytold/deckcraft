@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::media::{Pick, Under, media_hit, shapes_under_pointer};
-use super::{Blank, Click, InkStroke, LinkJump, Show, ShowZoomInputs};
+use super::{Blank, Click, InkMode, InkStroke, LinkJump, Show, ShowZoomInputs};
 use craft::behavior::kurbo::{Point, Size};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, PointerButton};
 use craft::keymap::Mods;
@@ -171,6 +171,8 @@ impl CanvasTool for ShowTool<'_> {
             self.show.next_ink_id = self.show.next_ink_id.wrapping_add(1);
             self.show.strokes.push(vec![at]);
             self.show.stroke_ids.push(Some(id));
+            let width = INK_WIDTH * self.show.ink_mode.width_scale() as f32;
+            self.show.stroke_styles.push((self.show.ink_mode, self.show.ink_color, width));
             if self.show.keeps_recording() {
                 let now = self.time(cx);
                 let w = self.doc.slide_size.width.max(1.0) as f32;
@@ -232,6 +234,7 @@ impl CanvasTool for ShowTool<'_> {
             if self.show.strokes.last().is_some_and(|stroke| stroke.len() < 2) {
                 self.show.strokes.pop();
                 self.show.stroke_ids.pop();
+                self.show.stroke_styles.pop();
                 if self.show.ink_strokes.last().is_some_and(|stroke| stroke.points.len() < 2) {
                     self.show.ink_strokes.pop();
                 }
@@ -304,6 +307,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
             self.show.stroke_ids.pop();
+            self.show.stroke_styles.pop();
             self.show.ink_strokes.pop();
             cx.request_repaint();
         }
@@ -365,11 +369,15 @@ impl CanvasTool for ShowTool<'_> {
             };
             draw.data_fill(&PaintShape::Rect(cx.rect, CornerRadius::ZERO), DataColor::new(color));
         }
-        let ink = DataColor::new(data_color(self.doc.show.pen_color));
-        for stroke in &self.show.strokes {
+        for (i, stroke) in self.show.strokes.iter().enumerate() {
             if stroke.len() > 1 {
                 let points = stroke.iter().map(|at| self.show.view.to_screen(*at)).collect();
-                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(INK_WIDTH)), ink);
+                let (mode, color, width) = self.show.stroke_styles.get(i).copied().unwrap_or((InkMode::Pen, self.doc.show.pen_color, INK_WIDTH));
+                let mut ink = data_color(color);
+                if mode == InkMode::Highlighter {
+                    ink = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), (f32::from(ink.a()) * 0.4).round() as u8);
+                }
+                draw.stroke(&PaintShape::Path(points), DataStrokeWidth::Data(DataWidth::points(width)), DataColor::new(ink));
             }
         }
         if self.show.laser
