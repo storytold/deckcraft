@@ -21,10 +21,14 @@ fn text_draft(stored: Option<(String, String)>, descr: &str) -> String {
 }
 
 /// The object the pane would describe now, if the selection has one.
-fn selected(app: &SlideApp) -> Option<(u64, u32)> {
+fn selected(app: &SlideApp) -> Option<(u64, u32, FilePlace)> {
     let st = app.session.active()?;
     let id = st.selected_shapes().first()?.id.0;
-    Some((st.uid, id))
+    let place = match app.capture_file_target() {
+        crate::FileTarget::Document { doc, place } if doc == st.uid => place,
+        _ => FilePlace::Unspecified,
+    };
+    Some((st.uid, id, place))
 }
 
 fn shape_at_place(doc: &deckcraft_model::Presentation, place: FilePlace, id: deckcraft_model::ShapeId) -> Option<deckcraft_model::Shape> {
@@ -72,7 +76,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     // The draft belongs to the object it was typed for: another selection commits it first.
     let keeps = match (&app.ui.alt_text_draft, selected(app)) {
-        (Some(d), Some((uid, id))) => d.uid == uid && d.shape == id,
+        (Some(d), Some((uid, id, place))) => d.uid == uid && d.shape == id && d.place == place,
         _ => false,
     };
     if !keeps {
@@ -80,10 +84,7 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     }
     let Some(st) = app.session.active() else { return };
     let uid = st.uid;
-    let place = match app.capture_file_target() {
-        crate::FileTarget::Document { doc, place } if doc == uid => place,
-        _ => FilePlace::Unspecified,
-    };
+    let place = selected(app).map_or(FilePlace::Unspecified, |(_, _, place)| place);
     let Some(sh) = st.selected_shapes().first().map(|s| (*s).clone()) else {
         ui.label(egui::RichText::new("Select an object to describe it.").color(t.text_dim));
         return;
@@ -94,7 +95,8 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
 
     // The field keeps what is typed while the document still holds the text it started from, as
     // the Format Shape pane's does; an undo or another edit replaces the draft.
-    let stored = app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0).map(|d| (d.base.clone(), d.text.clone()));
+    let stored =
+        app.ui.alt_text_draft.as_ref().filter(|d| d.uid == uid && d.shape == sh.id.0 && d.place == place).map(|d| (d.base.clone(), d.text.clone()));
     let mut draft = text_draft(stored, &sh.descr);
     let l = ui.label(egui::RichText::new("Description").color(t.text_dim));
     let r = ui

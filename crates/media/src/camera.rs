@@ -617,6 +617,10 @@ struct SrcFrame {
 /// freezing the show on one call. At the 15 fps a Cameo records this is two seconds.
 pub const MAX_SAMPLES_PER_CALL: u64 = 30;
 
+/// Retained pending frames while encoding catches up; frames at the same sample boundary
+/// coalesce and the oldest pending frame is dropped when this cap is reached.
+const MAX_PENDING_FRAMES: usize = 8;
+
 impl CameoRecorder {
     /// `target` is in pixels and both sides are made even; the encoder needs that for 4:2:0.
     ///
@@ -702,10 +706,15 @@ impl CameoRecorder {
             self.image = Some(src);
         } else if self.written >= self.target && self.pending.is_empty() {
             self.image = Some(src);
+        } else if let Some((boundary, pending)) = self.pending.back_mut()
+            && *boundary == self.target
+        {
+            *pending = src;
         } else {
-            // The samples still due show earlier frames; this one waits for the boundary it
-            // arrived at, behind any frames already pending.
             self.pending.push_back((self.target, src));
+            while self.pending.len() > MAX_PENDING_FRAMES {
+                self.pending.pop_front();
+            }
         }
         if elapsed >= u64::from(MAX_CLIP_MS) {
             self.capped = Some(CameoCap::Duration);

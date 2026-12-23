@@ -374,7 +374,7 @@ impl Show {
             stroke_styles: vec![],
             next_ink_id: 1,
             ink_mode: InkMode::Arrow,
-            ink_color: Rgba::rgb(0xFF, 0x00, 0x00),
+            ink_color: doc.show.pen_color,
             ink_width: 2.25,
             ink_strokes: vec![],
             recorded: vec![],

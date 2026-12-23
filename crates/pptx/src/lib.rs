@@ -316,10 +316,15 @@ fn apply_media_timing(timing: &craft_xml::El, shapes: &mut [Shape]) {
                 break;
             }
             let delay = c.path(&[craft_xml::Local("stCondLst"), craft_xml::Local("cond")]).and_then(|d| timing_ms(d, "delay")).unwrap_or(0);
+            let command_deferred = c
+                .find(craft_xml::Local("cmd"))
+                .and_then(|cmd| cmd.path(&[craft_xml::Local("cBhvr"), craft_xml::Local("cTn"), craft_xml::Local("stCondLst")]))
+                .is_some_and(defers_start);
             if c.attr_local("presetClass") == Some("mediacall")
                 && c.attr_local("presetID").and_then(craft_xml::value::to_u32_lossy) == Some(1)
                 && f.offset == 0
                 && delay == 0
+                && !command_deferred
                 && let Some(spid) = c.find(craft_xml::Local("spTgt")).and_then(|t| t.attr_local("spid")).and_then(craft_xml::value::to_u32_lossy)
                 && let Some(ShapeKind::Media(clip)) = deckcraft_model::find_shape_mut(shapes, deckcraft_model::ShapeId(spid)).map(|s| &mut s.kind)
             {
