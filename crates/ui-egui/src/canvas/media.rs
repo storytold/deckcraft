@@ -56,35 +56,28 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
         layers.iter().map(|(_, is_cameo, i)| if *is_cameo { cameo_ids[*i] } else { videos[*i].0 }).collect();
     let corner = |x: f64, y: f64| space.view.to_screen(craft::behavior::kurbo::Point::new(x, y));
     let slide_rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let mut shapes = Vec::new();
-    let mut meshes = Vec::new();
-    let mut rects = Vec::new();
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
         let next_live: &[deckcraft_model::ShapeId] = live_ids.get(k..=k).unwrap_or(&[]);
-        if let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live)
-            && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
+        if k > 0
+            && let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live)
         {
-            shapes.push(over);
+            shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
         }
         if *is_cameo {
             let layer = std::mem::take(&mut cameo_layers[*i]);
-            if let Some(mask) = crate::camera::mask_of(&layer) {
-                meshes.push(mask);
-            }
             shapes.extend(layer);
         } else {
             let (id, _, clip, rect) = &videos[*i];
             let mut frame = Vec::new();
             if crate::media::paint_frame(&mut frame, &app.media, *id, *rect, clip.crop) {
-                rects.push(*rect);
                 shapes.extend(frame);
             }
         }
     }
-    if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids)
-        && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
-    {
-        shapes.push(over);
+    if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids) {
+        shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
     }
     if !shapes.is_empty() {
         space.paint_picture(ui.ctx(), shapes);

@@ -620,14 +620,30 @@ pub(crate) fn prepare(
             .filter(|b| crate::camera::live_alpha(b.shape) > 0.0)
             .filter_map(|b| {
                 let mut state = anim(b.shape.id);
+                let mut parent = b.parent;
+                let slide_ref = &doc.slides[slide];
+                let rctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide_ref);
                 for ancestor in &b.ancestors {
                     let group = anim(*ancestor);
                     if !group.visible || group.opacity <= 0.0 {
                         return None;
                     }
                     state.opacity *= group.opacity;
+                    // Apply the group's animated move/scale/rotation around its own box centre in
+                    // slide space, then map through the static parent chain.
+                    if group.offset != deckcraft_geom::Vec2::ZERO || group.scale != (1.0, 1.0) || group.rotate != 0.0 {
+                        if let (Some(ctx), Some(shape)) = (rctx.as_ref(), slide_ref.shape(*ancestor)) {
+                            let x = deckcraft_model::resolve::xfrm(ctx, shape);
+                            let centre = x.center();
+                            let anim_affine = deckcraft_geom::Affine::translate((centre.x + group.offset.x, centre.y + group.offset.y))
+                                * deckcraft_geom::Affine::rotate(group.rotate.to_radians())
+                                * deckcraft_geom::Affine::scale_non_uniform(group.scale.0, group.scale.1)
+                                * deckcraft_geom::Affine::translate((-centre.x, -centre.y));
+                            parent = anim_affine * parent;
+                        }
+                    }
                 }
-                crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, b.parent, state))
+                crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, parent, state))
             })
             .collect()
     };

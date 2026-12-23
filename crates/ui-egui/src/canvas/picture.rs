@@ -116,6 +116,17 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let size = ((page_size.width * scale).round().max(1.0) as u32, (page_size.height * scale).round().max(1.0) as u32);
     let visible = visible_region(space.view.visible(), scale);
     let live_cameos = crate::camera::live_cameo_ids(app);
+    // Content above the lowest live frame is painted by the live stack (band overlays in
+    // canvas/media) over the camera, not baked into the base slide; otherwise a translucent
+    // camera would blend the same upper shapes twice.
+    let upper_skip: Vec<ShapeId> = if live_cameos.is_empty() {
+        Vec::new()
+    } else {
+        let mut all = Vec::new();
+        deckcraft_model::walk(&render_doc.slides[index].shapes, &mut |sh, _| all.push(sh.id));
+        let low = all.iter().position(|id| live_cameos.contains(id)).unwrap_or(all.len());
+        all[low..].iter().copied().filter(|id| !live_cameos.contains(id)).collect()
+    };
     let picture = &mut app.picture;
     let source = picture.source.get_or_insert(Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
     if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
@@ -134,6 +145,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
             (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
             live_cameos.clone(),
+            upper_skip.clone(),
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -154,6 +166,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     size: Some(region.size()),
                     state,
                     editing_text,
+                    skip: &upper_skip,
                     skip_fill: &live_cameos,
                     ..Default::default()
                 };
