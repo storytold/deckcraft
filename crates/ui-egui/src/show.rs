@@ -1382,11 +1382,12 @@ pub(crate) fn take_narration(mic: Option<&mut (dyn MicIn + 'static)>, show: &mut
     if mic.dropped() {
         show.narration_cut = true;
     }
+    let latency_ms = mic.start_latency_ms();
     let (rate, samples) = mic.take();
     if samples.is_empty() || !(8_000..=192_000).contains(&rate) {
         return;
     }
-    let started_ms = show.mic_started_ms.filter(|(s, _)| *s == slide).map(|(_, ms)| ms);
+    let started_ms = show.mic_started_ms.filter(|(s, _)| *s == slide).map(|(_, ms)| ms.saturating_add(latency_ms));
     let prefix = started_ms.map_or(0, |ms| (u64::from(rate) * u64::from(ms) / 1000) as usize);
     match show.narration.iter_mut().find(|(i, _, _)| *i == slide) {
         Some((_, take_rate, kept)) if *take_rate == rate => {

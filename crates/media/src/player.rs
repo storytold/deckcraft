@@ -56,6 +56,11 @@ pub trait MicIn {
     fn failure(&self) -> Option<String> {
         None
     }
+    /// Milliseconds from `start` to the first captured sample, for aligning narration to the
+    /// recording clock. Devices that report no delay return 0.
+    fn start_latency_ms(&self) -> u32 {
+        0
+    }
     fn stop(&mut self);
 }
 

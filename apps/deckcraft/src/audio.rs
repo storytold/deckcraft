@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use deckcraft_media::{AudioOut, MicIn};
@@ -104,6 +105,14 @@ fn max_samples_for(rate: u32) -> usize {
 struct Capture {
     rate: u32,
     samples: Vec<f32>,
+    started_at: Option<Instant>,
+    first_sample_ms: Option<u32>,
+}
+
+fn note_first_sample(capture: &mut Capture) {
+    if capture.first_sample_ms.is_none() {
+        capture.first_sample_ms = Some(capture.started_at.map_or(0, |started| started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32));
+    }
 }
 
 /// The default input device. A worker thread owns the stream, so opening the device and the
@@ -202,6 +211,9 @@ fn open_capture_into(
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
                         }
+                        if !all.is_empty() && g.samples.len() < cap {
+                            note_first_sample(&mut g);
+                        }
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
                 },
@@ -228,6 +240,9 @@ fn open_capture_into(
                         let all = std::mem::take(&mut spill);
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
+                        }
+                        if !all.is_empty() && g.samples.len() < cap {
+                            note_first_sample(&mut g);
                         }
                         push_mono(&mut g.samples, &all, channels, cap);
                     }
@@ -299,6 +314,8 @@ impl MicIn for CpalIn {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
             g.rate = 0;
             g.samples.clear();
+            g.started_at = Some(Instant::now());
+            g.first_sample_ms = None;
         }
         // Failure state belongs to one attempt: a detached predecessor must not mark the new take
         // dead or report its error into the successor's slot.
@@ -397,6 +414,10 @@ impl MicIn for CpalIn {
         }
         // Peek: `report` still logs the error, so this must not consume it.
         Some(self.error.lock().ok().and_then(|kept| kept.clone()).unwrap_or_else(|| "the microphone is no longer available".to_string()))
+    }
+
+    fn start_latency_ms(&self) -> u32 {
+        self.buf.lock().unwrap_or_else(PoisonError::into_inner).first_sample_ms.unwrap_or(0)
     }
 
     fn stop(&mut self) {

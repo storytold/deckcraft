@@ -355,6 +355,7 @@ fn narration_pads_muted_intervals_on_the_capture_clock() {
         rate: u32,
         samples: Vec<f32>,
         started: bool,
+        latency: u32,
     }
     impl deckcraft_media::MicIn for FakeMic {
         fn start(&mut self) -> Result<(), String> {
@@ -363,6 +364,9 @@ fn narration_pads_muted_intervals_on_the_capture_clock() {
         }
         fn take(&mut self) -> (u32, Vec<f32>) {
             if self.started { (self.rate, std::mem::take(&mut self.samples)) } else { (0, vec![]) }
+        }
+        fn start_latency_ms(&self) -> u32 {
+            self.latency
         }
         fn stop(&mut self) {
             self.started = false;
@@ -374,21 +378,21 @@ fn narration_pads_muted_intervals_on_the_capture_clock() {
     show.record = true;
     show.capturing = true;
     show.begin_recording(0.0);
-    let mut mic = FakeMic { rate: 8_000, samples: vec![0.25; 800], started: false };
+    let mut mic = FakeMic { rate: 8_000, samples: vec![0.25; 800], started: false, latency: 200 };
     show.open_mic(Some(&mut mic), 5.0);
     super::take_narration(Some(&mut mic), &mut show, 0);
     let (_, rate, samples) = &show.narration[0];
-    assert_eq!((*rate, samples.len()), (8_000, 5 * 8_000 + 800), "five muted seconds lead the clip");
-    assert!(samples[..5 * 8_000].iter().all(|s| *s == 0.0));
+    assert_eq!((*rate, samples.len()), (8_000, 5_200 * 8 + 800), "muted seconds and open latency lead the clip");
+    assert!(samples[..5_200 * 8].iter().all(|s| *s == 0.0));
     show.close_mic(Some(&mut mic));
     show.mic_tried = false;
     mic.samples = vec![0.5; 800];
     show.open_mic(Some(&mut mic), 8.0);
     super::take_narration(Some(&mut mic), &mut show, 0);
     let (_, _, samples) = &show.narration[0];
-    assert_eq!(samples.len(), 8 * 8_000 + 800, "the off interval is a silent gap");
-    assert!(samples[5 * 8_000 + 800..8 * 8_000].iter().all(|s| *s == 0.0));
-    assert_eq!(samples[8 * 8_000], 0.5);
+    assert_eq!(samples.len(), 8_200 * 8 + 800, "the off interval and second open latency are silent gaps");
+    assert!(samples[5_200 * 8 + 800..8_200 * 8].iter().all(|s| *s == 0.0));
+    assert_eq!(samples[8_200 * 8], 0.5);
 }
 
 /// Navigating to the same slide during a take keeps the narration sealed for that visit.
