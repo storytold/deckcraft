@@ -147,6 +147,11 @@ fn word_edge(s: &[char], i: usize) -> bool {
 /// The part of `new` that a correction of `old` covers: as many words as `old` had, counted from
 /// each end. Two or more characters left at an end of `old` (`start`, `end`) keep that end whole.
 fn corrected_words(old: &[char], new: &[char], start: usize, end: usize) -> (usize, usize) {
+    // Only the spacing changed: nothing was added.
+    let letters = |s: &[char]| s.iter().copied().filter(|c| !c.is_whitespace()).collect::<Vec<_>>();
+    if letters(old) == letters(new) {
+        return (0, new.len());
+    }
     let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
     let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
     let ends: Vec<usize> = (1..=new.len()).filter(|&i| space(i) && !space(i - 1)).collect();
@@ -300,6 +305,13 @@ mod tests {
         // Every word of a linked phrase keeps the link, also one with nothing left at its end.
         assert_eq!(typed(&[("Home Pag", link())], "Homes Pages").0, "Homes Pages");
         assert_eq!(typed(&[("Homepage", link())], "Home page").0, "Home page");
+    }
+
+    #[test]
+    fn spacing_alone_added_or_removed_keeps_the_whole_link() {
+        for (old, new) in [("Alot", "A lot"), ("abit", "a bit"), ("Ina", "In a"), ("A lot", "Alot")] {
+            assert_eq!(typed(&[(old, link())], new).0, new);
+        }
     }
 
     #[test]
