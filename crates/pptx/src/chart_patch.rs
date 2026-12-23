@@ -4,6 +4,7 @@
 use craft_drawingml::{chart as cd_chart, xmlx};
 use craft_xml::{El, Local, Node};
 use deckcraft_model::Chart;
+use std::collections::HashMap;
 
 /// `new` (that is `old` with other series names, values or categories) written into `old`'s kept
 /// chart part. `None` when the part can't take it: there is none, the model already differs from
@@ -95,7 +96,13 @@ fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
         "" => String::new(),
         p => format!("{p}:"),
     };
-    let old: Vec<El> = cache.children(Local("pt")).cloned().collect();
+    // By index: searching the old points for each new one is quadratic.
+    let mut old: HashMap<String, El> = HashMap::new();
+    for pt in cache.children(Local("pt")) {
+        if let Some(idx) = pt.attr("idx") {
+            old.entry(idx.to_string()).or_insert_with(|| pt.clone());
+        }
+    }
     cache.children.retain(|n| !matches!(n, Node::El(e) if e.local() == "pt"));
     cache.child_mut(Local("ptCount"))?.set_attr("val", values.len());
     let at = cache.children.iter().position(|n| matches!(n, Node::El(e) if e.local() == "extLst")).unwrap_or(cache.children.len());
@@ -105,11 +112,7 @@ fn set_points(cache: &mut El, values: &[Option<String>]) -> Option<()> {
         .filter_map(|(i, value)| {
             let value = value.as_ref()?;
             let idx = i.to_string();
-            let mut pt = old
-                .iter()
-                .find(|p| p.attr("idx") == Some(idx.as_str()))
-                .cloned()
-                .unwrap_or_else(|| El::new(format!("{prefix}pt")).with_attr("idx", &idx));
+            let mut pt = old.remove(&idx).unwrap_or_else(|| El::new(format!("{prefix}pt")).with_attr("idx", &idx));
             pt.children = vec![Node::El(El::new(format!("{prefix}v")).with_text(value.clone()))];
             Some(Node::El(pt))
         })

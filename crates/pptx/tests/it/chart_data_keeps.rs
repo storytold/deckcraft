@@ -110,3 +110,28 @@ fn chart_data_drops_the_link_to_the_stale_workbook() {
     assert!(!xml.contains("externalData"), "{xml}");
     assert!(xml.contains(r#"sz="1800""#), "{xml}");
 }
+
+/// The old points are looked up by index, not searched for each new one (#1046).
+#[test]
+fn chart_data_patches_a_large_cache_in_linear_time() {
+    const N: usize = 100_000;
+    let points = |v: &str| (0..N).map(|i| format!(r#"<c:pt idx="{i}"><c:v>{v}{i}</c:v></c:pt>"#)).collect::<String>();
+    let mut part = chart_part("").replace(r#"<c:ptCount val="3"/>"#, &format!(r#"<c:ptCount val="{N}"/>"#));
+    for (from, to) in [("<c:v>Alpha</c:v>", points("c")), ("<c:v>50.5</c:v>", points(""))] {
+        let start = part[..part.find(from).expect("cache")].rfind("<c:pt ").expect("point");
+        let end = start + part[start..].find("</c:strCache>").into_iter().chain(part[start..].find("</c:numCache>")).min().expect("end");
+        part.replace_range(start..end, &to);
+    }
+    let old = first_chart(&deck(&part));
+    assert_eq!(old.series[0].values.len(), N);
+    let mut new = old.clone();
+    new.series[0].values.reverse();
+
+    let t = std::time::Instant::now();
+    let patched = deckcraft_pptx::replace_chart_data(&old, &new).expect("patched");
+    let took = t.elapsed();
+    assert_eq!(patched.series[0].values, new.series[0].values);
+    // Generous for a debug build on a busy machine; a search per point takes minutes.
+    assert!(took.as_secs() < 60, "{took:?}");
+    println!("patched {N} points in {took:?}");
+}
