@@ -1,5 +1,4 @@
-use deckcraft_model::text::{RunKind, RunProps};
-
+use super::marks::{self, NodeMarks};
 use super::nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove, sync_text};
 use super::paint::layout;
 use super::{
@@ -52,77 +51,20 @@ fn regenerate(cmd: &str, doc: &mut Presentation, d: &Diagram, area: Xfrm) -> Res
     Ok(v)
 }
 
-/// A paragraph's runs with the marks a regenerate would drop, keyed by the paragraph's text.
-type Marks = Vec<(String, Vec<(String, RunProps)>)>;
-
-/// The run properties that live on a node's text and not in the outline or the graphic's style:
-/// links, language and proofing (#2214).
-fn run_marks(p: &RunProps) -> RunProps {
-    RunProps {
-        link: p.link.clone(),
-        hover: p.hover.clone(),
-        lang: p.lang.clone(),
-        alt_lang: p.alt_lang.clone(),
-        no_proof: p.no_proof,
-        ..RunProps::default()
-    }
-}
-
-/// The paragraphs of `shapes` that carry marks on their runs, with each run's text and marks.
-fn kept_marks(shapes: &[Shape]) -> Marks {
-    let mut out = vec![];
-    for p in shapes.iter().filter_map(|sh| sh.text.as_ref()).flat_map(|b| &b.paragraphs) {
-        if p.runs.iter().any(|r| r.kind != RunKind::Text) {
-            continue;
-        }
-        let runs: Vec<(String, RunProps)> = p.runs.iter().map(|r| (r.text.clone(), run_marks(&r.props))).collect();
-        if runs.iter().any(|(_, m)| *m != RunProps::default()) {
-            out.push((p.text(), runs));
-        }
-    }
-    out
-}
-
-/// Put `kept` marks back on regenerated paragraphs with the same text: the layout's one run is
-/// split where the old runs were, each part keeping the layout's size and colour.
-fn restore_marks(shapes: &mut [Shape], kept: &Marks) {
-    for p in shapes.iter_mut().filter_map(|sh| sh.text.as_mut()).flat_map(|b| &mut b.paragraphs) {
-        let [run] = p.runs.as_slice() else { continue };
-        if run.kind != RunKind::Text {
-            continue;
-        }
-        let Some((_, runs)) = kept.iter().find(|(text, _)| *text == run.text) else { continue };
-        let layout = run.clone();
-        p.runs = runs
-            .iter()
-            .filter(|(text, _)| !text.is_empty())
-            .map(|(text, m)| {
-                let mut r = layout.clone();
-                r.text = text.clone();
-                r.props.link = m.link.clone().or(r.props.link);
-                r.props.hover = m.hover.clone().or(r.props.hover);
-                r.props.lang = m.lang.clone().or(r.props.lang);
-                r.props.alt_lang = m.alt_lang.clone().or(r.props.alt_lang);
-                r.props.no_proof = m.no_proof.or(r.props.no_proof);
-                r
-            })
-            .collect();
-    }
-}
-
-/// Read the diagram (with typed text synced), let `f` change it, and regenerate the group.
-fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Diagram) -> Result<T>) -> Result<T> {
+/// Read the diagram (with typed text synced), let `f` change it, and regenerate the group. `f` also
+/// gets the marks on each node's text, to move along when it inserts, removes or replaces nodes.
+fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Diagram, &mut Vec<NodeMarks>) -> Result<T>) -> Result<T> {
     let gid = target_group(s, p, cmd)?;
     s.edit(|doc, sel| {
         let g = current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, gid)).cloned().ok_or_else(|| bad(cmd, "no such shape"))?;
         let (ShapeKind::Group { children, child }, Some(mut d)) = (g.kind, g.diagram) else { return Err(bad(cmd, "not a Diagram graphic")) };
         sync_text(&mut d, &children);
-        let kept = kept_marks(&children);
-        let out = f(&mut d)?;
+        let mut kept = marks::capture(&d, &children);
+        let out = f(&mut d, &mut kept)?;
         normalize(&mut d.nodes);
         d.imported = false;
         let mut kids = regenerate(cmd, doc, &d, child)?;
-        restore_marks(&mut kids, &kept);
+        marks::restore(&d, &mut kids, &kept);
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
@@ -186,8 +128,9 @@ pub(super) fn set_nodes(s: &mut Session, p: &Value) -> Result<Value> {
     let one = p.get("index").map(|_| index(p, CMD)).transpose()?;
     let text = str_param(p, "text").map(String::from);
     let title = str_param(p, "title").map(String::from);
-    edit_diagram(s, p, CMD, |d| {
+    edit_diagram(s, p, CMD, |d, kept| {
         if let Some(n) = given {
+            *kept = marks::realign(&d.nodes, &n, std::mem::take(kept));
             d.nodes = n;
         }
         if let (Some(i), Some(t)) = (one, text) {
@@ -204,8 +147,9 @@ pub(super) fn add_node(s: &mut Session, p: &Value) -> Result<Value> {
     let i = p.get("index").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
     let pos = str_param(p, "position").unwrap_or("after").to_string();
     let text = str_param(p, "text").unwrap_or("").to_string();
-    edit_diagram(s, p, "smartArt.addNode", |d| {
+    edit_diagram(s, p, "smartArt.addNode", |d, kept| {
         let at = add(&mut d.nodes, i, &pos, &text);
+        kept.insert(at.min(kept.len()), NodeMarks::default());
         Ok(json!({"index": at}))
     })
 }
@@ -213,19 +157,27 @@ pub(super) fn add_node(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn remove_node(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.removeNode";
     let i = index(p, CMD)?;
-    edit_diagram(s, p, CMD, |d| if remove(&mut d.nodes, i) { Ok(Value::Null) } else { Err(bad(CMD, "no such node")) })
+    edit_diagram(s, p, CMD, |d, kept| {
+        if !remove(&mut d.nodes, i) {
+            return Err(bad(CMD, "no such node"));
+        }
+        if i < kept.len() {
+            kept.remove(i);
+        }
+        Ok(Value::Null)
+    })
 }
 
 pub(super) fn promote(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.promote";
     let i = index(p, CMD)?;
-    edit_diagram(s, p, CMD, |d| if promote_node(&mut d.nodes, i) { Ok(Value::Null) } else { Err(bad(CMD, "already at the top level")) })
+    edit_diagram(s, p, CMD, |d, _| if promote_node(&mut d.nodes, i) { Ok(Value::Null) } else { Err(bad(CMD, "already at the top level")) })
 }
 
 pub(super) fn demote(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.demote";
     let i = index(p, CMD)?;
-    edit_diagram(s, p, CMD, |d| if demote_node(&mut d.nodes, i) { Ok(Value::Null) } else { Err(bad(CMD, "nothing above to demote under")) })
+    edit_diagram(s, p, CMD, |d, _| if demote_node(&mut d.nodes, i) { Ok(Value::Null) } else { Err(bad(CMD, "nothing above to demote under")) })
 }
 
 /// Convert to SmartArt: the selected text shape's paragraphs become the nodes of a new graphic in
@@ -392,7 +344,7 @@ pub(super) fn set_picture(s: &mut Session, p: &Value) -> Result<Value> {
         target_group(s, p, CMD)?;
         Some(s.edit(|doc, _| doc.add_media(&name, ct, bytes).ok_or_else(|| bad(CMD, NO_ID_SPACE)))?)
     };
-    edit_diagram(s, p, CMD, |d| {
+    edit_diagram(s, p, CMD, |d, _| {
         // A sub-point's picture is its top-level node's: that's the node the placeholder shows.
         let top = (0..=i.min(d.nodes.len().saturating_sub(1))).rev().find(|k| d.nodes.get(*k).is_some_and(|n| n.level == 0)).unwrap_or(i);
         let n = d.nodes.get_mut(top).ok_or_else(|| bad(CMD, "no such node"))?;
@@ -414,7 +366,7 @@ pub(super) fn change_style(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.style";
     let v = str_param(p, "style").filter(|k| STYLES.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown style"))?.to_string();
     let gid = target_group(s, p, CMD)?;
-    edit_diagram(s, p, CMD, |d| {
+    edit_diagram(s, p, CMD, |d, _| {
         if d.style != v {
             d.style_xml = None;
         }
@@ -428,7 +380,7 @@ pub(super) fn change_colors(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.colors";
     let v = str_param(p, "colors").filter(|k| COLORS.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown colours"))?.to_string();
     let gid = target_group(s, p, CMD)?;
-    edit_diagram(s, p, CMD, |d| {
+    edit_diagram(s, p, CMD, |d, _| {
         if d.colors != v {
             d.colors_xml = None;
         }
@@ -442,7 +394,7 @@ pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.layout";
     let kind = str_param(p, "kind").filter(|k| is_kind(k)).ok_or_else(|| bad(CMD, "unknown layout"))?.to_string();
     let gid = target_group(s, p, CMD)?;
-    edit_diagram(s, p, CMD, |d| {
+    edit_diagram(s, p, CMD, |d, _| {
         if d.kind != kind {
             // PowerPoint's own layout no longer applies.
             d.layout_id.clear();
