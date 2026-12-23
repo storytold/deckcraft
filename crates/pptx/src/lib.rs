@@ -848,8 +848,8 @@ fn resolves_to_livefeed(prefix: &str, chain: &[&craft_xml::El]) -> bool {
 
 /// Read Cameo markers back and attach them to the shapes the shared importer produced.
 /// Bounds on namespace bindings copied from ancestors onto a retained live-feed element.
-const MAX_INHERITED_NAMESPACES: usize = 32;
-const MAX_INHERITED_NAMESPACE_BYTES: usize = 4096;
+const MAX_INHERITED_NAMESPACES: usize = 64;
+const MAX_INHERITED_NAMESPACE_BYTES: usize = 8192;
 
 fn set_cameo_nth_picture(shapes: &mut [deckcraft_model::Shape], counter: &mut usize, target: usize, cameo: &deckcraft_model::Cameo) -> bool {
     for s in shapes.iter_mut() {

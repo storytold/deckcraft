@@ -335,6 +335,8 @@ impl CanvasTool for ShowTool<'_> {
             self.show.ink_display.pop();
             if self.show.paused_gesture_prefix && self.show.gesture_down && self.show.recorded.len() > self.show.paused_recorded_len {
                 self.show.recorded.pop();
+                // Pause kept the stashed gesture on the display layer; remove that prefix too.
+                self.show.ink_display.pop();
             }
             self.show.paused_gesture_prefix = false;
             self.show.paused_recorded_len = 0;
