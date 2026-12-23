@@ -630,16 +630,12 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
         && valid_batch_commands(&commands)
-        && let Some(split) = commands.iter().position(|command| {
-            let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
-            let cparams = command.get("params").cloned().unwrap_or_else(|| json!({}));
-            settling_command(cid, &cparams)
-        })
-        && split > 0
-        && commands[..split].iter().any(command_has_undo)
+        && let Some((prefix, rest)) = split_at_settlement(&commands)
+        && !prefix.is_empty()
+        && prefix.iter().any(command_has_undo)
     {
         app.queued_start_error = None;
-        match app.run("edit.batch", json!({"commands": &commands[..split]})) {
+        match app.run("edit.batch", json!({"commands": &prefix})) {
             Ok(value) => undo_prefix = Some(value),
             Err(error) => return err(error.to_string()),
         }
@@ -650,7 +646,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
             split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, before_undo, prefix_changed });
         }
-        params["commands"] = json!(commands[split..]);
+        params["commands"] = json!(rest);
     }
     if serializing_command(id, &params) {
         crate::panels::flush_alt_text(app);
@@ -978,6 +974,38 @@ fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value,
         }
     }
     Ok(())
+}
+
+/// Split a (possibly nested) batch at its first take-settling command, keeping earlier
+/// commands in the undo prefix and the settling command with its successors in the rest.
+fn split_at_settlement(commands: &[Value]) -> Option<(Vec<Value>, Vec<Value>)> {
+    for (i, command) in commands.iter().enumerate() {
+        let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+        let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
+        if id == "edit.batch"
+            && let Some(nested) = batch_commands(&params)
+            && let Some((inner_prefix, inner_rest)) = split_at_settlement(nested)
+        {
+            let mut prefix = commands[..i].to_vec();
+            if !inner_prefix.is_empty() {
+                let mut nested_params = params.clone();
+                nested_params.as_object_mut()?.insert("commands".into(), json!(inner_prefix));
+                prefix.push(json!({"id": "edit.batch", "params": nested_params}));
+            }
+            let mut rest = Vec::new();
+            if !inner_rest.is_empty() {
+                let mut nested_params = params.clone();
+                nested_params.as_object_mut()?.insert("commands".into(), json!(inner_rest));
+                rest.push(json!({"id": "edit.batch", "params": nested_params}));
+            }
+            rest.extend_from_slice(&commands[i + 1..]);
+            return Some((prefix, rest));
+        }
+        if settling_command(id, &params) {
+            return Some((commands[..i].to_vec(), commands[i..].to_vec()));
+        }
+    }
+    None
 }
 
 fn settling_command(id: &str, params: &Value) -> bool {
@@ -2162,6 +2190,35 @@ mod tests {
         assert_eq!(empty.session.active().expect("deck").history.undo.len(), 1, "the batch leaves one undo step");
         empty.session.execute("edit.undo", &json!({})).expect("undo");
         assert_eq!(empty.session.active().expect("deck").doc.slides.len(), 1, "one undo restores the pre-batch presentation");
+        let _ = std::fs::remove_file(save_path);
+    }
+
+    #[test]
+    fn a_nested_batch_with_undo_runs_before_take_settlement() {
+        let mut app = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 80, 40]})).expect("shape");
+        let doc = app.session.active().expect("deck").doc.clone();
+        let uid = app.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        app.show = Some(show);
+        let save_path = std::env::temp_dir().join(format!("deckcraft-nested-split-{}.deckcraft", std::process::id()));
+        let batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.batch", "params": {"commands": [
+                {"id": "edit.undo"},
+                {"id": "file.save", "params": {"path": save_path.to_string_lossy()}}
+            ]}},
+            {"id": "slide.new", "params": {}}
+        ]}});
+        let _ = run_control_command(&mut app, &batch);
+        assert_eq!(
+            app.session.active().expect("deck").doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
+            Some(1000),
+            "the nested undo runs before the take settles"
+        );
+        assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the suffix after the nested save also runs");
         let _ = std::fs::remove_file(save_path);
     }
 
