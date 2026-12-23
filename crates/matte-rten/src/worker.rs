@@ -156,6 +156,9 @@ impl MatteWorker {
         if submit {
             self.submit_if_due(frame);
         }
+        if let Some(e) = self.error() {
+            return Err(e);
+        }
         if let Some(m) = latest {
             let out = self.composite_cached(frame, &m, options, replacement)?;
             // A returned composite that used the cached matte is a reuse even when this call also
@@ -167,10 +170,7 @@ impl MatteWorker {
             }
             return Ok(Some(out));
         }
-        match self.error() {
-            Some(e) => Err(e),
-            None => Ok(None),
-        }
+        Ok(None)
     }
 
     /// Composite with the cached matte and replacement. The matte is borrowed from shared state
