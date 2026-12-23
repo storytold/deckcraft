@@ -304,6 +304,8 @@ impl ToolState {
         self.drag = None;
         self.preview = None;
         self.guides.clear();
+        self.sites.clear();
+        self.glue = None;
     }
 
     /// The shape in Edit Points, while it is still the one selected shape.
