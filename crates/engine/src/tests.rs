@@ -2943,7 +2943,13 @@ fn column_width_can_keep_the_table_width() {
 fn rotated_tables_hit_the_cell_under_the_pointer() {
     let mut s = session();
     let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
-    s.execute("shape.rotate", &json!({"ids": [id], "deg": 90})).unwrap();
+    // `shape.rotate` refuses a table; a .deckcraft file saved earlier may still hold a rotated one.
+    s.edit(|doc, _| {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        deckcraft_model::find_shape_mut(&mut slide.shapes, id).unwrap().xfrm.as_mut().unwrap().rot = 90.0;
+        Ok(())
+    })
+    .unwrap();
     let st = s.doc().unwrap();
     let f = cmd::table::table_frame(st, st.shape(id).unwrap()).unwrap();
     let p = f.affine * deckcraft_geom::Point::new(150.0, 60.0);
