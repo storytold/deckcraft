@@ -1855,8 +1855,17 @@ mod tests {
         let shape =
             masked_overlay(egui::TextureId::Managed(0), &[a, b], &[], egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0))).expect("a mask");
         let egui::Shape::Mesh(mesh) = shape else { panic!("a mesh") };
-        assert_eq!(mesh.vertices.len(), 4, "two identical overlapping masks union to one quad");
+        assert_eq!(mesh.vertices.len(), 6, "one quad is two triangles, three vertices each");
         assert_eq!(mesh.indices.len(), 6, "one quad is two triangles");
+        let area: f32 = mesh
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                let (a, b, c) = (mesh.vertices[t[0] as usize].pos, mesh.vertices[t[1] as usize].pos, mesh.vertices[t[2] as usize].pos);
+                ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() * 0.5
+            })
+            .sum();
+        assert!((area - 10_000.0).abs() < 1.0, "covered area is the 100x100 union once: {area}");
     }
 
     /// The Cameo's box appears once in the ids the show's overlay is built from, so shapes stacked
