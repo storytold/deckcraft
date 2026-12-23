@@ -388,6 +388,9 @@ impl MicIn for CpalIn {
         let pending = std::mem::take(&mut *self.spill.lock().unwrap_or_else(PoisonError::into_inner));
         if !pending.is_empty() {
             let (ch, cap) = (g.channels.max(1), g.cap);
+            if g.samples.len() + pending.len() / ch > cap {
+                self.dropped.store(true, Ordering::Relaxed);
+            }
             push_mono(&mut g.samples, &pending, ch, cap);
         }
         // Samples accepted before stop are still part of the take; return them even when the
@@ -448,6 +451,9 @@ impl MicIn for CpalIn {
             let pending = std::mem::take(&mut *self.spill.lock().unwrap_or_else(PoisonError::into_inner));
             if !pending.is_empty() {
                 let (ch, cap) = (g.channels.max(1), g.cap);
+                if g.samples.len() + pending.len() / ch > cap {
+                    self.dropped.store(true, Ordering::Relaxed);
+                }
                 push_mono(&mut g.samples, &pending, ch, cap);
             }
             g.stopped = true;

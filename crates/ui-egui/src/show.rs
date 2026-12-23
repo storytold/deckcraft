@@ -103,6 +103,8 @@ pub struct Show {
     pub(crate) record_view: record::RecordView,
     /// When a recording pause started; the show clock is shifted by the pause length.
     record_paused_at: Option<f64>,
+    /// Last `save_take` fell back to an in-memory pending payload (no recovery file on disk).
+    save_memory_only: bool,
     /// The slide the take was held on, so a slide opened while held starts its clock at resume.
     pause_slide: Option<usize>,
     /// The frame clock of the last drawn pass, used to date the take's last slide.
@@ -353,6 +355,7 @@ impl Show {
             capturing: false,
             record_view: record::RecordView::default(),
             record_paused_at: None,
+            save_memory_only: false,
             pause_slide: None,
             last_now: 0.0,
             paused_gesture_prefix: false,
@@ -1694,6 +1697,7 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
 
 /// Write the take's timings, narration, ink and laser into the deck as one undo step.
 pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation, now: f64) -> bool {
+    show.save_memory_only = false;
     if show.take_saved || !(show.rehearse || (show.record && show.record_view.captured)) {
         return true;
     }
@@ -1803,6 +1807,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             let kept = kept.unwrap_or_else(|| {
                 let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 pending.push(commands.clone());
+                show.save_memory_only = true;
                 format!(
                     "; no recovery file was written: the take is held only in memory ({} pending), cannot currently be retrieved, and is lost when the app exits",
                     pending.len()
@@ -1836,6 +1841,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         let kept = kept.unwrap_or_else(|| {
             let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             pending.push(commands.clone());
+            show.save_memory_only = true;
             format!("; the take is retained in memory ({} pending), not retrievable", pending.len())
         });
         if let Some(first) = failed.first_mut() {

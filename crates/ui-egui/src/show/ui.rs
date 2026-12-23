@@ -560,9 +560,10 @@ fn finish(app: &mut SlideApp, mut show: Show, now: f64, keep: bool) {
         if same_doc {
             if let Some(doc) = app.session.active().map(|d| d.doc.clone()) {
                 recorded = crate::show::save_take(app, &mut show, &doc, now);
-                if !recorded {
-                    // Memory-only/refused recovery: keep the paused Show alive so storage can be
-                    // retried instead of dropping the take with the view.
+                if !recorded && show.save_memory_only {
+                    // Memory-only recovery: keep the paused Show alive so storage can be retried
+                    // instead of dropping the take with the view. Durable recovery files still
+                    // allow close even when the command batch was refused.
                     show.take_saved = false;
                     show.capturing = false;
                     app.stop_mic();

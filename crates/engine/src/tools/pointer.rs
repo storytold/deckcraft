@@ -213,22 +213,26 @@ impl Session {
     /// Settle a live pointer drag from an automation/batch command through the same completion
     /// path as a pointer Up: a resize refits autofit text on changed shapes before committing.
     pub(crate) fn complete_pointer_drag(&mut self) -> Result<()> {
-        let Some(drag) = self.tool.drag.take() else {
-            self.tool.end_drag();
+        let Some(Drag::Resize { origs, .. }) = self.tool.drag.clone() else {
+            // Other gestures keep their live drag (e.g. an ink stroke still collecting points);
+            // only an interaction-bearing drag is committed here, as a batch would do.
+            if self.active().is_some_and(|st| st.interaction.is_some()) {
+                self.commit();
+                self.tool.end_drag();
+            }
             return Ok(());
         };
-        if let Drag::Resize { origs, .. } = drag {
-            let changed: Vec<ShapeId> = origs
-                .iter()
-                .filter_map(|(id, orig)| {
-                    let current = self.active().and_then(|st| st.shape(*id).map(|s| xfrm_of(&st.doc, &st.selection, s)))?;
-                    (current != *orig).then_some(*id)
-                })
-                .collect();
-            for id in changed {
-                let _ = cmd::text::fit_text_box(self, id);
-                self.refit_after_resize(id)?;
-            }
+        self.tool.drag = None;
+        let changed: Vec<ShapeId> = origs
+            .iter()
+            .filter_map(|(id, orig)| {
+                let current = self.active().and_then(|st| st.shape(*id).map(|s| xfrm_of(&st.doc, &st.selection, s)))?;
+                (current != *orig).then_some(*id)
+            })
+            .collect();
+        for id in changed {
+            let _ = cmd::text::fit_text_box(self, id);
+            self.refit_after_resize(id)?;
         }
         self.commit();
         self.tool.end_drag();

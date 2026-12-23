@@ -911,6 +911,11 @@ impl Session {
                 return Err(EngineError::Disabled(id.into(), e));
             }
         }
+        if id == "edit.batch" {
+            // Settle a live resize before capturing the batch undo snapshot, so refitted text is
+            // part of the snapshot the command records.
+            self.complete_pointer_drag()?;
+        }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let vertex_kind = self.tool.vertex_kind.clone();
         let outer = self.depth == 0;
