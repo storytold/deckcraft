@@ -75,17 +75,13 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let tl = deckcraft_anim::Timeline::new(slide, st.doc.slide_size.width, st.doc.slide_size.height);
     let bars = animtimeline::bars(anims.len(), &tl.effects());
     let effects = effect_ids(&anims);
-    let rows = app
-        .anim_pane
-        .picked
-        .as_ref()
-        .filter(|p| p.doc == uid && p.slide == slide_index && p.effects == effects && p.shapes == st.selection.shapes)
-        .map(|p| p.rows.clone())
-        .unwrap_or_else(|| {
-            let items: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
-            let anchor = items.first().copied();
-            Selection::new(items, None, anchor)
-        });
+    // Once outdated a pick is gone: going back to the same object selection must not revive it.
+    app.anim_pane.picked.take_if(|p| p.doc != uid || p.slide != slide_index || p.effects != effects || p.shapes != st.selection.shapes);
+    let rows = app.anim_pane.picked.as_ref().map(|p| p.rows.clone()).unwrap_or_else(|| {
+        let items: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
+        let anchor = items.first().copied();
+        Selection::new(items, None, anchor)
+    });
     let selected = rows.items.clone();
     // Triggered effects have no position on the click sequence. From the clicked row, else the first
     // selected one, else the first effect of a selected object.
@@ -282,8 +278,7 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
     }
     app.anim_pane.picked = None;
     run(app, "animation.remove", json!({"indices": rows}));
-    // With no effect left the list is gone, and a second Delete would reach the object.
-    if app.session.active().and_then(|st| st.current_slide()).is_some_and(|slide| slide.animations.is_empty()) {
-        run(app, "edit.deselect", json!({}));
-    }
+    // A selected object stands for all its effects, so a second Delete would take ones never picked
+    // (or, with the list gone, the object itself).
+    run(app, "edit.deselect", json!({}));
 }

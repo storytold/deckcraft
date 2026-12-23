@@ -331,3 +331,28 @@ fn right_click_remove_acts_on_the_selection_or_on_the_row_outside_it() {
     h.run_steps(3);
     assert_eq!(effects(&h), ["fade", "pulse", "spin"]);
 }
+
+#[test]
+fn a_second_delete_removes_no_effect_that_was_not_picked() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    press(&mut h, egui::Key::Delete);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
+fn a_row_picked_before_the_objects_were_deselected_does_not_come_back() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    let id = h.state().session.active().unwrap().selection.shapes[0].0;
+    h.state_mut().session.execute("edit.deselect", &json!({})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.run_steps(2);
+    press(&mut h, egui::Key::Delete);
+    // Selected on the slide again, the object stands for both of its effects.
+    assert_eq!(effects(&h), ["zoom", "spin"]);
+}
