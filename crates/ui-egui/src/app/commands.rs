@@ -34,6 +34,7 @@ impl SlideApp {
         if document_switch && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
             let msg = "End the recording take before switching presentations".to_string();
             self.set_status(msg.clone());
+            self.notify(msg.clone());
             return Err(msg);
         }
         if document_switch && self.show.is_some() {
