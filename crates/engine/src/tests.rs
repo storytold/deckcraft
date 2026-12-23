@@ -1630,6 +1630,41 @@ fn mixed_absolute_and_relative_moves_bound_the_replacement_position() {
 }
 
 #[test]
+fn mixed_absolute_and_relative_moves_clip_extreme_overrides() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    for extreme in [1e308, -1e308] {
+        s.execute("shape.move", &json!({"ids": [id], "x": extreme, "y": -extreme})).unwrap();
+        let absolute = command_space_bounds(&s, id);
+        s.execute("shape.move", &json!({"ids": [id], "x": 0, "y": 0})).unwrap();
+        s.execute("shape.move", &json!({"ids": [id], "x": extreme, "y": -extreme, "dx": 0, "dy": 0})).unwrap();
+        let mixed = command_space_bounds(&s, id);
+        assert!(absolute.x0.abs() > 0.0 && absolute.y0.abs() > 0.0);
+        assert!((mixed.origin() - absolute.origin()).hypot() < 1e-6);
+    }
+}
+
+#[test]
+fn mixed_absolute_and_relative_moves_preserve_slide_displacements_in_scaled_groups() {
+    use deckcraft_geom::Vec2;
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 950, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("shape.resize", &json!({"ids": [group], "w": 500, "h": 500})).unwrap();
+    let slide = s.doc().unwrap().selection.slide;
+    for (x, y, dx, dy) in [(99990.0, -99990.0, 10.0, -10.0), (-99990.0, 99990.0, -10.0, 10.0)] {
+        s.execute("shape.move", &json!({"ids": [a], "x": x, "y": y})).unwrap();
+        let base = command_space_sites(&s, a, slide);
+        s.execute("shape.move", &json!({"ids": [a], "x": x, "y": y, "dx": dx, "dy": dy})).unwrap();
+        assert!(
+            base.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - Vec2::new(dx, dy)).hypot() < 1e-6),
+            "mixed move lost slide displacement: {dx}, {dy}"
+        );
+    }
+}
+
+#[test]
 fn command_space_overlap_ignores_locked_targets() {
     for locked_group in [false, true] {
         for (command, mut params) in [

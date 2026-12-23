@@ -216,10 +216,12 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
     let (dx, dy) = (f64_param(p, "dx"), f64_param(p, "dy"));
     let (ax, ay) = (f64_param(p, "x"), f64_param(p, "y"));
     let relative = dx.is_some() || dy.is_some();
+    let (ax, ay) = (ax.map(clamp_pos), ay.map(clamp_pos));
     let (target, targets) = command_space_targets(s, p, "shape.move", relative)?;
     edit_command_positions(s, &target, "shape.move", &targets, |sh| {
+        let base = deckcraft_geom::Point::new(ax.unwrap_or(sh.xfrm.x), ay.unwrap_or(sh.xfrm.y));
         let delta = if relative {
-            let origin = sh.slide_position(deckcraft_geom::Point::new(ax.unwrap_or(sh.xfrm.x), ay.unwrap_or(sh.xfrm.y)));
+            let origin = sh.slide_position(base);
             let bounded = |pos: f64, delta: f64| {
                 let next = pos + delta;
                 let limited = clamp_pos(next);
@@ -231,10 +233,7 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
         };
         // Relative limits are slide-space limits: group-local coordinates can legitimately
         // exceed them after alignment and refitting. Absolute positions keep containing units.
-        Ok(deckcraft_geom::Point::new(
-            ax.map_or(sh.xfrm.x + delta.x, |x| clamp_pos(x + delta.x)),
-            ay.map_or(sh.xfrm.y + delta.y, |y| clamp_pos(y + delta.y)),
-        ))
+        Ok(base + delta)
     })
 }
 
