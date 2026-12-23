@@ -208,9 +208,11 @@ impl CanvasTool for ShowTool<'_> {
                 let p = egui::pos2((at.x / w) as f32, (at.y / h) as f32);
                 if self.show.ink_strokes.last().is_none() {
                     // Pause stashed the gesture that was under the pointer; a resumed drag starts
-                    // a fresh stroke so its post-resume points stay in the take.
+                    // a fresh saved-take stroke while the visible path keeps the previous endpoint
+                    // so the continuation joins without adding paused-only ink to the recording.
                     let now = self.time(cx);
                     let mode = self.show.ink_mode();
+                    let previous_end = self.show.ink_display.last().and_then(|s| s.points.last().copied());
                     let stroke = crate::show::InkStroke {
                         slide: self.show.state.slide,
                         points: Vec::new(),
@@ -221,7 +223,11 @@ impl CanvasTool for ShowTool<'_> {
                         in_take: self.show.capturing && self.show.record_paused_at.is_none(),
                     };
                     self.show.ink_strokes.push(stroke.clone());
-                    self.show.ink_display.push(stroke);
+                    let mut display = stroke;
+                    if let Some(prev) = previous_end {
+                        display.points.push(prev);
+                    }
+                    self.show.ink_display.push(display);
                 }
                 for stroke in [self.show.ink_strokes.last_mut(), self.show.ink_display.last_mut()].into_iter().flatten() {
                     if stroke.points.last() != Some(&p) {

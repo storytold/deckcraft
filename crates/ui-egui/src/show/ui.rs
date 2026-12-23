@@ -97,8 +97,12 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
     let record_owns_escape = show.record && !show.recording_preview && !show.grid && !show.zoomed && !show.zoom_arm && show.goto.is_empty();
-    if out.keep && !record_owns_escape && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
+    let nested_escape_owner = !record_owns_escape;
+    if out.keep && nested_escape_owner && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+        // The routed Cancel consumed the nested show state; consume the raw Escape too so the
+        // Record shortcut loop cannot reopen the close confirmation in the same pass.
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
     }
     let wake = match (show.next_wake(&doc, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
