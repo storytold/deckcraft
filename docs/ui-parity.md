@@ -1,5 +1,6 @@
 # UI parity with PowerPoint
 
+> **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (a retired Replace Font form refuses acceptance instead of editing another presentation, #3185; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (correctness fix; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (save review fixes and explicit shared-service limitations, #2233; File parity score unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (document the residual external-write race while preserving normal Save, #2233; no behavior change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -128,6 +129,8 @@ dependency on an unmerged implementation or native-path bypass is included.
 | Dialogs | ~60 (Font, Paragraph, Bullets and Numbering, Find, Replace, Replace Fonts, Hyperlink, Action Settings, Header and Footer, Slide Size, Set Up Show, Custom Shows, Print, Page Setup, Insert Object, Symbol, Photo Album, Equation, Chart data sheet, SmartArt chooser, Preferences…) | 42 (`crates/ui-egui/src/dialogs.rs`): Font, Paragraph, Tabs, Columns (number and spacing; Home › Columns › More Columns… and Format Shape › Text Box › Columns…), Bullets and Numbering, Find and Replace, Replace Fonts, Table, Slide Size, Size and Position, Header and Footer, Date and Time, Hyperlink (address, slide and ScreenTip follow the selection), Action Settings, Set Up Show, Zoom (percent or Fit, applies on OK), Comment, Alt Text (decorative follows the selection), Outline, Rename (section, shape, layout), About, Preferences, AutoCorrect, Grid Options, Export, Symbol, Photo Album (Edit Photo Album reopens this dialog), Paste Special, Equation (placeholder), Spelling, Accessibility, Language, Custom Shows, Chart Data, Trim Media (start, end and fades follow the selection), SmartArt chooser, Create New Theme Colors, Create New Theme Fonts, Quit, Notes Pages |
 | Design ▸ Effects | named theme effect schemes | DeckCraft, Soft, Crisp, Lift, Glow and Plain (`design.effects`); colours and fonts stay |
 
+Replace Font belongs to the presentation instance it opened for. Switching documents or closing/reopening its owner makes the old form refuse acceptance visibly before running font commands. Replacements can repeat without reopening while the original instance stays active (#3185).
+
 ### Nonblocking file pickers
 
 Desktop Open, Reuse Slides, Insert/Change Picture, Diagram pictures, Insert Audio/Video,
@@ -252,6 +255,7 @@ consistency is open (#73, #56).
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | trivial | A retired Replace Font form refuses acceptance visibly instead of editing another presentation (#3185); same-owner repeats still work; scores unchanged |
 | 2026-12-19 | trivial | Save review fixes: write-authorized native comparisons, actual export destinations, actionable missing-file guidance, queued-export baseline refresh and versioned recovery hashes. Document one UI pre-write comparison, the wider residual race and the unresolved shared streaming/conditional-commit capabilities (#2233); scores unchanged. |
 | 2026-11-30 | trivial | Disclose the residual comparison/rename race for native presentation writes; preserve ordinary Save pending explicit maintainer acceptance (#2233). No behavior change. |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
