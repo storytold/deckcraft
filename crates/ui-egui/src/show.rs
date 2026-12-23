@@ -1752,9 +1752,18 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             commands.push(json!({"id": "show.clearRecording", "params": {"scope": "current", "index": target, "cameo": false}, "takeSlide": show.take_slide_ids.get(i).map(|id| id.0)}));
         }
     }
+    let mut totals: Vec<(usize, f64)> = Vec::new();
     for (orig, secs) in show.timings.clone() {
+        let secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        if let Some((_, total)) = totals.iter_mut().find(|(i, _)| *i == orig) {
+            *total += secs;
+        } else {
+            totals.push((orig, secs));
+        }
+    }
+    for (orig, secs) in totals {
         let i = mapped(orig).unwrap_or(orig);
-        let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
+        let ms = (secs * 1000.0).round() as u64;
         commands
             .push(json!({"id": "transition.timing", "params": {"index": i, "after": ms}, "takeSlide": show.take_slide_ids.get(orig).map(|id| id.0)}));
     }

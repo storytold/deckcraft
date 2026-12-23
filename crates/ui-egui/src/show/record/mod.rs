@@ -439,8 +439,9 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         // A held close stopped show-owned media; resuming capture restarts the slide's autoplay.
         show.held_media = false;
         let uid = show.doc_uid;
+        let pending: std::collections::HashSet<_> = show.pending_media.iter().map(|(id, _)| *id).collect();
         for (id, _, clip) in crate::media::slide_media(doc, show.state.slide) {
-            if clip.autoplay {
+            if crate::show::play_on_enter(&clip, show.without_narration(doc)) && !pending.contains(&id) {
                 app.media.play(uid, doc, id, &clip, Some(0.0), crate::media::Owner::Show);
             }
         }
