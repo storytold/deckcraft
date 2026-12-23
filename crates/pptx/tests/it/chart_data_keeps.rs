@@ -301,3 +301,41 @@ fn chart_data_keeps_the_workbook_when_a_kept_parts_relationships_are_unknown() {
     let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
     assert!(patched.kept.parts.iter().any(|p| p.bytes == WORKBOOK), "{:?}", patched.kept.parts);
 }
+
+/// A kept part that does not use the workbook is no reason to keep it.
+#[test]
+fn chart_data_drops_a_workbook_no_kept_part_reaches() {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    let old = first_chart(&deck_with_drawing_using_workbook(&chart, "../embeddings/Other.xlsx"));
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(patched.kept.parts.iter().any(|p| p.name.ends_with("drawing1.xml")), "{:?}", patched.kept.parts);
+    assert!(patched.kept.parts.iter().all(|p| p.bytes != WORKBOOK), "{:?}", patched.kept.parts);
+}
+
+/// A stale part's own relationships keep their targets only when something else reaches that part.
+#[test]
+fn chart_data_follows_a_stale_parts_relationships_only_when_it_is_reached() {
+    const SECOND: &[u8] = b"second-workbook";
+    let second_link = r#"<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Fallback><c:externalData r:id="rId3"/></mc:Fallback></mc:AlternateContent>"#;
+    let chart = chart_part("").replace("</c:chartSpace>", &format!(r#"<c:externalData r:id="rId1"/>{second_link}</c:chartSpace>"#));
+    for (target, reached) in [("../embeddings/Other.xlsx", false), ("../embeddings/Microsoft_Excel_Worksheet1.xlsx", true)] {
+        let mut old = first_chart(&deck_with_drawing_using_workbook(&chart, target));
+        let mut rel = old.kept.rels.iter().find(|r| r.id == "rId1").expect("workbook relationship").clone();
+        rel.id = "rId3".into();
+        rel.part = "ppt/embeddings/second.xlsx".into();
+        old.kept.rels.push(rel);
+        let mut part = old.kept.parts.iter().find(|p| p.bytes == WORKBOOK).expect("workbook").clone();
+        part.name = "ppt/embeddings/second.xlsx".into();
+        part.bytes = SECOND.to_vec();
+        old.kept.parts.push(part.clone());
+        // The first workbook's own relationships reach the second one.
+        part.name = "ppt/embeddings/_rels/Microsoft_Excel_Worksheet1.xlsx.rels".into();
+        part.bytes = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="second.xlsx"/></Relationships>"#.to_vec();
+        old.kept.parts.push(part);
+
+        let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+        for bytes in [WORKBOOK, SECOND] {
+            assert_eq!(patched.kept.parts.iter().any(|p| p.bytes == bytes), reached, "{target}: {:?}", patched.kept.parts);
+        }
+    }
+}
