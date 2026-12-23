@@ -577,32 +577,52 @@ fn cameo_feed_xml(props: &craft_xml::El, inner_ns: &[(String, String)], outer_ns
     craft_drawingml::xmlx::keep_with(props, &[inner_ns, outer_ns], None)
 }
 
-fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels, ns: &[(String, String)]) -> Vec<CameoMark> {
-    let mut out = Vec::new();
-    for pic in se.find_all(craft_xml::Local("pic")).take(10_000) {
-        let nvp = pic.child(craft_xml::Local("nvPicPr"));
-        let Some((props, inner_ns)) = crate::cameo::live_feed_props(Some(pic)) else {
-            continue;
-        };
-        let Some(spid) = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id")) else {
-            continue;
-        };
-        let nvpr = nvp.and_then(|n| n.child(craft_xml::Local("nvPr")));
-        let recorded = nvpr
-            .and_then(|n| n.child(craft_xml::Local("extLst")))
-            .and_then(|x| x.find(craft_xml::Local("media")))
-            .and_then(|m| m.attr("r:embed"))
-            .or_else(|| nvpr.and_then(|n| n.child(craft_xml::Local("videoFile"))).and_then(|f| f.attr("r:link")))
-            .and_then(|rid| rel_part(rels, Some(rid)));
-        let svg = pic
-            .child(craft_xml::Local("blipFill"))
-            .and_then(|bf| bf.child(craft_xml::Local("blip")))
-            .and_then(|b| b.child(craft_xml::Local("extLst")))
-            .and_then(|x| x.find(craft_xml::Local("svgBlip")))
-            .and_then(|bl| bl.attr("r:embed"))
-            .and_then(|rid| rel_part(rels, Some(rid)));
-        out.push(CameoMark { spid, raw: cameo_feed_xml(&props, &inner_ns, ns), recorded, svg });
+fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
+    fn apply_ns(ns: &mut Vec<(String, String)>, el: &craft_xml::El) {
+        for (k, v) in &el.attrs {
+            if k == "xmlns" || k.starts_with("xmlns:") {
+                if let Some(existing) = ns.iter_mut().find(|(name, _)| name == k) {
+                    existing.1 = v.clone();
+                } else {
+                    ns.push((k.clone(), v.clone()));
+                }
+            }
+        }
     }
+    fn walk(el: &craft_xml::El, rels: &craft_opc::Rels, outer_ns: &[(String, String)], out: &mut Vec<CameoMark>, depth: usize) {
+        if depth > 32 || out.len() >= 10_000 {
+            return;
+        }
+        if el.is(craft_xml::Local("pic")) {
+            let nvp = el.child(craft_xml::Local("nvPicPr"));
+            if let Some((props, inner_ns)) = crate::cameo::live_feed_props(Some(el))
+                && let Some(spid) = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr_u32("id"))
+            {
+                let nvpr = nvp.and_then(|n| n.child(craft_xml::Local("nvPr")));
+                let recorded = nvpr
+                    .and_then(|n| n.child(craft_xml::Local("extLst")))
+                    .and_then(|x| x.find(craft_xml::Local("media")))
+                    .and_then(|m| m.attr("r:embed"))
+                    .or_else(|| nvpr.and_then(|n| n.child(craft_xml::Local("videoFile"))).and_then(|f| f.attr("r:link")))
+                    .and_then(|rid| rel_part(rels, Some(rid)));
+                let svg = el
+                    .child(craft_xml::Local("blipFill"))
+                    .and_then(|bf| bf.child(craft_xml::Local("blip")))
+                    .and_then(|b| b.child(craft_xml::Local("extLst")))
+                    .and_then(|x| x.find(craft_xml::Local("svgBlip")))
+                    .and_then(|bl| bl.attr("r:embed"))
+                    .and_then(|rid| rel_part(rels, Some(rid)));
+                out.push(CameoMark { spid, raw: cameo_feed_xml(&props, &inner_ns, outer_ns), recorded, svg });
+            }
+        }
+        let mut child_ns = outer_ns.to_vec();
+        apply_ns(&mut child_ns, el);
+        for child in el.elements() {
+            walk(child, rels, &child_ns, out, depth + 1);
+        }
+    }
+    let mut out = Vec::new();
+    walk(se, rels, &[], &mut out, 0);
     out
 }
 
@@ -728,8 +748,7 @@ fn media_node_for(e: &craft_xml::El, click: bool, spid: u32, depth: usize) -> Op
 /// cropping, formatting and the show's click behaviour keep working.
 fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &craft_xml::El, pres: &mut Presentation, slide_idx: usize) {
     let Ok(rels) = pkg.rels(slide_path) else { return };
-    let ns = craft_drawingml::xmlx::ns_decls(se);
-    let marks = cameo_marks(se, &rels, &ns);
+    let marks = cameo_marks(se, &rels);
     if marks.is_empty() {
         return;
     }
@@ -1862,6 +1881,28 @@ mod shape_owner_scoping_tests {
 #[cfg(test)]
 mod cameo_feed_xml_tests {
     use craft_xml::El;
+
+    #[test]
+    fn a_group_namespace_reaches_a_nested_cameo_feed_but_not_its_sibling() {
+        let feed = El::new("alf:liveFeedProps").with_attr("foo:id", "42");
+        let ext = El::new("a:ext").with_attr("uri", super::cameo::LIVE_FEED_URI).with_child(feed);
+        let pic = |id: &str| {
+            El::new("p:pic").with_child(
+                El::new("p:nvPicPr")
+                    .with_child(El::new("p:cNvPr").with_attr("id", id))
+                    .with_child(El::new("p:cNvPicPr").with_child(El::new("a:extLst").with_child(ext.clone()))),
+            )
+        };
+        let slide = El::new("p:sld")
+            .with_attr("xmlns:p", "http://schemas.openxmlformats.org/presentationml/2006/main")
+            .with_attr("xmlns:a", "http://schemas.openxmlformats.org/drawingml/2006/main")
+            .with_child(El::new("p:grpSp").with_attr("xmlns:foo", "urn:group").with_child(pic("7")))
+            .with_child(El::new("p:grpSp").with_child(pic("8")));
+        let marks = super::cameo_marks(&slide, &craft_opc::Rels::default());
+        assert_eq!(marks.len(), 2);
+        assert!(marks[0].raw.contains("xmlns:foo=\"urn:group\""), "group binding travels: {}", marks[0].raw);
+        assert!(!marks[1].raw.contains("xmlns:foo"), "sibling group binding stays isolated: {}", marks[1].raw);
+    }
 
     #[test]
     fn inner_namespace_binding_wins_over_the_slide_root() {
