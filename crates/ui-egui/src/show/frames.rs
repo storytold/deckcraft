@@ -383,6 +383,28 @@ fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
     doc.slides.get(slide).and_then(|slide| walk(&slide.shapes, cutoff, 0))
 }
 
+fn ancestors_of(shapes: &[deckcraft_model::Shape], target: ShapeId) -> Vec<ShapeId> {
+    fn walk(shapes: &[deckcraft_model::Shape], target: ShapeId, stack: &mut Vec<ShapeId>, out: &mut Vec<ShapeId>) -> bool {
+        for shape in shapes {
+            if shape.id == target {
+                *out = stack.clone();
+                return true;
+            }
+            if let deckcraft_model::ShapeKind::Group { children, .. } = &shape.kind {
+                stack.push(shape.id);
+                if walk(children, target, stack, out) {
+                    return true;
+                }
+                stack.pop();
+            }
+        }
+        false
+    }
+    let mut out = Vec::new();
+    walk(shapes, target, &mut Vec::new(), &mut out);
+    out
+}
+
 fn visible_ink_count(doc: &Presentation, slide: usize, cutoff: u32) -> usize {
     fn walk(shapes: &[deckcraft_model::Shape], cutoff: u32, depth: usize) -> usize {
         if depth > 32 {
@@ -532,7 +554,12 @@ pub(crate) fn prepare(
         crate::camera::cameo_boxes(&doc.slides[slide].shapes)
             .into_iter()
             .filter_map(|(shape, x)| {
-                let state = anim(shape.id);
+                let mut state = anim(shape.id);
+                for ancestor in ancestors_of(&doc.slides[slide].shapes, shape.id) {
+                    let parent = anim(ancestor);
+                    state.visible &= parent.visible && !hidden.contains(&ancestor);
+                    state.opacity *= parent.opacity;
+                }
                 crate::camera::live_opacity(&hidden, shape.id, &state).map(|_| (shape.id, x, state))
             })
             .collect()
