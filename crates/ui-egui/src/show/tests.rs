@@ -509,6 +509,31 @@ fn setup_slide_show_range_reopen_rejects_deleted_raw_name_on_open() {
 }
 
 #[test]
+fn setup_slide_show_range_reopen_rejects_deleted_raw_keep_name() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = slide_show_range_harness(&["unavailable"]);
+    slide_show_setup_control(&mut harness, "ui.dialog.cancel", json!({"dialog": "top"}));
+    harness.state_mut().run("show.setup", json!({"custom": "Finale"})).unwrap();
+    for name in ["Finale", "unavailable"] {
+        harness.state_mut().run("show.customShow", json!({"name": name, "delete": true})).unwrap();
+    }
+    let opening = harness.state().session.active().unwrap().doc.show.clone();
+    open_slide_show_setup(&mut harness);
+    assert_eq!(harness.get_by_role_and_label(egui::Role::ComboBox, "Slides").value().as_deref(), Some("Keep unavailable custom show (Finale)"));
+
+    let ctx = harness.ctx.clone();
+    let params = json!({"dialog": "top", "fields": [
+        {"field": "nn", "value": true}, {"field": "custom", "value": "unavailable"}, {"field": "kc", "value": true}
+    ]});
+    let reply = crate::dialogs::control(harness.state_mut(), &ctx, "ui.dialog.set", &params).unwrap();
+    assert!(reply.is_err(), "the deleted show name should not select the retention choice");
+    apply_slide_show_setup(&mut harness);
+    assert_eq!(harness.state().session.active().unwrap().doc.show, opening);
+    assert!(!harness.state().ui.show_keep_cursor);
+}
+
+#[test]
 fn setup_slide_show_range_retains_an_unavailable_name_during_narration_edit() {
     use egui_kittest::kittest::Queryable;
 
