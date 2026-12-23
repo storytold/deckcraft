@@ -2171,6 +2171,23 @@ fn a_drag_on_the_status_bar_without_the_macos_frame_leaves_the_window_where_it_i
     assert!(!started, "the status bar does not start a window drag");
 }
 
+#[test]
+fn title_bar_appearance_button_names_current_state_and_switches() {
+    use egui::accesskit::Role;
+
+    let mut h = harness();
+    h.state_mut().integrated_titlebar = true;
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+    h.get_by_role_and_label(Role::Button, "Light appearance, switch to dark").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Dark);
+    assert!(h.query_by_role_and_label(Role::Button, "Light appearance, switch to dark").is_none());
+    h.get_by_role_and_label(Role::Button, "Dark appearance, switch to light").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ui.brightness, crate::state::Brightness::Light);
+}
+
 /// A drag that starts on a status-bar control stays with it: the zoom slider slides, so the zoom changes, and the
 /// window keeps its place.
 #[test]
