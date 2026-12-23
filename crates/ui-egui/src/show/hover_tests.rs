@@ -49,6 +49,116 @@ fn move_to(harness: &mut egui_kittest::Harness<'static, SlideApp>, at: Point) {
 }
 
 #[test]
+fn wheel_navigation_with_movement_seeds_the_landing_target_in_the_same_pass() {
+    for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
+        let mut harness = show_with(vec![shape(701, None)], vec![shape(702, Some(Action::PreviousSlide))]);
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(205.0, 152.0));
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.event(egui::Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, if unit == egui::MouseWheelUnit::Line { -1.0 } else { -120.0 }),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "{unit:?}: landing occupancy must precede the same-frame movement");
+        move_to(&mut harness, Point::new(210.0, 155.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+        move_to(&mut harness, Point::new(500.0, 300.0));
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "a genuine re-entry still runs the landing action");
+    }
+}
+
+#[test]
+fn navigation_from_zoom_seeds_the_fit_view_before_same_frame_movement() {
+    let mut landing = shape(702, Some(Action::PreviousSlide));
+    landing.xfrm = Some(deckcraft_geom::Xfrm::new(175.0, 125.0, 50.0, 50.0));
+    let mut harness = show_with(vec![shape(701, None)], vec![landing]);
+    let fit = harness.state().show.as_ref().unwrap().view;
+    let center = fit.to_screen(Point::new(480.0, 270.0));
+    harness.event(egui::Event::PointerMoved(center));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: vec2(0.0, 4.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::CTRL,
+    });
+    harness.run_steps(4);
+    assert!(harness.state().show.as_ref().unwrap().zoomed);
+    let pos = fit.to_screen(Point::new(200.0, 150.0));
+    harness.event(egui::Event::PointerMoved(pos));
+    harness.step();
+    let old = harness.state().show.as_ref().unwrap().hover_at.unwrap();
+    assert!((old - Point::new(200.0, 150.0)).hypot() > 50.0, "the old zoomed and landing fit coordinates are genuinely different");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.event(egui::Event::PointerMoved(pos + vec2(1.0, 1.0)));
+    harness.step();
+    assert_eq!(
+        harness.state().show.as_ref().unwrap().state.slide,
+        1,
+        "same-frame movement inside the fit-view landing target must not navigate back"
+    );
+    move_to(&mut harness, Point::new(205.0, 152.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0);
+}
+
+#[test]
+fn transition_and_held_gesture_suppress_dispatch_without_forgetting_occupancy() {
+    let mut harness = show_with(vec![shape(701, Some(Action::Url { url: "https://example.org/suppressed-hover".into() }))], vec![]);
+    let show = harness.state_mut().show.as_mut().unwrap();
+    show.trans = Some(Transition {
+        from: None,
+        start: 0.0,
+        clock: None,
+        primed: false,
+        kind: "wipe".into(),
+        option: String::new(),
+        dur: 100.0,
+        reverse: false,
+    });
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 0, "unrevealed incoming geometry cannot dispatch");
+    harness.state_mut().show.as_mut().unwrap().trans = None;
+    move_to(&mut harness, Point::new(205.0, 152.0));
+    assert_eq!(url_requests(&harness), 0, "revealing a transition is not a new entry");
+    move_to(&mut harness, Point::new(500.0, 300.0));
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    assert_eq!(url_requests(&harness), 1);
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.step();
+    move_to(&mut harness, Point::new(205.0, 152.0));
+    assert_eq!(url_requests(&harness), 0, "held gestures do not dispatch entry actions");
+    // A window focus loss cancels the gesture without moving the pointer out of the target.
+    harness.event(egui::Event::WindowFocused(false));
+    harness.step();
+    harness.event(egui::Event::WindowFocused(true));
+    move_to(&mut harness, Point::new(210.0, 155.0));
+    assert_eq!(url_requests(&harness), 0, "movement after cancellation inside the occupied target is not re-entry");
+}
+
+#[test]
+fn show_click_urls_reach_platform_output_too() {
+    let mut target = shape(701, None);
+    target.click = Some(link(Action::Url { url: "https://example.org/click-regression".into() }));
+    let mut harness = show_with(vec![target], vec![]);
+    move_to(&mut harness, Point::new(200.0, 150.0));
+    let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+    harness.step();
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    harness.step();
+    assert_eq!(url_requests(&harness), 1);
+}
+
+#[test]
 fn hover_jump_does_not_bounce_under_a_stationary_pointer_or_swallow_the_next_click() {
     let mut landing = shape(702, Some(Action::PreviousSlide));
     landing.click = Some(link(Action::PreviousSlide));

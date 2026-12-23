@@ -3,7 +3,164 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
+use deckcraft_model::style::ColorRef;
 use deckcraft_model::text::{Action, Hyperlink, Run, RunProps};
+
+#[test]
+fn stroke_only_hover_uses_slide_point_width_inside_scaled_groups() {
+    for scale in [0.1, 10.0] {
+        let child = Shape {
+            id: ShapeId(710),
+            xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0)),
+            geom: Geom::Custom {
+                paths: vec![deckcraft_model::CustomPath {
+                    w: 100.0,
+                    h: 100.0,
+                    d: "M 0 0 L 100 100 L 100 0".into(),
+                    fill: FillMode::None,
+                    ..Default::default()
+                }],
+            },
+            fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
+            line: Some(Line { width: Some(6.0), fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))), ..Default::default() }),
+            hover: Some(hover()),
+            ..Default::default()
+        };
+        let group = Shape {
+            id: ShapeId(711),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0 * scale, 100.0 * scale)),
+            kind: ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+            ..Default::default()
+        };
+        let mut doc = Presentation::default();
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![group];
+        let placed = place_slide(&doc, 0);
+        let shape = &placed.shapes[1];
+        let edge = 100.0 + 100.0 * scale;
+        assert!(shape.contains(Point::new(edge + 2.0, 100.0 + 50.0 * scale)));
+        assert!(!shape.contains(Point::new(edge + 4.0, 100.0 + 50.0 * scale)));
+        if scale > 1.0 {
+            assert!(!shape.contains(Point::new(100.0 + 75.0 * scale, 100.0 + 50.0 * scale)), "an open path has no implicit filled triangle");
+        }
+    }
+}
+
+#[test]
+fn unpainted_shapes_and_empty_group_space_do_not_receive_hover() {
+    let child = Shape {
+        id: ShapeId(712),
+        xfrm: Some(deckcraft_geom::Xfrm::new(10.0, 10.0, 20.0, 20.0)),
+        fill: Some(Fill::None),
+        line: Some(Line::none()),
+        ..Default::default()
+    };
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(713),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0, 100.0)),
+        hover: Some(hover()),
+        kind: ShapeKind::Group { children: vec![child], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 100.0) },
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    assert!(!placed.shapes[0].contains(Point::new(180.0, 180.0)));
+    assert!(!placed.shapes[1].contains(Point::new(120.0, 120.0)));
+}
+
+#[test]
+fn master_and_layout_text_cannot_borrow_a_slide_shapes_hover_identity() {
+    let mut doc = Presentation::default();
+    let master = Arc::make_mut(&mut doc.masters[0]);
+    let source =
+        Shape { id: ShapeId(714), xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 180.0, 300.0)), text: Some(body()), ..Default::default() };
+    master.shapes.push(source.clone());
+    master.layouts[0].shapes.push(source);
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(714),
+        xfrm: Some(deckcraft_geom::Xfrm::new(500.0, 100.0, 100.0, 100.0)),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    assert!(!placed.texts.is_empty(), "master/layout text remains drawn and exportable");
+    assert!(placed.hovers.is_empty(), "only slide-owned text may participate in slide target lookup");
+}
+
+#[test]
+fn table_shape_hover_reaches_grown_rows_without_changing_animation_center() {
+    let mut table = deckcraft_model::table::Table::new(1, 1, 100.0, 10.0);
+    table.rows[0].cells[0].text = TextBody::from_text("One\nTwo\nThree\nFour");
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(715),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0, 10.0)),
+        kind: ShapeKind::Table(table),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    let shape = &placed.shapes[0];
+    assert!(shape.contains(Point::new(150.0, 140.0)), "drawn expanded rows are targets outside the authored frame");
+    let state = deckcraft_anim::AnimState { rotate: 180.0, ..Default::default() };
+    let point = shape.hover_point(Point::new(150.0, 70.0), state).unwrap();
+    assert!((point - Point::new(150.0, 140.0)).hypot() < 0.001, "rotation stays centered on the authored 10-point frame");
+}
+
+#[test]
+fn grouped_scaled_text_hovers_use_the_drawn_point_size_layout() {
+    let mut doc = Presentation::default();
+    let child = Shape { id: ShapeId(716), xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 300.0)), text: Some(body()), ..Default::default() };
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(717),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 180.0, 300.0)),
+        kind: ShapeKind::Group { children: vec![child.clone()], child: deckcraft_geom::Xfrm::new(0.0, 0.0, 180.0, 300.0) },
+        ..Default::default()
+    }];
+    let state = |id| if id == child.id { ShapeState { scale: (2.0, 2.0), ..Default::default() } } else { ShapeState::default() };
+    let placed = place_slide_with(&doc, 0, &RenderOpts { state: Some(&state), ..Default::default() });
+    let mut flat = child;
+    flat.xfrm = Some(deckcraft_geom::Xfrm::new(10.0, -50.0, 360.0, 600.0));
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![flat];
+    let expected = place_slide(&doc, 0);
+    let animation = deckcraft_anim::AnimState { scale_x: 2.0, scale_y: 2.0, ..Default::default() };
+    for piece in &expected.hovers {
+        let point = piece.transform * piece.rect.center();
+        let authored = placed.shapes[1].hover_point(point, animation).unwrap();
+        assert!(
+            placed.hovers.iter().any(|h| h.span == piece.span && h.contains(authored)),
+            "the scaled text wraps like the equivalent point-size box"
+        );
+    }
+}
+
+#[test]
+fn warped_text_hover_follows_painted_words_not_the_original_line_box() {
+    let mut doc = Presentation::default();
+    let mut body = TextBody::from_text("ARCHED WORDART");
+    body.paragraphs[0].runs[0].props.size = Some(40.0);
+    body.paragraphs[0].runs[0].props.hover = Some(hover());
+    body.paragraphs[0].props.align = Some(deckcraft_model::text::Align::Center);
+    body.body.warp = Some("textArchUp".into());
+    Arc::make_mut(&mut doc.slides[0]).shapes =
+        vec![Shape { id: ShapeId(718), xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 200.0)), text: Some(body), ..Default::default() }];
+    let placed = place_slide(&doc, 0);
+    let image = render_slide(&doc, 0, &RenderOpts::default());
+    let mut ink = 0;
+    let mut hit = 0;
+    let mut displaced = 0;
+    for y in (90..320).step_by(2) {
+        for x in (90..520).step_by(2) {
+            if image.pixel(x, y)[0] < 128 {
+                ink += 1;
+                let at = Point::new(f64::from(x), f64::from(y));
+                hit += usize::from(placed.hovers.iter().any(|h| h.contains(at)));
+                displaced += usize::from(!placed.hovers.iter().any(|h| h.transform.transform_rect_bbox(h.rect).contains(at)));
+            }
+        }
+    }
+    assert!(displaced > 0, "the warp really moved painted text outside the original line");
+    assert!(hit * 10 > ink * 9, "warped hover regions cover the visible text ({hit}/{ink})");
+}
 
 fn hover() -> Hyperlink {
     Hyperlink { action: Action::NextSlide, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
@@ -41,7 +198,14 @@ fn grouped_rotated_hover_geometry_is_not_its_axis_aligned_bounding_box() {
     let mut x = deckcraft_geom::Xfrm::new(20.0, 10.0, 60.0, 20.0);
     x.rot = 35.0;
     x.flip_h = true;
-    let child = Shape { id: ShapeId(701), xfrm: Some(x), hover: Some(hover()), text: Some(body()), ..Default::default() };
+    let child = Shape {
+        id: ShapeId(701),
+        xfrm: Some(x),
+        fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
+        hover: Some(hover()),
+        text: Some(body()),
+        ..Default::default()
+    };
     let mut group_x = deckcraft_geom::Xfrm::new(180.0, 100.0, 300.0, 120.0);
     group_x.rot = -20.0;
     let group = Shape {
@@ -67,7 +231,14 @@ fn grouped_rotated_hover_geometry_is_not_its_axis_aligned_bounding_box() {
 fn hover_animation_uses_shape_local_axes_inside_a_transformed_group_and_respects_reveal_clips() {
     let mut x = deckcraft_geom::Xfrm::new(10.0, 10.0, 40.0, 20.0);
     x.rot = 35.0;
-    let child = Shape { id: ShapeId(703), geom: Geom::preset("ellipse"), xfrm: Some(x), hover: Some(hover()), ..Default::default() };
+    let child = Shape {
+        id: ShapeId(703),
+        geom: Geom::preset("ellipse"),
+        xfrm: Some(x),
+        fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
+        hover: Some(hover()),
+        ..Default::default()
+    };
     let mut gx = deckcraft_geom::Xfrm::new(100.0, 80.0, 300.0, 180.0);
     gx.rot = 20.0;
     let child_space = deckcraft_geom::Xfrm::new(0.0, 0.0, 100.0, 60.0);
@@ -101,7 +272,7 @@ fn stroked_open_shape_hover_hits_the_drawn_path_not_the_whole_bounding_box() {
         id: ShapeId(705),
         geom: Geom::preset("line"),
         xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 100.0, 100.0)),
-        line: Some(Line { width: Some(6.0), ..Default::default() }),
+        line: Some(Line { width: Some(6.0), fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))), ..Default::default() }),
         hover: Some(hover()),
         ..Default::default()
     }];
@@ -178,6 +349,7 @@ fn grouped_rounded_hover_outline_matches_the_equivalent_rendered_flat_shape() {
         geom: Geom::preset("roundRect"),
         xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 50.0)),
         hover: Some(hover()),
+        fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
         line: Some(Line::none()),
         ..Default::default()
     };

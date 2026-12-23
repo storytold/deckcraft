@@ -132,18 +132,29 @@ impl CanvasTool for ShowTool<'_> {
                 }
             }
         }
-        self.show.hover_at = cx.pointer.filter(|p| cx.rect.contains(p.pos)).map(|p| self.show.view.to_doc(p.pos)).filter(|at| self.slide_point(*at));
+        // Seed the landing at the previous screen position, before processing this frame's
+        // movement. Wheel navigation can change the slide before Show::apply runs.
+        if self.show.hover_view_reset {
+            self.show.hover_at = self.show.hover_screen.map(|p| self.show.view.to_doc(p)).filter(|at| self.slide_point(*at));
+            self.show.hover_view_reset = false;
+            self.show.seed_hover(self.doc, now);
+        } else if self.show.hover_slide != self.show.state.slide {
+            self.show.seed_hover(self.doc, now);
+        }
+        self.show.hover_screen = cx.pointer.filter(|p| cx.rect.contains(p.pos)).map(|p| p.pos);
+        self.show.hover_at = self.show.hover_screen.map(|p| self.show.view.to_doc(p)).filter(|at| self.slide_point(*at));
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
         } else {
             self.under = None;
         }
-        let target = if self.hovering && self.on_slide() && cx.pointer.is_some_and(|p| self.slide_point(self.show.view.to_doc(p.pos))) {
-            self.under.as_ref().and_then(|under| under.hover)
-        } else {
-            None
-        };
-        if self.show.hover_entry(target, cx.pointer_moved())
+        // Occupancy is independent of permission: a held gesture, covering mode/control or
+        // transition must not manufacture an exit followed by another entry.
+        let target = self.show.hover_at.and_then(|at| {
+            if let Some(under) = &self.under { under.hover } else { shapes_under_pointer(self.show, self.doc, at, now).and_then(|under| under.hover) }
+        });
+        let eligible = self.hovering && self.on_slide() && self.show.trans.is_none();
+        if self.show.hover_entry(target, eligible && cx.pointer_moved())
             && let Some(target) = target
         {
             match self.show.follow_hover(self.doc, target) {

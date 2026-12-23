@@ -43,16 +43,22 @@ pub struct PlacedHover {
     /// Owning paragraph, retained independently of formatting and line-wrap pieces.
     pub para: usize,
     inverse: Option<Affine>,
+    path: Option<kurbo::BezPath>,
 }
 
 impl PlacedHover {
     pub fn contains(&self, at: Point) -> bool {
-        self.inverse.is_some_and(|inverse| self.rect.contains(inverse * at))
+        self.contains_with(at, crate::ParaState::default())
     }
 
     /// Match the paragraph's drawn visibility, alpha and text-local translation.
     pub fn contains_with(&self, at: Point, para: crate::ParaState) -> bool {
-        para.visible && para.opacity > 0.001 && self.inverse.is_some_and(|inverse| self.rect.contains(inverse * at - para.offset))
+        para.visible
+            && para.opacity > 0.001
+            && self.inverse.is_some_and(|inverse| {
+                let at = inverse * at - para.offset;
+                self.path.as_ref().map_or_else(|| self.rect.contains(at), |path| path.winding(at) != 0)
+            })
     }
 }
 
@@ -73,7 +79,12 @@ pub struct PlacedShape {
     parent_transform: Affine,
     camera: Affine,
     bounds: Rect,
+    hit_bounds: Rect,
+    table: bool,
+    filled: bool,
     geometry: deckcraft_geom::preset::Geometry,
+    stroke_paths: Vec<kurbo::BezPath>,
+    stroke_inverse: Option<Affine>,
     inverse: Option<Affine>,
     stroke_width: f64,
 }
@@ -83,13 +94,26 @@ impl PlacedShape {
     /// placement is deliberately unchanged; Mouse Over uses this more precise geometry.
     pub fn contains(&self, at: Point) -> bool {
         let Some(inverse) = self.inverse else { return false };
-        let at = inverse * at;
-        self.bounds.inflate(self.stroke_width / 2.0, self.stroke_width / 2.0).contains(at)
-            && (self.is_group
-                || self.geometry.paths.iter().any(|p| {
-                    let winding = p.path.winding(at);
-                    let inside = if p.even_odd { winding % 2 != 0 } else { winding != 0 };
-                    inside || (p.stroke && self.stroke_width > 0.0 && deckcraft_geom::dist_to_path(&p.path, at) <= self.stroke_width / 2.0)
+        let local = inverse * at;
+        if self.is_group {
+            return false; // Children supply the painted hit, then the show walks actionable ancestors.
+        }
+        let inside = self.hit_bounds.contains(local)
+            && (self.table
+                || (self.filled
+                    && self.geometry.paths.iter().any(|p| {
+                        let winding = p.path.winding(local);
+                        p.fill != deckcraft_geom::preset::FillMode::None && if p.even_odd { winding % 2 != 0 } else { winding != 0 }
+                    })));
+        inside
+            || (self.stroke_width > 0.0
+                && self.stroke_inverse.is_some_and(|inverse| {
+                    let at = inverse * at;
+                    if self.stroke_paths.is_empty() {
+                        self.geometry.paths.iter().filter(|p| p.stroke).any(|p| deckcraft_geom::dist_to_path(&p.path, at) <= self.stroke_width / 2.0)
+                    } else {
+                        self.stroke_paths.iter().any(|path| deckcraft_geom::dist_to_path(path, at) <= self.stroke_width / 2.0)
+                    }
                 }))
     }
 
@@ -123,6 +147,7 @@ fn inverse(m: Affine) -> Option<Affine> {
 
 #[derive(Default)]
 pub struct Placed {
+    next_span: usize,
     pub texts: Vec<PlacedText>,
     pub links: Vec<PlacedLink>,
     pub hovers: Vec<PlacedHover>,
@@ -147,17 +172,17 @@ pub fn place_slide_with(pres: &Presentation, index: usize, opts: &crate::RenderO
     if show_master {
         let mctx = Ctx::for_master(pres, rctx.master);
         for s in rctx.master.shapes.iter().filter(|s| s.ph.is_none()) {
-            place(&mut out, &mctx, &fields, s, Affine::IDENTITY, 0, None, false);
+            place(&mut out, &mctx, &fields, s, Affine::IDENTITY, 0, None, false, None);
         }
     }
     if show_layout && let Some(l) = rctx.layout {
         let lctx = Ctx::for_layout(pres, rctx.master, l);
         for s in l.shapes.iter().filter(|s| s.ph.is_none()) {
-            place(&mut out, &lctx, &fields, s, Affine::IDENTITY, 0, None, false);
+            place(&mut out, &lctx, &fields, s, Affine::IDENTITY, 0, None, false, None);
         }
     }
     for s in &slide.shapes {
-        place(&mut out, &rctx, &fields, s, Affine::IDENTITY, 0, None, true);
+        place(&mut out, &rctx, &fields, s, Affine::IDENTITY, 0, None, true, opts.state);
     }
     out
 }
@@ -181,7 +206,7 @@ pub fn place_master_texts(pres: &Presentation, master: &deckcraft_model::Master,
             body.paragraphs = vec![para];
             s.text = Some(body);
         }
-        place(&mut out, &ctx, &fields, &s, Affine::IDENTITY, 0, None, false);
+        place(&mut out, &ctx, &fields, &s, Affine::IDENTITY, 0, None, false, None);
     }
     out.texts
 }
@@ -189,7 +214,17 @@ pub fn place_master_texts(pres: &Presentation, master: &deckcraft_model::Master,
 /// `group` is the index in `out.shapes` of the enclosing group; `own` is true for the slide's own
 /// shapes (recorded in `out.shapes`), false for the layout's and master's.
 #[allow(clippy::too_many_arguments)]
-fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: Affine, depth: usize, group: Option<usize>, own: bool) {
+fn place(
+    out: &mut Placed,
+    rctx: &Ctx,
+    fields: &SlideFields,
+    s: &Shape,
+    parent: Affine,
+    depth: usize,
+    group: Option<usize>,
+    own: bool,
+    state: Option<&dyn Fn(ShapeId) -> crate::ShapeState>,
+) {
     if depth > 32 || s.hidden {
         return;
     }
@@ -199,11 +234,44 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
     }
     let m = parent * x.affine();
     let camera = crate::camera_turn(rctx, s, x.w, x.h).unwrap_or(Affine::IDENTITY);
+    let hovered = m * camera;
+    let animated = state
+        .map(|state| {
+            let st = state(s.id);
+            let center = Point::new(x.w / 2.0, x.h / 2.0).to_vec2();
+            parent
+                * Affine::translate(st.offset)
+                * x.affine()
+                * Affine::translate(center)
+                * Affine::rotate(st.rotate.to_radians())
+                * Affine::scale_non_uniform(st.scale.0, st.scale.1)
+                * Affine::translate(-center)
+                * camera
+        })
+        .unwrap_or(hovered);
     let rect = m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h));
     if let Some(link) = &s.click {
         out.links.push(PlacedLink { rect, link: link.clone(), shape: s.id, text: false });
     }
     let me = if own {
+        let geometry = crate::geometry::scaled_geometry(s, animated, depth, x.w, x.h);
+        let line = resolve::line(rctx, s).0;
+        let stroke_width = if line.fill.as_ref().is_some_and(|f| !f.is_none()) { line.width.unwrap_or(0.75).max(0.0) } else { 0.0 };
+        let stroke_transform = if depth > 0 { animated } else { Affine::IDENTITY };
+        let stroke_paths = if stroke_width > 0.0 && depth > 0 {
+            geometry
+                .paths
+                .iter()
+                .filter(|p| p.stroke)
+                .map(|p| {
+                    let mut path = p.path.clone();
+                    path.apply_affine(stroke_transform);
+                    path
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         out.shapes.push(PlacedShape {
             id: s.id,
             parent: group,
@@ -215,9 +283,14 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             parent_transform: parent,
             camera,
             bounds: Rect::new(0.0, 0.0, x.w, x.h),
-            geometry: crate::geometry::scaled_geometry(s, m * camera, depth, x.w, x.h),
+            hit_bounds: Rect::new(0.0, 0.0, x.w, x.h),
+            table: matches!(s.kind, ShapeKind::Table(_)),
+            filled: resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
+            geometry,
             inverse: inverse(m * camera),
-            stroke_width: resolve::line(rctx, s).0.width.unwrap_or(1.0).max(0.0),
+            stroke_paths,
+            stroke_inverse: if depth > 0 { inverse(hovered).map(|back| animated * back) } else { inverse(hovered) },
+            stroke_width,
         });
         Some(out.shapes.len() - 1)
     } else {
@@ -228,18 +301,24 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             let ch = Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
             let gm = parent * deckcraft_geom::group_child_affine(&x, ch);
             for c in children {
-                place(out, rctx, fields, c, gm, depth + 1, me, own);
+                place(out, rctx, fields, c, gm, depth + 1, me, own, state);
             }
         }
         ShapeKind::Table(t) => {
             // Cell text, laid out exactly as the table draws it.
             // The table's style is looked up once, not once per cell.
             let def = table::resolve_style(rctx, t);
-            for (r, c, rect) in table::cell_rects(t, &table::row_heights(rctx, t, fields)) {
+            let cells = table::cell_rects(t, &table::row_heights(rctx, t, fields));
+            if let Some(i) = me
+                && let Some(bounds) = cells.iter().map(|(_, _, rect)| *rect).reduce(|a, b| a.union(b))
+            {
+                out.shapes[i].hit_bounds = bounds;
+            }
+            for (r, c, rect) in cells {
                 let Some(cell) = t.cell(r, c).filter(|cell| !cell.text.is_empty()) else { continue };
                 let body = table::cell_body_with_def(rctx, def, t, r, c, cell);
                 let tmp = Shape::table_cell(body.clone());
-                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, None);
+                place_text(out, rctx, fields, s.id, &tmp, &body, rect, m, None, own);
             }
         }
         ShapeKind::Chart(_) | ShapeKind::Ink { .. } => {}
@@ -248,10 +327,12 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
             // Placed space is slide points, so `m` is also the shape's transform relative to them.
             let (tw, th, tm) = text_space(m, m, depth, x.w, x.h);
             let tr = shape_geometry(s, tw, th).text_rect;
-            let hovered = m * camera;
-            let (hw, hh, hm) = text_space(hovered, hovered, depth, x.w, x.h);
+            let (hw, hh, hm) = text_space(animated, animated, depth, x.w, x.h);
+            // Dispatch undoes shape animation before testing. Keep the newly laid-out line
+            // boxes in that unanimated space, not a scaled copy of the authored layout.
+            let hm = inverse(animated).map(|back| hovered * back * hm).unwrap_or(hm);
             let htr = if (hw, hh) == (tw, th) { tr } else { shape_geometry(s, hw, hh).text_rect };
-            place_text(out, rctx, fields, s.id, s, body, tr, tm, Some((htr, hm)));
+            place_text(out, rctx, fields, s.id, s, body, tr, tm, Some((htr, hm)), own);
         }
     }
 }
@@ -268,6 +349,7 @@ fn place_text(
     tr: Rect,
     m: Affine,
     hover_space: Option<(Rect, Affine)>,
+    own: bool,
 ) {
     let layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: tr, fields, prompt_color: None, no_shrink: false });
     let (hover_rect, hover_m) = hover_space.unwrap_or((tr, m));
@@ -297,16 +379,18 @@ fn place_text(
         let r = Rect::new(x0, line.top, x1, line.bottom);
         out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, shape: owner, text: true });
     }
-    if placed.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.props.hover.is_some())) {
+    if own && placed.paragraphs.iter().any(|p| p.runs.iter().any(|r| r.props.hover.is_some())) {
         if hover_rect == tr {
-            place_hovers(out, owner, &placed, &layout, crate::text_transform(hover_m, hover_rect, layout.rotation));
+            let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| layout.rotation == 0.0);
+            place_hovers(out, owner, &placed, &layout, crate::text_transform(hover_m, hover_rect, layout.rotation), warp.as_ref());
         } else {
             // A grouped camera can change the rendered text's point-size box. Keep legacy
             // click/export placement intact; only this genuinely different hover box needs
             // another cached layout, never a layout during pointer dispatch.
             let hover_layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false });
             let hover_m = crate::text_transform(hover_m, hover_rect, hover_layout.rotation);
-            place_hovers(out, owner, &placed, &hover_layout, hover_m);
+            let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| hover_layout.rotation == 0.0);
+            place_hovers(out, owner, &placed, &hover_layout, hover_m, warp.as_ref());
         }
     }
     out.texts.push(PlacedText { layout, transform: m, body: placed });
@@ -314,8 +398,17 @@ fn place_text(
 
 /// Coalesce adjoining model runs only, not matching actions elsewhere in a paragraph. Shaping
 /// and wrapping cannot change this identity. Reuse the existing line edges: no second layout.
-fn place_hovers(out: &mut Placed, owner: ShapeId, body: &TextBody, layout: &TextLayout, transform: Affine) {
+fn place_hovers(
+    out: &mut Placed,
+    owner: ShapeId,
+    body: &TextBody,
+    layout: &TextLayout,
+    transform: Affine,
+    warp: Option<&deckcraft_geom::warp::Warp>,
+) {
     let inverse = inverse(transform);
+    let first = out.hovers.len();
+    let mut regions = Vec::new();
     for (para, p) in body.paragraphs.iter().enumerate() {
         let mut runs = p.runs.iter().peekable();
         let mut start = 0;
@@ -326,8 +419,11 @@ fn place_hovers(out: &mut Placed, owner: ShapeId, body: &TextBody, layout: &Text
                     end += next.char_len();
                     runs.next();
                 }
-                let span = out.hovers.len();
-                for line in layout.lines.iter().filter(|line| line.para == para && line.start < end && line.end > start) {
+                let span = out.next_span;
+                out.next_span += 1;
+                for (line_index, line) in
+                    layout.lines.iter().enumerate().filter(|(_, line)| line.para == para && line.start < end && line.end > start)
+                {
                     for (x0, x1) in line.spans(start, end) {
                         if x1 > x0 {
                             out.hovers.push(PlacedHover {
@@ -338,12 +434,21 @@ fn place_hovers(out: &mut Placed, owner: ShapeId, body: &TextBody, layout: &Text
                                 span,
                                 para,
                                 inverse,
+                                path: None,
                             });
+                            if warp.is_some() {
+                                regions.push((line_index, Rect::new(x0, line.top, x1, line.bottom)));
+                            }
                         }
                     }
                 }
             }
             start = end;
+        }
+    }
+    if let Some(warp) = warp {
+        for (hover, path) in out.hovers[first..].iter_mut().zip(crate::warp::hover_paths(layout, warp, &regions)) {
+            hover.path = Some(path);
         }
     }
 }

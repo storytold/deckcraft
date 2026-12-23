@@ -106,18 +106,8 @@ struct Item<'a> {
     state: ParaState,
 }
 
-/// Draw `l` (laid out in text rect `tr`, shape transform `m`) through `warp`.
-pub(crate) fn draw(
-    ctx: &mut RenderContext,
-    l: &TextLayout,
-    tr: Rect,
-    m: Affine,
-    state: &ShapeState,
-    warp: &Warp,
-    track_picture_bullet: impl FnMut(Affine, Rect),
-) {
-    let para = |i: usize| state.paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
-    let m = text_transform(m, tr, l.rotation);
+/// Glyph ink and baseline references used by both drawing and action-region warping.
+fn layout_items(l: &TextLayout, para: impl Fn(usize) -> ParaState) -> (Vec<Item<'_>>, Vec<WarpLine>) {
     let n = l.lines.len();
     let lines_of = LineIndex::new(l);
     let mut ink: Vec<Option<Rect>> = vec![None; n];
@@ -156,6 +146,30 @@ pub(crate) fn draw(
             WarpLine { ink: ink.get(i).copied().flatten(), extent: li.extent, ref_y: li.baseline - o }
         })
         .collect();
+    (items, lines)
+}
+
+/// Map each logical text region with exactly the line guides used for the glyph outlines.
+pub(crate) fn hover_paths(l: &TextLayout, warp: &Warp, regions: &[(usize, Rect)]) -> Vec<BezPath> {
+    let (_, lines) = layout_items(l, |_| ParaState::default());
+    let mapper = warp.mapper(&lines, l.inner);
+    regions.iter().map(|(line, rect)| warp_path(&rect.to_path(0.1), 0.1, 2.0, &|p| mapper.map(*line, p))).collect()
+}
+
+/// Draw `l` (laid out in text rect `tr`, shape transform `m`) through `warp`.
+pub(crate) fn draw(
+    ctx: &mut RenderContext,
+    l: &TextLayout,
+    tr: Rect,
+    m: Affine,
+    state: &ShapeState,
+    warp: &Warp,
+    track_picture_bullet: impl FnMut(Affine, Rect),
+) {
+    let para = |i: usize| state.paras.iter().find(|(p, _)| *p == i).map(|(_, s)| *s).unwrap_or_default();
+    let m = text_transform(m, tr, l.rotation);
+    let lines_of = LineIndex::new(l);
+    let (items, lines) = layout_items(l, para);
     let mapper = warp.mapper(&lines, l.inner);
     let px = scale_of(m).max(1e-6) * mapper.zoom();
     let tol = (0.1 / px).clamp(1e-4, 2.0);

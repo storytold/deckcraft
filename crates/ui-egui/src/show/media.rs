@@ -160,8 +160,8 @@ pub(super) enum Pick {
     Shape,
 }
 
-/// Identity of a Mouse Over target in one slide's cached placement. A text target indexes the
-/// first piece of a logical span, not its hyperlink value or its shaped/line-wrapped pieces.
+/// Identity of a Mouse Over target in one slide's cached placement. A text target identifies
+/// a logical span independently of its hyperlink value or its shaped/line-wrapped pieces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum HoverTarget {
     Shape(usize),
@@ -210,12 +210,31 @@ pub(super) fn shapes_under_pointer(show: &mut Show, doc: &Presentation, at: Poin
     if show.links.as_ref().is_none_or(|(s, ..)| *s != i) {
         let placed = deckcraft_render::place_slide(doc, i);
         show.links = Some((i, placed.links, placed.shapes, placed.hovers));
+        show.hover_layout.clear();
     }
     show.timeline(doc);
-    let (Some((_, tl)), Some((_, links, shapes, hovers))) = (&show.timeline, &show.links) else { return None };
+    let (Some((_, tl)), Some((_, _, shapes, _))) = (&show.timeline, &show.links) else { return None };
     let (step, plays, stamps) = (show.state.step, show.state.trigger_plays(), show.state.trigger_stamps());
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let states: Vec<AnimState> = shapes.iter().map(|s| tl.state_ordered(s.id, None, step, t, &plays, &stamps)).collect();
+    // Only grouped scale/rotation can change the point-size text box. Preserve cached authored
+    // geometry otherwise, including after a retained scale has returned to identity.
+    let layout_key = |shape: &PlacedShape, state: &AnimState| {
+        if shape.parent.is_some() { (state.scale_x, state.scale_y, state.rotate) } else { (1.0, 1.0, 0.0) }
+    };
+    let layout_changed = show.hover_layout.len() != states.len()
+        || show.hover_layout.iter().zip(shapes.iter().zip(&states)).any(|(old, (shape, state))| *old != layout_key(shape, state));
+    if layout_changed {
+        let keys: Vec<_> = shapes.iter().zip(&states).map(|(shape, state)| layout_key(shape, state)).collect();
+        let changed = !show.hover_layout.is_empty() || keys.iter().any(|key| *key != (1.0, 1.0, 0.0));
+        if changed {
+            let state = |id| tl.state_ordered(id, None, step, t, &plays, &stamps).into();
+            let placed = deckcraft_render::place_slide_with(doc, i, &deckcraft_render::RenderOpts { state: Some(&state), ..Default::default() });
+            show.links = Some((i, placed.links, placed.shapes, placed.hovers));
+        }
+        show.hover_layout = keys;
+    }
+    let (_, links, shapes, hovers) = show.links.as_ref()?;
     let point_for = |i: usize| hit_point((x, y), shapes, &states, i);
     let hits: Vec<HitShape> = shapes
         .iter()
@@ -321,6 +340,7 @@ impl Show {
         let current = target.map(|target| (self.state.slide, target));
         let entered = moved && current.is_some() && current != self.hover;
         self.hover = current;
+        self.hover_slide = self.state.slide;
         entered
     }
 
@@ -328,7 +348,7 @@ impl Show {
         let Some((_, _, shapes, hovers)) = &self.links else { return super::LinkJump::None };
         let link = match target {
             HoverTarget::Shape(i) => shapes.get(i).and_then(|s| s.hover.as_ref()),
-            HoverTarget::Text(i) => hovers.get(i).map(|h| &h.link),
+            HoverTarget::Text(span) => hovers.iter().find(|h| h.span == span).map(|h| &h.link),
         };
         match link {
             Some(link) => self.state.follow_link(doc, link, self.last_viewed),
