@@ -421,6 +421,11 @@ impl SlideApp {
     /// PowerPoint does; anything else opens for editing, and File › Open opens a `.ppsx` for
     /// editing too. Each file that couldn't be opened posts its reason to the status line; they are returned with it.
     pub fn open_from_system(&mut self, paths: &[String]) -> Vec<(String, String)> {
+        if self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
+            let msg = "End the recording take before opening a presentation".to_string();
+            self.set_status(msg.clone());
+            return paths.iter().map(|p| (p.clone(), msg.clone())).collect();
+        }
         let mut failed = Vec::new();
         let mut last = None;
         for p in paths {
