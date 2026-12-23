@@ -150,52 +150,79 @@ fn letters(s: &[char]) -> Vec<char> {
 }
 
 /// The part of `new` that a correction of `old` covers: the run of words that has the most of
-/// `old`'s letters, in order, for its length. Words added beside them add length and no letters.
-fn corrected_words(old: &[char], new: &[char]) -> (usize, usize) {
-    let all = (0, new.len());
+/// `old`'s letters, in order, for its length. `None` when that can't be told: another run of words
+/// is about as close, or the text is too long to search. `same` says both hold the same letters.
+fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
+    let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
+    let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
+    // One word, or the same letters: nothing was added.
+    if same || starts.len() <= 1 {
+        return Some((0, new.len()));
+    }
     let old = letters(old);
     // Long texts are not searched: the cost grows with the square of their length.
     if old.is_empty() || old.len().saturating_mul(new.len()) > 10_000 {
-        return all;
+        return None;
     }
-    let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
-    let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
     let ends: Vec<usize> = (1..=new.len()).filter(|&i| space(i) && !space(i - 1)).collect();
-    let mut best = (0, all);
-    for (w, &from) in starts.iter().enumerate() {
-        // common[k]: the longest common subsequence of old[..k] and the words from `from` on.
-        let mut common = vec![0; old.len() + 1];
-        let (mut at, mut length) = (from, 0);
-        for (e, &to) in ends.iter().enumerate().skip(w) {
-            for c in letters(new.get(at..to).unwrap_or_default()) {
-                let mut diagonal = 0;
-                let mut left = 0;
-                for (k, cell) in old.iter().zip(common.iter_mut().skip(1)) {
-                    let up = *cell;
-                    *cell = if *k == c { diagonal + 1 } else { up.max(left) };
-                    (diagonal, left) = (up, *cell);
+    // Each run of words as (from, to, common letters, edit distance, letters), up to 4 times as long.
+    let scan = |seen: &mut dyn FnMut(usize, usize, usize, usize, usize)| {
+        for (w, &from) in starts.iter().enumerate() {
+            // common[k]: the longest common subsequence of old[..k] and the words from `from` on;
+            // edits[k]: their edit distance.
+            let mut common = vec![0; old.len() + 1];
+            let mut edits: Vec<usize> = (0..=old.len()).collect();
+            let (mut at, mut length) = (from, 0);
+            for &to in ends.iter().skip(w) {
+                for c in letters(new.get(at..to).unwrap_or_default()) {
+                    let mut diagonal = 0;
+                    let mut left = 0;
+                    for (k, cell) in old.iter().zip(common.iter_mut().skip(1)) {
+                        let up = *cell;
+                        *cell = if *k == c { diagonal + 1 } else { up.max(left) };
+                        (diagonal, left) = (up, *cell);
+                    }
+                    length += 1;
+                    let (mut diagonal, mut left) = (length - 1, length);
+                    for (k, cell) in old.iter().zip(edits.iter_mut().skip(1)) {
+                        let up = *cell;
+                        *cell = (diagonal + usize::from(*k != c)).min(up + 1).min(left + 1);
+                        (diagonal, left) = (up, *cell);
+                    }
                 }
-                length += 1;
-            }
-            at = to;
-            // A letter of `old` found is worth up to three letters that are not in it.
-            let score = 4 * common.last().copied().unwrap_or(0_usize);
-            if score > length + best.0 {
-                let first = if w == 0 { 0 } else { from };
-                let last = if e + 1 == ends.len() { new.len() } else { to };
-                best = (score - length, (first, last));
-            }
-            if length > 4 * old.len() {
-                break;
+                at = to;
+                let distance = if length == 0 { old.len() } else { edits.last().copied().unwrap_or_default() };
+                seen(from, to, common.last().copied().unwrap_or_default(), distance, length);
+                if length > 4 * old.len() {
+                    break;
+                }
             }
         }
-    }
-    best.1
+    };
+    let (mut score, mut best) = (0, None);
+    scan(&mut |from, to, common, distance, length| {
+        // A letter of `old` found is worth up to three letters that are not in it.
+        if 4 * common > length + score {
+            score = 4 * common - length;
+            best = Some((from, to, distance));
+        }
+    });
+    let (first, last, near) = best?;
+    let mut rival = false;
+    scan(&mut |from, to, _, distance, length| {
+        let apart = to <= first || from >= last;
+        // Hardly further from the old letters than the best.
+        let close = distance <= near.max(1) && 2 * distance <= old.len();
+        rival |= apart && close && length <= 2 * old.len();
+    });
+    let whole = |i: usize, all: usize| if starts.first() == Some(&i) || ends.last() == Some(&i) { all } else { i };
+    (!rival).then(|| (whole(first, 0), whole(last, new.len())))
 }
 
 /// The marks of each character of `text`: the unchanged words at its start and end keep theirs.
 /// Typed text takes the language of a neighbouring word, and a link or hover action only when
-/// typed inside one. A corrected word keeps its action, but words added beside it do not.
+/// typed inside one. A corrected word keeps its action, but words added beside it do not; where
+/// the corrected word can't be told apart, the action is dropped from the typed text.
 fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let old: Vec<char> = runs.iter().flat_map(|(t, _)| t.chars()).collect();
     let marks: Vec<&RunProps> = runs.iter().flat_map(|(t, m)| t.chars().map(move |_| m)).collect();
@@ -245,7 +272,8 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     let mut out: Vec<RunProps> = marks.iter().take(head).map(|p| (*p).clone()).collect();
     out.resize(n - tail, typed);
     if corrected && !replaced.is_empty() {
-        let (from, to) = corrected_words(&old[replaced], &text[head..n - tail]);
+        // No range: only text with the same action on both sides stays inside it.
+        let (from, to) = corrected_words(&old[replaced], &text[head..n - tail], same).unwrap_or((n, 0));
         // A side where the same action goes on has no added words to leave out.
         let goes_on = |side: Option<&RunProps>, p: &RunProps| (side.is_some_and(|s| s.link == p.link), side.is_some_and(|s| s.hover == p.hover));
         for (i, p) in out.iter_mut().skip(head).enumerate() {
@@ -364,6 +392,23 @@ mod tests {
         }
         let runs = [("Read my ", link()), ("Home", link()), (" now", RunProps::default())];
         assert_eq!(typed(&runs, "Read my Homework page now").0, "Read my Homework.........");
+    }
+
+    #[test]
+    fn an_action_never_moves_to_another_word() {
+        let long = "a".repeat(100);
+        let appended = format!("{}b word", "a".repeat(99));
+        let cases = [("Home", "Hoome home"), ("Home", "Hone homes"), (long.as_str(), appended.as_str())];
+        for (old, new) in cases {
+            let none = ".".repeat(new.chars().count());
+            assert_eq!(typed(&[(old, link())], new).0, none, "{old} -> {new}");
+            let hover = RunProps { hover: link().link, ..RunProps::default() };
+            let chars: Vec<char> = new.chars().collect();
+            assert!(char_marks(&vec![(old.into(), hover)], &chars).iter().all(|m| m.hover.is_none()), "{old} -> {new}");
+        }
+        // Too long to search, but nothing was added.
+        let one_word = format!("{}b", "a".repeat(100));
+        assert_eq!(typed(&[(long.as_str(), link())], &one_word).0, one_word);
     }
 
     #[test]
