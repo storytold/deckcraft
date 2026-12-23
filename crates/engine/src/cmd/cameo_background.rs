@@ -319,6 +319,29 @@ fn check_media_budget(s: &Session, cmd: &str, bytes: usize) -> Result<()> {
     Ok(())
 }
 
+/// Background replacement media ids on the targeted Cameos before they are overwritten.
+fn old_background_media(doc: &deckcraft_model::Presentation, wanted: &[ShapeId]) -> Vec<MediaId> {
+    let mut out = Vec::new();
+    for slide in &doc.slides {
+        deckcraft_model::walk(&slide.shapes, &mut |sh, _| {
+            if wanted.contains(&sh.id)
+                && let Some(id) = sh.cameo.as_ref().and_then(|c| c.background.as_ref()).and_then(|b| b.image)
+            {
+                out.push(id);
+            }
+        });
+    }
+    out
+}
+
+fn drop_unused_background_media(doc: &mut deckcraft_model::Presentation, old: Vec<MediaId>) {
+    if old.is_empty() {
+        return;
+    }
+    let used: std::collections::HashSet<MediaId> = crate::media_refs::presentation_media(doc).into_iter().collect();
+    doc.media.retain(|m| !old.contains(&m.id) || used.contains(&m.id));
+}
+
 fn set_one(sh: &mut deckcraft_model::Shape, bg: &CameraBackground, cmd: &str) -> Result<()> {
     let c = sh.cameo.as_mut().ok_or_else(|| bad(cmd, "select a Cameo"))?;
     c.background = Some(bg.clone());
@@ -360,6 +383,8 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
             return Ok(json!({"mode": bg.mode.as_str(), "ids": [], "changed": 0}));
         }
         let (changed, mut ids) = s.edit(|doc, _| {
+            let wanted: Vec<ShapeId> = positions.iter().map(|(_, id)| *id).collect();
+            let old = old_background_media(doc, &wanted);
             let mut ids: Vec<ShapeId> = Vec::new();
             let mut bg = bg.clone();
             if let Some((name, mime, bytes)) = data.clone() {
@@ -374,6 +399,7 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
                     ids.push(id);
                 }
             }
+            drop_unused_background_media(doc, old);
             Ok((n, ids))
         })?;
         ids.sort_by_key(|id| id.0);
@@ -397,6 +423,7 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let ids = cameo_ids(s, ids, CMD)?;
     s.edit(|doc, sel| {
+        let old = old_background_media(doc, &ids);
         let mut bg = bg.clone();
         if let Some((name, mime, bytes)) = data.clone() {
             bg.image = Some(doc.add_media(&name, &mime, bytes).ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
@@ -406,6 +433,7 @@ fn background(s: &mut Session, p: &Value) -> Result<Value> {
             let sh = deckcraft_model::find_shape_mut(shapes, *id).ok_or_else(|| bad(CMD, "no such shape"))?;
             set_one(sh, &bg, CMD)?;
         }
+        drop_unused_background_media(doc, old);
         Ok(())
     })?;
     Ok(json!({
@@ -489,6 +517,8 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(json!({"mode": bg.mode.as_str(), "ids": [], "changed": 0}));
     }
     let (changed, mut ids) = s.edit(|doc, _| {
+        let wanted: Vec<ShapeId> = positions.iter().map(|(_, id)| *id).collect();
+        let old = old_background_media(doc, &wanted);
         let mut ids: Vec<ShapeId> = Vec::new();
         let mut bg = bg.clone();
         if let Some((name, mime, bytes)) = data.clone() {
@@ -505,6 +535,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
                 ids.push(id);
             }
         }
+        drop_unused_background_media(doc, old);
         Ok((n, ids))
     })?;
     ids.sort_by_key(|id| id.0);

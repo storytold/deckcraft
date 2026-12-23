@@ -465,6 +465,13 @@ pub fn morph_frame(pres: &Presentation, a: &Slide, b: &Slide, t: f64, hidden_b: 
             }
             continue;
         };
+        if matches!(sa.kind, ShapeKind::Ink { .. }) || matches!(sb.kind, ShapeKind::Ink { .. }) {
+            // Ink strokes are clock-filtered by each slide's own ink cutoff; keep both
+            // contributions during the transition instead of dropping the outgoing take.
+            push(sa.clone(), true, 1.0 - s);
+            push(sb.clone(), false, s);
+            continue;
+        }
         let (xa, xb) = (box_of(ca.as_ref(), sa), box_of(cb.as_ref(), sb));
         let x = match (xa, xb) {
             (Some(xa), Some(xb)) => Some(morph_xfrm(xa, xb, s)),
