@@ -949,6 +949,7 @@ fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
     let tl = ShowState::timeline(&doc, 0);
     let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(500));
     let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(5000));
+    assert_ne!(early.pixels, late.pixels, "the cutoff must change ink visibility");
     assert_eq!(got.image.pixels, early.pixels, "the 5 s stroke is hidden at 0.5 s");
     let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 5.0, &[], room);
     show.frames.run_inline(16);

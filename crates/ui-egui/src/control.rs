@@ -652,6 +652,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     }
     if serializing_command(id, &params) {
         crate::panels::flush_alt_text(app);
+        crate::show::record::flush_record_notes(app);
         let top_batch = id == "edit.batch";
         for target in serializing_targets(app, id, &params) {
             if let Some(message) = target.write_error {
@@ -895,6 +896,7 @@ pub(crate) fn show_take_on_document(app: &SlideApp, uid: u64) -> bool {
 
 fn prepare_serializing_request(app: &mut SlideApp, command: &str, params: &Value) -> Result<(), String> {
     crate::panels::flush_alt_text(app);
+    crate::show::record::flush_record_notes(app);
     let uid = app.session.active().map(|doc| doc.uid);
     check_save_staged_take(app, command)?;
     if !(command == "file.export" && export_is_image(params)) {
@@ -1204,14 +1206,16 @@ fn collect_serializing_targets(
                 })
             })
             .unwrap_or(0);
-        let layout_ok = params.get("layout").is_none_or(|layout| {
-            app.session
-                .documents()
-                .iter()
-                .find(|d| d.uid == *uid)
-                .is_some_and(|d| deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master).is_some())
-        });
-        if layout_ok && let Some(sim) = sims.get_mut(uid) {
+        let layout_master = match params.get("layout") {
+            None | Some(Value::Null) => Some(master),
+            Some(layout) => app.session.documents().iter().find(|d| d.uid == *uid).and_then(|d| {
+                let id = deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master)?;
+                Some(d.doc.masters.iter().position(|m| m.layout(id).is_some()).unwrap_or(master))
+            }),
+        };
+        if let Some(slide_master) = layout_master
+            && let Some(sim) = sims.get_mut(uid)
+        {
             let Some(next_id) = sim_alloc(sim) else { return };
             let at = params
                 .get("at")
@@ -1219,7 +1223,6 @@ fn collect_serializing_targets(
                 .map(|v| v as usize)
                 .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
                 .min(sim.ids.len());
-            let slide_master = sim.masters.get(sim.current).copied().unwrap_or(0);
             sim.ids.insert(at, next_id);
             sim.shapes.insert(at, 0);
             sim.masters.insert(at, slide_master);
