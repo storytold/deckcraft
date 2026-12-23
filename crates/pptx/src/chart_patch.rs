@@ -10,7 +10,8 @@ use std::collections::HashMap;
 /// chart part. `None` when the part can't take it: there is none, the model already differs from
 /// it, the number of series changed, or a cache isn't one of the shapes handled here.
 ///
-/// The link to the embedded workbook is dropped, because the workbook still has the old data.
+/// When no name, value or category differs, `old` is returned as it is. Otherwise the link to the
+/// embedded workbook is dropped, because the workbook still has the old data.
 pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     let raw = old.raw.as_deref()?;
     if old.verbatim || old.series.len() != new.series.len() || old.category_levels != new.category_levels {
@@ -22,6 +23,10 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     read.kept.clone_from(&old.kept);
     if read != *old {
         return None;
+    }
+    // Nothing changed: the workbook still matches the part, so the chart stays as it is.
+    if old.categories == new.categories && old.series.iter().zip(&new.series).all(|(a, b)| a.name == b.name && a.values == b.values) {
+        return Some(old.clone());
     }
 
     let mut root = xmlx::parse(raw.as_bytes()).ok()?;

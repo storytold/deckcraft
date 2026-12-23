@@ -49,6 +49,48 @@ fn deck(chart: &str) -> Vec<u8> {
     out.finish().expect("finish").into_inner()
 }
 
+const WORKBOOK: &[u8] = b"chart-workbook-bytes-v1";
+const EMBED: &str = "ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx";
+
+/// `deck(chart)` with the chart part's relationship `rId1` pointing at a real embedded workbook.
+fn deck_with_workbook(chart: &str) -> Vec<u8> {
+    let src = deck(chart);
+    let mut zip = zip::ZipArchive::new(Cursor::new(src)).expect("zip");
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = zip::write::SimpleFileOptions::default();
+    for i in 0..zip.len() {
+        let mut f = zip.by_index(i).expect("entry");
+        let name = f.name().to_string();
+        let mut data = vec![];
+        f.read_to_end(&mut data).expect("read");
+        if name == "[Content_Types].xml" {
+            let types = String::from_utf8(data).expect("content types");
+            let embed = r#"<Override PartName="/ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/></Types>"#;
+            data = types.replacen("</Types>", embed, 1).into_bytes();
+        }
+        out.start_file(&name, opts).expect("start");
+        out.write_all(&data).expect("write");
+    }
+    let rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/Microsoft_Excel_Worksheet1.xlsx"/></Relationships>"#;
+    out.start_file("ppt/charts/_rels/chart1.xml.rels", opts).expect("rels");
+    out.write_all(rels.as_bytes()).expect("rels bytes");
+    out.start_file(EMBED, opts).expect("embed");
+    out.write_all(WORKBOOK).expect("workbook");
+    out.finish().expect("finish").into_inner()
+}
+
+/// The names of a saved file's parts and its chart relationships.
+fn workbook_parts(saved: &[u8]) -> (Vec<String>, String) {
+    let mut zip = zip::ZipArchive::new(Cursor::new(saved)).expect("zip");
+    let names = zip.file_names().map(String::from).collect::<Vec<_>>();
+    let mut rels = String::new();
+    if let Ok(mut f) = zip.by_name("ppt/charts/_rels/chart1.xml.rels") {
+        f.read_to_string(&mut rels).expect("read");
+    }
+    (names, rels)
+}
+
 fn first_chart(bytes: &[u8]) -> Chart {
     let p = deckcraft_pptx::import(bytes).expect("import");
     p.slides[0]
@@ -105,10 +147,34 @@ fn chart_data_replaces_categories_of_another_length_and_keeps_an_explicit_title(
 /// The embedded workbook still holds the old numbers, so the edited chart must not link to it.
 #[test]
 fn chart_data_drops_the_link_to_the_stale_workbook() {
-    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId99"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
-    let (_, xml) = edit(&deck(&chart), json!({"series": [{"name": "Q2", "values": [1.0, 2.0, 3.0]}]}));
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    let src = deck_with_workbook(&chart);
+    assert_eq!(first_chart(&src).kept.parts.iter().filter(|p| p.bytes == WORKBOOK).count(), 1, "the workbook is kept on import");
+    let (saved, xml) = edit(&src, json!({"series": [{"name": "Q2", "values": [1.0, 2.0, 3.0]}]}));
     assert!(!xml.contains("externalData"), "{xml}");
     assert!(xml.contains(r#"sz="1800""#), "{xml}");
+    let (names, rels) = workbook_parts(&saved);
+    assert!(names.iter().all(|n| !n.starts_with("ppt/embeddings/")), "{names:?}");
+    assert!(!rels.contains("embeddings"), "{rels}");
+}
+
+/// Data that equals the chart's own leaves the part and its workbook alone: the workbook is not stale.
+#[test]
+fn chart_data_without_a_change_keeps_the_workbook() {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    let src = deck_with_workbook(&chart);
+    for params in [json!({}), json!({"categories": ["Alpha", "Beta", "Gamma"], "series": [{"name": "Q1", "values": [50.5, 30.2, 19.3]}]})] {
+        let (saved, xml) = edit(&src, params);
+        assert!(xml.contains("externalData"), "{xml}");
+        let (names, rels) = workbook_parts(&saved);
+        assert!(names.iter().any(|n| n.starts_with("ppt/embeddings/")), "{names:?}");
+        assert!(rels.contains("embeddings"), "{rels}");
+        let mut zip = zip::ZipArchive::new(Cursor::new(saved.as_slice())).expect("zip");
+        let name = names.iter().find(|n| n.starts_with("ppt/embeddings/")).expect("workbook");
+        let mut bytes = vec![];
+        zip.by_name(name).expect("workbook part").read_to_end(&mut bytes).expect("read");
+        assert_eq!(bytes, WORKBOOK);
+    }
 }
 
 #[test]
