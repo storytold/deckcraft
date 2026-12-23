@@ -781,6 +781,12 @@ impl Show {
             self.show_start += dt;
             self.last_move += dt;
             self.state.shift_trigger_clock(dt);
+            if let Some(tr) = self.trans.as_mut() {
+                tr.start += dt;
+                if let Some(clock) = tr.clock.as_mut() {
+                    *clock += dt;
+                }
+            }
         }
     }
 

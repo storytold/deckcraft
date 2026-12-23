@@ -131,6 +131,12 @@ impl CameraHost {
     /// Turn the Cameo preview on or off. Turning it on is the only place a device is enumerated.
     pub fn set_preview(&mut self, on: bool) {
         if self.preview == on {
+            if on {
+                // An explicit preview request retries even when a previous open failed for
+                // unchanged demand.
+                self.attempted = None;
+                self.refresh_want();
+            }
             return;
         }
         self.preview = on;
