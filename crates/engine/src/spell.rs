@@ -234,7 +234,7 @@ impl Dictionary {
                             cross,
                             strip: if *strip == "0" { String::new() } else { text(strip) },
                             add: if add == "0" { String::new() } else { text(add) },
-                            cond: parse_cond(&text(rest.first().filter(|c| !c.starts_with('#')).unwrap_or(&"."))),
+                            cond: parse_cond(&text(rest.first().unwrap_or(&"."))),
                             cont,
                         };
                         if prefix { d.pfx.push(a) } else { d.sfx.push(a) }
@@ -1363,9 +1363,17 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
     #[test]
     fn a_hash_can_be_a_flag() {
         // hu_HU's `AF` lines use `#` as a flag and end in a `# n` comment.
-        let aff = "# comment\nAF 1 # comment\nAF A# # 1\nSFX A Y 1 # comment\nSFX A 0 s # comment\nSFX # Y 1\nSFX # 0 t .\n";
+        let aff = "# comment\nAF 1 # comment\nAF A# # 1\nSFX A Y 1 # comment\nSFX A 0 s . # comment\nSFX # Y 1\nSFX # 0 t .\n";
         let d = Dictionary::parse(aff.as_bytes(), b"1\ncat/1\n");
         assert!(d.check("cats") && d.check("catt"));
+    }
+
+    #[test]
+    fn an_affix_condition_starting_with_a_hash_is_a_condition() {
+        // The condition is a field the rule expects, so `#x` is the condition, not a comment.
+        let d = Dictionary::parse(b"SFX A Y 1\nSFX A 0 s #x\n", b"2\ncat/A\ncat#x/A\n");
+        assert!(d.check("cat#xs"));
+        assert!(!d.check("cats"));
     }
 
     #[test]
