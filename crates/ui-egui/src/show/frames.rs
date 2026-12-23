@@ -475,6 +475,18 @@ pub(crate) fn prepare(
         })
         .map(|clip| clip.0)
         .collect();
+    let mut shape_hidden = hidden.clone();
+    shape_hidden.extend(
+        clips
+            .iter()
+            .filter(|(id, _, clip)| {
+                clip.video
+                    && !hidden.contains(id)
+                    && crate::media::is_recorded_cameo(doc, slide, *id)
+                    && media.texture_in(show.doc_uid, *id).is_some()
+            })
+            .map(|(id, ..)| *id),
+    );
     let animating = show.state.playing || show.state.trigger_playing();
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let plays = show.state.trigger_plays();
@@ -493,7 +505,7 @@ pub(crate) fn prepare(
         step: show.state.step,
         size,
         doc: Arc::as_ptr(doc) as usize,
-        hidden: hidden.clone(),
+        hidden: shape_hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
         ink: ink_until_ms.map(|cutoff| visible_ink_count(doc, slide, cutoff)),
@@ -523,7 +535,7 @@ pub(crate) fn prepare(
             key.step,
             t,
             size,
-            hidden.clone(),
+            shape_hidden.clone(),
             &times,
             render_threads(),
             &plays,
@@ -606,7 +618,7 @@ pub(crate) fn prepare(
                 key.step,
                 t,
                 size,
-                hidden.clone(),
+                shape_hidden.clone(),
                 &skip,
                 &times,
                 render_threads(),
