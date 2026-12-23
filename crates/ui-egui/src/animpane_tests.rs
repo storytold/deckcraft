@@ -301,6 +301,18 @@ fn a_plain_click_selects_one_effect_of_its_object() {
 }
 
 #[test]
+fn removing_the_last_effects_leaves_the_objects_after_another_delete() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    click_row_with(&mut h, 4, PRIMARY, egui::Modifiers::SHIFT);
+    press(&mut h, egui::Key::Delete);
+    press(&mut h, egui::Key::Delete);
+    assert!(effects(&h).is_empty());
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
 fn right_click_remove_acts_on_the_selection_or_on_the_row_outside_it() {
     let mut h = four_effects();
     click_row(&mut h, 1, PRIMARY);

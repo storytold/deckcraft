@@ -282,4 +282,8 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
     }
     app.anim_pane.picked = None;
     run(app, "animation.remove", json!({"indices": rows}));
+    // With no effect left the list is gone, and a second Delete would reach the object.
+    if app.session.active().and_then(|st| st.current_slide()).is_some_and(|slide| slide.animations.is_empty()) {
+        run(app, "edit.deselect", json!({}));
+    }
 }
