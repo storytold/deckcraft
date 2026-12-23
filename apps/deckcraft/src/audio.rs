@@ -182,6 +182,9 @@ fn open_capture_into(
     if channels == 0 {
         return Err("the microphone reports no channels".to_string());
     }
+    if live.load(Ordering::Relaxed) != generation {
+        return Err("microphone open was superseded".to_string());
+    }
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();

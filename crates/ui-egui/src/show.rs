@@ -1611,9 +1611,10 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     {
         show.mic_error = Some(e);
     }
-    // Finalize ink still live on the pen layer with the original presentation dimensions.
+    // Finalize ink and laser still live on the presenter layers with the original dimensions.
     let size = show.document_size;
     show.stash_ink_size(size, true, now);
+    show.stash_laser(show.state.slide, true);
     if show.record {
         if show.mic_tried {
             app.stop_mic();
@@ -1806,7 +1807,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
             }
             let kept = kept.unwrap_or_else(|| {
                 let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                pending.push(commands.clone());
+                if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
+                    pending[slot] = commands.clone();
+                } else {
+                    pending.push(commands.clone());
+                    show.detached_pending = Some(pending.len() - 1);
+                }
                 show.save_memory_only = true;
                 format!(
                     "; no recovery file was written: the take is held only in memory ({} pending), cannot currently be retrieved, and is lost when the app exits",
@@ -1818,6 +1824,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         } else {
             match app.run("edit.batch", json!({"commands": commands})) {
                 Ok(v) => {
+                    clear_pending_slot(&mut show.detached_pending);
                     failed = v
                         .get("failed")
                         .and_then(|f| f.as_array())
@@ -1840,7 +1847,12 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, doc: &Presentation,
         }
         let kept = kept.unwrap_or_else(|| {
             let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            pending.push(commands.clone());
+            if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
+                pending[slot] = commands.clone();
+            } else {
+                pending.push(commands.clone());
+                show.detached_pending = Some(pending.len() - 1);
+            }
             show.save_memory_only = true;
             format!("; the take is retained in memory ({} pending), not retrievable", pending.len())
         });

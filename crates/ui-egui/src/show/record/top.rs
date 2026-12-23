@@ -170,10 +170,11 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
         }
         if rec.status == RecordStatus::Recording {
             if !rec.devices.mic.is_on() {
-                // Keep the speech captured before the switch, then stop capture.
+                // Stop first so final callback samples are returned, then drain the speech
+                // captured before the switch and close the mute interval.
+                app.stop_mic();
                 crate::show::take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
                 show.mute_narration(now - show.slide_start);
-                app.stop_mic();
                 show.mic_ok = false;
                 show.mic_tried = false;
             } else if !show.mic_ok {
