@@ -140,6 +140,10 @@ fn parse_flags(s: &str, mode: FlagMode) -> Vec<Flag> {
 impl Dictionary {
     /// Parse a dictionary from the bytes of its `.aff` and `.dic` files.
     pub fn parse(aff: &[u8], dic: &[u8]) -> Dictionary {
+        // A byte order mark would hide the first line's keyword or the word count.
+        let bom = [0xef, 0xbb, 0xbf];
+        let aff = aff.strip_prefix(&bom).unwrap_or(aff);
+        let dic = dic.strip_prefix(&bom).unwrap_or(dic);
         let head = String::from_utf8_lossy(aff);
         let latin1 = head.lines().any(|l| {
             let mut w = l.split_whitespace();
@@ -167,12 +171,15 @@ impl Dictionary {
         // `AF` flag aliases: with them, a flag field in the .dic and after an affix's `/` is the
         // 1-based number of an alias line instead of the flags themselves (hu_HU uses them).
         let mut aliases: Vec<Vec<Flag>> = Vec::new();
-        let flags = |s: &str, aliases: &[Vec<Flag>]| match s.parse::<usize>() {
-            Ok(n) if !aliases.is_empty() => aliases.get(n.wrapping_sub(1)).cloned().unwrap_or_default(),
-            _ => parse_flags(s),
+        // A field that is no alias number then has no flags (not the flags it spells), as in Hunspell.
+        let flags = |s: &str, aliases: &[Vec<Flag>]| {
+            if aliases.is_empty() {
+                return parse_flags(s);
+            }
+            s.parse::<usize>().ok().and_then(|n| aliases.get(n.checked_sub(1)?).cloned()).unwrap_or_default()
         };
-        // `#` may be a flag, so only a line or a field that no record expects is a comment.
-        let mut lines = aff.lines();
+        // `#` may be a flag, so only a whole line or a field that no record expects is a comment.
+        let mut lines = aff.lines().filter(|l| !l.trim_ascii_start().starts_with('#'));
         while let Some(l) = lines.next() {
             let w: Vec<&str> = l.split_ascii_whitespace().collect();
             match w.as_slice() {
@@ -1294,6 +1301,31 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.check("dogs"));
         let d = Dictionary::parse(b"SET ISO8859-1\n", b"1\ncaf\xe9\n");
         assert!(d.check("café"));
+    }
+
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_flag_mode() {
+        let aff = "\u{feff}FLAG UTF-8\nSFX é Y 1\nSFX é 0 s .\nSFX á Y 1\nSFX á 0 t .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "\u{feff}1\ncat/é\n".as_bytes());
+        assert!(d.check("cats"));
+        assert!(!d.check("catt"));
+    }
+
+    #[test]
+    fn a_flag_field_that_is_no_alias_number_has_no_flags() {
+        let d = Dictionary::parse(b"AF 1\nAF S\nSFX S Y 1\nSFX S 0 s .\n", b"2\nhouse/S\ncat/1\n".as_slice());
+        assert!(d.check("cats"));
+        assert!(d.check("house"));
+        assert!(!d.check("houses"));
+    }
+
+    #[test]
+    fn a_commented_line_inside_a_table_is_no_record() {
+        let aff = "REP 1\n# teh photo\nREP f ph\nSFX S Y 2\n# note 0 x .\nSFX S 0 s .\nSFX S 0 es .\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"1\ncat/S\n".as_slice());
+        assert!(d.check("cats") && d.check("cates"));
+        assert!(!d.check("catx"));
+        assert_eq!(d.rep, [("f".to_string(), "ph".to_string())]);
     }
 
     #[test]
