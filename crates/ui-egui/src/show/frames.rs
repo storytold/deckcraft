@@ -620,28 +620,16 @@ pub(crate) fn prepare(
             .filter(|b| crate::camera::live_alpha(b.shape) > 0.0)
             .filter_map(|b| {
                 let mut state = anim(b.shape.id);
-                let mut parent = b.parent;
-                let slide_ref = &doc.slides[slide];
-                let rctx = deckcraft_model::resolve::Ctx::for_slide(doc, slide_ref);
-                for ancestor in &b.ancestors {
+                let mut parent = deckcraft_geom::Affine::IDENTITY;
+                for (ancestor, group_xfrm, child_map) in &b.groups {
                     let group = anim(*ancestor);
                     if !group.visible || group.opacity <= 0.0 {
                         return None;
                     }
                     state.opacity *= group.opacity;
-                    // Apply the group's animated move/scale/rotation around its own box centre in
-                    // slide space, then map through the static parent chain.
-                    if group.offset != deckcraft_geom::Vec2::ZERO || group.scale != (1.0, 1.0) || group.rotate != 0.0 {
-                        if let (Some(ctx), Some(shape)) = (rctx.as_ref(), slide_ref.shape(*ancestor)) {
-                            let x = deckcraft_model::resolve::xfrm(ctx, shape);
-                            let centre = x.center();
-                            let anim_affine = deckcraft_geom::Affine::translate((centre.x + group.offset.x, centre.y + group.offset.y))
-                                * deckcraft_geom::Affine::rotate(group.rotate.to_radians())
-                                * deckcraft_geom::Affine::scale_non_uniform(group.scale.0, group.scale.1)
-                                * deckcraft_geom::Affine::translate((-centre.x, -centre.y));
-                            parent = anim_affine * parent;
-                        }
-                    }
+                    // Compose this group's animation in its own local box coordinates around its
+                    // box centre, map through B to parent space, then through G to child space.
+                    parent = parent * group_animated_child(&group, group_xfrm, *child_map);
                 }
                 crate::camera::live_opacity(&hidden, b.shape.id, &state).map(|_| (b.shape.id, b.xfrm, parent, state))
             })
@@ -968,6 +956,26 @@ pub(super) fn band_skip(doc: &Presentation, slide: usize, band: &[ShapeId]) -> V
     all.into_iter().filter(|id| !keep.contains(id)).collect()
 }
 
+/// One ancestor group's animated mapping into its child space: `translate(offset) * B * around
+/// * B^-1 * G`, so offset/scale/rotation apply in the group's own local box coordinates rather
+/// than in slide space.
+fn group_animated_child(
+    state: &deckcraft_render::ShapeState,
+    xfrm: &deckcraft_geom::Xfrm,
+    child_map: deckcraft_geom::Affine,
+) -> deckcraft_geom::Affine {
+    if state.offset == deckcraft_geom::Vec2::ZERO && state.scale == (1.0, 1.0) && state.rotate == 0.0 {
+        return child_map;
+    }
+    let b = xfrm.affine();
+    let c = deckcraft_geom::Point::new(xfrm.w / 2.0, xfrm.h / 2.0);
+    let around = deckcraft_geom::Affine::translate(c.to_vec2())
+        * deckcraft_geom::Affine::rotate(state.rotate.to_radians())
+        * deckcraft_geom::Affine::scale_non_uniform(state.scale.0, state.scale.1)
+        * deckcraft_geom::Affine::translate(-c.to_vec2());
+    deckcraft_geom::Affine::translate(state.offset) * b * around * b.inverse() * child_map
+}
+
 /// Shape ids stacked strictly between `lower` and `upper` (exclusive), in paint order. `upper`
 /// `None` means everything above `lower`. Used to render one inter-frame overlay band.
 pub(super) fn band_ids(doc: &Presentation, slide: usize, lower: ShapeId, upper: Option<ShapeId>) -> Vec<ShapeId> {
@@ -1004,5 +1012,30 @@ fn swap_old_new(source: Source) -> Source {
         Source::OldContent => Source::NewContent,
         Source::NewContent => Source::OldContent,
         Source::Black | Source::White => source,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_group_animation_composes_in_parent_child_space() {
+        let outer_child = deckcraft_geom::Affine::translate(deckcraft_geom::Vec2::new(2.0, 3.0));
+        let inner_child = deckcraft_geom::Affine::translate(deckcraft_geom::Vec2::new(4.0, 5.0));
+        let outer_xfrm = deckcraft_geom::Xfrm { x: 10.0, y: 20.0, w: 8.0, h: 6.0, rot: 0.0, flip_h: false, flip_v: false };
+        let inner_xfrm = deckcraft_geom::Xfrm { x: 1.0, y: 2.0, w: 4.0, h: 4.0, rot: 0.0, flip_h: false, flip_v: false };
+        let outer = ShapeState::default();
+        let mut inner = ShapeState::default();
+        inner.offset = deckcraft_geom::Vec2::new(7.0, -3.0);
+        let mut parent = deckcraft_geom::Affine::IDENTITY;
+        for (state, xfrm, child) in [(&outer, &outer_xfrm, outer_child), (&inner, &inner_xfrm, inner_child)] {
+            parent = parent * group_animated_child(state, xfrm, child);
+        }
+        let expected: deckcraft_geom::Affine = outer_child * deckcraft_geom::Affine::translate(deckcraft_geom::Vec2::new(7.0, -3.0)) * inner_child;
+        let p = deckcraft_geom::Point::new(1.0, 0.0);
+        let got = parent * p;
+        let want = expected * p;
+        assert!((got.x - want.x).abs() < 1e-6 && (got.y - want.y).abs() < 1e-6, "got {got:?} want {want:?}");
     }
 }

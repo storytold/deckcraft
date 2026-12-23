@@ -73,6 +73,25 @@ pub(super) fn slide_gifs(app: &mut SlideApp, now: f64) -> Vec<crate::media::Gif>
     }
 }
 
+/// Replace pixels outside the slide rectangle with the full (unskipped) base render, preserving
+/// pasteboard content above a live Cameo that slide-sized live overlays do not repaint.
+fn copy_pasteboard_from_full(image: &mut deckcraft_render::Image, full: &deckcraft_render::Image, region: Region, slide: (u32, u32)) {
+    let (w, h) = (region.w as usize, region.h as usize);
+    if full.pixels.len() != image.pixels.len() || full.width != region.w || full.height != region.h {
+        return;
+    }
+    for py in 0..h {
+        let ay = i64::from(region.y) + py as i64;
+        for px in 0..w {
+            let ax = i64::from(region.x) + px as i64;
+            if ax < 0 || ay < 0 || ax >= i64::from(slide.0) || ay >= i64::from(slide.1) {
+                let i = (py * w + px) * 4;
+                image.pixels[i..i + 4].copy_from_slice(&full.pixels[i..i + 4]);
+            }
+        }
+    }
+}
+
 /// Shows the slide picture through the raster display.
 pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     app.picture.region = None;
@@ -156,7 +175,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             let t0 = craft::platform::clock::monotonic_ms();
             let state_of = |id: ShapeId| anim.map(|(tl, time)| crate::preview::shape_state_at(tl, id, time)).unwrap_or_default();
             let state: Option<&dyn Fn(ShapeId) -> deckcraft_render::ShapeState> = if anim.is_some() { Some(&state_of) } else { None };
-            let render = |region: Region| {
+            let render = |region: Region, skip: &[ShapeId]| {
                 let opts = RenderOpts {
                     scale,
                     edit: true,
@@ -166,7 +185,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     size: Some(region.size()),
                     state,
                     editing_text,
-                    skip: &upper_skip,
+                    skip,
                     skip_fill: &live_cameos,
                     ..Default::default()
                 };
@@ -175,16 +194,24 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     None => deckcraft_render::render_slide_drawn(render_doc, index, &opts),
                 }
             };
-            let (mut image, mut drawn) = render(region);
+            let (mut image, mut drawn) = render(region, &upper_skip);
             picture.canvas_renders += 1;
             // Text can spill beyond its box. Store the expanded region's revision so the next
             // pass reuses it, rather than repeating the first, too-small render.
             let expanded = region_for(source.estimate.union(source.drawn).union(drawn));
             if !region.contains(&expanded) {
                 region = expanded;
-                let second = render(region);
+                let second = render(region, &upper_skip);
                 image = second.0;
                 drawn = drawn.union(second.1);
+                picture.canvas_renders += 1;
+            }
+            // The live stack paints upper shapes in slide-sized overlays. Pasteboard content
+            // above the camera is outside those overlays, so take it from a full base render
+            // that does not skip upper shapes, and keep the skipped slide area.
+            if !upper_skip.is_empty() && region.beyond((size.0, size.1)) {
+                let (full, _) = render(region, &[]);
+                copy_pasteboard_from_full(&mut image, &full, region, (size.0, size.1));
                 picture.canvas_renders += 1;
             }
             let revision = revision_of(region);
@@ -410,5 +437,28 @@ mod tests {
         assert_eq!(h.state().picture.canvas_renders, before + 2, "the next preview frame renders once");
         one_render(&mut h, "animation.preview", json!({"on": false}))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+
+    #[test]
+    fn pasteboard_copy_restores_outside_slide_only() {
+        let mut skipped = deckcraft_render::Image { width: 3, height: 2, pixels: vec![0; 3 * 2 * 4] };
+        let mut full = vec![0u8; 3 * 2 * 4];
+        for (i, px) in full.chunks_mut(4).enumerate() {
+            px[0] = i as u8 + 1;
+        }
+        let full = deckcraft_render::Image { width: 3, height: 2, pixels: full };
+        copy_pasteboard_from_full(&mut skipped, &full, Region { x: -1, y: 0, w: 3, h: 2 }, (2, 1));
+        // Slide covers abs x 0..2 and y 0..1; only (-1,0), (2,0), (-1,1), (2,1) are pasteboard.
+        for (i, px) in skipped.pixels.chunks(4).enumerate() {
+            let (col, row) = (i % 3, i / 3);
+            let ax = -1 + col as i32;
+            let inside = (0..2).contains(&ax) && row == 0;
+            assert_eq!(px[0], if inside { 0 } else { i as u8 + 1 }, "pixel {i}");
+        }
     }
 }

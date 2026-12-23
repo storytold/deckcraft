@@ -941,6 +941,10 @@ pub(crate) struct CameoBox<'a> {
     /// Enclosing groups, outermost first: their animation visibility/opacity applies to the
     /// live frame as it does to the rendered shape.
     pub ancestors: Vec<ShapeId>,
+    /// Per-ancestor local mapping: (group id, group-local box transform B, child mapping G).
+    /// Animating a group is `translate(offset) * B * around * B^-1` in its parent space, then `G`
+    /// maps into the group's child coordinate space.
+    pub groups: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine)>,
 }
 
 /// Cameos on a slide, including Cameos inside groups, with the full affine chain down to the
@@ -954,6 +958,7 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
         depth: usize,
         ancestors: &[ShapeId],
         out: &mut Vec<CameoBox<'a>>,
+        groups: &[(ShapeId, deckcraft_geom::Xfrm, deckcraft_geom::Affine)],
     ) {
         if depth > 32 {
             return;
@@ -964,20 +969,23 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<CameoBox<'_>
             match &sh.kind {
                 deckcraft_model::ShapeKind::Group { children, child } if !hidden => {
                     let ch = deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h);
-                    let gm = parent * deckcraft_geom::group_child_affine(&x, ch);
+                    let local = deckcraft_geom::group_child_affine(&x, ch);
+                    let gm = parent * local;
                     let mut chain = ancestors.to_vec();
                     chain.push(sh.id);
-                    walk(children, gm, hidden, depth + 1, &chain, out);
+                    let mut gchain = groups.to_vec();
+                    gchain.push((sh.id, x, local));
+                    walk(children, gm, hidden, depth + 1, &chain, out, &gchain);
                 }
                 deckcraft_model::ShapeKind::Picture { .. } if !hidden && sh.is_cameo() => {
-                    out.push(CameoBox { shape: sh, xfrm: x, parent, ancestors: ancestors.to_vec() });
+                    out.push(CameoBox { shape: sh, xfrm: x, parent, ancestors: ancestors.to_vec(), groups: groups.to_vec() });
                 }
                 _ => {}
             }
         }
     }
     let mut out = Vec::new();
-    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &[], &mut out);
+    walk(shapes, deckcraft_geom::Affine::IDENTITY, false, 0, &[], &mut out, &[]);
     out
 }
 
