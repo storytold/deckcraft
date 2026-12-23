@@ -1602,8 +1602,9 @@ fn read_slide_laser(bytes: &[u8]) -> Option<deckcraft_model::LaserTrace> {
             .unwrap_or(255)
     };
     let color = deckcraft_model::Rgba::rgb(attr("r"), attr("g"), attr("b"));
+    let laser_end = xml[tag_end..].find("</dc:laser>").map_or(xml.len(), |i| tag_end + i);
     let mut points = Vec::new();
-    let mut rest = &xml[tag_end..];
+    let mut rest = &xml[tag_end..laser_end];
     while let Some(i) = rest.find("<dc:pt") {
         let Some(end) = rest[i..].find("/>") else { break };
         let pt = &rest[i..i + end];

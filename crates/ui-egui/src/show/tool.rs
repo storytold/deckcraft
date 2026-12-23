@@ -154,7 +154,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.grid {
             return ToolAction::Ignored;
         }
-        if self.show.ink_mode == super::InkMode::Eraser && pointer.button == PointerButton::Primary && !self.show.zoom_arm {
+        if self.show.ink_mode == super::InkMode::Eraser && pointer.button == PointerButton::Primary && !self.show.zoom_arm && !self.show.zoomed {
             let at = self.show.view.to_doc(pointer.pos);
             if self.slide_point(at) {
                 self.show.erase_stroke((at.x, at.y), self.doc.slide_size.width, self.doc.slide_size.height);
@@ -226,7 +226,7 @@ impl CanvasTool for ShowTool<'_> {
         if pointer.button != PointerButton::Primary {
             return;
         }
-        if self.show.ink_mode == super::InkMode::Eraser && !self.show.zoom_arm {
+        if self.show.ink_mode == super::InkMode::Eraser && !self.show.zoom_arm && !self.show.zoomed {
             return;
         }
         if self.show.pen {

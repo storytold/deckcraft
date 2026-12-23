@@ -74,6 +74,28 @@ impl SlideApp {
             self.session.media_status.clear();
             return;
         }
+        let orphaned: Vec<(u64, deckcraft_model::ShapeId)> = self
+            .session
+            .documents()
+            .iter()
+            .flat_map(|doc| {
+                self.media.ids_in(doc.uid).into_iter().filter_map(|id| {
+                    if self.media.owner_in(doc.uid, id) != Some(media::Owner::Editor) {
+                        return None;
+                    }
+                    let mut exists = false;
+                    for slide in &doc.doc.slides {
+                        for shape in &slide.shapes {
+                            deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| exists |= sh.id == id);
+                        }
+                    }
+                    (!exists).then_some((doc.uid, id))
+                })
+            })
+            .collect();
+        for (uid, id) in orphaned {
+            self.media.stop_in(uid, id);
+        }
         if let Some((active_uid, doc, slide, target)) = self.session.active().map(|d| (d.uid, d.doc.clone(), d.selection.slide, d.selection.target)) {
             let here: Vec<deckcraft_model::ShapeId> =
                 if target == deckcraft_engine::Target::Slides { media::slide_media(&doc, slide).into_iter().map(|m| m.0).collect() } else { vec![] };

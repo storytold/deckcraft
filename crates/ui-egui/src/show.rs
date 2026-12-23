@@ -790,6 +790,9 @@ impl Show {
         self.record_paused_at = None;
         self.pause_slide = None;
         self.pause_entered = false;
+    }
+
+    pub(crate) fn clear_mic_start(&mut self) {
         self.mic_started_ms = None;
     }
 

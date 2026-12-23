@@ -242,6 +242,7 @@ impl CameoRun {
             && budget > 0
             && let Some(rec) = &mut self.recorder
         {
+            rec.advance(now_ms);
             let before = rec.frames();
             if let Err(e) = rec.tick(budget) {
                 lost = Some(CameraError::Backend(e.to_string()));
@@ -291,6 +292,9 @@ impl CameoRun {
         self.close(now_ms);
         self.drain_closing();
         self.stop_camera();
+        if self.status == CameoStatus::Recording {
+            self.status = CameoStatus::Ready;
+        }
         let mut clips = std::mem::take(&mut self.clips);
         let origin_key = |origin: &Option<SlideOrigin>| origin.as_ref().map_or((0, 0), |(doc_uid, slide)| (*doc_uid, slide.instance));
         clips.sort_by_key(|(slide, take, origin, _)| (*slide, origin_key(origin), *take));

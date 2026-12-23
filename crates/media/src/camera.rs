@@ -677,6 +677,19 @@ impl CameoRecorder {
         self.max_bytes.saturating_sub(margin) as u64
     }
 
+    /// Advance the recording target and duration cap from the clock even when no frame arrives.
+    pub fn advance(&mut self, now_ms: u64) {
+        if now_ms < self.start_ms {
+            return;
+        }
+        let elapsed = now_ms - self.start_ms;
+        let want = (elapsed.saturating_mul(u64::from(self.fps)) / 1000).min(self.max_frames());
+        self.target = self.target.max(want);
+        if elapsed >= u64::from(MAX_CLIP_MS) {
+            self.capped = Some(CameoCap::Duration);
+        }
+    }
+
     /// Take one frame. Frames may arrive late or early; only the target rate is written, and the
     /// writing itself happens in [`CameoRecorder::tick`] so this call stays cheap however long the
     /// show was busy.
