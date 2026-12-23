@@ -424,6 +424,7 @@ impl SlideApp {
         if self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
             let msg = "End the recording take before opening a presentation".to_string();
             self.set_status(msg.clone());
+            self.notify(msg.clone());
             return paths.iter().map(|p| (p.clone(), msg.clone())).collect();
         }
         let mut failed = Vec::new();
@@ -665,6 +666,12 @@ impl SlideApp {
 
     /// Apply a drop at the place captured by the pass that receives its bytes.
     pub(crate) fn open_or_insert_bytes(&mut self, name: &str, bytes: Vec<u8>) {
+        if is_presentation_name(&name.to_ascii_lowercase()) && self.show.as_ref().is_some_and(|s| s.has_unsaved_take()) {
+            let msg = "End the recording take before opening a presentation".to_string();
+            self.set_status(msg.clone());
+            self.notify(msg);
+            return;
+        }
         let target = self.capture_file_target();
         self.apply_external_file(FileOperation::Apply(purpose_of("drop")), target, name, &bytes);
     }

@@ -27,12 +27,16 @@ impl SlideApp {
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
-        if matches!(id, "window.next" | "window.select") && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
+        let document_switch = matches!(
+            id,
+            "window.next" | "window.select" | "file.new" | "file.open" | "file.openBytes" | "file.adopt" | "file.recovery.open" | "file.revert"
+        );
+        if document_switch && self.show.as_ref().is_some_and(|show| show.has_unsaved_take()) {
             let msg = "End the recording take before switching presentations".to_string();
             self.set_status(msg.clone());
             return Err(msg);
         }
-        if matches!(id, "window.next" | "window.select") && self.show.is_some() {
+        if document_switch && self.show.is_some() {
             // A document switch is about to change the active presentation: save any Record-view
             // notes draft into the presentation it was written in first.
             if let Some(mut show) = self.show.take() {
