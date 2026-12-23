@@ -396,6 +396,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         }
     }
     notes::ui(app, ui, show, &mut rec, doc, layout);
+    canvas::bubble(ui, &rec, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     if rec.status == RecordStatus::Recording {
         crate::show::observe_mic_start(show, app.services.mic.as_deref(), now);
@@ -434,7 +435,6 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
         rec.devices.mic.status = super::record::devices::DeviceStatus::Unavailable;
         rec.devices.mic.failed = true;
     }
-    canvas::bubble(ui, &rec, layout);
     views::ui(ui, &mut rec, layout);
     // Pause or Stop ends capture. Everything the take gathered on the slide it stopped on — its
     // narration, its ink, its laser trace and its time — moves into the take now, and nothing

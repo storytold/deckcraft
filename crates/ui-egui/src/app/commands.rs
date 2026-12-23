@@ -27,6 +27,15 @@ impl SlideApp {
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
+        if matches!(id, "window.next" | "window.select") && self.show.is_some() {
+            // A document switch is about to change the active presentation: save any Record-view
+            // notes draft into the presentation it was written in first.
+            if let Some(mut show) = self.show.take() {
+                let slide = show.state.slide;
+                crate::show::flush_record_notes(self, &mut show, slide);
+                self.show = Some(show);
+            }
+        }
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
         let r = if is_ui_command(id) {
