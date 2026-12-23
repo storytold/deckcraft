@@ -259,6 +259,8 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
     let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
+    let over_chrome =
+        show.record && !show.recording_preview && ctx.pointer_hover_pos().is_some_and(|p| show.record_view.chrome_contains(ctx.content_rect(), p));
     let mut steps = Vec::new();
     let mut handled = false;
     ctx.input_mut(|input| {
@@ -275,9 +277,9 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
             {
                 return true;
             }
-            if modal {
-                // The close confirmation blocks pointer input: consume wheel lines without
-                // navigating the slide underneath it.
+            if modal || over_chrome {
+                // Close confirmation and Record chrome (notes pane, bars) own wheel input:
+                // consume wheel lines without navigating the slide.
                 handled = true;
                 return false;
             }
