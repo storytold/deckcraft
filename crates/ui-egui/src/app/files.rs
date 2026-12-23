@@ -77,6 +77,9 @@ struct SaveBatch {
     uid: u64,
     remaining: usize,
     outcome: SaveOutcome,
+    /// The status message of the failure `outcome` holds, so it still shows in the interface
+    /// language after the batch's later files set theirs.
+    failure: Option<crate::i18n::Message>,
     instance: Option<Arc<()>>,
     deferred: bool,
 }
@@ -918,7 +921,8 @@ impl SlideApp {
         if !self.host.files().browser_saves()
             && let Some(path) = own.as_ref()
         {
-            let batch = Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, instance: None, deferred: false }));
+            let batch =
+                Rc::new(RefCell::new(SaveBatch { uid, remaining: 1, outcome: SaveOutcome::Saved, failure: None, instance: None, deferred: false }));
             let transfer = SaveTransfer {
                 source: SaveSource::Document(snapshot),
                 files: vec![(name, bytes)],
@@ -988,6 +992,7 @@ impl SlideApp {
             uid,
             remaining: if browser { files.len() } else { 1 },
             outcome: SaveOutcome::Saved,
+            failure: None,
             instance,
             deferred: false,
         }));
@@ -1042,6 +1047,10 @@ impl SlideApp {
         }
         let mut batch = batch.borrow_mut();
         if batch.remaining == 0 {
+            // The status names the failure the outcome does, not the last file's result.
+            if let Some(failure) = batch.failure.take() {
+                self.set_status_message(failure);
+            }
             batch.outcome.clone()
         } else {
             batch.deferred = true;
@@ -1093,6 +1102,9 @@ impl SlideApp {
         }
         let mut batch = transfer.batch.borrow_mut();
         batch.remaining -= 1;
+        if matches!(outcome, SaveOutcome::Failed(_)) && !matches!(batch.outcome, SaveOutcome::Failed(_)) {
+            batch.failure = self.status_message.clone();
+        }
         batch.outcome = match (&batch.outcome, &outcome) {
             (SaveOutcome::Failed(_), _) | (SaveOutcome::Cancelled, SaveOutcome::Saved | SaveOutcome::Downloaded) => batch.outcome.clone(),
             (_, SaveOutcome::Failed(_) | SaveOutcome::Cancelled) => outcome,

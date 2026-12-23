@@ -204,7 +204,13 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
         };
         match result {
             SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
-            SaveOutcome::Failed(reason) => app.set_status(reason),
+            // A failed save has set its status already, as a template the status bar translates;
+            // setting the English reason again would lose that. Other failures only give a reason.
+            SaveOutcome::Failed(reason) => {
+                if app.fresh_status() != Some(reason.as_str()) {
+                    app.set_status(reason);
+                }
+            }
             SaveOutcome::Cancelled | SaveOutcome::Pending => {}
         }
     }
