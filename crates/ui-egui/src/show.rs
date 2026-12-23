@@ -1575,7 +1575,11 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     let mut commands: Vec<serde_json::Value> = Vec::new();
     let mut timings = show.timings.clone();
     if show.rehearse || (show.record && show.capturing) {
-        timings.push((show.state.slide, now - show.slide_start));
+        let final_timing = (show.state.slide, now - show.slide_start);
+        timings.push(final_timing);
+        // Keep the finalized timing on Show too: a normal later finish must not save an
+        // incomplete take after a failed close retry restored Show.
+        show.timings.push(final_timing);
     }
     for (orig, secs) in timings {
         let ms = if secs.is_finite() { (secs.max(0.0) * 1000.0).round() as u64 } else { 0 };
@@ -1626,9 +1630,9 @@ pub(crate) fn observe_mic_start(show: &mut Show, mic: Option<&(dyn MicIn + 'stat
     let Some(pending) = mic.filter(|m| m.captured() > 0) else { return };
     let elapsed = (now - show.slide_start).max(0.0);
     let retained = show.narration.iter().find(|(i, _, _)| *i == show.state.slide);
-    let rate = pending.sample_rate().max(retained.map_or(0, |(_, rate, _)| *rate)).max(1);
-    let retained_secs = retained.map_or(0.0, |(_, _, samples)| samples.len() as f64 / f64::from(rate));
-    let pending_secs = pending.captured() as f64 / f64::from(rate);
+    let retained_secs = retained.map_or(0.0, |(_, rate, samples)| samples.len() as f64 / f64::from((*rate).max(1)));
+    let pending_rate = pending.sample_rate().max(retained.map_or(0, |(_, rate, _)| *rate)).max(1);
+    let pending_secs = pending.captured() as f64 / f64::from(pending_rate);
     show.mic_first_samples = Some((show.state.slide, (elapsed - retained_secs - pending_secs).max(0.0)));
 }
 

@@ -31,6 +31,7 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
     let rot = number("rot", selection.map_or(0.0, |x| x.rot));
     let mut fields = DialogFields::from_pairs([("x", x), ("y", y), ("w", w), ("h", h), ("rot", rot), ("scaleH", 100.0), ("scaleW", 100.0)]);
     fields.set("lock", params["lockAspect"].as_bool().unwrap_or(false));
+    fields.set("docUid", app.session.active().map(|d| d.uid).unwrap_or(0) as i64);
     if let Some(ids) = params.get("ids") {
         fields.set("ids", serde_json::to_string(ids).unwrap_or_default());
     }
@@ -124,7 +125,12 @@ fn set_size_field(fields: &mut DialogFields, key: &str, value: Value) -> Result<
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
     let mut params = json!({"x": fields.number("x"), "y": fields.number("y"), "w": fields.number("w"), "h": fields.number("h"), "rot": fields.number("rot"), "lockAspect": false});
-    if let Some(craft::ui::patterns::form_dialogs::FieldValue::Text(raw)) = fields.get("ids")
+    let same_doc = match fields.get("docUid") {
+        Some(craft::ui::patterns::form_dialogs::FieldValue::Int(uid)) => app.session.active().is_some_and(|d| d.uid == *uid as u64),
+        _ => true,
+    };
+    if same_doc
+        && let Some(craft::ui::patterns::form_dialogs::FieldValue::Text(raw)) = fields.get("ids")
         && let Ok(ids) = serde_json::from_str::<Value>(raw)
         && ids.is_array()
     {

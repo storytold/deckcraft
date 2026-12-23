@@ -173,6 +173,8 @@ fn open_capture_into(
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
+    // Publish the rate before constructing/starting the stream: callbacks may run immediately.
+    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
     // stream errors must not fail the take that replaced it.
     let live_gate = Arc::clone(&live);
     let is_current = move || live_gate.load(Ordering::Relaxed) == generation;
@@ -240,12 +242,6 @@ fn open_capture_into(
         other => return Err(format!("unsupported microphone format {other:?}")),
     }
     .map_err(|e| e.to_string())?;
-    // The rate must be visible before callbacks can publish samples: a callback plus a UI
-    // tick between `play()` and the assignment would hand `take()` samples with rate 0,
-    // which `Recorder::tick` discards and the take loses its beginning.
-    if live.load(Ordering::Relaxed) == generation {
-        rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
-    }
     stream.play().map_err(|e| e.to_string())?;
     Ok((stream, rate))
 }
@@ -382,7 +378,8 @@ impl MicIn for CpalIn {
     }
 
     fn sample_rate(&self) -> u32 {
-        self.buf.lock().unwrap_or_else(PoisonError::into_inner).rate
+        let g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.stopped { 0 } else { g.rate }
     }
 
     fn dropped(&self) -> bool {
