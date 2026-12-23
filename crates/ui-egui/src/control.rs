@@ -579,6 +579,7 @@ fn start_show(app: &mut SlideApp, ctx: &egui::Context, params: &Value) -> Result
         // it must not filter ink or change narration policy.
         show.recording_preview = replay_preview;
         show.transition_preview = transition_preview;
+        show.state.set_force_timings(replay_preview);
         if show.record {
             // Shared start transition: status, timer, capture state and `captured` together.
             show.start_take(ctx.input(|input| input.time));

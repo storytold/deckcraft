@@ -75,6 +75,8 @@ pub struct ShowState {
     /// Return to Zoom: (zoom slide, last zoomed slide). Advancing past the last zoomed slide goes
     /// back to the zoom slide, fully built.
     pub zoom: Option<(usize, usize)>,
+    /// Preview override: use saved timings even when the deck's `use_timings` setting is off.
+    pub(crate) force_timings: bool,
 }
 
 /// Index of each slide by id (the first slide wins a duplicate id), so resolving a custom show
@@ -452,10 +454,15 @@ impl ShowState {
         jump
     }
 
+    /// Force saved timings for a preview replay without changing the stored deck setting.
+    pub fn set_force_timings(&mut self, on: bool) {
+        self.force_timings = on;
+    }
+
     /// Seconds after which the current slide advances by itself (Advance Slide ▸ After), when the
-    /// show uses timings.
+    /// show uses timings (or a preview forces them).
     pub fn advance_after(&self, pres: &Presentation) -> Option<f64> {
-        if !pres.show.use_timings || self.ended {
+        if (!pres.show.use_timings && !self.force_timings) || self.ended {
             return None;
         }
         pres.slides.get(self.slide).and_then(|s| s.transition.as_ref()).and_then(|t| t.advance_after_ms).map(|ms| ms as f64 / 1000.0)
