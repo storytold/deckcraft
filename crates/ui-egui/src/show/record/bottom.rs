@@ -172,6 +172,12 @@ pub(super) fn ui(
     let r = rects(bottom, reserve);
     let count = doc.slides.len();
     let (prev_on, next_on) = nav_enabled(show.state.slide, count);
+    let mut probe = show.state.clone();
+    let next_on =
+        next_on || !matches!(probe.next(doc), deckcraft_anim::ShowAction::None | deckcraft_anim::ShowAction::End | deckcraft_anim::ShowAction::Exit);
+    let mut probe = show.state.clone();
+    let prev_on =
+        prev_on || !matches!(probe.prev(doc), deckcraft_anim::ShowAction::None | deckcraft_anim::ShowAction::End | deckcraft_anim::ShowAction::Exit);
     // Keyboard and toolbar commands both write Show; mirror Show into the toolbar before
     // handling clicks so a keyboard-selected tool is highlighted instead of being overwritten.
     rec.ink.tool = ink_tool(show.ink_mode());

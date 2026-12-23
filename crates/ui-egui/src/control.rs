@@ -616,6 +616,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     let mut undo_prefix: Option<Value> = None;
     let mut prefix_start_error: Option<String> = None;
     let mut split_undo: Option<SplitUndo> = None;
+    let mut split_wrapper = false;
     let split_snapshot = app.session.active().map(|d| {
         (
             d.uid,
@@ -630,12 +631,12 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
         && app.show.as_ref().is_some_and(|show| show.has_unsaved_take())
         && let Some(commands) = batch_commands(&params).cloned()
         && valid_batch_commands(&commands)
-        && let Some((prefix, rest)) = split_at_settlement(&commands)
-        && !prefix.is_empty()
-        && prefix.iter().any(command_has_undo)
+        && let Some(split) = split_at_settlement(&commands)
+        && !split.prefix.is_empty()
+        && split.prefix.iter().any(command_has_undo)
     {
         app.queued_start_error = None;
-        match app.run("edit.batch", json!({"commands": &prefix})) {
+        match app.run("edit.batch", json!({"commands": &split.prefix})) {
             Ok(value) => undo_prefix = Some(value),
             Err(error) => return err(error.to_string()),
         }
@@ -646,7 +647,8 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));
             split_undo = Some(SplitUndo { uid, before, selection, vertex_kind, before_len, before_undo, prefix_changed });
         }
-        params["commands"] = json!(rest);
+        split_wrapper = split.duplicate_wrapper;
+        params["commands"] = json!(split.rest);
     }
     if serializing_command(id, &params) {
         crate::panels::flush_alt_text(app);
@@ -687,6 +689,9 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
                 };
                 if let Value::Object(mut prefix_map) = prefix {
                     ran += prefix_map.get("ran").and_then(Value::as_u64).unwrap_or(0);
+                    if split_wrapper {
+                        ran = ran.saturating_sub(1);
+                    }
                     if let Some(Value::Array(mut prefix_failed)) = prefix_map.remove("failed") {
                         prefix_failed.append(&mut failed);
                         failed = prefix_failed;
@@ -976,33 +981,43 @@ fn check_serializing_write_paths_inner(app: &SlideApp, id: &str, params: &Value,
     Ok(())
 }
 
+struct BatchSplit {
+    prefix: Vec<Value>,
+    rest: Vec<Value>,
+    duplicate_wrapper: bool,
+}
+
 /// Split a (possibly nested) batch at its first take-settling command, keeping earlier
 /// commands in the undo prefix and the settling command with its successors in the rest.
-fn split_at_settlement(commands: &[Value]) -> Option<(Vec<Value>, Vec<Value>)> {
+fn split_at_settlement(commands: &[Value]) -> Option<BatchSplit> {
     for (i, command) in commands.iter().enumerate() {
         let id = command.get("id").and_then(Value::as_str).unwrap_or("");
         let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
-        if id == "edit.batch"
-            && let Some(nested) = batch_commands(&params)
-            && let Some((inner_prefix, inner_rest)) = split_at_settlement(nested)
-        {
-            let mut prefix = commands[..i].to_vec();
-            if !inner_prefix.is_empty() {
-                let mut nested_params = params.clone();
-                nested_params.as_object_mut()?.insert("commands".into(), json!(inner_prefix));
-                prefix.push(json!({"id": "edit.batch", "params": nested_params}));
+        if id == "edit.batch" {
+            if let Some(nested) = batch_commands(&params)
+                && valid_batch_commands(nested)
+                && let Some(inner) = split_at_settlement(nested)
+            {
+                let duplicate_wrapper = !inner.prefix.is_empty();
+                let mut prefix = commands[..i].to_vec();
+                if !inner.prefix.is_empty() {
+                    let mut nested_params = params.clone();
+                    nested_params.as_object_mut()?.insert("commands".into(), json!(inner.prefix));
+                    prefix.push(json!({"id": "edit.batch", "params": nested_params}));
+                }
+                let mut rest = Vec::new();
+                if !inner.rest.is_empty() {
+                    let mut nested_params = params.clone();
+                    nested_params.as_object_mut()?.insert("commands".into(), json!(inner.rest));
+                    rest.push(json!({"id": "edit.batch", "params": nested_params}));
+                }
+                rest.extend_from_slice(&commands[i + 1..]);
+                return Some(BatchSplit { prefix, rest, duplicate_wrapper });
             }
-            let mut rest = Vec::new();
-            if !inner_rest.is_empty() {
-                let mut nested_params = params.clone();
-                nested_params.as_object_mut()?.insert("commands".into(), json!(inner_rest));
-                rest.push(json!({"id": "edit.batch", "params": nested_params}));
-            }
-            rest.extend_from_slice(&commands[i + 1..]);
-            return Some((prefix, rest));
+            continue;
         }
         if settling_command(id, &params) {
-            return Some((commands[..i].to_vec(), commands[i..].to_vec()));
+            return Some(BatchSplit { prefix: commands[..i].to_vec(), rest: commands[i..].to_vec(), duplicate_wrapper: false });
         }
     }
     None
@@ -1068,6 +1083,7 @@ struct SlideSim {
     selected: Vec<u32>,
     next_id: u32,
     shapes: Vec<usize>,
+    masters: Vec<usize>,
 }
 
 fn sim_alloc(sim: &mut SlideSim) -> Option<u32> {
@@ -1099,7 +1115,8 @@ fn serializing_targets(app: &SlideApp, id: &str, params: &Value) -> Vec<Prefligh
             let current = d.selection.slide.min(ids.len().saturating_sub(1));
             let selected: Vec<u32> = d.selection.slides.iter().map(|s| s.0).filter(|id| ids.contains(id)).collect();
             let shapes = (0..d.doc.slides.len()).map(|i| slide_shape_count(&d.doc, i)).collect();
-            (d.uid, SlideSim { ids, current, selected, next_id: d.doc.next_id, shapes })
+            let masters = d.doc.slides.iter().map(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()).unwrap_or(0)).collect();
+            (d.uid, SlideSim { ids, current, selected, next_id: d.doc.next_id, shapes, masters })
         })
         .collect();
     let mut active = app.session.active_index().unwrap_or(0);
@@ -1177,17 +1194,22 @@ fn collect_serializing_targets(
     if id == "slide.new"
         && let Some(uid) = uids.get(*active)
     {
+        let master = sims
+            .get(uid)
+            .and_then(|sim| sim.masters.get(sim.current).copied())
+            .or_else(|| {
+                app.session.documents().iter().find(|d| d.uid == *uid).and_then(|d| {
+                    let current = d.selection.slide;
+                    d.doc.slides.get(current).and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some()))
+                })
+            })
+            .unwrap_or(0);
         let layout_ok = params.get("layout").is_none_or(|layout| {
             app.session
                 .documents()
                 .iter()
                 .find(|d| d.uid == *uid)
-                .and_then(|d| {
-                    let current = sims.get(uid).map(|sim| sim.current).unwrap_or(d.selection.slide);
-                    let master = d.doc.slides.get(current).and_then(|s| d.doc.masters.iter().position(|m| m.layout(s.layout).is_some())).unwrap_or(0);
-                    deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master)
-                })
-                .is_some()
+                .is_some_and(|d| deckcraft_engine::cmd::slide::find_layout(&d.doc, layout, master).is_some())
         });
         if layout_ok && let Some(sim) = sims.get_mut(uid) {
             let Some(next_id) = sim_alloc(sim) else { return };
@@ -1197,8 +1219,10 @@ fn collect_serializing_targets(
                 .map(|v| v as usize)
                 .unwrap_or(if sim.ids.is_empty() { 0 } else { sim.current + 1 })
                 .min(sim.ids.len());
+            let slide_master = sim.masters.get(sim.current).copied().unwrap_or(0);
             sim.ids.insert(at, next_id);
             sim.shapes.insert(at, 0);
+            sim.masters.insert(at, slide_master);
             sim.current = at;
             sim.selected = vec![next_id];
         }
@@ -1277,14 +1301,17 @@ fn simulate_slide_delete(sim: &mut SlideSim, params: &Value) {
     let first = targets.iter().filter_map(|id| sim.ids.iter().position(|x| x == id)).min().unwrap_or(0);
     let mut kept_ids = Vec::new();
     let mut kept_shapes = Vec::new();
+    let mut kept_masters = Vec::new();
     for (i, id) in sim.ids.iter().copied().enumerate() {
         if !targets.contains(&id) {
             kept_ids.push(id);
             kept_shapes.push(sim.shapes.get(i).copied().unwrap_or(0));
+            kept_masters.push(sim.masters.get(i).copied().unwrap_or(0));
         }
     }
     sim.ids = kept_ids;
     sim.shapes = kept_shapes;
+    sim.masters = kept_masters;
     sim.current = first.min(sim.ids.len().saturating_sub(1));
     sim.selected = sim.ids.get(sim.current).copied().into_iter().collect();
 }
@@ -1311,6 +1338,7 @@ fn simulate_slide_duplicate(sim: &mut SlideSim, params: &Value) {
             continue;
         }
         let shape_count = sim.shapes.get(*i).copied().unwrap_or(0);
+        let master = sim.masters.get(*i).copied().unwrap_or(0);
         let Some(next_id) = sim_alloc(sim) else { return };
         for _ in 0..shape_count {
             if sim_alloc(sim).is_none() {
@@ -1320,6 +1348,7 @@ fn simulate_slide_duplicate(sim: &mut SlideSim, params: &Value) {
         let at = (last + 1 + k).min(sim.ids.len());
         sim.ids.insert(at, next_id);
         sim.shapes.insert(at, shape_count);
+        sim.masters.insert(at, master);
         new_ids.push(next_id);
     }
     sim.current = (last + new_ids.len()).min(sim.ids.len().saturating_sub(1));
@@ -2208,17 +2237,39 @@ mod tests {
         let batch = json!({"command": "edit.batch", "params": {"commands": [
             {"id": "edit.batch", "params": {"commands": [
                 {"id": "edit.undo"},
-                {"id": "file.save", "params": {"path": save_path.to_string_lossy()}}
-            ]}},
-            {"id": "slide.new", "params": {}}
+                {"id": "file.save", "params": {"path": save_path.to_string_lossy()}},
+                {"id": "slide.new", "params": {}}
+            ]}}
         ]}});
-        let _ = run_control_command(&mut app, &batch);
+        let Reply::Done(reply) = run_control_command(&mut app, &batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["result"]["ran"], 1, "one outer command counts once after the nested split: {reply}");
         assert_eq!(
             app.session.active().expect("deck").doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
             Some(1000),
             "the nested undo runs before the take settles"
         );
         assert_eq!(app.session.active().expect("deck").doc.slides.len(), 2, "the suffix after the nested save also runs");
+
+        let mut invalid = crate::test_harness::test_app(deckcraft_engine::Session::with_new(), crate::Services::default());
+        invalid.session.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 80, 40]})).expect("shape");
+        let doc = invalid.session.active().expect("deck").doc.clone();
+        let uid = invalid.session.active().expect("deck").uid;
+        let mut show = crate::show::Show::new(&doc, 0, false, false);
+        show.doc_uid = uid;
+        show.rehearse = true;
+        show.last_now = 1.0;
+        invalid.show = Some(show);
+        let invalid_batch = json!({"command": "edit.batch", "params": {"commands": [
+            {"id": "edit.batch", "params": {"commands": [
+                {"id": "edit.undo"},
+                {},
+                {"id": "file.save", "params": {"path": save_path.to_string_lossy()}}
+            ]}}
+        ]}});
+        let Reply::Done(reply) = run_control_command(&mut invalid, &invalid_batch) else { panic!("expected a direct reply") };
+        assert_eq!(reply["ok"], true, "the outer batch reports the failed nested entry: {reply}");
+        assert!(invalid.show.is_some(), "an invalid nested batch does not settle the take");
+        assert_eq!(invalid.session.active().expect("deck").doc.slides.len(), 1, "nothing in the invalid nested batch ran");
         let _ = std::fs::remove_file(save_path);
     }
 

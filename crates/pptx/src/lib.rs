@@ -589,8 +589,8 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
             }
         }
     }
-    fn walk(el: &craft_xml::El, rels: &craft_opc::Rels, outer_ns: &[(String, String)], out: &mut Vec<CameoMark>, depth: usize) {
-        if depth > 32 || out.len() >= 10_000 {
+    fn walk(el: &craft_xml::El, rels: &craft_opc::Rels, outer_ns: &[(String, String)], out: &mut Vec<CameoMark>, group_depth: usize) {
+        if group_depth > 32 || out.len() >= 10_000 {
             return;
         }
         if el.is(craft_xml::Local("pic")) {
@@ -617,8 +617,9 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
         }
         let mut child_ns = outer_ns.to_vec();
         apply_ns(&mut child_ns, el);
+        let child_group_depth = group_depth + usize::from(el.is(craft_xml::Local("grpSp")));
         for child in el.elements() {
-            walk(child, rels, &child_ns, out, depth + 1);
+            walk(child, rels, &child_ns, out, child_group_depth);
         }
     }
     let mut out = Vec::new();

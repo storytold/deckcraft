@@ -254,7 +254,7 @@ impl SlideApp {
             other => return self.file_failure(format!("DeckCraft can't export “{other}”")),
         };
         if !matches!(format, "png" | "jpeg") {
-            if self.take_staged_for(uid) && !self.host.files().browser_saves() {
+            if self.take_staged_for(uid) && !self.host.files().saves_to_page() {
                 return self.file_failure("Finish or discard the recording before exporting".into());
             }
             if let Err(message) = self.commit_take_before_save(Some(uid)) {
@@ -548,7 +548,10 @@ impl SlideApp {
     /// with ([`Self::start_for_host`]), if that one is still open, untitled and unchanged; later
     /// files open beside the others.
     pub fn open_from_host(&mut self, name: Option<&str>, bytes: &[u8]) {
-        let blank = self.host_start.filter(|&uid| self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty()));
+        let blank = self.host_start.filter(|&uid| {
+            self.session.documents().iter().any(|d| d.uid == uid && d.path.is_none() && !d.is_dirty())
+                && !self.show.as_ref().is_some_and(|show| show.has_unsaved_take() && (show.doc_uid == 0 || show.doc_uid == uid))
+        });
         let before = self.session.documents().len();
         let shown = name.unwrap_or("Presentation");
         let named = name.is_some_and(|n| is_presentation_name(&n.to_ascii_lowercase()));
@@ -994,8 +997,11 @@ impl SlideApp {
 
     /// Whether saving this document on this host will open a picker that can be cancelled.
     fn save_needs_picker(&self, uid: u64) -> bool {
-        if self.host.files().browser_saves() {
+        if self.host.files().saves_to_page() {
             return false;
+        }
+        if self.host.files().browser_saves() {
+            return true;
         }
         self.session
             .documents()

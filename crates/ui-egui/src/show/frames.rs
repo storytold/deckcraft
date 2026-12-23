@@ -459,8 +459,8 @@ pub(crate) fn prepare(
     if let Some(cutoff) = ink_until_ms
         && let Some(due) = next_ink_due(doc, slide, cutoff)
     {
-        let delay = ((f64::from(due) - slide_ms) / 1000.0).max(0.0);
-        wake = Some(wake.map_or(delay, |w| w.min(delay)));
+        let deadline = show.slide_start + f64::from(due) / 1000.0;
+        wake = Some(wake.map_or(deadline, |w| w.min(deadline)));
     }
     let key = Key {
         slide,

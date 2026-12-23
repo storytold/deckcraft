@@ -939,6 +939,7 @@ fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
     let mut show = Show::new(&doc, 0, false, false);
     show.recording_preview = true;
     show.slide_start = 0.0;
+    show.step_start = 2.0;
     initialize_inline_frames(&mut show, ctx, &h.state().host);
     let media = crate::media::MediaHost::default();
     let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
@@ -949,7 +950,10 @@ fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
     let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(500));
     let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(5000));
     assert_eq!(got.image.pixels, early.pixels, "the 5 s stroke is hidden at 0.5 s");
-    assert_ne!(got.image.pixels, late.pixels, "the cache key must change when the stroke becomes due");
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 5.0, &[], room);
+    show.frames.run_inline(16);
+    let due = show.frames.current_source(ctx).expect("frame");
+    assert_eq!(due.image.pixels, late.pixels, "the cached preview reveals the 5 s stroke once due");
 }
 
 fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::host::Host) {
