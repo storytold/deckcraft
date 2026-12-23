@@ -416,6 +416,15 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     keep
 }
 
+/// Commit the notes draft before a command closes the Record view.
+pub(crate) fn flush_notes(app: &mut SlideApp, show: &mut Show) {
+    let Some((uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
+    if show.doc_uid != 0 && show.doc_uid != uid {
+        return;
+    }
+    notes::flush(app, &mut show.record_view, &doc, show.state.slide);
+}
+
 /// Whether a section's text field owns the keyboard, so the shell must not navigate slides.
 #[allow(dead_code)]
 pub(super) fn notes_has_focus(ctx: &egui::Context) -> bool {

@@ -247,6 +247,7 @@ impl SlideApp {
             "show.end" => {
                 if let Some(mut show) = self.show.take() {
                     let now = show.take_close_time();
+                    crate::show::record::flush_notes(self, &mut show);
                     match crate::show::save_take(self, &mut show, now) {
                         crate::show::TakeSave::Saved => {
                             show.record_view.finish_capture();

@@ -27,6 +27,8 @@ pub(crate) struct State {
     /// The presentation the draft was written in. New presentations reuse slide ids, so the id
     /// alone cannot tell the draft's slide from a fresh one.
     pub(super) doc: Option<u64>,
+    /// The slide instance the draft was loaded from; a recreated slide with a reused id differs.
+    pub(super) slide_ptr: Option<usize>,
     draft: Draft,
 }
 
@@ -34,13 +36,21 @@ impl State {
     /// Start a fresh draft for `slide`; the notes are loaded on the next [`ui`].
     pub(super) fn reset(&mut self, slide: Option<deckcraft_model::SlideId>) {
         self.slide = slide;
+        self.slide_ptr = None;
         self.draft = Draft::default();
     }
 
     /// The draft for `slide` in `doc`, loaded from the destination's notes.
-    pub(super) fn reset_in(&mut self, doc: u64, slide: Option<deckcraft_model::SlideId>, notes: &deckcraft_model::text::TextBody) {
+    pub(super) fn reset_in(
+        &mut self,
+        doc: u64,
+        slide: Option<deckcraft_model::SlideId>,
+        slide_ptr: Option<usize>,
+        notes: &deckcraft_model::text::TextBody,
+    ) {
         self.doc = Some(doc);
         self.reset(slide);
+        self.slide_ptr = slide_ptr;
         self.draft = Draft::new(notes);
     }
 }
@@ -64,8 +74,10 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
     // once the field loses focus, so a refresh must not overwrite it first.
     let changed_elsewhere = !focused && !rec.notes_edit.draft.edited && rec.notes_edit.draft.body != notes;
     let slide_id = doc.slides.get(slide).map(|s| s.id);
-    if rec.notes_edit.slide != slide_id || changed_elsewhere {
+    let slide_ptr = doc.slides.get(slide).map(|s| Arc::as_ptr(s) as usize);
+    if rec.notes_edit.slide != slide_id || rec.notes_edit.slide_ptr != slide_ptr || changed_elsewhere {
         rec.notes_edit.slide = slide_id;
+        rec.notes_edit.slide_ptr = slide_ptr;
         rec.notes_edit.draft = Draft::new(&notes);
     }
     // Escape leaves the field; it must not leave the Record view or stop the take.
@@ -102,7 +114,15 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
     // index.
     let index = match (rec.notes_edit.slide, app.session.active()) {
         (Some(id), Some(d)) if rec.notes_edit.doc.is_none_or(|uid| uid == d.uid) => match d.doc.slide_index(id) {
-            Some(i) => i,
+            Some(i) => {
+                let current_ptr = d.doc.slides.get(i).map(|s| Arc::as_ptr(s) as usize);
+                if rec.notes_edit.slide_ptr.is_some_and(|ptr| Some(ptr) != current_ptr) {
+                    log::warn!("record notes: the slide instance this edit belonged to was replaced; the edit is dropped");
+                    rec.notes_edit.draft.edited = false;
+                    return;
+                }
+                i
+            }
             None => {
                 log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
                 rec.notes_edit.draft.edited = false;
@@ -185,10 +205,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_slide_id_does_not_take_a_stale_draft() {
+        let (mut app, doc) = app_with("original");
+        let uid = app.session.active().unwrap().uid;
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(uid, Some(doc.slides[0].id), Some(usize::MAX), &TextBody::from_text("original"));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited"));
+        rec.notes_edit.draft.edited = true;
+        flush(&mut app, &mut rec, &doc, 0);
+        assert_eq!(notes_text(&app), "original", "a replacement slide instance does not receive the stale draft");
+        assert!(!rec.notes_edit.draft.edited);
+    }
+
+    #[test]
     fn reset_moves_the_draft_to_the_new_slide_and_clears_it() {
         let (first, second) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
         let mut rec = RecordView {
-            notes_edit: State { slide: Some(first), doc: None, draft: Draft::new(&TextBody::from_text("first")) },
+            notes_edit: State { slide: Some(first), doc: None, slide_ptr: None, draft: Draft::new(&TextBody::from_text("first")) },
             ..Default::default()
         };
 
