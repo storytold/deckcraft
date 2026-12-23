@@ -5,7 +5,7 @@ use craft::ui::runtime::inspect;
 use deckcraft_engine::Session;
 use egui::{Pos2, accesskit::Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use serde_json::json;
 
 use crate::Services;
@@ -332,4 +332,63 @@ fn the_outline_gives_every_slide_a_title_field_and_wraps_long_paragraphs() {
         .find(|node| node.value().is_some_and(|value| value == long.trim()))
         .expect("the long body shows in the Outline");
     assert!(body.rect().height() > 2.0 * line, "the long paragraph wraps: {} against a title line of {line}", body.rect().height());
+}
+
+fn click(h: &mut Harness<'_, Framed>, p: Pos2, button: egui::PointerButton) {
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(3);
+}
+
+fn menu_item(h: &Harness<'_, Framed>, wanted: &str) -> Option<Pos2> {
+    h.query_all_by_role(Role::MenuItem)
+        .find(|node| node.accesskit_node().label().is_some_and(|label| label == wanted))
+        .map(|node| node.rect().center())
+}
+
+/// #934: a right click on a slide offers New Slide, which adds one after the clicked slide.
+#[test]
+fn a_right_click_on_a_slide_offers_new_slide() {
+    let mut h = harness(false);
+    let before = slide_order(&h);
+    let at = h.get_by_label("2").rect().center();
+    click(&mut h, at, egui::PointerButton::Secondary);
+    let new = menu_item(&h, "New Slide").expect("the slide menu offers New Slide");
+    click(&mut h, new, egui::PointerButton::Primary);
+    let after = slide_order(&h);
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!((&after[..2], &after[3..]), (&before[..2], &before[2..]), "the new slide follows the clicked one");
+}
+
+/// #934: a right click on a section header opens that section's menu, and its rows act on that section.
+#[test]
+fn a_right_click_on_a_section_header_opens_its_menu() {
+    let mut h = harness(true);
+    let header = header_rect(&h, 1).center();
+    click(&mut h, header, egui::PointerButton::Secondary);
+    assert!(menu_item(&h, "Rename Section…").is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(menu_item(&h, "Rename Section…").is_none(), "Escape closes the menu for good");
+
+    click(&mut h, header, egui::PointerButton::Secondary);
+    let up = menu_item(&h, "Move Section Up").expect("the menu opens again");
+    click(&mut h, up, egui::PointerButton::Primary);
+    assert_eq!(section_names(&h), ["Beta", "Alpha"]);
+    assert!(menu_item(&h, "Move Section Up").is_none(), "a chosen row closes the menu");
+}
+
+/// The menu the control protocol asks for with `ui.contextMenu` hangs from the section it names.
+#[test]
+fn a_requested_section_menu_opens_at_its_header() {
+    let mut h = harness(true);
+    h.state_mut().pane_menu = Some((super::SECTION_MENU.into(), 1));
+    h.run_steps(4);
+    let menu = h.get_by_role(Role::Menu).rect();
+    let (own, other) = (header_rect(&h, 1), header_rect(&h, 0));
+    assert!((menu.top() - own.bottom()).abs() < (menu.top() - other.bottom()).abs(), "{menu:?} hangs from {own:?}");
 }
