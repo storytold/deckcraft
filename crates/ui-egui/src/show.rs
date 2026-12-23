@@ -862,41 +862,67 @@ impl Show {
         self.narration_slide = self.state.slide;
     }
 
-    /// Remap captured take content after a slide reorder, keying by displayed slide identity so
-    /// `slide.move` during a take cannot send timing/ink/narration to the slide that replaced it.
+    /// Remap captured take content and live show indices after slide mutations, keying captured
+    /// entries by their identity snapshot and live indices by the displayed deck order.
     pub(crate) fn remap_slide_order(&mut self, old_ids: &[SlideId], new_ids: &[SlideId]) {
-        if old_ids.len() != new_ids.len() || old_ids.is_empty() || old_ids.iter().any(|id| !new_ids.contains(id)) || old_ids == new_ids {
+        if old_ids == new_ids {
             return;
         }
-        let map: Vec<usize> = old_ids.iter().map(|id| new_ids.iter().position(|new| new == id).unwrap_or(0)).collect();
-        let m = |i: usize| map.get(i).copied().unwrap_or(i);
+        let dmap: Vec<Option<usize>> = old_ids.iter().map(|id| new_ids.iter().position(|new| new == id)).collect();
+        let dm = |i: usize| dmap.get(i).copied().flatten().unwrap_or_else(|| i.min(new_ids.len().saturating_sub(1)));
+        let snapshot = self.take_slide_ids.clone();
+        let mut slots = new_ids.to_vec();
+        let mut cmap = Vec::with_capacity(snapshot.len());
+        for id in &snapshot {
+            if let Some(pos) = slots.iter().position(|x| x == id) {
+                cmap.push(pos);
+            } else {
+                slots.push(*id);
+                cmap.push(slots.len() - 1);
+            }
+        }
+        let cm = |i: usize| cmap.get(i).copied().unwrap_or_else(|| dm(i));
         for (slide, _) in &mut self.timings {
-            *slide = m(*slide);
+            *slide = cm(*slide);
         }
         for (slide, ..) in &mut self.recorded {
-            *slide = m(*slide);
+            *slide = cm(*slide);
         }
         for (slide, ..) in &mut self.narration {
-            *slide = m(*slide);
+            *slide = cm(*slide);
         }
         for (slide, _) in &mut self.laser_saved {
-            *slide = m(*slide);
+            *slide = cm(*slide);
         }
-        for stroke in self.ink_strokes.iter_mut().chain(self.ink_display.iter_mut()) {
-            stroke.slide = m(stroke.slide);
+        for stroke in &mut self.ink_strokes {
+            stroke.slide = dm(stroke.slide);
         }
-        self.narration_slide = m(self.narration_slide);
-        self.timing_slide = m(self.timing_slide);
+        for stroke in &mut self.ink_display {
+            stroke.slide = dm(stroke.slide);
+        }
+        self.state.slide = dm(self.state.slide);
+        self.media_slide = self.media_slide.map(dm);
+        self.last_viewed = self.last_viewed.map(dm);
+        self.links = self.links.take().map(|(slide, a, b)| (dm(slide), a, b));
+        self.media_clock = self.media_clock.map(|(slide, t)| (dm(slide), t));
+        self.narration_slide = dm(self.narration_slide);
+        self.timing_slide = dm(self.timing_slide);
         if let Some((slide, _)) = &mut self.narration_muted {
-            *slide = m(*slide);
+            *slide = dm(*slide);
         }
         if let Some((slide, _)) = &mut self.mic_first_samples {
-            *slide = m(*slide);
+            *slide = dm(*slide);
         }
         if let Some(slide) = &mut self.pause_slide {
-            *slide = m(*slide);
+            *slide = dm(*slide);
         }
-        self.take_slide_ids = new_ids.to_vec();
+        self.take_slide_ids = slots;
+        if self.detached_recovery.is_some() {
+            // Cached recovery commands are paired with the old snapshot; rebuild from the
+            // remapped retained take on the next retry instead of writing stale indices.
+            self.invalidate_detached_recovery();
+            self.take_saved = false;
+        }
     }
 
     pub(crate) fn end_take_timing(&mut self, now: f64) {

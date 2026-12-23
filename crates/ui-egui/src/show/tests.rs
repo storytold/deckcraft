@@ -1956,10 +1956,14 @@ fn a_slide_move_remaps_captured_take_content_by_identity() {
     let mut show = Show::new(&Presentation::default(), 0, false, false);
     let (a, b) = (deckcraft_model::SlideId(1), deckcraft_model::SlideId(2));
     show.take_slide_ids = vec![a, b];
+    show.state.slide = 0;
+    show.media_slide = Some(0);
     show.timings.push((0, 2.0));
     show.narration.push((0, 48_000, vec![0.1]));
     show.remap_slide_order(&[a, b], &[b, a]);
     assert_eq!(show.timings[0].0, 1, "timing follows the moved slide");
     assert_eq!(show.narration[0].0, 1, "narration follows the moved slide");
     assert_eq!(show.take_slide_ids, vec![b, a], "snapshot tracks the new order");
+    assert_eq!(show.state.slide, 1, "displayed slide follows its identity");
+    assert_eq!(show.media_slide, Some(1), "media ownership follows the displayed slide");
 }
