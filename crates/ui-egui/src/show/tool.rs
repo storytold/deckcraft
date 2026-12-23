@@ -224,6 +224,7 @@ impl CanvasTool for ShowTool<'_> {
                     };
                     self.show.ink_strokes.push(stroke.clone());
                     let mut display = stroke;
+                    self.show.display_continuation = previous_end.is_some();
                     if let Some(prev) = previous_end {
                         display.points.push(prev);
                     }
@@ -242,6 +243,7 @@ impl CanvasTool for ShowTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if pointer.button == PointerButton::Primary {
             self.show.paused_gesture_prefix = false;
+            self.show.display_continuation = false;
             self.show.gesture_down = false;
         }
         if self.show.grid {
@@ -341,11 +343,15 @@ impl CanvasTool for ShowTool<'_> {
             self.show.ink_display.pop();
             if self.show.paused_gesture_prefix && self.show.gesture_down && self.show.recorded.len() > self.show.paused_recorded_len {
                 self.show.recorded.pop();
-                // Pause kept the stashed gesture on the display layer; remove that prefix too.
-                self.show.ink_display.pop();
+                // Pause kept the stashed gesture on the display layer; remove that prefix too only
+                // when a continuation entry was created beyond it.
+                if self.show.display_continuation {
+                    self.show.ink_display.pop();
+                }
             }
             self.show.paused_gesture_prefix = false;
             self.show.paused_recorded_len = 0;
+            self.show.display_continuation = false;
             self.show.gesture_down = false;
             cx.request_repaint();
         }

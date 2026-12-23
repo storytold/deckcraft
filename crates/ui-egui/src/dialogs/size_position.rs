@@ -35,8 +35,12 @@ pub(crate) fn open(app: &SlideApp, ctx: &Context, params: &Value) -> HostedParam
         app.session.active().map(|d| (d.uid, d.doc.slides.get(d.selection.slide).map(|s| s.id.0).unwrap_or(0))).unwrap_or((0, 0));
     fields.set("docUid", doc_uid as i64);
     fields.set("slideId", slide_id as i64);
-    if let Some(ids) = params.get("ids") {
-        fields.set("ids", serde_json::to_string(ids).unwrap_or_default());
+    let ids = params
+        .get("ids")
+        .cloned()
+        .or_else(|| app.session.active().map(|d| serde_json::json!(d.selection.shapes.iter().map(|id| id.0).collect::<Vec<_>>())));
+    if let Some(ids) = ids {
+        fields.set("ids", serde_json::to_string(&ids).unwrap_or_default());
     }
     let base = [h, w];
     for (key, value) in BASE_FIELDS.into_iter().zip(base) {

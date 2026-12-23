@@ -619,6 +619,9 @@ impl SlideApp {
                     if let Some(show) = self.show.as_mut() {
                         show.recording_preview = preview;
                         show.record = record && !preview;
+                        if preview {
+                            show.state.set_force_timings(true);
+                        }
                     }
                 }
                 UiRequest::CameraPreview { on, device } => {

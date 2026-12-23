@@ -57,13 +57,19 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     let corner = |x: f64, y: f64| space.view.to_screen(craft::behavior::kurbo::Point::new(x, y));
     let slide_rect = Rect::from_min_max(corner(0.0, 0.0), corner(doc.slide_size.width, doc.slide_size.height));
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let has_cameo = !cameo_ids.is_empty();
     let mut shapes = Vec::new();
+    let mut rects = Vec::new();
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
         let next_live: &[deckcraft_model::ShapeId] = live_ids.get(k..=k).unwrap_or(&[]);
-        if k > 0
-            && let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live)
-        {
-            shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
+        if let Some(texture) = crate::camera::overlay_for_band(app, &space.view, ui.ctx(), &live_ids[..k], next_live) {
+            if has_cameo {
+                if k > 0 {
+                    shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
+                }
+            } else if let Some(over) = crate::camera::masked_overlay(texture.id(), &[], &rects, slide_rect) {
+                shapes.push(over);
+            }
         }
         if *is_cameo {
             let layer = std::mem::take(&mut cameo_layers[*i]);
@@ -72,12 +78,17 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
             let (id, _, clip, rect) = &videos[*i];
             let mut frame = Vec::new();
             if crate::media::paint_frame(&mut frame, &app.media, *id, *rect, clip.crop) {
+                rects.push(*rect);
                 shapes.extend(frame);
             }
         }
     }
     if let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &live_ids) {
-        shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
+        if has_cameo {
+            shapes.push(egui::Shape::image(texture.id(), slide_rect, uv, egui::Color32::WHITE));
+        } else if let Some(over) = crate::camera::masked_overlay(texture.id(), &[], &rects, slide_rect) {
+            shapes.push(over);
+        }
     }
     if !shapes.is_empty() {
         space.paint_picture(ui.ctx(), shapes);

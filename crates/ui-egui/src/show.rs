@@ -112,6 +112,8 @@ pub struct Show {
     pub(crate) paused_gesture_prefix: bool,
     /// `recorded.len()` before the pause's stash, so cancel never removes an older stroke.
     pub(crate) paused_recorded_len: usize,
+    /// A resumed drag added a second display entry seeded with the previous endpoint.
+    pub(crate) display_continuation: bool,
     /// The pointer is currently down for a pen gesture (cleared on release/cancel).
     pub(crate) gesture_down: bool,
     /// Why the microphone stopped on its own during the take.
@@ -355,6 +357,7 @@ impl Show {
             last_now: 0.0,
             paused_gesture_prefix: false,
             paused_recorded_len: 0,
+            display_continuation: false,
             gesture_down: false,
             mic_error: None,
             mic_first_samples: None,

@@ -189,13 +189,15 @@ pub(super) fn ui(
     }
 
     let mut swatches = Vec::with_capacity(INK_COLORS.len());
-    for (i, ink_name) in INK_NAMES.iter().enumerate() {
-        let name = format!("Ink colour {} {ink_name}", i + 1);
-        let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
-        let selected = rec.ink.color == i;
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
-        let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
-        swatches.push(resp);
+    if r.swatches.width() > 0.0 {
+        for (i, ink_name) in INK_NAMES.iter().enumerate() {
+            let name = format!("Ink colour {} {ink_name}", i + 1);
+            let resp = ui.interact(r.swatch(i), ui.scope_id().with(("record_bottom_swatch", i)), Sense::click());
+            let selected = rec.ink.color == i;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &name));
+            let _ = resp.clone().on_hover_text(format!("{name} {ink_name}"));
+            swatches.push((i, resp));
+        }
     }
 
     // Clicks first, so the count, progress and swatch rings show the new state this frame.
@@ -224,9 +226,9 @@ pub(super) fn ui(
             picked = true;
         }
     }
-    for (i, resp) in swatches.iter().enumerate() {
+    for (i, resp) in &swatches {
         if resp.clicked() {
-            pick_color(rec, i);
+            pick_color(rec, *i);
             picked = true;
             color_picked = true;
         }
@@ -277,8 +279,8 @@ pub(super) fn ui(
     ui.painter().line_segment([pos2(sep_x, r.tools.min.y + 6.0), pos2(sep_x, r.tools.max.y - 6.0)], Stroke::new(1.0, Color32::from_gray(64)));
 
     // Colours.
-    for (i, resp) in swatches.iter().enumerate() {
-        paint_swatch(ui, r.swatch(i), INK_COLORS[i], rec.ink.color == i, resp.hovered(), resp.has_focus());
+    for (i, resp) in &swatches {
+        paint_swatch(ui, r.swatch(*i), INK_COLORS[*i], rec.ink.color == *i, resp.hovered(), resp.has_focus());
     }
 }
 
