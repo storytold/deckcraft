@@ -199,9 +199,10 @@ fn exporting_a_png_keeps_a_staged_take_open() {
     assert!(app.session.active().unwrap().doc.slides[0].transition.is_none(), "the image export does not commit the take");
 }
 
-/// An export that commits a staged take serializes the document after the commit.
+/// An export that would open a cancellable picker leaves a staged take and its Record session
+/// open, even when the scripted picker is configured to accept the suggested name.
 #[test]
-fn exporting_a_deckcraft_file_includes_the_committed_take() {
+fn a_staged_take_survives_a_refused_export_picker() {
     let files = Arc::new(craft::host::ScriptedFiles::new().saving_suggested());
     let session = deckcraft_engine::Session::with_new();
     let doc = session.active().unwrap().doc.clone();
@@ -218,18 +219,15 @@ fn exporting_a_deckcraft_file_includes_the_committed_take() {
     });
     h.run_steps(2);
     h.state_mut().show = Some(show);
-    h.state_mut().export_as("deckcraft", json!({}));
+    assert!(!h.state_mut().export_as("deckcraft", json!({})), "a non-image export refuses while the take is staged");
     h.run_steps(4);
-    let written = files.written();
-    assert_eq!(written.len(), 1);
-    let exported = files.file(&written[0]).unwrap();
+    assert!(files.written().is_empty(), "no export picker ran");
+    assert!(h.state().show.is_some(), "the Record session stays open");
     assert_eq!(
         h.state().session.active().unwrap().doc.slides[0].transition.as_ref().and_then(|t| t.advance_after_ms),
-        Some(1000),
-        "export committed the staged take"
+        None,
+        "the staged take was not committed"
     );
-    let expected = deckcraft_engine::cmd::file::save_bytes(&h.state().session.active().unwrap().doc, "deckcraft").unwrap();
-    assert_eq!(exported, expected, "the exported package includes the take committed before serialization");
 }
 
 /// The close dialog preserves a staged take before opening its prompt.
