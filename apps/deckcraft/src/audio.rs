@@ -118,6 +118,8 @@ struct Capture {
     rate: u32,
     samples: Vec<f32>,
     stopped: bool,
+    channels: usize,
+    cap: usize,
 }
 
 /// The default input device. A worker thread owns the stream, so opening the device and the
@@ -125,6 +127,7 @@ struct Capture {
 #[derive(Default)]
 pub struct CpalIn {
     buf: Arc<Mutex<Capture>>,
+    spill: Arc<Mutex<Vec<f32>>>,
     error: ErrorSlot,
     /// The device went away while capturing: the take ends, unlike a single dropped buffer.
     dead: Arc<AtomicBool>,
@@ -146,7 +149,15 @@ pub struct CpalIn {
 /// Open the default input device and start capturing into `state`'s buffer. Runs on the worker,
 /// so a slow device or permission prompt never blocks the UI thread.
 fn open_capture(state: &WorkerState) -> Result<(cpal::Stream, u32), String> {
-    open_capture_into(state.buf.clone(), state.error.clone(), state.dead.clone(), state.dropped.clone(), state.generation, state.live.clone())
+    open_capture_into(
+        state.buf.clone(),
+        state.error.clone(),
+        state.dead.clone(),
+        state.dropped.clone(),
+        state.generation,
+        state.live.clone(),
+        state.spill.clone(),
+    )
 }
 
 /// The device open with explicit capture state, so the generation check can gate the realtime
@@ -159,6 +170,7 @@ fn open_capture_into(
     full: Arc<AtomicBool>,
     generation: u64,
     live: Arc<AtomicU64>,
+    spill_buf: Arc<Mutex<Vec<f32>>>,
 ) -> Result<(cpal::Stream, u32), String> {
     let dev = cpal::default_host().default_input_device().ok_or_else(|| "no microphone".to_string())?;
     let cfg = dev.default_input_config().map_err(|e| e.to_string())?;
@@ -173,8 +185,14 @@ fn open_capture_into(
     let config: cpal::StreamConfig = cfg.clone().into();
     let cap = max_samples_for(cfg.sample_rate().0);
     let rate_slot = buf.clone();
-    // Publish the rate before constructing/starting the stream: callbacks may run immediately.
-    rate_slot.lock().unwrap_or_else(PoisonError::into_inner).rate = rate;
+    // Publish the rate (and conversion parameters) before constructing/starting the stream:
+    // callbacks may run immediately.
+    {
+        let mut g = rate_slot.lock().unwrap_or_else(PoisonError::into_inner);
+        g.rate = rate;
+        g.channels = channels;
+        g.cap = cap;
+    }
     // stream errors must not fail the take that replaced it.
     let live_gate = Arc::clone(&live);
     let is_current = move || live_gate.load(Ordering::Relaxed) == generation;
@@ -196,17 +214,17 @@ fn open_capture_into(
     let live_cb = Arc::clone(&live);
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
-            let mut spill: Vec<f32> = Vec::new();
+            let spill_f = Arc::clone(&spill_buf);
             dev.build_input_stream(
                 &config,
                 move |data: &[f32], _| {
                     if live_cb.load(Ordering::Relaxed) != generation {
-                        spill.clear();
+                        spill_f.lock().unwrap_or_else(PoisonError::into_inner).clear();
                         return;
                     }
-                    spill.extend_from_slice(data);
+                    spill_f.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
+                        let all = std::mem::take(&mut *spill_f.lock().unwrap_or_else(PoisonError::into_inner));
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
                         }
@@ -218,17 +236,17 @@ fn open_capture_into(
             )
         }
         cpal::SampleFormat::I16 => {
-            let mut spill: Vec<f32> = Vec::new();
+            let spill_i = Arc::clone(&spill_buf);
             dev.build_input_stream(
                 &config,
                 move |data: &[i16], _| {
                     if live_cb.load(Ordering::Relaxed) != generation {
-                        spill.clear();
+                        spill_i.lock().unwrap_or_else(PoisonError::into_inner).clear();
                         return;
                     }
-                    spill.extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
+                    spill_i.lock().unwrap_or_else(PoisonError::into_inner).extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
-                        let all = std::mem::take(&mut spill);
+                        let all = std::mem::take(&mut *spill_i.lock().unwrap_or_else(PoisonError::into_inner));
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
                         }
@@ -264,6 +282,7 @@ struct WorkerState {
     dropped: Arc<AtomicBool>,
     generation: u64,
     live: Arc<AtomicU64>,
+    spill: Arc<Mutex<Vec<f32>>>,
 }
 
 impl WorkerState {
@@ -291,6 +310,7 @@ impl MicIn for CpalIn {
         self.dropped.store(false, Ordering::Relaxed);
         // A previous failure has been reported; the new take starts clean.
         let _ = take_stream_error(&self.error);
+        self.spill = Arc::new(Mutex::new(Vec::new()));
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
         self.live.store(generation, Ordering::Relaxed);
@@ -307,6 +327,7 @@ impl MicIn for CpalIn {
             dropped: self.dropped.clone(),
             generation,
             live: self.live.clone(),
+            spill: self.spill.clone(),
         };
         let handle = std::thread::Builder::new()
             .name("deckcraft-mic".into())
@@ -364,6 +385,11 @@ impl MicIn for CpalIn {
 
     fn take(&mut self) -> (u32, Vec<f32>) {
         let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = std::mem::take(&mut *self.spill.lock().unwrap_or_else(PoisonError::into_inner));
+        if !pending.is_empty() {
+            let (ch, cap) = (g.channels.max(1), g.cap);
+            push_mono(&mut g.samples, &pending, ch, cap);
+        }
         // Samples accepted before stop are still part of the take; return them even when the
         // worker is stopped. `start()` clears the buffer for the next take.
         let rate = g.rate;
@@ -419,6 +445,11 @@ impl MicIn for CpalIn {
         self.report();
         {
             let mut g = self.buf.lock().unwrap_or_else(PoisonError::into_inner);
+            let pending = std::mem::take(&mut *self.spill.lock().unwrap_or_else(PoisonError::into_inner));
+            if !pending.is_empty() {
+                let (ch, cap) = (g.channels.max(1), g.cap);
+                push_mono(&mut g.samples, &pending, ch, cap);
+            }
             g.stopped = true;
         }
     }
