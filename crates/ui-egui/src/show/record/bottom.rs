@@ -210,6 +210,7 @@ pub(super) fn ui(
         show.narration_slide = show.state.slide;
     }
     let mut picked = false;
+    let mut color_picked = false;
     for (tool, resp) in &tools {
         if resp.clicked() {
             pick_tool(rec, *tool);
@@ -220,6 +221,7 @@ pub(super) fn ui(
         if resp.clicked() {
             pick_color(rec, i);
             picked = true;
+            color_picked = true;
         }
     }
 
@@ -231,10 +233,12 @@ pub(super) fn ui(
         if show.ink_mode() != mode {
             show.set_ink_mode(mode);
         }
-        let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
-        let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
-        if show.ink_color() != rgba {
-            show.set_ink_color(rgba);
+        if color_picked {
+            let color = INK_COLORS[rec.ink.color.min(INK_COLORS.len() - 1)];
+            let rgba = deckcraft_model::Rgba::rgb(color.r(), color.g(), color.b());
+            if show.ink_color() != rgba {
+                show.set_ink_color(rgba);
+            }
         }
     } else {
         let mode = show.ink_mode();
