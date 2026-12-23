@@ -12,7 +12,7 @@ use crate::{Result, Selection, Session, Target};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "document.inspect", "Inspect Presentation", [], None, "{} → slides with titles, layouts, shape counts; selection; size; theme", has_doc, document),
-        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index? | master?, layout?} → the slide's shapes with ids, kinds, boxes, text, fills, animations, transition, notes (text, and notesBody with its formatting); of a master or layout: {editing: {kind, name}, master?, layout?, background, shapes}. Without params: what the view edits, so the master or layout in Slide Master view", has_doc, slide),
+        cmd!(query "slide.inspect", "Inspect Slide", [], None, "{index? | master?, layout?} → the slide's shapes with ids, kinds, boxes, text, fills, animations, transition, notes (text, and notesBody with its formatting); of a master or layout: {editing: {kind, name}, master?, layout?, background, shapes}. Without params: what the view edits, so the master or layout in Slide Master view, or the handout or notes master in those views", has_doc, slide),
         cmd!(query "slide.actions", "Inspect Slide Actions", [], None, "{index?} → {index, slideId, actions: [{owner, event, type, target, hyperlink}]}; lists shape click/hover actions and text-run links/hover actions (including table cells) without executing them", has_doc, actions),
         cmd!(query "shape.inspect", "Inspect Shape", [], None, "{id} → full shape JSON plus its effective box", has_doc, shape),
         cmd!(query "commands.list", "List Commands", [], None, "{filter?: substring} → [{id, label, params, enabled}]", always, commands),
@@ -295,6 +295,17 @@ mod tests {
             let slide = s.execute("slide.inspect", &json!({"index": 0})).unwrap();
             assert_eq!(slide["index"], 0);
             assert!(slide.get("editing").is_none() && !ids(&slide).contains(&added[0]));
+        }
+    }
+
+    #[test]
+    fn slide_inspect_reads_the_handout_or_notes_master_in_view() {
+        let mut s = Session::with_new();
+        for (view, kind) in [("view.handoutMaster", "handout"), ("view.notesMaster", "notesMaster")] {
+            s.execute(view, &json!({})).unwrap();
+            let v = s.execute("slide.inspect", &json!({})).unwrap();
+            assert_eq!(v["editing"]["kind"], kind, "{v}");
+            assert!(!ids(&v).is_empty(), "{v}");
         }
     }
 

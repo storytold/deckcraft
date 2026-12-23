@@ -70,6 +70,8 @@ fn inspect_slide_reads_masters_and_layouts() {
     tool(&mut s, "run_command", json!({"command": "view.slideMaster", "params": {"master": 0, "layout": 0}}));
     let shown = tool(&mut s, "inspect_slide", json!({}));
     assert_eq!(shown["editing"]["kind"], "layout");
+    let shapes = shown["shapes"].as_array().unwrap();
+    assert!(!shapes.is_empty() && shapes.iter().all(|shape| shape["id"].is_u64() && shape["box"].is_array()), "{shown}");
     assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0, "layout": 0})), shown);
     assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0}))["editing"]["kind"], "master");
     assert_eq!(tool(&mut s, "inspect_slide", json!({"index": 0}))["index"], 0);
