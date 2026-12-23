@@ -349,10 +349,12 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.ungroup", "no slide"))?;
         let mut out = Vec::with_capacity(list.len());
         let mut new_sel = vec![];
+        let mut gone = vec![];
         for sh in list.drain(..) {
             if ids.contains(&sh.id)
                 && let (ShapeKind::Group { children, child }, Some(gx)) = (&sh.kind, sh.xfrm)
             {
+                gone.push(sh.id);
                 for c in children {
                     let mut c = c.clone();
                     if let Some(cx) = c.xfrm {
@@ -387,6 +389,7 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let freed_ids: Vec<ShapeId> = freed.iter().map(|c| c.id).collect();
             siblings.splice(at..=at, freed);
+            gone.push(*id);
             // Ungrouped along with an outer group, it was listed among that group's children (once per expanded ancestor).
             match new_sel.iter().position(|x| x == id) {
                 Some(i) => {
@@ -399,6 +402,17 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         // A shape freed from a named group and then from a named group around it is listed once.
         let mut listed = std::collections::HashSet::new();
         new_sel.retain(|x| listed.insert(*x));
+        // As on delete: an ungrouped group's animations go with it, and effects it triggered join
+        // the main sequence.
+        if sel.target == crate::Target::Slides
+            && let Some(sl) = doc.slides.get_mut(sel.slide)
+        {
+            let sl = std::sync::Arc::make_mut(sl);
+            sl.animations.retain(|a| !gone.contains(&a.shape));
+            for a in sl.animations.iter_mut().filter(|a| a.trigger.is_some_and(|t| gone.contains(&t))) {
+                a.trigger = None;
+            }
+        }
         sel.shapes = new_sel.clone();
         Ok(json!({"ids": new_sel}))
     })

@@ -1390,6 +1390,72 @@ mod regroup_members {
     }
 
     #[test]
+    fn separate_nested_ungroups_restore_in_dependency_order() {
+        for outer_selected_first in [false, true] {
+            for outer_member_count in [1, 2] {
+                let mut s = session();
+                let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300), rect(&mut s, 400));
+                let inner = group(&mut s, &[a, b]);
+                let outer_members = if outer_member_count == 1 { vec![inner, c] } else { vec![inner, c, d] };
+                let outer = group(&mut s, &outer_members);
+                s.execute("arrange.ungroup", &json!({"ids": [outer]})).unwrap();
+                s.execute("arrange.ungroup", &json!({"ids": [inner]})).unwrap();
+                select(&mut s, &if outer_selected_first { [c, a] } else { [a, c] });
+                let before = s.doc().unwrap().doc.clone();
+                s.execute("arrange.regroup", &json!({})).unwrap();
+                assert_eq!(children(&s, outer), outer_members);
+                assert_eq!(children(&s, inner), [a, b]);
+                s.execute("edit.undo", &json!({})).unwrap();
+                assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+                s.execute("edit.redo", &json!({})).unwrap();
+                assert_eq!(children(&s, outer), outer_members);
+            }
+        }
+    }
+
+    #[test]
+    fn members_moved_into_another_group_are_not_regrouped_again() {
+        let mut s = session();
+        let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
+        let old = group(&mut s, &[a, b]);
+        s.execute("arrange.ungroup", &json!({"ids": [old]})).unwrap();
+        let current = group(&mut s, &[a, b]);
+        select(&mut s, &[a]);
+        refused(&mut s);
+        assert_eq!(children(&s, current), [a, b]);
+    }
+
+    #[test]
+    fn every_restored_wrapper_requires_two_surviving_members() {
+        for deleted_inner_member in [false, true] {
+            let mut s = session();
+            let (a, b, c) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300));
+            let inner = group(&mut s, &[a, b]);
+            let outer = group(&mut s, &[inner, c]);
+            s.execute("arrange.ungroup", &json!({"ids": [outer, inner]})).unwrap();
+            s.execute("edit.delete", &json!({"ids": [if deleted_inner_member { b } else { c }]})).unwrap();
+            select(&mut s, &[a]);
+            refused(&mut s);
+        }
+    }
+
+    #[test]
+    fn interleaved_sets_use_group_style_frontmost_placement() {
+        let mut s = session();
+        let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 110), rect(&mut s, 120), rect(&mut s, 130));
+        let ab = group(&mut s, &[a, b]);
+        let cd = group(&mut s, &[c, d]);
+        let outer = group(&mut s, &[ab, cd]);
+        s.execute("arrange.ungroup", &json!({"ids": [outer, ab, cd]})).unwrap();
+        s.execute("arrange.reorder", &json!({"id": c, "index": 1})).unwrap();
+        select(&mut s, &[a]);
+        s.execute("arrange.regroup", &json!({})).unwrap();
+        assert_eq!(children(&s, outer), [ab, cd]);
+        assert_eq!(children(&s, ab), [a, b]);
+        assert_eq!(children(&s, cd), [c, d]);
+    }
+
+    #[test]
     fn undo_redo_and_history_expiration_bound_provenance() {
         let mut s = session();
         let (a, b) = (rect(&mut s, 100), rect(&mut s, 200));
@@ -1516,6 +1582,30 @@ mod regroup_members {
         assert_eq!(children(&s, ab), [b, a]);
         assert_eq!(children(&s, cd), [c, d]);
     }
+}
+
+/// A group's own animations go with it when it is ungrouped, as when it is deleted, and effects it
+/// triggered join the main sequence. Before, they stayed on the slide for a shape that no longer
+/// existed: the slide show still waited for clicks that played nothing.
+#[test]
+fn ungrouping_drops_the_groups_animations() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    let g = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.execute("animation.add", &json!({"effect": "spin", "ids": [g]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "fade", "ids": [c]})).unwrap();
+    s.execute("animation.timing", &json!({"index": 1, "trigger": g})).unwrap();
+    let before = s.execute("animation.get", &json!({})).unwrap();
+    s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+    let after = s.execute("animation.get", &json!({})).unwrap();
+    let after = after.as_array().unwrap();
+    assert!(after.iter().all(|x| x["shape"] != json!(g)), "{after:?}");
+    assert!(after.iter().any(|x| x["shape"] == json!(c) && x["trigger"].is_null()), "{after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
 }
 
 /// Ungrouping a group inside another group frees its shapes into the outer group, in its place
@@ -2768,6 +2858,169 @@ fn editing_a_cell_ends_the_selected_cell_range() {
     s.execute("text.exit", &json!({})).unwrap();
     s.execute("edit.delete", &json!({})).unwrap();
     assert!(s.doc().unwrap().shape(id).is_none(), "the table is deleted");
+}
+
+#[test]
+fn table_cell_range_ends_when_its_table_is_no_longer_selected() {
+    let mut s = session();
+    let first = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let second = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [second]})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    assert_eq!(table_of(&s, second).style, "grid");
+    assert_ne!(table_of(&s, first).style, "grid");
+
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    let inserted = s.execute("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    let id = deckcraft_model::ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    assert_eq!(table_of(&s, id).style, "grid");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(table_of(&s, id).style, "grid");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, id).style, "grid");
+}
+
+#[test]
+fn named_table_cell_formatting_ignores_another_tables_range_or_caret() {
+    use deckcraft_model::text::{Align, Anchor};
+    for caret in [false, true] {
+        let mut s = session();
+        // A real soft wrap gives Line End an upstream affinity; a short final line does not.
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source ".repeat(80)]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+            s.execute("text.move", &json!({"to": "lineEnd"})).unwrap();
+            assert!(text_sel(&s).unwrap().at_line_end());
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let original = serde_json::to_value(table_of(&s, source)).unwrap();
+        for (cmd, params) in [
+            ("table.cellFill", json!({"id": target, "none": true})),
+            ("table.cellMargins", json!({"id": target, "left": 21})),
+            ("table.cellAlign", json!({"id": target, "anchor": "bottom", "align": "center"})),
+            ("table.borders", json!({"id": target, "which": "all"})),
+        ] {
+            s.execute(cmd, &params).unwrap();
+        }
+        let t = table_of(&s, target);
+        for row in &t.rows {
+            for cell in &row.cells {
+                assert!(matches!(cell.fill, Some(deckcraft_model::Fill::None)));
+                assert_eq!(cell.margins.unwrap()[0], 21.0);
+                assert_eq!(cell.anchor, Some(Anchor::Bottom));
+                assert!(cell.text.paragraphs.iter().all(|p| p.props.align == Some(Align::Center)));
+                assert!(cell.borders.iter().all(Option::is_some));
+            }
+        }
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), original);
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn named_table_indices_ignore_another_tables_range_or_caret() {
+    for caret in [false, true] {
+        let mut s = session();
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let source_before = serde_json::to_value(table_of(&s, source)).unwrap();
+        s.execute("table.rowHeight", &json!({"id": target, "height": 55})).unwrap();
+        s.execute("table.columnWidth", &json!({"id": target, "width": 77})).unwrap();
+        let t = table_of(&s, target);
+        assert_eq!((t.rows[0].height, t.rows[1].height), (55.0, 40.0));
+        assert_eq!(t.cols, vec![77.0, 100.0]);
+        s.execute("table.deleteRow", &json!({"id": target})).unwrap();
+        s.execute("table.deleteColumn", &json!({"id": target})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection, "editing the smaller named table must not clamp the source caret");
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), source_before);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).n_cols(), 2);
+        assert_eq!(s.doc().unwrap().selection, selection);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn table_dimension_edits_still_clamp_their_own_caret() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("text.edit", &json!({"id": id, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    s.execute("table.deleteRow", &json!({"id": id, "row": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 1)), (0, 0), (0, 0)));
+    s.execute("table.deleteColumn", &json!({"id": id, "col": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 0)), (0, 0), (0, 0)));
+}
+
+#[test]
+fn table_merge_and_split_only_use_the_target_tables_selection() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    assert!(s.execute("table.merge", &json!({"id": target})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+    assert_eq!(s.doc().unwrap().selection, selection);
+    assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history);
+    s.execute("table.merge", &json!({"id": target, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1]})).unwrap();
+    s.execute("table.split", &json!({"id": target})).unwrap();
+    assert_eq!(table_of(&s, target).cell(0, 0).unwrap().grid_span, 1);
+    assert_eq!(text_sel(&s).unwrap().cell, Some((1, 1)));
+    // A range still formats and merges its own table.
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("table.cellFill", &json!({"none": true})).unwrap();
+    let t = table_of(&s, source);
+    assert!(t.cell(0, 0).unwrap().fill.is_some() && t.cell(0, 1).unwrap().fill.is_some());
+    assert!(t.cell(1, 0).unwrap().fill.is_none() && t.cell(1, 1).unwrap().fill.is_none());
+    s.execute("table.merge", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).cell(0, 0).unwrap().grid_span, 2);
+}
+
+#[test]
+fn invalid_named_table_edits_keep_other_tables_selection_data_and_history() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("table.rowHeight", &json!({"id": source, "row": 0, "height": 55})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    let doc = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    for (cmd, params) in [
+        ("table.cellFill", json!({"id": u32::MAX, "none": true})),
+        ("table.deleteRow", json!({"id": u32::MAX})),
+        ("table.rowHeight", json!({"id": u32::MAX, "height": 70})),
+        ("table.merge", json!({"id": u32::MAX, "from": [0, 0], "to": [0, 1]})),
+    ] {
+        assert!(s.execute(cmd, &params).is_err(), "{cmd}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "{cmd}");
+        assert_eq!(s.doc().unwrap().selection, selection, "{cmd}");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "{cmd}");
+    }
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).rows[0].height, 55.0);
 }
 
 #[test]
@@ -6874,6 +7127,85 @@ fn find_and_replace_across_shapes_and_notes() {
 }
 
 #[test]
+fn replace_rejects_malformed_explicit_locations_without_content_or_history_changes() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap()["id"].clone();
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let target = found.as_array().unwrap().iter().find(|at| at["shape"] == id).unwrap().clone();
+    // Retain a redo entry too: rejecting a malformed edit must not discard it.
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    let mut malformed = vec![json!("target"), json!(true), json!(42), json!([])];
+    for key in ["slide", "shape", "para", "start"] {
+        let mut missing = target.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        malformed.push(missing);
+    }
+    for key in ["slide", "shape", "para", "start", "end"] {
+        for value in [json!("0"), json!(-1), json!(0.5), json!(true), json!([])] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    for cell in [json!([]), json!([0]), json!([0, 0, 0]), json!([0, "0"]), json!([-1, 0]), json!({}), json!(false)] {
+        let mut at = target.clone();
+        at["cell"] = cell;
+        malformed.push(at);
+    }
+    let mut oversized_shape = target.clone();
+    oversized_shape["shape"] = json!(u64::MAX);
+    malformed.push(oversized_shape);
+    let mut notes_cell = target.clone();
+    notes_cell["shape"] = Value::Null;
+    notes_cell["cell"] = json!([0, 0]);
+    malformed.push(notes_cell);
+    for key in ["slide", "para", "start", "end"] {
+        for value in [Value::Null, json!(u64::MAX)] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    let mut backwards_range = target.clone();
+    backwards_range["start"] = json!(1);
+    backwards_range["end"] = json!(0);
+    malformed.push(backwards_range);
+    for at in malformed {
+        let err = s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap_err();
+        assert!(err.to_string().contains("text.replace"), "{err}");
+        assert_eq!(s.doc().unwrap().doc, before, "malformed target {at} changed content");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "malformed target {at} changed history");
+    }
+}
+
+#[test]
+fn replace_accepts_find_locations_and_intentional_null_defaults() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap();
+    table_at(&mut s, &[100.0, 100.0], json!([["OLD", "OLD"]]));
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let matches = found.as_array().unwrap();
+    assert!(matches.iter().any(|at| at["cell"].is_array()));
+    assert!(matches.iter().any(|at| at["shape"].is_null()));
+    for at in matches {
+        let count = s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len();
+        assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap()["replaced"], 1);
+        assert_eq!(s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len(), count - 1);
+    }
+    let all = s.execute("text.replace", &json!({"text": "NEW", "with": "OLD", "at": null})).unwrap();
+    assert_eq!(all["replaced"].as_u64(), Some(matches.len() as u64));
+    let notes = matches.iter().find(|at| at["shape"].is_null()).unwrap();
+    let at = json!({"slide": notes["slide"], "shape": null, "para": notes["para"], "start": notes["start"]});
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NOTE", "at": at})).unwrap()["replaced"], 1);
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW"})).unwrap()["replaced"].as_u64(), Some(matches.len() as u64 - 1));
+}
+
+#[test]
 fn find_and_replace_whole_words_respects_unicode_combining_marks() {
     let mut s = session();
     s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 80], "text": "cafe\u{301}ine cafe!"})).unwrap();
@@ -7314,7 +7646,7 @@ fn table_resize_rejects_a_row_or_column_past_the_table() {
 #[test]
 fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
     let mut s = session();
-    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    // Out-of-range implicit indices are diagnosed only for the table that owns the range.
     let target = table_at(&mut s, &[100.0], json!([["e"]]));
     let check = |s: &mut Session, row_error: &str, column_error: &str| {
         let before = s.doc().unwrap();
@@ -7332,7 +7664,7 @@ fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
         }
     };
 
-    s.execute("table.selectCells", &json!({"id": source.0, "from": [1, 1]})).unwrap();
+    s.execute("table.selectCells", &json!({"id": target.0, "from": [1, 1]})).unwrap();
     check(&mut s, "the selected cell's row 1 is out of range", "the selected cell's column 1 is out of range");
 
     s.execute("edit.deselect", &json!({})).unwrap();
