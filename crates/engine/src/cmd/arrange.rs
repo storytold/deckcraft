@@ -437,7 +437,8 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
         current.insert(sh.id, sh);
     });
     let mut pending: std::collections::HashSet<_> = st.selection.shapes.iter().copied().collect();
-    let mut claimed = std::collections::HashSet::new();
+    let mut required = std::collections::HashSet::new();
+    let mut by_group = std::collections::HashMap::new();
     let mut plans: Vec<RegroupPlan> = Vec::new();
     // Discover each entry once, newest first. A later Ungroup must be restored before an
     // earlier enclosing group can take its wrapper back, independently of selection order.
@@ -451,6 +452,14 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
         let mut roots = Vec::new();
         regroup_roots(before, &current, &provenance.ids, &mut roots, 0);
         for root in roots {
+            if by_group.contains_key(&root.id) {
+                continue;
+            }
+            let mut survives = false;
+            deckcraft_model::walk(root.children(), &mut |sh, _| survives |= current.contains_key(&sh.id));
+            if !survives {
+                continue;
+            }
             let mut members = Vec::new();
             regroup_members(root.children(), &provenance.ids, &mut members, 0);
             let mut covered = Vec::new();
@@ -464,15 +473,15 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
                     }
                 });
             }
-            if covered.is_empty() {
-                continue;
+            if !covered.is_empty() {
+                required.insert(root.id);
+                for id in covered {
+                    pending.remove(&id);
+                }
             }
-            if members.iter().any(|id| !claimed.insert(*id)) {
-                return Err(bad("arrange.regroup", "the former groups overlap"));
-            }
-            for id in covered {
-                pending.remove(&id);
-            }
+            // Keep unselected candidates too: an enclosing plan may need a missing wrapper
+            // that a later Ungroup freed, even when only an outer-only member was selected.
+            by_group.insert(root.id, plans.len());
             plans.push(RegroupPlan {
                 before: entry.doc.clone(),
                 selection: page.clone(),
@@ -487,6 +496,25 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
     }
     if !pending.is_empty() {
         return Err(bad("arrange.regroup", "nothing to regroup"));
+    }
+    let mut dependencies: Vec<usize> = required.iter().filter_map(|id| by_group.get(id).copied()).collect();
+    while let Some(index) = dependencies.pop() {
+        for member in &plans[index].members {
+            if !current.contains_key(member)
+                && let Some(&nested) = by_group.get(member)
+                && nested < index
+                && required.insert(*member)
+            {
+                dependencies.push(nested);
+            }
+        }
+    }
+    plans.retain(|plan| required.contains(&plan.group));
+    let mut claimed = std::collections::HashSet::new();
+    for plan in &plans {
+        if plan.members.iter().any(|id| !claimed.insert(*id)) {
+            return Err(bad("arrange.regroup", "the former groups overlap"));
+        }
     }
     s.edit(|doc, sel| {
         let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.regroup", "no slide"))?;
@@ -531,7 +559,20 @@ fn regroup(s: &mut Session, _p: &Value) -> Result<Value> {
             remaining.insert(insertion, group);
             *siblings = remaining;
         }
-        sel.shapes = restored.clone();
+        let restored_ids: std::collections::HashSet<_> = restored.iter().copied().collect();
+        let mut outer_depth = None;
+        sel.shapes.clear();
+        // One preorder walk selects only outermost restored wrappers, retaining independent
+        // restored groups without making the next nudge move any member twice.
+        deckcraft_model::walk(list, &mut |sh, depth| {
+            if outer_depth.is_some_and(|outer| depth > outer) {
+                return;
+            }
+            outer_depth = restored_ids.contains(&sh.id).then_some(depth);
+            if outer_depth.is_some() {
+                sel.shapes.push(sh.id);
+            }
+        });
         sel.text = None;
         sel.cells = None;
         Ok(if restored.len() == 1 { json!({"id": restored[0]}) } else { json!({"ids": restored}) })

@@ -1314,6 +1314,8 @@ mod regroup_members {
         assert!(groups.iter().any(|id| children(&s, *id) == [a, b]));
         assert!(groups.iter().any(|id| children(&s, *id) == [c, d]));
         assert!(s.doc().unwrap().shape(ShapeId(e as u32)).is_none());
+        assert_eq!(s.doc().unwrap().selection.shapes.len(), groups.len());
+        assert!(s.doc().unwrap().selection.shapes.iter().all(|id| groups.contains(&u64::from(id.0))));
     }
 
     #[test]
@@ -1409,6 +1411,48 @@ mod regroup_members {
                 assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
                 s.execute("edit.redo", &json!({})).unwrap();
                 assert_eq!(children(&s, outer), outer_members);
+                assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(outer as u32)]);
+                let sites = |s: &Session, id: u64| {
+                    let st = s.doc().unwrap();
+                    connect::sites_of(&st.doc, &st.selection, st.shapes(), ShapeId(id as u32)).unwrap()
+                };
+                let before = [a, b, c].map(|id| sites(&s, id));
+                s.execute("arrange.nudge", &json!({"dx": 6})).unwrap();
+                for (id, was) in [a, b, c].into_iter().zip(before) {
+                    assert!(was.iter().zip(sites(&s, id)).all(|(p, q)| (q - *p - deckcraft_geom::Vec2::new(6.0, 0.0)).hypot() < 1e-6));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_outer_only_selection_restores_unselected_nested_ungroup_dependencies() {
+        for failed_inner in [false, true] {
+            for outer_member_count in [1, 2] {
+                let mut s = session();
+                let (a, b, c, d) = (rect(&mut s, 100), rect(&mut s, 200), rect(&mut s, 300), rect(&mut s, 400));
+                let inner = group(&mut s, &[a, b]);
+                let outer_members = if outer_member_count == 1 { vec![inner, c] } else { vec![inner, c, d] };
+                let outer = group(&mut s, &outer_members);
+                s.execute("arrange.ungroup", &json!({"ids": [outer]})).unwrap();
+                s.execute("arrange.ungroup", &json!({"ids": [inner]})).unwrap();
+                if failed_inner {
+                    s.execute("edit.delete", &json!({"ids": [b]})).unwrap();
+                }
+                select(&mut s, &[c]);
+                if failed_inner {
+                    refused(&mut s);
+                } else {
+                    let before = s.doc().unwrap().doc.clone();
+                    s.execute("arrange.regroup", &json!({})).unwrap();
+                    assert_eq!(children(&s, outer), outer_members);
+                    assert_eq!(children(&s, inner), [a, b]);
+                    assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(outer as u32)]);
+                    s.execute("edit.undo", &json!({})).unwrap();
+                    assert!(Arc::ptr_eq(&before, &s.doc().unwrap().doc));
+                    s.execute("edit.redo", &json!({})).unwrap();
+                    assert_eq!(children(&s, outer), outer_members);
+                }
             }
         }
     }
