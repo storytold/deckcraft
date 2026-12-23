@@ -1,6 +1,6 @@
 use super::keys::{color_image_png, paste_image_pixels};
 use super::{SlideApp, Value, json};
-use craft::platform::clipboard::HTML;
+use craft::platform::clipboard::{HTML, PNG};
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
@@ -53,7 +53,7 @@ impl SlideApp {
     /// Copies or cuts the selection and offers the engine's reply to the installed clipboard.
     pub(crate) fn publish_clipboard(&mut self, ctx: &egui::Context, cut: bool) {
         let command = if cut { "edit.cut" } else { "edit.copy" };
-        if let Ok(reply) = self.run(command, json!({})) {
+        if let Ok(reply) = self.run(command, json!({"picture": true})) {
             self.offer_clipboard(ctx, &reply);
         }
     }
@@ -62,15 +62,20 @@ impl SlideApp {
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
+        // Copied shapes go out as a picture first, so a chat or a web editor pastes what was copied; a
+        // host that can't hold a picture beside text keeps the text and HTML alone.
+        let picture = reply.get("png").and_then(Value::as_str).and_then(deckcraft_engine::cmd::base64_decode);
+        let mut items: Vec<ClipItem> = picture.into_iter().map(|png| ClipItem::custom(PNG, png)).collect();
+        if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
-            vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
+            items.extend([ClipItem::Html(html.into()), ClipItem::Text(text.into())]);
         } else if !text.is_empty() {
-            vec![ClipItem::Text(text.into())]
-        } else {
+            items.push(ClipItem::Text(text.into()));
+        }
+        if items.is_empty() {
             return;
-        };
+        }
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
         }
@@ -80,6 +85,10 @@ impl SlideApp {
     pub(crate) fn paste(&mut self, ctx: &egui::Context, pasted: Option<ClipContent>) {
         let result = (|| -> Result<(), String> {
             let clipboard = ClipboardHandle::of(ctx);
+            // The picture DeckCraft offered with its own copy stands for the copied shapes.
+            if !self.session.clipboard.shapes.is_empty() && clipboard.has(&[PNG]) && clipboard.holds_ours() {
+                return self.run("edit.paste", json!({})).map(|_| ());
+            }
             let pasted = pasted.unwrap_or_default();
             if let Some(image) = pasted.image {
                 return self.paste_picture(&image);

@@ -424,7 +424,13 @@ impl SlideApp {
             "show.fromStart" => self.start_show(self.show_start_index(), false),
             "review.spelling" => self.open_dialog("spelling", fired.command.params.clone()),
             id => {
-                let params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
+                let mut params = if fired.command.params.is_null() { json!({}) } else { fired.command.params.clone() };
+                // A copy from a button or a menu offers other programs the same picture as the chord's.
+                if matches!(id, "edit.copy" | "edit.cut")
+                    && let Some(params) = params.as_object_mut()
+                {
+                    params.entry("picture").or_insert(json!(true));
+                }
                 if let Ok(reply) = self.run(id, params)
                     && matches!(id, "edit.copy" | "edit.cut")
                 {
