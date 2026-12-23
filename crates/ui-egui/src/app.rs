@@ -318,8 +318,25 @@ impl SlideApp {
         self.backstage.is_some() && self.session.active().is_some()
     }
 
+    /// Switches the document view. Only the Slide Sorter shows its section menu, so a change of view drops a held
+    /// request for it, whatever the view is when the Sorter next draws; other panes' requests stay.
+    pub(crate) fn set_view(&mut self, view: ViewMode) {
+        if self.ui.view != view {
+            self.drop_section_menu();
+        }
+        self.ui.view = view;
+    }
+
+    fn drop_section_menu(&mut self) {
+        if self.pane_menu.as_ref().is_some_and(|(part, _)| part == sorter::SECTION_MENU) {
+            self.pane_menu = None;
+        }
+    }
+
     /// Opens the File view on `page`, retaining its state across page navigation.
     pub fn open_backstage(&mut self, page: backstage::Page) {
+        // The File view covers the Sorter, and the body is not drawn while it is up.
+        self.drop_section_menu();
         let key = self.docs_key();
         match &mut self.backstage {
             Some(b) => b.go(page),
@@ -499,8 +516,8 @@ impl SlideApp {
             .body(|ui, _, app| {
                 // Only the Slide Sorter shows its section menu, so a request held while another view is up would reopen
                 // the menu on the way back. Other panes' requests stay.
-                if app.ui.view != ViewMode::Sorter && app.pane_menu.as_ref().is_some_and(|(part, _)| part == sorter::SECTION_MENU) {
-                    app.pane_menu = None;
+                if app.ui.view != ViewMode::Sorter {
+                    app.drop_section_menu();
                 }
                 if app.session.active().is_some() {
                     match app.ui.view {

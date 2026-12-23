@@ -432,3 +432,24 @@ fn a_section_menu_request_does_not_outlive_the_sorter_view() {
     h.run_steps(3);
     assert_eq!(h.state().pane_menu, Some(("thumbs".into(), 0)), "other panes' requests stay");
 }
+
+/// The File view covers the Sorter without changing its view, and a view left and returned to between two frames is
+/// not seen by the Sorter at all: neither brings back a menu that was asked for before.
+#[test]
+fn a_section_menu_request_does_not_survive_the_file_view_or_a_round_trip_between_frames() {
+    let mut h = harness(true);
+    request_section_menu(&mut h, 1);
+    assert!(menu_item(&h, "Rename Section…").is_some());
+    h.state_mut().open_backstage(crate::backstage::Page::Info);
+    h.run_steps(4);
+    h.state_mut().close_backstage();
+    h.run_steps(4);
+    assert!(h.query_by_role(Role::Menu).is_none(), "the File view dropped the request");
+
+    request_section_menu(&mut h, 1);
+    assert!(menu_item(&h, "Rename Section…").is_some());
+    h.state_mut().run("view.normal", json!({})).unwrap();
+    h.state_mut().run("view.sorter", json!({})).unwrap();
+    h.run_steps(4);
+    assert!(h.query_by_role(Role::Menu).is_none(), "the round trip dropped the request");
+}

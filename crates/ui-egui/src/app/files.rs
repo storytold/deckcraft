@@ -390,7 +390,7 @@ impl SlideApp {
         self.ui.recent.retain(|p| p != path);
         self.ui.recent.insert(0, path.to_string());
         self.ui.recent.truncate(RECENT_MAX);
-        self.ui.view = ViewMode::Normal;
+        self.set_view(ViewMode::Normal);
     }
 
     /// Transitions › Sound › Other Sound…: pick an audio file for the selected slides.
