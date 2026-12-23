@@ -1,5 +1,6 @@
 //! Animations tab and Animation Pane.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
@@ -30,7 +31,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             add
         ),
-        cmd!("animation.remove", "Remove Animation", ["Animation Pane"], None, "{index} | {ids? (all of the shapes' animations)}", has_slide, remove),
+        cmd!(
+            "animation.remove",
+            "Remove Animation",
+            ["Animation Pane"],
+            None,
+            "{index} | {indices: [n, …] (those effects, one undo step)} | {ids? (all of the shapes' animations)}",
+            has_slide,
+            remove
+        ),
         cmd!("animation.move", "Reorder Animation", ["Animations", "Timing"], None, "{index, to}", has_slide, move_anim),
         cmd!(
             "animation.timing",
@@ -347,9 +356,25 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let index = opt_usize_param(p, "index", "animation.remove")?;
-    let ids = if index.is_none() { targets(s, p)? } else { vec![] };
+    let indices = indices_param(p, "animation.remove")?;
+    if index.is_some() && indices.is_some() {
+        return Err(bad("animation.remove", "give `index` or `indices`, not both"));
+    }
+    let ids = if index.is_none() && indices.is_none() { targets(s, p)? } else { vec![] };
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.remove", "no slide"))?);
+        if let Some(indices) = &indices {
+            if indices.iter().any(|&i| i >= sl.animations.len()) {
+                return Err(bad("animation.remove", "no such animation"));
+            }
+            let mut k = 0;
+            sl.animations.retain(|_| {
+                let keep = !indices.contains(&k);
+                k += 1;
+                keep
+            });
+            return Ok(());
+        }
         match index {
             Some(i) if i < sl.animations.len() => {
                 sl.animations.remove(i);
@@ -360,6 +385,16 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     ok()
+}
+
+/// `indices`: the effects to act on, as positions in the slide's sequence.
+fn indices_param(p: &Value, cmd: &str) -> Result<Option<HashSet<usize>>> {
+    let Some(v) = p.get("indices") else { return Ok(None) };
+    v.as_array()
+        .filter(|list| !list.is_empty())
+        .and_then(|list| list.iter().map(|i| i.as_u64().and_then(|i| usize::try_from(i).ok())).collect())
+        .map(Some)
+        .ok_or_else(|| bad(cmd, "`indices` must be a non-empty array of effect positions"))
 }
 
 fn move_anim(s: &mut Session, p: &Value) -> Result<Value> {
@@ -798,6 +833,25 @@ mod tests {
             assert!(r.is_err(), "animation.move accepted index {bad_index}: {r:?}");
             assert_eq!(s.execute("animation.get", &json!({})).unwrap().as_array().unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn several_effects_are_removed_in_one_undo_step() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        for effect in ["fade", "zoom", "spin"] {
+            s.execute("animation.add", &json!({"effect": effect, "ids": [id]})).unwrap();
+        }
+        let before = s.execute("animation.get", &json!({})).unwrap();
+        for bad_indices in [json!([]), json!([0, 3]), json!([0, -1]), json!([0, "1"]), json!(0)] {
+            assert!(s.execute("animation.remove", &json!({"indices": bad_indices})).is_err(), "{bad_indices}");
+            assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before, "{bad_indices}");
+        }
+        assert!(s.execute("animation.remove", &json!({"index": 0, "indices": [1]})).is_err());
+        s.execute("animation.remove", &json!({"indices": [2, 0, 0]})).unwrap();
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap(), json!([before[1].clone()]));
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
     }
 
     fn path_of(s: &mut Session) -> Option<String> {

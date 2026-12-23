@@ -167,14 +167,22 @@ fn play_from_follows_the_effect_clicked_in_the_pane() {
 
 /// Clicks the pane row of effect `n` (1-based), left of its timing bar, with `button`.
 fn click_row(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton) {
+    click_row_with(h, n, button, egui::Modifiers::default());
+}
+
+fn click_row_with(h: &mut Harness<'_, SlideApp>, n: usize, button: egui::PointerButton, modifiers: egui::Modifiers) {
     let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, &format!("Timing bar {n}")).rect();
     let pos = egui::pos2(bar.left() - 20.0, bar.center().y);
+    // Separate this click from the last one so it is not a double click.
+    h.run_steps(30);
+    h.event(egui::Event::ModifiersChanged(modifiers));
     h.event(egui::Event::PointerMoved(pos));
     h.run_steps(1);
     for pressed in [true, false] {
-        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::default() });
+        h.event(egui::Event::PointerButton { pos, button, pressed, modifiers });
         h.run_steps(1);
     }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::default()));
     h.run_steps(2);
 }
 
@@ -223,4 +231,91 @@ fn preview_rejects_a_from_that_is_not_an_effect_index() {
         assert!(h.state().anim_preview_report().is_none(), "{from}");
     }
     assert_eq!(h.state_mut().run("animation.preview", json!({"from": 1})).unwrap()["from"], 1.0);
+}
+
+/// Fade, zoom, pulse, spin: two effects on each of the two shapes, interleaved.
+fn four_effects() -> Harness<'static, SlideApp> {
+    let mut h = harness();
+    for (n, effect) in ["pulse", "spin"].into_iter().enumerate() {
+        let id = h.state().session.active().unwrap().current_slide().unwrap().animations[n].shape.0;
+        h.state_mut().session.execute("animation.add", &json!({"effect": effect, "ids": [id], "start": "afterPrevious"})).unwrap();
+    }
+    h.run_steps(2);
+    h
+}
+
+fn effects(h: &Harness<'_, SlideApp>) -> Vec<String> {
+    h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.effect.clone()).collect()
+}
+
+fn shape_count(h: &Harness<'_, SlideApp>) -> usize {
+    h.state().session.active().unwrap().current_slide().unwrap().shapes.len()
+}
+
+fn press(h: &mut Harness<'_, SlideApp>, key: egui::Key) {
+    h.key_press(key);
+    h.run_steps(2);
+}
+
+fn undo(h: &mut Harness<'_, SlideApp>) {
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    h.run_steps(2);
+}
+
+const PRIMARY: egui::PointerButton = egui::PointerButton::Primary;
+
+#[test]
+fn ctrl_click_adds_and_drops_effects_and_delete_removes_them_in_one_step() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    click_row_with(&mut h, 2, PRIMARY, egui::Modifiers::COMMAND);
+    click_row_with(&mut h, 4, PRIMARY, egui::Modifiers::COMMAND);
+    click_row_with(&mut h, 2, PRIMARY, egui::Modifiers::COMMAND);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "pulse"], "the fade and the spin were selected, not the dropped zoom");
+    assert_eq!(shape_count(&h), shapes);
+    undo(&mut h);
+    assert_eq!(effects(&h), ["fade", "zoom", "pulse", "spin"]);
+}
+
+#[test]
+fn shift_click_selects_a_range_and_backspace_removes_it() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    click_row(&mut h, 2, PRIMARY);
+    click_row_with(&mut h, 4, PRIMARY, egui::Modifiers::SHIFT);
+    press(&mut h, egui::Key::Backspace);
+    assert_eq!(effects(&h), ["fade"]);
+    assert_eq!(shape_count(&h), shapes);
+    undo(&mut h);
+    assert_eq!(effects(&h).len(), 4);
+}
+
+#[test]
+fn a_plain_click_selects_one_effect_of_its_object() {
+    let mut h = four_effects();
+    click_row(&mut h, 3, PRIMARY);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "zoom", "spin"], "the object's other effect stays");
+}
+
+#[test]
+fn right_click_remove_acts_on_the_selection_or_on_the_row_outside_it() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    click_row_with(&mut h, 3, PRIMARY, egui::Modifiers::COMMAND);
+    click_row(&mut h, 3, egui::PointerButton::Secondary);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert_eq!(effects(&h), ["zoom", "spin"]);
+    undo(&mut h);
+    assert_eq!(effects(&h), ["fade", "zoom", "pulse", "spin"]);
+
+    click_row(&mut h, 1, PRIMARY);
+    click_row_with(&mut h, 3, PRIMARY, egui::Modifiers::COMMAND);
+    click_row(&mut h, 2, egui::PointerButton::Secondary);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert_eq!(effects(&h), ["fade", "pulse", "spin"]);
 }
