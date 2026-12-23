@@ -126,6 +126,17 @@ fn the_strip_keeps_every_control_inside_its_slot() {
 }
 
 #[test]
+fn a_very_narrow_strip_wraps_the_ink_cluster_before_the_views_slot() {
+    let bottom = Rect::from_min_size(pos2(0.0, 500.0), vec2(640.0, 96.0));
+    let r = rects(bottom, 200.0);
+    assert_eq!(r.progress.width(), 0.0);
+    assert!(r.swatches.max.x <= bottom.max.x - 200.0 + 0.5);
+    assert!(r.tools.max.x <= bottom.max.x - 200.0 + 0.5);
+    assert!(r.tools.max.y <= r.swatches.min.y, "the tools wrap above the colours");
+    assert!(r.count.max.x <= r.tools.min.x.min(r.swatches.min.x), "the count clears both ink rows");
+}
+
+#[test]
 fn a_narrow_window_drops_the_progress_bar_instead_of_overlapping() {
     let bottom = Rect::from_min_size(pos2(0.0, 500.0), vec2(700.0, 96.0));
     let r = rects(bottom, 200.0);

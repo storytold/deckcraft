@@ -134,8 +134,17 @@ pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
     let swatches_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
     let cluster_w = tools_w + 12.0 + swatches_w;
-    let cluster_left = (right - cluster_w).max(left + 2.0 * (NAV + GAP) + count_w + 8.0);
+    let min_cluster_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
     let progress_left = count.max.x + 8.0;
+    if (right - cluster_w).max(min_cluster_left) + cluster_w > right {
+        // Too narrow for one row: wrap the ink cluster into two rows before the reserved slot.
+        let top = bottom.min.y + (bottom.height() - 2.0 * ROW).max(0.0) / 2.0;
+        let tools = Rect::from_min_size(pos2((right - tools_w).max(min_cluster_left), top), vec2(tools_w, ROW));
+        let swatches = Rect::from_min_size(pos2((right - swatches_w).max(min_cluster_left), top + ROW), vec2(swatches_w, ROW));
+        let progress = Rect::from_min_size(pos2(progress_left, bottom.center().y - 3.0), vec2(0.0, 6.0));
+        return Rects { prev, next, count, progress, tools, swatches };
+    }
+    let cluster_left = (right - cluster_w).max(min_cluster_left);
     let progress_right = (cluster_left - 12.0).max(progress_left);
     // Below a readable width the bar would be a sliver: collapse it and keep the controls apart.
     let progress_w = if progress_right - progress_left >= 16.0 { progress_right - progress_left } else { 0.0 };

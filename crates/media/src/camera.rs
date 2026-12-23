@@ -701,9 +701,19 @@ impl CameoRecorder {
         self.target = self.target.max(want);
         let src = SrcFrame { width: frame.width, height: frame.height, rgba: frame.rgba.clone() };
         if self.image.is_none() {
-            // Nothing has been written yet, so there is no earlier image to repeat: the first
-            // frame is the image from now on, never backdated to the slide's start.
-            self.image = Some(src);
+            if self.target > 0 {
+                // Preserve the time before the camera delivered its first frame with black samples;
+                // the first real frame starts at the boundary where it arrived.
+                let mut rgba = vec![0u8; need];
+                for pixel in rgba.chunks_exact_mut(4) {
+                    pixel[3] = 255;
+                }
+                self.image = Some(SrcFrame { width: frame.width, height: frame.height, rgba: Arc::from(rgba) });
+                self.pending.push_back((self.target, src));
+            } else {
+                // A frame captured at slide entry is active from sample zero.
+                self.image = Some(src);
+            }
         } else if self.written >= self.target && self.pending.is_empty() {
             self.image = Some(src);
         } else if let Some((boundary, pending)) = self.pending.back_mut()
@@ -868,6 +878,18 @@ mod recorder_tests {
 
     fn frame(seq: u64, rgba: [u8; 4]) -> CameraFrame {
         CameraFrame { seq, at: Instant::now(), source_t: None, width: 16, height: 16, rgba: Arc::from(rgba.repeat(16 * 16)) }
+    }
+
+    #[test]
+    fn a_late_first_frame_keeps_the_leading_gap() {
+        let mut rec = CameoRecorder::new((16, 16), 10, 30, 0).unwrap();
+        rec.push(&frame(0, [255, 0, 0, 255]), 1_000).unwrap();
+        assert_eq!(&rec.image.as_ref().unwrap().rgba[..4], &[0, 0, 0, 255]);
+        assert_eq!(rec.pending.len(), 1);
+        rec.tick(10).unwrap();
+        assert_eq!(rec.written, 10);
+        assert_eq!(&rec.last_written.as_ref().unwrap()[..4], &[0, 0, 0, 255], "the first second stays black");
+        assert_eq!(&rec.image.as_ref().unwrap().rgba[..4], &[255, 0, 0, 255], "the delivered frame starts at its own boundary");
     }
 
     #[test]
