@@ -875,9 +875,60 @@ fn the_prefetched_frame_is_the_frame_shown_on_entry() {
     assert_eq!(show.frames.shown_slide(), Some(1));
     let got = show.frames.current_source(ctx).expect("the prefetched slide is shown");
     let got = &got.image;
-    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None);
+    let want = render_frame(&doc, 1, ShowState::timeline(&doc, 1), 0, 0.0, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(got.size, want.size);
     assert_eq!(got.pixels, want.pixels);
+}
+
+/// A recording preview reveals recorded ink on the slide clock, not animation time, and
+/// invalidates its cached frame when the cutoff reaches a stroke.
+#[test]
+fn recording_preview_reveals_recorded_ink_on_the_slide_clock() {
+    let session = deckcraft_engine::Session::with_new();
+    let mut doc = (*session.active().unwrap().doc).clone();
+    let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+    slide.shapes.clear();
+    slide.shapes.push(deckcraft_model::Shape {
+        id: ShapeId(70),
+        xfrm: Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 960.0, 540.0)),
+        kind: deckcraft_model::ShapeKind::Ink {
+            strokes: vec![
+                deckcraft_model::InkStroke {
+                    points: vec![(100.0, 100.0, 1.0), (400.0, 100.0, 1.0)],
+                    color: deckcraft_color::Rgba::rgb(0, 0, 0),
+                    width: 24.0,
+                    highlighter: false,
+                    at_ms: Some(0),
+                },
+                deckcraft_model::InkStroke {
+                    points: vec![(100.0, 300.0, 1.0), (400.0, 300.0, 1.0)],
+                    color: deckcraft_color::Rgba::rgb(0, 0, 0),
+                    width: 24.0,
+                    highlighter: false,
+                    at_ms: Some(5000),
+                },
+            ],
+        },
+        ..Default::default()
+    });
+    let doc = std::sync::Arc::new(doc);
+    let size = (160, 90);
+    let h = harness(session, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    show.recording_preview = true;
+    show.slide_start = 0.0;
+    initialize_inline_frames(&mut show, ctx, &h.state().host);
+    let media = crate::media::MediaHost::default();
+    let room = vec2(size.0 as f32, size.1 as f32) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, &crate::camera::CameraHost::default(), ctx, 0.5, &[], room);
+    show.frames.run_inline(16);
+    let got = show.frames.current_source(ctx).expect("frame");
+    let tl = ShowState::timeline(&doc, 0);
+    let early = render_frame(&doc, 0, tl.clone(), 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(500));
+    let late = render_frame(&doc, 0, tl, 0, 0.0, size, vec![], &[], 0, &[], &[], None, Some(5000));
+    assert_eq!(got.image.pixels, early.pixels, "the 5 s stroke is hidden at 0.5 s");
+    assert_ne!(got.image.pixels, late.pixels, "the cache key must change when the stroke becomes due");
 }
 
 fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::host::Host) {
@@ -926,8 +977,8 @@ fn an_animation_frame_over_the_kept_backdrop_matches_a_full_render() {
     let tl = ShowState::timeline(&doc, 0);
     assert!(!tl.is_empty());
     // Half-way through the fade, the star half see-through over the glow.
-    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back));
-    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None);
+    let fast = render_frame(&doc, 0, tl.clone(), 0, 0.25, size, vec![], &[], 0, &[], &[], Some(&back), None);
+    let full = render_frame(&doc, 0, tl, 0, 0.25, size, vec![], &[], 0, &[], &[], None, None);
     assert_eq!(fast.size, full.size);
     let worst =
         fast.pixels.iter().zip(&full.pixels).map(|(a, b)| a.to_array().iter().zip(b.to_array()).map(|(x, y)| x.abs_diff(y)).max().unwrap_or(0)).max();

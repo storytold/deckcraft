@@ -363,7 +363,41 @@ fn render_size(ctx: &Context, doc: &Presentation, pixels: Vec2) -> (u32, u32) {
 }
 
 fn entry_key(doc: &Arc<Presentation>, slide: usize, size: (u32, u32)) -> Key {
-    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0 }
+    Key { slide, step: 0, size, doc: Arc::as_ptr(doc) as usize, hidden: hidden_on_entry(doc, slide), plays: vec![], gif: 0, ink: None }
+}
+
+fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
+    fn walk(shapes: &[deckcraft_model::Shape], cutoff: u32, depth: usize) -> Option<u32> {
+        if depth > 32 {
+            return None;
+        }
+        shapes
+            .iter()
+            .filter_map(|shape| match &shape.kind {
+                deckcraft_model::ShapeKind::Ink { strokes } => strokes.iter().filter_map(|s| s.at_ms).filter(|&at| at > cutoff).min(),
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, cutoff, depth + 1),
+                _ => None,
+            })
+            .min()
+    }
+    doc.slides.get(slide).and_then(|slide| walk(&slide.shapes, cutoff, 0))
+}
+
+fn visible_ink_count(doc: &Presentation, slide: usize, cutoff: u32) -> usize {
+    fn walk(shapes: &[deckcraft_model::Shape], cutoff: u32, depth: usize) -> usize {
+        if depth > 32 {
+            return 0;
+        }
+        shapes
+            .iter()
+            .map(|shape| match &shape.kind {
+                deckcraft_model::ShapeKind::Ink { strokes } => strokes.iter().filter(|s| s.at_ms.is_some_and(|at| at <= cutoff)).count(),
+                deckcraft_model::ShapeKind::Group { children, .. } => walk(children, cutoff, depth + 1),
+                _ => 0,
+            })
+            .sum()
+    }
+    doc.slides.get(slide).map_or(0, |slide| walk(&slide.shapes, cutoff, 0))
 }
 
 fn has_gifs(doc: &Presentation, slide: usize) -> bool {
@@ -399,7 +433,7 @@ pub(crate) fn prepare(
     show.frames.receive_backdrops(ctx, doc);
     let store = show.frames.store(ctx);
     let slide = show.state.slide;
-    let wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
+    let mut wake = gifs.iter().filter(|gif| !gif.paused).map(|gif| gif.next).reduce(f64::min);
     if slide >= doc.slides.len() {
         show.frames.current = None;
         show.frames.shown = None;
@@ -420,6 +454,14 @@ pub(crate) fn prepare(
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
     let times: Vec<_> = gifs.iter().map(|gif| (gif.id, gif.t)).collect();
+    let slide_ms = ((now - show.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX));
+    let ink_until_ms = show.recording_preview.then_some(slide_ms as u32);
+    if let Some(cutoff) = ink_until_ms
+        && let Some(due) = next_ink_due(doc, slide, cutoff)
+    {
+        let delay = ((f64::from(due) - slide_ms) / 1000.0).max(0.0);
+        wake = Some(wake.map_or(delay, |w| w.min(delay)));
+    }
     let key = Key {
         slide,
         step: show.state.step,
@@ -428,6 +470,7 @@ pub(crate) fn prepare(
         hidden: hidden.clone(),
         plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
         gif: crate::media::gif_key(gifs),
+        ink: ink_until_ms.map(|cutoff| visible_ink_count(doc, slide, cutoff)),
     };
     let back_key = BackKey { slide, size, doc: key.doc };
     let frame_key = FrameKey::Frame(key.clone());
@@ -447,8 +490,21 @@ pub(crate) fn prepare(
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
         let backdrop = animating.then(|| show.frames.backdrop(ctx, doc, back_key));
-        let image =
-            render_frame(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &times, render_threads(), &plays, &stamps, backdrop.as_deref());
+        let image = render_frame(
+            doc,
+            slide,
+            tl.clone(),
+            key.step,
+            t,
+            size,
+            hidden.clone(),
+            &times,
+            render_threads(),
+            &plays,
+            &stamps,
+            backdrop.as_deref(),
+            ink_until_ms,
+        );
         put_frame(&store, ctx, frame_key.clone(), doc.clone(), image)
     });
     show.frames.current = Some((frame_key, texture));
@@ -499,7 +555,21 @@ pub(crate) fn prepare(
         };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
         if animating || store.state(ctx, &overlay, overlay.revision()).shown().is_none() {
-            let image = render_overlay(doc, slide, tl.clone(), key.step, t, size, hidden.clone(), &skip, &times, render_threads(), &plays, &stamps);
+            let image = render_overlay(
+                doc,
+                slide,
+                tl.clone(),
+                key.step,
+                t,
+                size,
+                hidden.clone(),
+                &skip,
+                &times,
+                render_threads(),
+                &plays,
+                &stamps,
+                ink_until_ms,
+            );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
         overlays.push(Some(overlay));
@@ -609,7 +679,7 @@ fn prepare_transition(
             key.hidden.clear();
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

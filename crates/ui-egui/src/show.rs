@@ -236,6 +236,8 @@ struct Key {
     plays: Vec<(ShapeId, usize)>,
     /// The frames animated GIFs show.
     gif: u64,
+    /// Recording preview ink cutoff key: the number of timed strokes visible at the cutoff.
+    ink: Option<usize>,
 }
 
 /// What a slide's backdrop was rendered for.
