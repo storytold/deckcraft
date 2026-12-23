@@ -1660,15 +1660,19 @@ pub(crate) fn stage_detached_take(app: &mut SlideApp, show: &mut Show, now: f64)
     let recovery_dir = app.session.recovery_dir.clone();
     for dir in [recovery_dir, Some(std::env::temp_dir())].into_iter().flatten() {
         if let Ok(path) = stage_take_recovery(&dir, show.doc_uid, &show.take_slide_ids, &commands) {
+            clear_pending_slot(&mut show.detached_pending);
             return format!("; the take was kept at {}", path.display());
         }
     }
     let mut pending = PENDING_TAKES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    pending.push(commands.clone());
-    let slot = pending.len() - 1;
+    if let Some(slot) = show.detached_pending.filter(|i| *i < pending.len()) {
+        pending[slot] = commands.clone();
+    } else {
+        pending.push(commands.clone());
+        show.detached_pending = Some(pending.len() - 1);
+    }
     let kept = format!("; no recovery file was written: the take is held only in memory ({} pending)", pending.len());
     drop(pending);
-    show.detached_pending = Some(slot);
     show.detached_recovery = Some((commands, kept.clone()));
     kept
 }

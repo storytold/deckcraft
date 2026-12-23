@@ -903,6 +903,10 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
             failed.push(format!("{id}: a batch cannot undo or redo"));
             continue;
         }
+        if matches!(id, "text.compose" | "text.commit") {
+            failed.push(format!("{id}: a batch cannot begin or commit a text composition"));
+            continue;
+        }
         // The engine rolls a failed command back only at depth 0; an inner one is put back here,
         // so a half-applied command never joins the batch's single undo step.
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));

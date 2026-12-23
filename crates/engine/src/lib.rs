@@ -912,9 +912,16 @@ impl Session {
             }
         }
         if id == "edit.batch" {
-            // Settle a live resize before capturing the batch undo snapshot, so refitted text is
-            // part of the snapshot the command records.
-            self.complete_pointer_drag()?;
+            // Only settle a valid batch: malformed requests must not consume a live resize.
+            let valid = params
+                .get("commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.len() <= 10_000 && commands.iter().all(|c| c.get("id").and_then(Value::as_str).is_some()));
+            if valid {
+                // Settle a live resize before capturing the batch undo snapshot, so refitted text
+                // is part of the snapshot the command records.
+                self.complete_pointer_drag()?;
+            }
         }
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let vertex_kind = self.tool.vertex_kind.clone();

@@ -227,6 +227,10 @@ fn open_capture_into(
                     }
                     spill_f.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(data);
                     if let Ok(mut g) = buf.try_lock() {
+                        if live_cb.load(Ordering::Relaxed) != generation {
+                            spill_f.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                            return;
+                        }
                         let all = std::mem::take(&mut *spill_f.lock().unwrap_or_else(PoisonError::into_inner));
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);
@@ -249,6 +253,10 @@ fn open_capture_into(
                     }
                     spill_i.lock().unwrap_or_else(PoisonError::into_inner).extend(data.iter().map(|s| *s as f32 / i16::MAX as f32));
                     if let Ok(mut g) = buf.try_lock() {
+                        if live_cb.load(Ordering::Relaxed) != generation {
+                            spill_i.lock().unwrap_or_else(PoisonError::into_inner).clear();
+                            return;
+                        }
                         let all = std::mem::take(&mut *spill_i.lock().unwrap_or_else(PoisonError::into_inner));
                         if g.samples.len() + all.len() / channels.max(1) > cap {
                             full.store(true, Ordering::Relaxed);

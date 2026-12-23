@@ -169,6 +169,7 @@ impl SlideApp {
         }
         let input_time = frame::clock(ctx);
         let show_time = show.hidden_logic_time(input_time, now);
+        crate::show::observe_mic_start(&mut show, self.services.mic.as_deref(), show_time);
         // A hidden timed advance must not leave the departing slide's audio to be attributed to
         // the landing slide: flush and move the owner as visible navigation does.
         show.flush_hidden_narration(&mut self.services.mic);
