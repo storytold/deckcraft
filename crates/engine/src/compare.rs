@@ -189,6 +189,8 @@ struct Media<'a> {
     cur: HashMap<MediaId, (&'a [u8], bool)>,
     rev: HashMap<MediaId, (&'a [u8], bool)>,
     same: HashMap<(MediaId, MediaId), bool>,
+    cur_owners: HashMap<MediaId, usize>,
+    rev_owners: HashMap<MediaId, usize>,
 }
 
 impl<'a> Media<'a> {
@@ -201,7 +203,12 @@ impl<'a> Media<'a> {
             }
             m
         };
-        Media { cur: index(cur), rev: index(rev), same: HashMap::new() }
+        let owners = |p: &Presentation| {
+            let mut counts = HashMap::new();
+            crate::media_refs::visit_presentation(p, &mut |id| *counts.entry(*id).or_insert(0) += 1);
+            counts
+        };
+        Media { cur: index(cur), rev: index(rev), same: HashMap::new(), cur_owners: owners(cur), rev_owners: owners(rev) }
     }
     /// Whether the pictures (by media id, `None` for a shape that is not a picture) differ.
     fn differ(&mut self, a: Option<MediaId>, b: Option<MediaId>) -> bool {
@@ -215,7 +222,7 @@ impl<'a> Media<'a> {
 
 /// A shape without shape IDs or owned-part identities, plus the owned bytes in reference order.
 /// Accepting a retained object gives its tags a fresh ID, which alone is not a revision.
-fn plain_shape<'a>(s: &Shape, media: &HashMap<MediaId, (&'a [u8], bool)>) -> (Shape, Vec<&'a [u8]>) {
+fn plain_shape<'a>(s: &Shape, media: &HashMap<MediaId, (&'a [u8], bool)>, owners: &HashMap<MediaId, usize>) -> (Shape, Vec<(&'a [u8], usize)>) {
     let mut c = s.clone();
     fn rec(shapes: &mut [Shape]) {
         for s in shapes {
@@ -229,7 +236,7 @@ fn plain_shape<'a>(s: &Shape, media: &HashMap<MediaId, (&'a [u8], bool)>) -> (Sh
     let mut owned = Vec::new();
     crate::media_refs::visit_mut::shapes(std::slice::from_mut(&mut c), &mut |id| {
         if let Some((bytes, true)) = media.get(id) {
-            owned.push(*bytes);
+            owned.push((*bytes, owners.get(id).copied().unwrap_or(0)));
             *id = MediaId(0);
         }
     });
@@ -286,7 +293,7 @@ fn shape_details(ca: Option<&Ctx>, a: &Shape, cb: Option<&Ctx>, b: &Shape, media
     }
     // Anything the checks above do not cover (alt text, hidden, a link…) is reported too, also
     // beside them: the fields they compared are left out of this comparison.
-    let ((mut x, x_owned), (mut y, y_owned)) = (plain_shape(a, &media.cur), plain_shape(b, &media.rev));
+    let ((mut x, x_owned), (mut y, y_owned)) = (plain_shape(a, &media.cur, &media.cur_owners), plain_shape(b, &media.rev, &media.rev_owners));
     for z in [&mut x, &mut y] {
         z.text = None;
         z.xfrm = None;
@@ -300,7 +307,12 @@ fn shape_details(ca: Option<&Ctx>, a: &Shape, cb: Option<&Ctx>, b: &Shape, media
         x.kind = ShapeKind::Shape;
         y.kind = ShapeKind::Shape;
     }
-    if x != y || x_owned != y_owned {
+    // Independent ownership is already at least as safe as a legacy revised deck that shares
+    // tags. Do detect a revision that repairs sharing, without making adoption's fresh owned
+    // copies compare forever against a shared source.
+    let owned_changed = x_owned.len() != y_owned.len()
+        || x_owned.iter().zip(&y_owned).any(|((a, owners_a), (b, owners_b))| a != b || (*owners_a > 1 && *owners_b == 1));
+    if x != y || owned_changed {
         what.push("properties");
     }
     if !what.is_empty() {
@@ -386,6 +398,9 @@ fn max_shape_id(shapes: &[Shape], m: &mut u32) {
 /// object id and cannot take the slide without duplicating ids (#407).
 pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacing: Option<SlideId>) -> crate::Result<Slide> {
     let mut sl = slide.clone();
+    // Reserve the entire revised namespace, not just this slide: a fresh tags copy must
+    // not consume the ID of ordinary media or shapes accepted on a later slide.
+    doc.next_id = rev.media.iter().fold(doc.next_id.max(rev.next_id), |max, m| max.max(m.id.0));
     // Media.
     let mut media_map: HashMap<MediaId, MediaId> = HashMap::new();
     // Both decks' media by id (the first item with an id wins, as in `Presentation::media`),
@@ -414,7 +429,7 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
                 continue;
             }
             match doc_at.get(&id).and_then(|&i| doc.media.get(i)) {
-                Some(x) if x.data == m.data => {}
+                Some(x) if !crate::media_refs::is_owned(x) && x.content_type.eq_ignore_ascii_case(&m.content_type) && x.data == m.data => {}
                 None => {
                     // Keeps the revision's id, so later ids must start past it.
                     doc_at.insert(id, doc.media.len());
@@ -423,9 +438,7 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
                 }
                 Some(_) => {
                     let before = doc.media.len();
-                    let new = doc
-                        .add_media(&m.name, &m.content_type, m.data.as_ref().clone())
-                        .ok_or_else(|| crate::cmd::bad("review.accept", crate::cmd::NO_ID_SPACE))?;
+                    let new = crate::media_refs::import_ordinary("review.accept", doc, m)?;
                     if doc.media.len() > before {
                         doc_at.entry(new).or_insert(before);
                     }
@@ -527,9 +540,15 @@ pub fn accept(doc: &mut Presentation, rev: &Presentation, change: &Change) -> cr
         ChangeKind::Changed => {
             let Some(b) = change.revised.and_then(|r| rev.slides.get(r)).cloned() else { return Ok(None) };
             let Some(id) = doc.slides.get(change.slide).map(|s| s.id) else { return Ok(None) };
+            let old_owned: HashSet<_> = crate::media_refs::slide_media(&doc.slides[change.slide])
+                .into_iter()
+                .filter(|id| doc.media(*id).is_some_and(crate::media_refs::is_owned))
+                .collect();
             let sl = adopt(doc, rev, &b, Some(id))?;
             let Some(slot) = doc.slides.get_mut(change.slide) else { return Ok(None) };
             *slot = Arc::new(sl);
+            let used: HashSet<_> = crate::media_refs::presentation_media(doc).into_iter().collect();
+            doc.media.retain(|m| !old_owned.contains(&m.id) || used.contains(&m.id));
             Ok(Some(change.slide))
         }
         ChangeKind::Inserted => {

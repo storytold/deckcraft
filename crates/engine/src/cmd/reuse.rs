@@ -513,7 +513,7 @@ fn copy_media(cmd: &str, doc: &mut Presentation, src: &Presentation, used: &[Med
         let new = if m.link.is_some() || media_refs::is_owned(m) {
             media_refs::copy_item(cmd, doc, m.clone())?
         } else {
-            doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?
+            media_refs::import_ordinary(cmd, doc, m)?
         };
         map.insert(id, new);
     }

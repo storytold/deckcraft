@@ -304,6 +304,7 @@ fn remap_media(map: &HashMap<MediaId, MediaId>) -> impl FnMut(&mut MediaId) + '_
 /// ordinary media keeps its existing ID unless another deck uses that ID for different bytes.
 fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deckcraft_model::MediaItem]) -> Result<HashMap<MediaId, MediaId>> {
     let mut map = HashMap::new();
+    doc.next_id = media.iter().fold(doc.next_id, |max, m| max.max(m.id.0));
     for m in media {
         if crate::media_refs::is_owned(m) {
             map.insert(m.id, crate::media_refs::copy_item(cmd, doc, m.clone())?);
@@ -315,9 +316,9 @@ fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deck
                 doc.media.push(m.clone());
                 doc.next_id = doc.next_id.max(m.id.0);
             }
-            Some(x) if x.data == m.data => {}
+            Some(x) if !crate::media_refs::is_owned(x) && x.content_type.eq_ignore_ascii_case(&m.content_type) && x.data == m.data => {}
             Some(_) => {
-                let id = doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
+                let id = crate::media_refs::import_ordinary(cmd, doc, m)?;
                 map.insert(m.id, id);
             }
         }

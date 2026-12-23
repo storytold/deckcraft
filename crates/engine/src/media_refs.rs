@@ -27,6 +27,15 @@ pub(crate) fn copy_item(cmd: &str, doc: &mut Presentation, mut item: MediaItem) 
     Ok(id)
 }
 
+/// Reuse ordinary parts only with matching type and bytes, never an owned tags part.
+pub(crate) fn import_ordinary(cmd: &str, doc: &mut Presentation, item: &MediaItem) -> crate::Result<MediaId> {
+    if let Some(existing) = doc.media.iter().find(|m| !is_owned(m) && m.content_type.eq_ignore_ascii_case(&item.content_type) && m.data == item.data)
+    {
+        return Ok(existing.id);
+    }
+    copy_item(cmd, doc, item.clone())
+}
+
 /// Duplicate only ownership-sensitive parts referenced by content copied within a document.
 /// Ordinary image/media IDs are deliberately left alone.
 pub(crate) fn duplicate_owned(cmd: &str, doc: &mut Presentation, used: &[MediaId]) -> crate::Result<HashMap<MediaId, MediaId>> {

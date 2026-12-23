@@ -9823,6 +9823,126 @@ mod owned_tags_copy {
     }
 
     #[test]
+    fn alt_drag_duplicate_owns_tags() {
+        let (mut s, ids, image) = fixture(false);
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        let alt = |kind, x, y| crate::tools::PointerEvent { mods: crate::tools::Mods { alt: true, ..Default::default() }, ..super::tev(kind, x, y) };
+        s.pointer(alt(crate::tools::PointerKind::Down, 60.0, 60.0)).unwrap();
+        s.pointer(alt(crate::tools::PointerKind::Drag, 90.0, 90.0)).unwrap();
+        s.pointer(alt(crate::tools::PointerKind::Up, 90.0, 90.0)).unwrap();
+        assert_owners(&s, 4, image);
+    }
+
+    #[test]
+    fn paste_keeps_identical_ordinary_xml_separate_from_owned_tags() {
+        let (mut s, ids, _) = fixture(false);
+        let ordinary = s
+            .edit(|doc, _| {
+                let ordinary = MediaId(doc.alloc_id().unwrap());
+                doc.media.push(MediaItem {
+                    id: ordinary,
+                    name: "ordinary.xml".into(),
+                    content_type: "application/xml".into(),
+                    data: Arc::new(TAGS.to_vec()),
+                    link: None,
+                });
+                let ShapeKind::Opaque { parts, .. } = &mut Arc::make_mut(&mut doc.slides[0]).shapes[0].kind else { panic!("opaque fixture") };
+                parts.push(("rId3".into(), "urn:original-ordinary".into(), ordinary));
+                Ok(ordinary)
+            })
+            .unwrap();
+        s.execute("edit.select", &json!({"ids": ids})).unwrap();
+        s.execute("edit.copy", &json!({})).unwrap();
+        s.execute("file.new", &json!({})).unwrap();
+        // Force both the direct-ID collision and the deduplication fallback against tags.
+        s.edit(|doc, _| {
+            doc.media.push(MediaItem {
+                id: ordinary,
+                name: "existing-tag.xml".into(),
+                content_type: TAGS_TYPE.into(),
+                data: Arc::new(TAGS.to_vec()),
+                link: None,
+            });
+            doc.next_id = doc.next_id.max(ordinary.0);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("edit.paste", &json!({})).unwrap();
+        let doc = &s.doc().unwrap().doc;
+        let parts = doc.slides[0]
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.kind {
+                ShapeKind::Opaque { parts, .. } if parts.iter().any(|(_, rel, _)| rel == "urn:original-ordinary") => Some(parts),
+                _ => None,
+            })
+            .unwrap();
+        let ordinary = parts.iter().find(|(_, rel, _)| rel == "urn:original-ordinary").unwrap().2;
+        assert_eq!(doc.media(ordinary).unwrap().content_type, "application/xml");
+        assert_eq!(doc.media(ordinary).unwrap().data.as_slice(), TAGS);
+        assert!(parts.iter().filter(|(_, rel, _)| rel == TAGS_REL).all(|(_, _, id)| *id != ordinary));
+    }
+
+    #[test]
+    fn compare_detects_repair_of_shared_tag_ownership() {
+        let (mut s, _, _) = fixture(false);
+        let revised = s.doc().unwrap().doc.as_ref().clone();
+        let tags = tag_ids(&revised);
+        s.edit(|doc, _| {
+            let ShapeKind::Opaque { parts, .. } = &mut Arc::make_mut(&mut doc.slides[0]).shapes[1].kind else { panic!("opaque fixture") };
+            parts[0].2 = tags[0];
+            Ok(())
+        })
+        .unwrap();
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        s.execute("review.compare", &json!({"name": "repaired.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        assert!(!s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+        let tags = tag_ids(&s.doc().unwrap().doc);
+        assert_ne!(tags[0], tags[1]);
+    }
+
+    #[test]
+    fn compare_accept_of_legacy_cross_slide_shared_tags_still_settles() {
+        let (mut s, _, _) = fixture(false);
+        s.execute("slide.duplicate", &json!({})).unwrap();
+        s.edit(|doc, _| {
+            let shared = tag_ids(doc)[0];
+            let ShapeKind::Opaque { parts, .. } = &mut Arc::make_mut(&mut doc.slides[1]).shapes[0].kind else { panic!("opaque fixture") };
+            parts[0].2 = shared;
+            Ok(())
+        })
+        .unwrap();
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        Arc::make_mut(&mut revised.slides[0]).notes = deckcraft_model::text::TextBody::from_text("Accept a legacy shared owner");
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        s.execute("review.compare", &json!({"name": "legacy-shared.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+        let tags = tag_ids(&s.doc().unwrap().doc);
+        assert_ne!(tags[0], tags[2], "adoption must not reintroduce legacy cross-slide sharing");
+    }
+
+    #[test]
+    fn compare_accept_reserves_later_slides_media_and_prunes_replaced_tags() {
+        let (mut s, _, _) = fixture(false);
+        s.execute("slide.duplicate", &json!({})).unwrap();
+        let mut revised = s.doc().unwrap().doc.as_ref().clone();
+        Arc::make_mut(&mut revised.slides[0]).notes = deckcraft_model::text::TextBody::from_text("First slide revised");
+        let preview = revised.add_media("later.xml", "application/xml", b"new ordinary preview".to_vec()).unwrap();
+        let ShapeKind::Opaque { preview: slot, .. } = &mut Arc::make_mut(&mut revised.slides[1]).shapes[0].kind else { panic!("opaque fixture") };
+        *slot = Some(preview);
+        let old_tags = tag_ids(&s.doc().unwrap().doc);
+        let bytes = deckcraft_format::save(&revised).unwrap();
+        s.execute("review.compare", &json!({"name": "two-slides.deckcraft", "data": cmd::base64_encode(&bytes)})).unwrap();
+        s.execute("review.accept", &json!({"all": true})).unwrap();
+        assert!(s.execute("review.revisions", &json!({})).unwrap()["changes"].as_array().unwrap().is_empty());
+        assert!(old_tags.iter().all(|id| s.doc().unwrap().doc.media(*id).is_none()));
+        assert_eq!(s.doc().unwrap().doc.media(preview).unwrap().data.as_slice(), b"new ordinary preview");
+    }
+
+    #[test]
     fn compare_new_preview_does_not_collide_with_copied_tag_ids() {
         let (mut s, _, _) = fixture(false);
         let mut revised = s.doc().unwrap().doc.as_ref().clone();
