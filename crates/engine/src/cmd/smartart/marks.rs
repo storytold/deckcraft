@@ -183,7 +183,13 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     // The language comes from the nearest letter or digit kept on either side: punctuation or a
     // space left over is no neighbour to take one from.
     let letter = |c: &char| c.is_alphanumeric();
-    let neighbour = old[..head].iter().rposition(letter).or_else(|| old[m - tail..].iter().position(letter).map(|k| m - tail + k));
+    // The nearer side wins, the left one on a tie.
+    let left = old[..head].iter().rposition(letter);
+    let right = old[m - tail..].iter().position(letter).map(|k| m - tail + k);
+    let neighbour = match (left, right) {
+        (Some(l), Some(r)) => Some(if r - (m - tail) < head - 1 - l { r } else { l }),
+        _ => left.or(right),
+    };
     let mut typed = neighbour.and_then(|k| marks.get(k)).map(|p| (*p).clone()).unwrap_or_default();
     // Characters of the replaced words that are still there: half or more makes it a correction.
     let replaced = head..m - tail;
@@ -331,6 +337,21 @@ mod tests {
         let runs = [("Hello", gb()), (" ", RunProps::default()), ("world", gb())];
         assert_eq!(typed(&runs, "Hi world").1, "Hi.world");
         assert_eq!(typed(&runs, "Hello there").1, "Hello.there");
+    }
+
+    #[test]
+    fn replaced_words_take_the_language_of_the_nearer_letter() {
+        let (gb, fr) = (|| lang("en-GB", RunProps::default()), || lang("fr-FR", RunProps::default()));
+        let spoken = |gap: &str, new: &str| {
+            let runs: Runs = vec![("A".into(), gb()), (gap.into(), RunProps::default()), ("B".into(), fr())];
+            let chars: Vec<char> = new.chars().collect();
+            let at = chars.iter().position(|c| *c == 'n').unwrap_or_default();
+            char_marks(&runs, &chars).get(at).and_then(|p| p.lang.clone())
+        };
+        assert_eq!(spoken("   old ", "A   new B"), fr().lang);
+        assert_eq!(spoken(" old   ", "A new   B"), gb().lang);
+        // A tie goes to the left.
+        assert_eq!(spoken(" old ", "A new B"), gb().lang);
     }
 
     #[test]
