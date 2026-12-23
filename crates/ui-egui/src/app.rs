@@ -422,6 +422,7 @@ impl SlideApp {
         }
         // AutoRecover writes the app's own folder, also while an agent's input is handled.
         deckcraft_engine::file_access::unconfined(|| self.autosave_if_due(ctx));
+        crate::panels::animation::drop_stale_pick(self);
         self.tick_media_clock();
         self.tick_hidden_show(ctx, web_time::Instant::now());
         // Hidden authored cues can start a voice after the media clock was ticked.

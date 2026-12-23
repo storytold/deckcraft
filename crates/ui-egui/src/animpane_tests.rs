@@ -371,3 +371,33 @@ fn delete_after_a_move_removes_only_the_moved_effect() {
     assert_eq!(effects(&h), ["fade", "zoom", "spin"]);
     assert_eq!(shape_count(&h), shapes);
 }
+
+#[test]
+fn removing_during_a_text_edit_leaves_no_shape_selected() {
+    let mut h = four_effects();
+    let id = h.state().session.active().unwrap().selection.shapes[0].0;
+    h.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    h.run_steps(2);
+    click_row(&mut h, 2, egui::PointerButton::Secondary);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert!(h.state().session.active().unwrap().selection.shapes.is_empty());
+}
+
+#[test]
+fn a_pick_made_before_the_pane_was_hidden_does_not_come_back() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    let id = h.state().session.active().unwrap().selection.shapes[0].0;
+    h.state_mut().run("view.pane", json!({"pane": "animation", "toggle": true})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").is_none(), "pane hidden");
+    h.state_mut().session.execute("edit.deselect", &json!({})).unwrap();
+    h.run_steps(2);
+    h.state_mut().session.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    h.run_steps(2);
+    h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
+    h.run_steps(3);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "spin"]);
+}

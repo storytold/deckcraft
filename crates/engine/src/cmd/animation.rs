@@ -389,7 +389,7 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `indices`: the effects to act on, as positions in the slide's sequence.
 fn indices_param(p: &Value, cmd: &str) -> Result<Option<HashSet<usize>>> {
-    let Some(v) = p.get("indices") else { return Ok(None) };
+    let Some(v) = p.get("indices").filter(|v| !v.is_null()) else { return Ok(None) };
     v.as_array()
         .filter(|list| !list.is_empty())
         .and_then(|list| list.iter().map(|i| i.as_u64().and_then(|i| usize::try_from(i).ok())).collect())
@@ -848,6 +848,9 @@ mod tests {
             assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before, "{bad_indices}");
         }
         assert!(s.execute("animation.remove", &json!({"index": 0, "indices": [1]})).is_err());
+        // `null` is a missing key, as for `index`.
+        s.execute("animation.remove", &json!({"index": 0, "indices": null})).unwrap();
+        s.execute("edit.undo", &json!({})).unwrap();
         s.execute("animation.remove", &json!({"indices": [2, 0, 0]})).unwrap();
         assert_eq!(s.execute("animation.get", &json!({})).unwrap(), json!([before[1].clone()]));
         s.execute("edit.undo", &json!({})).unwrap();

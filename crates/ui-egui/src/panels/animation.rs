@@ -65,8 +65,25 @@ impl DisplayOrder<usize> for Rows {
 
 impl ItemSource<usize> for Rows {}
 
+/// Drops a pick that no longer matches the document. It also runs every frame while the pane is
+/// hidden: once outdated a pick is gone, and going back to the same object selection must not
+/// revive it.
+pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
+    let Some(p) = &app.anim_pane.picked else { return };
+    let current = app.session.active().is_some_and(|st| {
+        st.uid == p.doc
+            && st.selection.slide == p.slide
+            && st.selection.shapes == p.shapes
+            && st.current_slide().is_some_and(|s| effect_ids(&s.animations) == p.effects)
+    });
+    if !current {
+        app.anim_pane.picked = None;
+    }
+}
+
 /// Render the animation pane and route its controls through registered commands.
 pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
+    drop_stale_pick(app);
     let Some(st) = app.session.active() else { return };
     let Some(slide) = st.current_slide() else { return };
     let uid = st.uid;
@@ -74,9 +91,6 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     let anims = slide.animations.clone();
     let tl = deckcraft_anim::Timeline::new(slide, st.doc.slide_size.width, st.doc.slide_size.height);
     let bars = animtimeline::bars(anims.len(), &tl.effects());
-    let effects = effect_ids(&anims);
-    // Once outdated a pick is gone: going back to the same object selection must not revive it.
-    app.anim_pane.picked.take_if(|p| p.doc != uid || p.slide != slide_index || p.effects != effects || p.shapes != st.selection.shapes);
     let rows = app.anim_pane.picked.as_ref().map(|p| p.rows.clone()).unwrap_or_else(|| {
         let items: Vec<usize> = anims.iter().enumerate().filter(|(_, a)| st.selection.shapes.contains(&a.shape)).map(|(i, _)| i).collect();
         let anchor = items.first().copied();
@@ -224,11 +238,11 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     }
     if changed {
         next.items.retain(|&i| i < anims.len());
-        pick(app, uid, slide_index, &anims, next);
+        pick(app, uid, slide_index, &anims, next.clone());
     }
     // The selected rows, not the list's cursor: Ctrl+click may have left the cursor on a dropped row.
     if delete {
-        remove(app, &selected);
+        remove(app, &next.items);
     }
     if let Some(request) = out.menu.filter(|request| request.key < anims.len()) {
         let i = request.key;
@@ -260,11 +274,8 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: S
             ids.push(a.shape.0);
         }
     }
-    if ids.is_empty() {
-        run(app, "edit.deselect", json!({}));
-    } else {
-        run(app, "edit.select", json!({"ids": ids}));
-    }
+    // Also with no ids: `edit.deselect` would keep the shape of an open text edit selected.
+    run(app, "edit.select", json!({"ids": ids}));
     let Some(st) = app.session.active() else { return };
     let shapes = st.selection.shapes.clone();
     app.anim_pane.picked = Some(Picked { doc, slide, effects: effect_ids(anims), shapes, rows });
@@ -289,5 +300,6 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
     run(app, "animation.remove", json!({"indices": rows}));
     // A selected object stands for all its effects, so a second Delete would take ones never picked
     // (or, with the list gone, the object itself).
-    run(app, "edit.deselect", json!({}));
+    // Not `edit.deselect`: during a text edit that selects the edited shape instead.
+    run(app, "edit.select", json!({"ids": []}));
 }
