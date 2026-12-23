@@ -2458,7 +2458,8 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
 mod tests {
     use super::*;
     use craft_pptx::style::{FillOverlay, PictureFill};
-    use craft_pptx::{Background, Cell, Effects, Fill, MediaId, MediaItem, Row, Shape, ShapeKind, Slide, Table, TextBody};
+    use craft_pptx::table::Row;
+    use craft_pptx::{Background, Cell, Effects, Fill, MediaId, MediaItem, Shape, ShapeKind, Slide, Table, TextBody};
 
     const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='red'/></svg>";
 
