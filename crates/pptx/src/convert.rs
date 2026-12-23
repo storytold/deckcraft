@@ -241,38 +241,49 @@ fn picture_prefer_vector(fill: &mut cd_style::PictureFill, vectors: &Vectors) {
     }
 }
 
-fn fill_prefer_vector(fill: &mut Option<cd_style::Fill>, vectors: &Vectors) {
-    if let Some(cd_style::Fill::Picture(p)) = fill {
+fn fill_prefer_vector(fill: &mut cd_style::Fill, vectors: &Vectors) {
+    if let cd_style::Fill::Picture(p) = fill {
         picture_prefer_vector(p, vectors);
     }
 }
 
-fn text_prefer_vectors(text: &mut Option<craft_pptx::TextBody>, vectors: &Vectors) {
-    let Some(text) = text else { return };
+fn optional_fill_prefer_vector(fill: &mut Option<cd_style::Fill>, vectors: &Vectors) {
+    if let Some(fill) = fill {
+        fill_prefer_vector(fill, vectors);
+    }
+}
+
+fn text_body_prefer_vectors(text: &mut craft_pptx::TextBody, vectors: &Vectors) {
     for paragraph in &mut text.paragraphs {
         for run in &mut paragraph.runs {
-            fill_prefer_vector(&mut run.props.fill, vectors);
+            optional_fill_prefer_vector(&mut run.props.fill, vectors);
         }
+    }
+}
+
+fn text_prefer_vectors(text: &mut Option<craft_pptx::TextBody>, vectors: &Vectors) {
+    if let Some(text) = text {
+        text_body_prefer_vectors(text, vectors);
     }
 }
 
 fn table_prefer_vectors(table: &mut craft_pptx::table::Table, vectors: &Vectors) {
     for row in &mut table.rows {
         for cell in &mut row.cells {
-            fill_prefer_vector(&mut cell.fill, vectors);
-            text_prefer_vectors(&mut Some(cell.text.clone()), vectors);
+            optional_fill_prefer_vector(&mut cell.fill, vectors);
+            text_body_prefer_vectors(&mut cell.text, vectors);
         }
     }
 }
 
 fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
     for shape in shapes {
-        fill_prefer_vector(&mut shape.fill, vectors);
+        optional_fill_prefer_vector(&mut shape.fill, vectors);
         if let Some(line) = &mut shape.line {
-            fill_prefer_vector(&mut line.fill, vectors);
+            optional_fill_prefer_vector(&mut line.fill, vectors);
         }
         if let Some(overlay) = shape.effects.as_mut().and_then(|e| e.fill_overlay.as_mut()) {
-            fill_prefer_vector(&mut Some(overlay.fill.clone()), vectors);
+            fill_prefer_vector(&mut overlay.fill, vectors);
         }
         text_prefer_vectors(&mut shape.text, vectors);
         match &mut shape.kind {
@@ -286,7 +297,7 @@ fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
 
 fn background_prefer_vectors(background: &mut Option<craft_pptx::Background>, vectors: &Vectors) {
     if let Some(craft_pptx::Background::Fill { fill }) = background {
-        fill_prefer_vector(&mut Some(fill.clone()), vectors);
+        fill_prefer_vector(fill, vectors);
     }
 }
 
@@ -2440,5 +2451,66 @@ pub(crate) fn pres_from_craft(p: craft_pptx::Presentation) -> deckcraft_model::P
             .collect(),
         guides: p.guides.into_iter().map(|g| deckcraft_model::DrawGuide { vertical: g.vertical, pos: g.pos }).collect(),
         raw_ext: p.raw_ext,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_pptx::style::{FillOverlay, PictureFill};
+    use craft_pptx::{Background, Cell, Effects, Fill, MediaId, MediaItem, Row, Shape, ShapeKind, Slide, Table, TextBody};
+
+    const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4' fill='red'/></svg>";
+
+    fn pic(media: u32, svg: Option<u32>) -> Fill {
+        Fill::Picture(PictureFill { media: MediaId(media), svg: svg.map(MediaId), ..Default::default() })
+    }
+
+    fn text_with(fill: Fill) -> TextBody {
+        let mut body = TextBody::from_text("x");
+        if let Some(p) = body.paragraphs.first_mut()
+            && let Some(r) = p.runs.first_mut()
+        {
+            r.props.fill = Some(fill);
+        }
+        body
+    }
+
+    fn imported_presentation() -> craft_pptx::Presentation {
+        let mut table = Table::default();
+        table.rows.push(Row {
+            cells: vec![Cell { fill: Some(pic(5, Some(7))), text: text_with(pic(6, Some(7))), ..Default::default() }],
+            ..Default::default()
+        });
+        let shape = Shape {
+            kind: ShapeKind::Table(table),
+            effects: Some(Effects { fill_overlay: Some(FillOverlay { blend: "over".into(), fill: pic(5, Some(7)) }), ..Default::default() }),
+            ..Default::default()
+        };
+        let slide = Slide { background: Some(Background::Fill { fill: pic(5, Some(7)) }), shapes: vec![shape], ..Default::default() };
+        let media = vec![
+            MediaItem { id: MediaId(5), name: "logo.png".into(), content_type: "image/png".into(), data: Arc::new(vec![1]), link: None },
+            MediaItem { id: MediaId(6), name: "text.png".into(), content_type: "image/png".into(), data: Arc::new(vec![1]), link: None },
+            MediaItem { id: MediaId(7), name: "logo.svg".into(), content_type: "image/svg+xml".into(), data: Arc::new(SVG.to_vec()), link: None },
+        ];
+        craft_pptx::Presentation { media, slides: vec![Arc::new(slide)], ..Default::default() }
+    }
+
+    #[test]
+    fn imported_vectors_replace_the_raster_in_backgrounds_tables_and_overlays() {
+        let mut p = imported_presentation();
+        prefer_vectors(&mut p);
+        let slide = Arc::make_mut(&mut p.slides[0]);
+        let Some(Background::Fill { fill }) = &slide.background else { panic!("background") };
+        assert!(matches!(fill, Fill::Picture(pf) if pf.media == MediaId(7)), "a background switches to its vector");
+        let Some(Effects { fill_overlay: Some(overlay), .. }) = &slide.shapes[0].effects else { panic!("overlay") };
+        assert!(matches!(&overlay.fill, Fill::Picture(pf) if pf.media == MediaId(7)), "a fill overlay switches to its vector");
+        let ShapeKind::Table(t) = &slide.shapes[0].kind else { panic!("table") };
+        let cell = &t.rows[0].cells[0];
+        assert!(matches!(cell.fill.as_ref(), Some(Fill::Picture(pf)) if pf.media == MediaId(7)), "a cell fill switches to its vector");
+        assert!(
+            matches!(cell.text.paragraphs[0].runs[0].props.fill.as_ref(), Some(Fill::Picture(pf)) if pf.media == MediaId(7)),
+            "cell text switches to its vector"
+        );
     }
 }

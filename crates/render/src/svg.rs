@@ -53,14 +53,16 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             ctx.set_fill_rule(if clip.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
             ctx.push_clip_layer(&c);
         }
-        if let Some(f) = &it.fill {
-            set_paint(&mut ctx, f, m);
+        if let Some(f) = &it.fill
+            && set_paint(&mut ctx, f, m)
+        {
             ctx.set_fill_rule(if it.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
             ctx.fill_path(&path);
             ctx.reset_paint_transform();
         }
-        if let Some((c, pen)) = &it.stroke {
-            set_paint(&mut ctx, c, m);
+        if let Some((c, pen)) = &it.stroke
+            && set_paint(&mut ctx, c, m)
+        {
             ctx.set_stroke(pen_at(pen, k, &path));
             ctx.stroke_path(&path);
             ctx.reset_paint_transform();
@@ -119,13 +121,19 @@ fn layout(svg: &Svg, side: u32) -> (u16, u16, Affine) {
 
 /// Paint one shape's fill or stroke: a solid colour, or a gradient laid out the way the picture
 /// declared it. The reader hands gradients over in user units, so `m` maps them to pixels.
-fn set_paint(ctx: &mut RenderContext, paint: &Paint, m: Affine) {
+/// `false` when there is nothing to paint (a gradient without stops), so the shape is skipped
+/// rather than drawn with the previous shape's paint.
+fn set_paint(ctx: &mut RenderContext, paint: &Paint, m: Affine) -> bool {
     match paint {
-        Paint::Solid(c) => ctx.set_paint(peniko::Color::from_rgba8(c.r, c.g, c.b, c.a)),
+        Paint::Solid(c) => {
+            ctx.set_paint(peniko::Color::from_rgba8(c.r, c.g, c.b, c.a));
+            true
+        }
         Paint::Gradient(g) => {
-            let Some(grad) = peniko_gradient(g) else { return };
+            let Some(grad) = peniko_gradient(g) else { return false };
             ctx.set_paint(grad);
             ctx.set_paint_transform(m * g.transform);
+            true
         }
     }
 }
@@ -207,6 +215,17 @@ mod tests {
         let green = img.get_pixel(25, 5);
         assert!(overlap[0] < 10, "no red under the green: {overlap:?}");
         assert!(overlap[1] > 245 && (i16::from(overlap[3]) - i16::from(green[3])).abs() <= 2, "overlap {overlap:?}, green alone {green:?}");
+    }
+
+    #[test]
+    fn an_empty_gradient_paints_nothing() {
+        let img = rasterize(
+            b"<svg width='20' height='10' viewBox='0 0 20 10'><defs><linearGradient id='empty'/></defs><rect width='10' height='10' fill='#ff0000'/><rect x='10' width='10' height='10' fill='url(#empty)'/></svg>",
+            20,
+        )
+        .expect("draws");
+        assert!(img.get_pixel(5, 5)[0] > 200, "the solid shape paints");
+        assert_eq!(img.get_pixel(15, 5)[3], 0, "a gradient without stops paints nothing, not the previous colour");
     }
 
     #[test]

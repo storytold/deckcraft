@@ -338,7 +338,8 @@ impl Build {
         let first = self.items.len();
         let saved = self.clips.len();
         if let Some(clip) = group.clip_path() {
-            self.push_clip(clip);
+            let base = affine(group.abs_transform());
+            self.push_clip(clip, base);
         }
         for node in group.children() {
             match node {
@@ -358,14 +359,17 @@ impl Build {
         self.clips.truncate(saved);
     }
 
-    /// Add a clip path, with the clip it nests inside, to the clips in force.
-    fn push_clip(&mut self, clip: &usvg::ClipPath) {
+    /// Add a clip path, with the clip it nests inside, to the clips in force. `parent` is the
+    /// transform of the element referencing the clip; a clip subroot's own transforms do not
+    /// include it, nor the `clipPath`'s own `transform`.
+    fn push_clip(&mut self, clip: &usvg::ClipPath, parent: Affine) {
+        let base = parent * affine(clip.transform());
         if let Some(inner) = clip.clip_path() {
-            self.push_clip(inner);
+            self.push_clip(inner, base);
         }
         let before = self.clips.len();
         for node in clip.root().children() {
-            self.clip_geometry(node);
+            self.clip_geometry(node, base);
         }
         // `clips` intersect, but the shapes of one clip path are a union: leave it to the
         // rasterizer rather than clip the picture down to their overlap.
@@ -375,23 +379,23 @@ impl Build {
         }
     }
 
-    fn clip_geometry(&mut self, node: &usvg::Node) {
+    fn clip_geometry(&mut self, node: &usvg::Node, base: Affine) {
         match node {
             usvg::Node::Group(g) => {
                 for child in g.children() {
-                    self.clip_geometry(child);
+                    self.clip_geometry(child, base);
                 }
             }
             usvg::Node::Path(p) => {
                 if let Some(mut path) = to_bez(p.data()) {
-                    path.apply_affine(affine(p.abs_transform()));
+                    path.apply_affine(base * affine(p.abs_transform()));
                     let even_odd = p.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
                     self.clips.push(Clip { path, even_odd });
                 }
             }
             usvg::Node::Text(t) => {
                 for child in t.flattened().children() {
-                    self.clip_geometry(child);
+                    self.clip_geometry(child, base);
                 }
             }
             usvg::Node::Image(_) => {}
@@ -463,7 +467,10 @@ impl Build {
             }
             other => paint(other, opacity * f64::from(s.opacity().get())),
         };
-        let mut pen = kurbo::Stroke::new(f64::from(s.width().get()) * scale).with_caps(cap(s.linecap())).with_join(join(s.linejoin()));
+        let mut pen = kurbo::Stroke::new(f64::from(s.width().get()) * scale)
+            .with_caps(cap(s.linecap()))
+            .with_join(join(s.linejoin()))
+            .with_miter_limit(f64::from(s.miterlimit().get()));
         if let Some(dash) = s.dasharray().filter(|d| d.len() >= 2 && d.iter().all(|v| *v > 0.0)) {
             let pattern: Vec<f64> = dash.iter().map(|v| f64::from(*v) * scale).collect();
             // The offset is a length in the same units as the dashes, so it scales with them.
@@ -486,15 +493,15 @@ impl Build {
         if !(rw > 1e-9 && rh > 1e-9) {
             return false;
         }
-        // The cells that cover the shape, in the pattern's own space.
+        // The cells that cover the shape, in the pattern's own space (the pattern content's
+        // coordinate system, whose origin is the tile's `x`/`y` corner).
         let bbox = shape.bounding_box();
         let corners = [bbox.origin(), kurbo::Point::new(bbox.x1, bbox.y0), kurbo::Point::new(bbox.x0, bbox.y1), kurbo::Point::new(bbox.x1, bbox.y1)];
         let mapped: Vec<kurbo::Point> = corners.iter().map(|p| from_user * *p).collect();
-        let rect_of = |a: kurbo::Point, b: kurbo::Point| kurbo::Rect::new(a.x.min(b.x), a.y.min(b.y), a.x.max(b.x), a.y.max(b.y));
-        let bb = rect_of(mapped[0], mapped[2]).union(rect_of(mapped[1], mapped[3]));
-        let bbp = bbox;
-        let (x0, y0) = (f64::min(bb.x0, bbp.x0), f64::min(bb.y0, bbp.y0));
-        let (x1, y1) = (f64::max(bb.x1, bbp.x1), f64::max(bb.y1, bbp.y1));
+        let xs: Vec<f64> = mapped.iter().map(|p| p.x).collect();
+        let ys: Vec<f64> = mapped.iter().map(|p| p.y).collect();
+        let (x0, x1) = (xs.iter().cloned().fold(f64::INFINITY, f64::min), xs.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+        let (y0, y1) = (ys.iter().cloned().fold(f64::INFINITY, f64::min), ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
         if !(x0.is_finite() && y0.is_finite() && x1.is_finite() && y1.is_finite()) {
             return false;
         }
@@ -532,21 +539,43 @@ impl Build {
         if items.len().saturating_mul(cells) > MAX_ITEMS {
             return false;
         }
+        // Every clone adds its path's segments; refuse the pattern rather than blow the budget.
+        let per_item: Vec<usize> = items.iter().map(|i| i.path.elements().len()).collect();
+        let total_segments = per_item.iter().sum::<usize>().saturating_mul(cells);
+        if self.segments.saturating_add(total_segments) > MAX_SEGMENTS_TOTAL {
+            return false;
+        }
         let mut outer = self.clips.clone();
         outer.push(Clip { path: shape.clone(), even_odd });
         for i in i0..i1 {
             for j in j0..j1 {
-                let offset = to_user * kurbo::Point::new(i as f64 * rw, j as f64 * rh) - to_user * kurbo::Point::ORIGIN;
-                let offset = kurbo::Vec2::new(offset.x, offset.y);
-                for item in &items {
-                    if self.items.len() >= MAX_ITEMS {
+                // A cell's content is placed as the pattern places it: the tile's origin plus its
+                // cell offset, through the pattern transform.
+                let cell_x = rx + i as f64 * rw;
+                let cell_y = ry + j as f64 * rh;
+                let placement = to_user * Affine::translate((cell_x, cell_y));
+                // Pattern content is clipped to the cell's tile rectangle.
+                let tile = to_user * rect_path(cell_x, cell_y, rw, rh);
+                let mut cell_clips = outer.clone();
+                cell_clips.push(Clip { path: tile, even_odd: false });
+                for (item, &segments) in items.iter().zip(per_item.iter()) {
+                    if self.items.len() >= MAX_ITEMS || self.segments.saturating_add(segments) > MAX_SEGMENTS_TOTAL {
                         return true;
                     }
                     let mut clone = item.clone();
-                    clone.path.apply_affine(Affine::translate(offset));
-                    clone.fill = clone.fill.map(|p| p.faded(opacity));
-                    clone.stroke = clone.stroke.map(|(p, pen)| (p.faded(opacity), pen));
-                    clone.clips = outer.clone();
+                    clone.path.apply_affine(placement);
+                    clone.fill = clone.fill.map(|p| shifted(p, placement, opacity));
+                    clone.stroke = clone.stroke.map(|(p, pen)| (shifted(p, placement, opacity), pen));
+                    // The shape and outer clips confine the tile; clips the tile content itself
+                    // carries travel with it.
+                    let mut clips = cell_clips.clone();
+                    clips.extend(item.clips.iter().map(|c| {
+                        let mut c = c.clone();
+                        c.path.apply_affine(placement);
+                        c
+                    }));
+                    clone.clips = clips;
+                    self.segments += segments;
                     self.items.push(clone);
                 }
             }
@@ -555,6 +584,21 @@ impl Build {
     }
 }
 
+/// The path of a rectangle, as a clip path for one pattern cell.
+fn rect_path(x: f64, y: f64, w: f64, h: f64) -> BezPath {
+    kurbo::Rect::new(x, y, x + w, y + h).to_path(0.1)
+}
+
+/// A paint moved by `placement` (a tile's copy), with its alpha scaled by `opacity`.
+fn shifted(paint: Paint, placement: Affine, opacity: f64) -> Paint {
+    match paint.faded(opacity) {
+        Paint::Gradient(mut g) => {
+            g.transform = placement * g.transform;
+            Paint::Gradient(g)
+        }
+        other => other,
+    }
+}
 /// A usvg paint as this renderer draws it, `opacity` multiplied into every colour's alpha.
 fn paint(p: &usvg::Paint, opacity: f64) -> Paint {
     match p {
@@ -806,7 +850,96 @@ mod tests {
         );
         assert!(!s.skipped.any(), "a plain pattern is tiled here");
         assert_eq!(s.items.len(), 4, "one tile per cell");
-        assert!(s.items.iter().all(|i| i.fill.is_some() && i.clips.len() == 1), "each tile is clipped to the square");
+        assert!(s.items.iter().all(|i| i.fill.is_some() && i.clips.len() == 2), "each tile is clipped to the square and its cell");
+    }
+
+    #[test]
+    fn a_clip_path_transform_moves_the_clip() {
+        let s = svg(
+            "<defs><clipPath id='c' transform='translate(50 0)'><rect width='10' height='10'/></clipPath></defs><g clip-path='url(#c)'><rect width='10' height='10'/></g>",
+        );
+        assert_eq!(s.items[0].clips.len(), 1);
+        let b = s.items[0].clips[0].path.bounding_box();
+        assert!((b.x0 - 50.0).abs() < 1e-3, "the clip moves with its clipPath transform: {b:?}");
+    }
+
+    #[test]
+    fn a_clip_path_moves_with_its_referencing_group() {
+        let s = svg(
+            "<defs><clipPath id='c'><rect width='10' height='10'/></clipPath></defs><g transform='translate(50 0)' clip-path='url(#c)'><rect width='10' height='10'/></g>",
+        );
+        let b = s.items[0].clips[0].path.bounding_box();
+        assert!((b.x0 - 50.0).abs() < 1e-3, "the clip sits where the group is: {b:?}");
+    }
+
+    #[test]
+    fn a_pattern_tile_follows_its_transform_and_origin() {
+        // scale(2) doubles the 5-unit tile content, the 30-unit translation moves it into place.
+        let s = svg(
+            "<defs><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse' patternTransform='translate(30 0) scale(2)'><rect width='5' height='5' fill='black'/></pattern></defs><rect width='20' height='20' fill='url(#p)'/>",
+        );
+        assert!(!s.skipped.any());
+        let boxes: Vec<_> = s.items.iter().map(|i| i.path.bounding_box()).collect();
+        assert!(boxes.iter().any(|b| (b.x0 - 10.0).abs() < 1e-3 && (b.width() - 10.0).abs() < 1e-3), "{boxes:?}");
+    }
+
+    #[test]
+    fn a_pattern_tile_keeps_the_rectangle_origin() {
+        let s = svg(
+            "<defs><pattern id='p' x='4' y='4' width='10' height='10' patternUnits='userSpaceOnUse'><rect width='4' height='4' fill='black'/></pattern></defs><rect width='20' height='20' fill='url(#p)'/>",
+        );
+        let boxes: Vec<_> = s.items.iter().map(|i| i.path.bounding_box()).collect();
+        assert!(boxes.iter().any(|b| (b.x0 - 4.0).abs() < 1e-3), "a tile sits at the pattern's x: {boxes:?}");
+    }
+
+    #[test]
+    fn a_pattern_tile_that_would_blow_the_segment_budget_is_reported() {
+        let mut d = String::from("M0 0");
+        for i in 0..2000 {
+            d.push_str(if i % 2 == 0 { " l1 0" } else { " l0 1" });
+        }
+        let src = format!(
+            "<svg width='64' height='64' viewBox='0 0 64 64'><defs><pattern id='p' width='1' height='1' patternUnits='userSpaceOnUse'><path d='{d}' fill='black'/></pattern></defs><rect width='64' height='64' fill='url(#p)'/></svg>"
+        );
+        let s = parse(src.as_bytes()).expect("reads");
+        assert!(s.skipped.patterns, "4096 cells of a 2000-segment tile exceed the budget");
+    }
+
+    #[test]
+    fn a_pattern_tile_keeps_its_own_clip() {
+        let s = svg(
+            "<defs><clipPath id='c'><rect width='4' height='10'/></clipPath><pattern id='p' width='10' height='10' patternUnits='userSpaceOnUse'><rect width='10' height='10' fill='red' clip-path='url(#c)'/></pattern></defs><rect width='10' height='10' fill='url(#p)'/>",
+        );
+        assert!(!s.skipped.any());
+        let clips = &s.items[0].clips;
+        assert!(clips.iter().any(|c| (c.path.bounding_box().width() - 4.0).abs() < 1e-3), "the tile's own clip survives: {clips:?}");
+    }
+
+    #[test]
+    fn a_pattern_tile_gradient_moves_with_each_copy() {
+        let s = svg(
+            "<defs><linearGradient id='g' x1='0' y1='0' x2='4' y2='0' gradientUnits='userSpaceOnUse'><stop stop-color='#000000'/><stop offset='1' stop-color='#ffffff'/></linearGradient><pattern id='p' width='4' height='4' patternUnits='userSpaceOnUse'><rect width='4' height='4' fill='url(#g)'/></pattern></defs><rect width='8' height='8' fill='url(#p)'/>",
+        );
+        let starts: Vec<u32> = s
+            .items
+            .iter()
+            .filter_map(|i| match &i.fill {
+                Some(Paint::Gradient(g)) => {
+                    let p = g.transform * kurbo::Point::ZERO;
+                    Some((p.x * 100.0).round() as u32)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(starts.len() >= 2, "{starts:?}");
+        assert!(starts.iter().any(|&x| x != starts[0]), "the copies carry different gradients: {starts:?}");
+    }
+
+    #[test]
+    fn a_stroke_keeps_its_miter_limit() {
+        let s = svg("<path d='M0 0 L10 0 L10 10' fill='none' stroke='black' stroke-width='2' stroke-miterlimit='8'/>");
+        let (_, pen) = s.items[0].stroke.as_ref().expect("stroked");
+        assert!((pen.miter_limit - 8.0).abs() < 1e-6, "{}", pen.miter_limit);
     }
 
     #[test]
