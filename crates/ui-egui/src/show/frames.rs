@@ -117,7 +117,7 @@ struct PaintFrame {
     clip_states: Vec<(ShapeId, ShapeState)>,
     /// One overlay per live layer (`overlays[k]` covers the static shapes stacked strictly above
     /// layer `k`), so content between two live frames paints at its stack position.
-    overlays: Vec<Option<FrameKey>>,
+    overlays: Vec<(ShapeId, Option<FrameKey>)>,
     morph: Option<FrameKey>,
     old: Option<FrameKey>,
     parts: [Option<FrameKey>; 4],
@@ -594,7 +594,7 @@ pub(crate) fn prepare(
     for &target in &live_order {
         let skip = if full_screen { None } else { overlay_skip(doc, slide, &live_order, target) };
         let Some(skip) = skip else {
-            overlays.push(None);
+            overlays.push((target, None));
             continue;
         };
         let overlay = FrameKey::Overlay(key.clone(), skip.clone());
@@ -616,7 +616,7 @@ pub(crate) fn prepare(
             );
             put_picture(&store, ctx, overlay.clone(), doc, image);
         }
-        overlays.push(Some(overlay));
+        overlays.push((target, Some(overlay)));
     }
     let live = camera_texture.filter(|_| !cameos.is_empty()).map(|texture| CameraLayer { texture, cameos });
     let mut prepared =
@@ -790,19 +790,21 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
     // The overlay for each live layer is masked to that layer only: outside the live frames the
     // base slide already draws the same shapes, and a later frame covers earlier ones before its
     // own overlay paints once over its region.
-    let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
-        let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
+    let over = |id: ShapeId, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
+        let Some(key) = frame.overlays.iter().find(|(layer_id, _)| *layer_id == id).and_then(|(_, overlay)| overlay.as_ref()) else { return };
         let Some(tex) = texture(key) else { return };
         if let Some(shape) = crate::camera::masked_overlay(tex.id, tex.uv(), meshes, rects, slide_rect) {
             painter.with_clip_rect(slide_rect).add(shape);
         }
     };
-    for (k, (_, is_cameo, i)) in layers.iter().enumerate() {
+    for (_, is_cameo, i) in layers.iter() {
         let mut meshes: Vec<egui::Mesh> = Vec::new();
         let mut rects: Vec<Rect> = Vec::new();
+        let layer_id;
         if *is_cameo {
             let Some(live) = frame.live.as_ref() else { continue };
             let (id, x, st) = &live.cameos[*i];
+            layer_id = *id;
             let Some(shape) = doc.slides.get(frame.key.slide).and_then(|slide| slide.shape(*id)) else { continue };
             let centre = deckcraft_geom::Point::new(x.w / 2.0, x.h / 2.0);
             let to_screen = |p: deckcraft_geom::Point| {
@@ -818,6 +820,7 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.
             let (_, id, x, rect, clip, opacity) = &videos[*i];
+            layer_id = *id;
             let mut video_shapes = Vec::new();
             if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect), clip) {
                 if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect, clip.crop) {
@@ -825,16 +828,14 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
                 } else {
                     rects.push(*rect);
                 }
+                let mut clipped = cx.painter.with_clip_rect(slide_rect);
                 if *opacity < 1.0 {
-                    let mut faded = cx.painter.clone();
-                    faded.multiply_opacity(*opacity as f32);
-                    faded.extend(video_shapes);
-                } else {
-                    cx.painter.extend(video_shapes);
+                    clipped.multiply_opacity(*opacity as f32);
                 }
+                clipped.extend(video_shapes);
             }
         }
-        over(k, &cx.painter, &meshes, &rects);
+        over(layer_id, &cx.painter, &meshes, &rects);
     }
     if let Some(texture) = frame.morph.as_ref().and_then(texture) {
         image(texture);

@@ -738,6 +738,11 @@ pub fn paint_clip(
 /// (including concave outlines and holes) mapped through the composed placement and the picture's
 /// crop, with the atlas region applied to the local UVs.
 fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::TextureId, region: Rect, crop: [f64; 4]) -> egui::Mesh {
+    let alpha = match &shape.kind {
+        ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
+        _ => 1.0,
+    };
+    let tint = Color32::from_white_alpha((alpha.clamp(0.0, 1.0) * 255.0).round() as u8);
     let w = placement.w.max(1e-6);
     let h = placement.h.max(1e-6);
     let to_screen = |p: Point| {
@@ -755,7 +760,7 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
             let v = ((p.y - dest.y0) / dh) as f32;
             pos2(region.min.x + u * region.width(), region.min.y + v * region.height())
         };
-        let mesh = crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, Color32::WHITE, &to_screen, &uv_at);
+        let mesh = crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, tint, &to_screen, &uv_at);
         let quad = [
             to_screen(Point::new(dest.x0, dest.y0)),
             to_screen(Point::new(dest.x1, dest.y0)),
@@ -772,7 +777,7 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
         let cv = crop.min.y + v * crop.height();
         pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
     };
-    crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, Color32::WHITE, &to_screen, &uv_at)
+    crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, tint, &to_screen, &uv_at)
 }
 
 #[derive(Clone, Copy)]

@@ -52,6 +52,9 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
                 app.session.set_active(i);
             }
         } else {
+            if app.show.as_ref().is_some_and(|show| show.mic_tried) {
+                app.stop_mic();
+            }
             app.show = None;
             app.media.stop_owned(crate::media::Owner::Show);
             if let Some(host) = app.services.presenter.as_mut() {

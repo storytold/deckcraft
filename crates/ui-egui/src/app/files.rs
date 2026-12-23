@@ -197,9 +197,10 @@ impl SlideApp {
     /// File › Close and Ctrl+W: closes the active presentation, asking first when it has unsaved
     /// changes (Save, Don't Save, Cancel), as PowerPoint does.
     pub fn close_presentation(&mut self) {
-        // A typed description in the Alt Text pane belongs to the document before the dirty
-        // check decides whether a close prompt is needed.
+        // A typed description in the Alt Text pane and a Record notes draft belong to the
+        // document before the dirty check decides whether a close prompt is needed.
         crate::panels::flush_alt_text(self);
+        crate::show::record::flush_record_notes(self);
         if self.dialogs.closing_in_progress() {
             return;
         }

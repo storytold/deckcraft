@@ -1020,6 +1020,7 @@ impl Show {
                 };
                 if !same_slide_take {
                     self.slide_start = now;
+                    self.mic_started_ms = None;
                 }
                 self.step_start = now;
                 self.step_end = now;
@@ -1319,12 +1320,13 @@ fn narration_wav(rate: u32, samples: &[f32]) -> Option<NarrationWav> {
     }
     let min_n = (rate as u64).saturating_mul(200) / 1000 + (rate as u64) / 100;
     let max = MAX_NARRATION_BYTES.saturating_sub(44) / 2;
+    let max = max.min((rate as usize).saturating_mul(600));
     let cut = samples.len() > max;
     let samples = &samples[..samples.len().min(max)];
     let mut sum = 0.0f64;
     let mut n = 0u64;
     for s in samples {
-        if s.is_finite() {
+        if s.is_finite() && *s != 0.0 {
             let v = *s as f64;
             sum += v * v;
             n += 1;
