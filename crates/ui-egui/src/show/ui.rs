@@ -26,7 +26,7 @@ use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
 use craft::ui::style::TypeRole;
 use deckcraft_model::Presentation;
-use egui::{Rect, Ui, UiBuilder};
+use egui::{Color32, CornerRadius, Rect, Ui, UiBuilder};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -88,8 +88,12 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     show.tick_triggers(&doc, now);
     show.frames.initialize(&ctx, &app.host, ShowFrameOptions::default());
 
-    let room = ui.max_rect();
-    let canvas_room = bars::slide_room(room, show.reading);
+    let record_layout = (show.record && !show.recording_preview).then(|| super::record::layout(ui.max_rect(), &doc, &show.record_view));
+    if let Some(layout) = &record_layout {
+        ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
+    }
+    let room = record_layout.as_ref().map_or(ui.max_rect(), |layout| layout.slide);
+    let canvas_room = if record_layout.is_some() { room } else { bars::slide_room(room, show.reading) };
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
     let target = ViewTarget::new(size).fit(ViewFit::EdgeToEdge);
     let pixels_per_point = bcx.env.scale().0;
@@ -130,9 +134,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         frame::request_repaint_after(&ctx, (wake - now).max(0.0));
     }
     show.last_now = now;
-    if show.record && !show.recording_preview {
-        let layout = super::record::layout(ui.max_rect(), &doc, &show.record_view);
-        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, &layout);
+    if let Some(layout) = record_layout.as_ref() {
+        out.keep &= super::record::ui(app, ui, &mut show, &doc, now, layout);
     }
     finish(app, show, now, out.keep);
 }

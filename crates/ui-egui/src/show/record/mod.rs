@@ -18,7 +18,7 @@ mod views;
 use std::sync::Arc;
 
 use deckcraft_model::Presentation;
-use egui::{Color32, CornerRadius, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Pos2, Rect, Ui, pos2, vec2};
 
 use super::presenter::PresenterTimer;
 use super::render::fit;
@@ -348,8 +348,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;
-    ui.painter().rect_filled(layout.full, CornerRadius::ZERO, Color32::from_rgb(16, 16, 18));
-    // The slide is drawn by the show before this call; the pane backgrounds sit around it.
+    // The shell background is painted before the slide by the show; the pane backgrounds sit around it.
     notes::ui(app, ui, show, &mut rec, doc, layout);
     notes::overlay(ui, &mut rec, doc, show, layout);
     let top = top::ui(app, ui, show, &mut rec, doc, now, layout);
