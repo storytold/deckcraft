@@ -76,7 +76,11 @@ pub fn align_menu(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
     Divider::horizontal().show(ui);
     for (label, dir, icon) in [("Distribute Horizontally", "horizontal", Icon::DistributeH), ("Distribute Vertically", "vertical", Icon::DistributeV)]
     {
-        MenuItem::command(CommandRef::with_params("arrange.distribute", json!({"dir": dir, "to": to}))).label(tl!(label)).icon(icon.id()).show(ui);
+        let mut params = json!({"dir": dir});
+        if app.align_to.as_ref().is_some_and(|(ids, _)| ids == &selection) {
+            params["to"] = json!(to);
+        }
+        MenuItem::command(CommandRef::with_params("arrange.distribute", params)).label(tl!(label)).icon(icon.id()).show(ui);
     }
     Divider::horizontal().show(ui);
     let en = commands::resolve(ui.ctx(), CommandRef::new("arrange.align")).enabled;

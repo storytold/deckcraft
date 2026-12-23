@@ -56,6 +56,25 @@ fn pos(h: &Harness<'_, SlideApp>, id: ShapeId) -> (f64, f64) {
 }
 
 #[test]
+fn distribute_uses_its_default_until_a_scope_is_explicitly_chosen() {
+    for (label, horizontal) in [("Distribute Horizontally", true), ("Distribute Vertically", false)] {
+        let (mut h, ids) = harness(&[0, 1]);
+        let before = [pos(&h, ids[0]), pos(&h, ids[1])];
+        pick(&mut h, label);
+        let after = [pos(&h, ids[0]), pos(&h, ids[1])];
+        assert!(if horizontal { after[0].0 < before[0].0 && after[1].0 > before[1].0 } else { after[0].1 < before[0].1 && after[1].1 > before[1].1 });
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(2);
+        pick(&mut h, "Align Selected Objects");
+        pick(&mut h, label);
+        assert_eq!([pos(&h, ids[0]), pos(&h, ids[1])], before);
+        pick(&mut h, "Align to Slide");
+        pick(&mut h, label);
+        assert_eq!([pos(&h, ids[0]), pos(&h, ids[1])], after);
+    }
+}
+
+#[test]
 fn the_choice_stays_until_the_selection_changes() {
     let (mut h, ids) = harness(&[0, 1]);
     let initial = marked(&mut h);

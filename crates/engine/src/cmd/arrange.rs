@@ -503,6 +503,19 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
         targets_pos.push((*id, d));
         cur += (if horiz { b.width() } else { b.height() }) + gap;
     }
+    // Keep the result count and locked-target validation, but do not materialize inherited
+    // frames or open an edit for targets that remain where they are.
+    let mut seen = std::collections::HashSet::new();
+    let free: Vec<_> = ids.iter().filter(|id| seen.insert(**id)).filter_map(|id| st.shape(*id)).filter(|sh| !sh.locked).collect();
+    if free.is_empty() {
+        return Err(bad("arrange.distribute", "the object is locked"));
+    }
+    let count = free.len();
+    let moving: Vec<_> = free.iter().filter(|sh| targets_pos.iter().any(|(id, d)| *id == sh.id && *d != 0.0)).map(|sh| sh.id.0).collect();
+    if moving.is_empty() {
+        return Ok(Value::from(count));
+    }
+    let p = &with_param(p, "ids", json!(moving));
     edit_geometry(s, p, "arrange.distribute", |sh| {
         if let (Some(x), Some((_, d))) = (sh.xfrm.as_mut(), targets_pos.iter().find(|(i, _)| *i == sh.id)) {
             if horiz {
@@ -512,7 +525,8 @@ fn distribute(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         Ok(())
-    })
+    })?;
+    Ok(Value::from(count))
 }
 
 /// Guides are kept on the slide; a file can hold at most this many.
