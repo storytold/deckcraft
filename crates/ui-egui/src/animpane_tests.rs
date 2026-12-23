@@ -401,3 +401,14 @@ fn a_pick_made_before_the_pane_was_hidden_does_not_come_back() {
     press(&mut h, egui::Key::Delete);
     assert_eq!(effects(&h), ["zoom", "spin"]);
 }
+
+#[test]
+fn ctrl_clicking_away_the_last_pick_disarms_the_animation_painter() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    h.state_mut().session.execute("animation.painter", &json!({})).unwrap();
+    h.run_steps(2);
+    click_row_with(&mut h, 1, PRIMARY, egui::Modifiers::COMMAND);
+    assert!(h.state().session.active().unwrap().selection.shapes.is_empty());
+    assert!(h.state().session.anim_painter.is_none(), "the next click on a shape would overwrite its effects");
+}

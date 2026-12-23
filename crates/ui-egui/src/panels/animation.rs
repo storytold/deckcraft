@@ -274,7 +274,11 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: S
             ids.push(a.shape.0);
         }
     }
-    // Also with no ids: `edit.deselect` would keep the shape of an open text edit selected.
+    if ids.is_empty() {
+        // Disarms the painters, or the next click on a shape would still paint it.
+        run(app, "edit.deselect", json!({}));
+    }
+    // Also with no ids: `edit.deselect` keeps the shape of an open text edit selected.
     run(app, "edit.select", json!({"ids": ids}));
     let Some(st) = app.session.active() else { return };
     let shapes = st.selection.shapes.clone();
