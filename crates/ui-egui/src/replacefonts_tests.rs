@@ -67,10 +67,14 @@ fn replace_fonts_refuses_a_stale_owner_without_changing_any_document_or_history(
         let from = run_font(&h).unwrap();
         add_font_document(&mut h);
         // Give each document a nonempty Redo stack so the snapshot can detect a stale change to it.
-        command(&mut h, "window.next", json!({"index": 0}));
-        command(&mut h, "edit.undo", json!({}));
-        command(&mut h, "window.next", json!({"index": 1}));
-        command(&mut h, "edit.undo", json!({}));
+        // Undo a later size edit, never the font edit, so each document still uses `from` and a
+        // redirected replacement would visibly change it.
+        for index in [0, 1] {
+            command(&mut h, "window.next", json!({"index": index}));
+            command(&mut h, "format.size", json!({"size": 36}));
+            command(&mut h, "edit.undo", json!({}));
+            assert_eq!(run_font(&h).as_deref(), Some(from.as_str()), "{departure}");
+        }
         command(&mut h, "window.next", json!({"index": 0}));
         assert!(h.state().session.documents().iter().all(|doc| !doc.history.redo.is_empty()), "{departure}");
         open_replace(&mut h, &from, "Lato");
