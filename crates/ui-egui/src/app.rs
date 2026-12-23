@@ -497,6 +497,11 @@ impl SlideApp {
             )
             .page_kind(page_kind)
             .body(|ui, _, app| {
+                // Only the Slide Sorter shows its section menu, so a request held while another view is up would reopen
+                // the menu on the way back. Other panes' requests stay.
+                if app.ui.view != ViewMode::Sorter && app.pane_menu.as_ref().is_some_and(|(part, _)| part == sorter::SECTION_MENU) {
+                    app.pane_menu = None;
+                }
                 if app.session.active().is_some() {
                     match app.ui.view {
                         ViewMode::Sorter => sorter::show(app, ui),

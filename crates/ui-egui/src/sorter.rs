@@ -50,7 +50,7 @@ craft::ui::words! {
 }
 
 /// The section menu's part in `SlideApp::pane_menu`, as the control protocol names it.
-const SECTION_MENU: &str = "sorter-section";
+pub(crate) const SECTION_MENU: &str = "sorter-section";
 
 /// Sorter-only state, independent of the document.
 #[derive(Debug, Default)]

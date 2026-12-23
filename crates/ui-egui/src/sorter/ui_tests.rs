@@ -392,3 +392,19 @@ fn a_requested_section_menu_opens_at_its_header() {
     let (own, other) = (header_rect(&h, 1), header_rect(&h, 0));
     assert!((menu.top() - own.bottom()).abs() < (menu.top() - other.bottom()).abs(), "{menu:?} hangs from {own:?}");
 }
+
+/// A section menu asked for while another view is up is dropped, so it does not reopen on the way back to the Sorter.
+#[test]
+fn a_section_menu_request_does_not_outlive_the_sorter_view() {
+    let mut h = harness(true);
+    h.state_mut().pane_menu = Some((super::SECTION_MENU.into(), 1));
+    h.state_mut().ui.view = crate::ViewMode::Normal;
+    h.run_steps(4);
+    h.state_mut().ui.view = crate::ViewMode::Sorter;
+    h.run_steps(4);
+    assert!(h.query_by_role(Role::Menu).is_none(), "the old request stays gone");
+    h.state_mut().pane_menu = Some(("thumbs".into(), 0));
+    h.state_mut().ui.view = crate::ViewMode::NotesPage;
+    h.run_steps(3);
+    assert_eq!(h.state().pane_menu, Some(("thumbs".into(), 0)), "other panes' requests stay");
+}
