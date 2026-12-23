@@ -658,16 +658,7 @@ fn starts_on_click(e: &craft_xml::El) -> bool {
 /// A time node that only waits: every alternative in its start list is a click or a measured
 /// delay. One immediate alternative (`delay="0"`, `onBegin`) makes it part of the slide's entry.
 fn starts_late(e: &craft_xml::El) -> bool {
-    let Some(conds) = e.child(craft_xml::Local("stCondLst")) else { return false };
-    let conds: Vec<craft_xml::El> = conds.elements().filter(|c| c.is(craft_xml::Local("cond"))).cloned().collect();
-    !conds.is_empty()
-        && conds.iter().all(|c| {
-            c.attr("evt") == Some("onClick")
-                || c.attr("delay").is_some_and(|d| {
-                    let d = d.trim();
-                    d == "indefinite" || d.parse::<f64>().is_ok_and(|ms| ms > 0.0)
-                })
-        })
+    e.child(craft_xml::Local("stCondLst")).is_some_and(defers_start)
 }
 
 /// Shapes a slide-entry media call starts (`p:cmd type="call" cmd="playFrom(0.0)"`), which is how
@@ -1341,17 +1332,18 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                 let Some(part) = cameo_media_part(&mut *cp, media) else { continue };
                 (format!("../{}", &part[part.find("media/").unwrap_or(0)..]), true)
             };
+            let target_xml = target.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
             let r1 = next_rid(rels, &mut taken);
             let r2 = embed.then(|| next_rid(rels, &mut taken));
             if let Some(pos) = rels.rfind("</Relationships>") {
                 let rel = if let Some(r2) = r2 {
                     format!(
-                        "<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target}\"/><Relationship Id=\"rId{r2}\" Type=\"{}\" Target=\"{target}\"/>",
+                        "<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target_xml}\"/><Relationship Id=\"rId{r2}\" Type=\"{}\" Target=\"{target_xml}\"/>",
                         crate::cameo::RT_VIDEO,
                         crate::cameo::RT_MEDIA
                     )
                 } else {
-                    format!("<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target}\" TargetMode=\"External\"/>", crate::cameo::RT_VIDEO)
+                    format!("<Relationship Id=\"rId{r1}\" Type=\"{}\" Target=\"{target_xml}\" TargetMode=\"External\"/>", crate::cameo::RT_VIDEO)
                 };
                 rels.insert_str(pos, &rel);
             }

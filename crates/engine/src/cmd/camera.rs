@@ -289,7 +289,7 @@ pub(crate) struct Recorded {
     /// The slide; `None` commits to the selected one.
     pub slide: Option<usize>,
     /// The exact slide instance captured, as an `Arc` pointer, for recorder commits.
-    pub slide_token: Option<usize>,
+    pub slide_token: Option<u64>,
     /// The clip length to time the playback node with; clamped to the probed length.
     pub duration_ms: Option<u32>,
     pub rect: Option<Xfrm>,
@@ -348,7 +348,7 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             None => sel.slide.min(n - 1),
         };
         if let Some(token) = slide_token
-            && std::sync::Arc::as_ptr(&doc.slides[target]) as usize != token
+            && doc.slides[target].instance != token
         {
             return Err(bad("show.cameo", "the slide changed after the camera recording"));
         }
@@ -421,11 +421,12 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
                 let Some(sh) = slide.shape_mut(id) else {
                     return Err(bad("show.cameo", "the Cameo is missing"));
                 };
-                let crop = match &sh.kind {
-                    ShapeKind::Picture { fill } => fill.crop,
-                    _ => [0.0; 4],
+                let mut fill = match &sh.kind {
+                    ShapeKind::Picture { fill } => fill.clone(),
+                    _ => PictureFill::default(),
                 };
-                sh.kind = ShapeKind::Picture { fill: PictureFill { media: poster_media, crop, ..Default::default() } };
+                fill.media = poster_media;
+                sh.kind = ShapeKind::Picture { fill };
                 // Keep the imported feed (background in `raw`, device) with the new recording.
                 let kept = sh.cameo.take().unwrap_or_default();
                 sh.cameo = Some(Cameo { raw: kept.raw, device: kept.device, duration_ms: Some(duration_ms), ..Cameo::recorded(media) });

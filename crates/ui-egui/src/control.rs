@@ -817,6 +817,16 @@ fn normalize_export_format(id: &str, params: &mut Value) {
     {
         *format = format.to_ascii_lowercase();
     }
+    if id == "edit.batch"
+        && let Some(commands) = params.get_mut("commands").and_then(Value::as_array_mut)
+    {
+        for command in commands {
+            let Some(id) = command.get("id").and_then(Value::as_str).map(str::to_owned) else { continue };
+            if let Some(params) = command.get_mut("params") {
+                normalize_export_format(&id, params);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1082,7 +1092,7 @@ fn collect_serializing_targets(
     in_batch: bool,
 ) {
     if id == "window.next" {
-        if uids.is_empty() {
+        if in_batch || uids.is_empty() {
             return;
         }
         let next = params.get("index").and_then(Value::as_u64).map(|i| i as usize).unwrap_or_else(|| (*active + 1) % uids.len());

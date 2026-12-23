@@ -248,6 +248,7 @@ impl crate::SlideApp {
             self.set_status("Finish or discard the current recording take before starting another show");
             return false;
         }
+        crate::show::record::flush_record_notes(self);
         self.anim_preview = None;
         if let Some(uid) = self.session.active().map(|d| d.uid) {
             self.media.stop_owned_in(uid, media::Owner::Editor);

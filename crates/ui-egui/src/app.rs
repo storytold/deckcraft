@@ -235,6 +235,7 @@ impl SlideApp {
 
     /// Holds the close request until dirty presentations have passed the closing guard.
     pub fn close_decision(&mut self) -> embed::CloseDecision {
+        crate::show::record::flush_record_notes(self);
         // Drop a staged take only when its owning document received an explicit Quit discard
         // answer; a take on an unanswered document still goes through the dirty scan.
         let owner = self
@@ -275,6 +276,7 @@ impl SlideApp {
         }
         let Some(mut show) = self.show.take() else { return crate::show::TakeSave::Saved };
         let now = show.take_close_time();
+        crate::show::record::flush_notes(self, &mut show);
         let outcome = crate::show::save_take(self, &mut show, now);
         match outcome {
             crate::show::TakeSave::Failed => {

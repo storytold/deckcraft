@@ -154,7 +154,7 @@ impl CanvasTool for ShowTool<'_> {
         if self.show.grid {
             return ToolAction::Ignored;
         }
-        if self.show.ink_mode == super::InkMode::Eraser && pointer.button == PointerButton::Primary {
+        if self.show.ink_mode == super::InkMode::Eraser && pointer.button == PointerButton::Primary && !self.show.zoom_arm {
             let at = self.show.view.to_doc(pointer.pos);
             if self.slide_point(at) {
                 self.show.erase_stroke((at.x, at.y), self.doc.slide_size.width, self.doc.slide_size.height);
@@ -226,7 +226,7 @@ impl CanvasTool for ShowTool<'_> {
         if pointer.button != PointerButton::Primary {
             return;
         }
-        if self.show.ink_mode == super::InkMode::Eraser {
+        if self.show.ink_mode == super::InkMode::Eraser && !self.show.zoom_arm {
             return;
         }
         if self.show.pen {
@@ -306,9 +306,12 @@ impl CanvasTool for ShowTool<'_> {
     fn cancel(&mut self, _reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.show.pen && cx.pointer.is_some_and(|pointer| pointer.button == PointerButton::Primary) {
             self.show.strokes.pop();
-            self.show.stroke_ids.pop();
+            let id = self.show.stroke_ids.pop();
             self.show.stroke_styles.pop();
             self.show.ink_strokes.pop();
+            if let Some(Some(id)) = id {
+                self.show.recorded.retain(|(_, _, _, _, _, _, stroke_id)| *stroke_id != Some(id));
+            }
             cx.request_repaint();
         }
     }

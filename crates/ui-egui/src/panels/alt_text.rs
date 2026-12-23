@@ -112,8 +112,10 @@ pub(super) fn alt_text(app: &mut SlideApp, ui: &mut Ui) {
     // focus must not spend two undo steps.
     if toggled {
         run(app, "shape.altText", json!({ "text": draft, "decorative": deco, "ids": [sh.id.0] }));
+        app.ui.alt_text_draft = None;
     } else if text_commit {
         run(app, "shape.altText", json!({ "text": draft, "ids": [sh.id.0] }));
+        app.ui.alt_text_draft = None;
     }
     if sh.decorative || toggled && deco {
         ui.label(egui::RichText::new("A decorative object needs no description: screen readers skip it.").color(t.text_dim));

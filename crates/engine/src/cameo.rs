@@ -292,7 +292,7 @@ impl CameoRun {
         self.drain_closing();
         self.stop_camera();
         let mut clips = std::mem::take(&mut self.clips);
-        let origin_key = |origin: &Option<SlideOrigin>| origin.as_ref().map_or((0, 0), |(doc_uid, slide)| (*doc_uid, Arc::as_ptr(slide) as usize));
+        let origin_key = |origin: &Option<SlideOrigin>| origin.as_ref().map_or((0, 0), |(doc_uid, slide)| (*doc_uid, slide.instance));
         clips.sort_by_key(|(slide, take, origin, _)| (*slide, origin_key(origin), *take));
         let mut out: Vec<(usize, u64, Option<SlideOrigin>, CameoClip)> = Vec::new();
         for (slide, take, origin, clip) in clips {
@@ -334,7 +334,7 @@ impl CameoRun {
                         .doc
                         .slides
                         .get(slide)
-                        .filter(|current| !Arc::ptr_eq(current, slide_arc))
+                        .filter(|current| current.instance != slide_arc.instance)
                         .map(|_| "the slide changed after the camera recording".to_string()),
                 },
             };
@@ -350,7 +350,7 @@ impl CameoRun {
                 name: format!("cameo{}.mp4", slide + 1),
                 bytes: bytes.clone(),
                 slide: Some(slide),
-                slide_token: origin.as_ref().map(|(_, slide)| Arc::as_ptr(slide) as usize),
+                slide_token: origin.as_ref().map(|(_, slide)| slide.instance),
                 duration_ms: Some(duration_ms),
                 rect: None,
             };

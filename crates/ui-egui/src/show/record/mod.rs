@@ -201,7 +201,6 @@ impl RecordView {
             self.timer.toggle(now);
             self.status = RecordStatus::Recording;
             show.mic_tried = false;
-            show.mic_ok = false;
             show.resume_recording(now);
         }
     }
@@ -423,6 +422,12 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Pre
 }
 
 /// Commit the notes draft before a command closes the Record view.
+pub(crate) fn flush_record_notes(app: &mut SlideApp) {
+    let Some(mut show) = app.show.take() else { return };
+    flush_notes(app, &mut show);
+    app.show = Some(show);
+}
+
 pub(crate) fn flush_notes(app: &mut SlideApp, show: &mut Show) {
     let Some((uid, doc)) = app.session.active().map(|d| (d.uid, d.doc.clone())) else { return };
     if show.doc_uid != 0 && show.doc_uid != uid {

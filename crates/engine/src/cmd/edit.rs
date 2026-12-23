@@ -881,7 +881,14 @@ fn batch(s: &mut Session, p: &Value) -> Result<Value> {
         let before = s.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let params = c.get("params").cloned().filter(|v| !v.is_null()).unwrap_or_else(|| Value::Object(Default::default()));
         match s.execute(id, &params) {
-            Ok(_) => ran += 1,
+            Ok(value) => {
+                ran += 1;
+                if id == "edit.batch"
+                    && let Some(items) = value.get("failed").and_then(Value::as_array)
+                {
+                    failed.extend(items.iter().filter_map(|item| item.as_str().map(str::to_owned)));
+                }
+            }
             // One bad clip must not discard the rest of the take: report it and carry on.
             Err(e) => {
                 if let (Some((uid, doc, sel)), Some(st)) = (before, s.active_mut())

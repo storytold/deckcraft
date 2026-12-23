@@ -77,7 +77,8 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
         };
         if let Some(skip) = crate::show::render::overlay_skip(&doc, slide, &live_ids, target)
             && let Some(texture) = crate::camera::overlay_for(app, &space.view, ui.ctx(), &skip)
-            && let Some(over) = crate::camera::masked_overlay(texture.id(), &meshes, &rects, slide_rect)
+            && let Some(over) =
+                crate::camera::masked_overlay(texture.id(), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), &meshes, &rects, slide_rect)
         {
             shapes.push(over);
         }

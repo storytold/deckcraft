@@ -666,8 +666,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
     let over = |k: usize, painter: &egui::Painter, meshes: &[egui::Mesh], rects: &[Rect]| {
         let Some(key) = frame.overlays.get(k).and_then(Option::as_ref) else { return };
         let Some(tex) = texture(key) else { return };
-        if let Some(shape) = crate::camera::masked_overlay(tex.id, meshes, rects, slide_rect) {
-            painter.add(shape);
+        if let Some(shape) = crate::camera::masked_overlay(tex.id, tex.uv(), meshes, rects, slide_rect) {
+            painter.with_clip_rect(slide_rect).add(shape);
         }
     };
     for (k, (_, is_cameo, i)) in layers.iter().enumerate() {

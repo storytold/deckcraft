@@ -553,12 +553,17 @@ fn overlay_texture(
 /// Paint `texture` only where the live frames cover the slide: `meshes` are their Cameo meshes in
 /// screen space, `rects` the live video frames. Outside them the base slide already draws the
 /// same shapes; redrawing them here would darken translucent fills once more.
-pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], rects: &[Rect], slide_rect: Rect) -> Option<egui::Shape> {
+pub(crate) fn masked_overlay(
+    texture: egui::TextureId,
+    texture_uv: Rect,
+    meshes: &[egui::Mesh],
+    rects: &[Rect],
+    slide_rect: Rect,
+) -> Option<egui::Shape> {
     let uv = |pos: Pos2| {
-        pos2(
-            ((pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4)).clamp(0.0, 1.0),
-            ((pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4)).clamp(0.0, 1.0),
-        )
+        let u = ((pos.x - slide_rect.min.x) / slide_rect.width().max(1e-4)).clamp(0.0, 1.0);
+        let v = ((pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4)).clamp(0.0, 1.0);
+        pos2(texture_uv.min.x + u * texture_uv.width(), texture_uv.min.y + v * texture_uv.height())
     };
     let mut mesh = Mesh::with_texture(texture);
     for m in meshes {
