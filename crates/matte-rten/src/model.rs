@@ -32,6 +32,11 @@ pub fn model_roots() -> Vec<PathBuf> {
 /// The per-user settings directory the desktop app uses (`APPDATA/DeckCraft`,
 /// `~/Library/Application Support/DeckCraft`, `$XDG_CONFIG_HOME/deckcraft`).
 fn config_dir() -> Option<PathBuf> {
+    // Under a Nightly launch, keep models inside the isolated profile rather than the stable
+    // platform config directory.
+    if let Some(root) = craft_nightly::current_root() {
+        return Some(root.to_path_buf());
+    }
     if cfg!(target_os = "macos") {
         std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/DeckCraft"))
     } else if cfg!(windows) {

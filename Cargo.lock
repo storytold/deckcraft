@@ -2595,6 +2595,7 @@ dependencies = [
 name = "deckcraft-matte-rten"
 version = "0.20.0"
 dependencies = [
+ "craft-nightly",
  "deckcraft-matte",
  "deckcraft-model",
  "log",

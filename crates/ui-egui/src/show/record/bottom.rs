@@ -115,6 +115,9 @@ impl Rects {
     }
 
     pub(super) fn swatch(&self, i: usize) -> Rect {
+        if self.swatches.width() <= 0.0 {
+            return Rect::from_min_size(self.swatches.min, vec2(0.0, 0.0));
+        }
         let x = self.swatches.min.x + i as f32 * (SWATCH + SWATCH_GAP);
         Rect::from_center_size(pos2(x + SWATCH * 0.5, self.swatches.center().y), vec2(SWATCH, SWATCH))
     }
@@ -134,7 +137,11 @@ pub(super) fn rects(bottom: Rect, reserve_right: f32) -> Rects {
     let tools_w = 3.0 * TOOL + 2.0 * GAP;
     let swatches_w = INK_COLORS.len() as f32 * SWATCH + (INK_COLORS.len() as f32 - 1.0) * SWATCH_GAP;
     let cluster_w = tools_w + 12.0 + swatches_w;
-    let cluster_left = (right - cluster_w).max(left + 2.0 * (NAV + GAP) + count_w + 8.0);
+    let floor_left = left + 2.0 * (NAV + GAP) + count_w + 8.0;
+    // When the full ink cluster cannot fit clear of the reserved right slot, hide the swatch row
+    // and keep only the tools clear of both the count label and the reserved slot.
+    let (cluster_left, swatches_w) =
+        if right - cluster_w >= floor_left { (right - cluster_w, swatches_w) } else { ((right - tools_w).max(floor_left), 0.0) };
     let progress_left = count.max.x + 8.0;
     let progress_right = (cluster_left - 12.0).max(progress_left);
     // Below a readable width the bar would be a sliver: collapse it and keep the controls apart.
@@ -349,6 +356,9 @@ fn paint_tool(ui: &Ui, rect: Rect, icon: crate::icons::Icon, resp: &egui::Respon
 }
 
 fn paint_swatch(ui: &Ui, rect: Rect, color: Color32, selected: bool, hovered: bool, focused: bool) {
+    if rect.width() <= 0.0 {
+        return;
+    }
     let p = ui.painter();
     let c = rect.center();
     let radius = rect.width() * 0.5;

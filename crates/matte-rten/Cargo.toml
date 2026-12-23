@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 deckcraft-matte = { workspace = true }
 deckcraft-model = { workspace = true }
+craft-nightly = { workspace = true }
 rten = "0.27"
 rten-tensor = "0.27"
 ureq = "3"
