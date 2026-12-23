@@ -1309,6 +1309,9 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         let d = Dictionary::parse(aff.as_bytes(), "\u{feff}1\ncat/é\n".as_bytes());
         assert!(d.check("cats"));
         assert!(!d.check("catt"));
+        // A `.dic` mark before the first entry must not stick to the first word.
+        let d = Dictionary::parse(aff.as_bytes(), "\u{feff}cat/é\n".as_bytes());
+        assert!(d.check("cats"));
     }
 
     #[test]
