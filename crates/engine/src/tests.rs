@@ -8954,6 +8954,53 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
 }
 
 #[test]
+fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-ime-policy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        let mut s = session();
+        let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.compose_text("한글", None).unwrap();
+        let st = s.doc().unwrap();
+        let (doc, baseline, undo, redo, revision) = (st.doc.clone(), st.saved_doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
+        let settles = s.composition_settles();
+        for params in [
+            json!({"path": dir.join("copy.txt").to_string_lossy()}),
+            json!({"format": "txt"}),
+            json!({"path": dir.join("copy.pptx").to_string_lossy(), "format": "potx"}),
+        ] {
+            assert!(s.execute(command, &params).is_err(), "{command}: {params}");
+            let st = s.doc().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
+            assert!(std::sync::Arc::ptr_eq(&st.saved_doc, &baseline));
+            assert_eq!((st.history.undo.len(), st.history.redo.len(), st.revision), (undo, redo, revision));
+            assert!(st.composition.is_some(), "{command} must leave the preedit active");
+            assert_eq!(s.composition_settles(), settles);
+        }
+        if command == "file.save" {
+            s.doc_mut().unwrap().path = Some(dir.join("legacy.txt").to_string_lossy().into_owned());
+            assert!(s.execute(command, &json!({})).is_err());
+            assert!(s.doc().unwrap().composition.is_some());
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+            assert_eq!(s.composition_settles(), settles);
+        }
+        let path = dir.join(format!("{}.deckcraft", command.replace('.', "-")));
+        s.execute(command, &json!({"path": path.to_string_lossy()})).unwrap();
+        let st = s.doc().unwrap();
+        assert!(st.composition.is_none());
+        assert_eq!(st.history.undo.len(), undo + 1);
+        assert!(s.composition_settles() > settles);
+        assert!(!st.is_dirty());
+        let saved = deckcraft_format::load(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.slides[0].shapes[0].text.as_ref().unwrap().text(), "한글");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(title_text(&s), "");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn saving_an_imported_outline_does_not_overwrite_it_or_clear_changes() {
     let dir = std::env::temp_dir().join(format!("deckcraft-import-save-policy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
