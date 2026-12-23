@@ -1447,10 +1447,9 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
         {
             xml.insert_str(pos, &timing);
         } else if let Some(mut pos) = xml.rfind("</p:sld>") {
-            if let Some(ext) = xml.rfind("<p:extLst")
-                && ext < pos
-            {
-                pos = ext;
+            let root_start = xml.rfind("</p:cSld>").map_or(0, |at| at + "</p:cSld>".len());
+            if let Some(rel) = xml[root_start..pos].find("<p:extLst") {
+                pos = root_start + rel;
             }
             let syn = format!(
                 r#"<p:timing><p:tnLst><p:par><p:cTn id="1" dur="indefinite" restart="never" nodeType="tmRoot"><p:childTnLst>{timing}</p:childTnLst></p:cTn></p:par></p:tnLst></p:timing>"#
