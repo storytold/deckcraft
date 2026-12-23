@@ -18,6 +18,9 @@ use deckcraft_media::camera::{
 use deckcraft_model::{Presentation, Shape, ShapeId};
 use deckcraft_render::ShapeState;
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use i_overlay::core::fill_rule::FillRule;
+use i_overlay::core::overlay_rule::OverlayRule;
+use i_overlay::float::single::SingleFloatOverlay;
 
 use crate::SlideApp;
 
@@ -637,40 +640,128 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
             ((pos.y - slide_rect.min.y) / slide_rect.height().max(1e-4)).clamp(0.0, 1.0),
         )
     };
-    let mut mesh = Mesh::with_texture(texture);
-    for m in meshes {
-        let base = mesh.vertices.len() as u32;
-        for v in &m.vertices {
-            mesh.vertices.push(egui::epaint::Vertex { pos: v.pos, uv: uv(v.pos), color: Color32::WHITE });
+    if meshes.is_empty() {
+        // Video rectangles can overlap. Split the union into disjoint cells and add each covered
+        // cell once, or a translucent band would be blended twice over the shared area.
+        let mut mesh = Mesh::with_texture(texture);
+        let mut xs: Vec<f32> = rects.iter().flat_map(|r| [r.min.x, r.max.x]).collect();
+        let mut ys: Vec<f32> = rects.iter().flat_map(|r| [r.min.y, r.max.y]).collect();
+        xs.sort_by(f32::total_cmp);
+        xs.dedup();
+        ys.sort_by(f32::total_cmp);
+        ys.dedup();
+        for wx in xs.windows(2) {
+            for wy in ys.windows(2) {
+                let cell = Rect::from_min_max(pos2(wx[0], wy[0]), pos2(wx[1], wy[1]));
+                if cell.width() <= 0.0 || cell.height() <= 0.0 || !rects.iter().any(|r| r.contains(cell.center())) {
+                    continue;
+                }
+                let base = mesh.vertices.len() as u32;
+                for p in [cell.min, pos2(cell.max.x, cell.min.y), cell.max, pos2(cell.min.x, cell.max.y)] {
+                    mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: Color32::WHITE });
+                }
+                for i in [0, 1, 2, 0, 2, 3] {
+                    mesh.indices.push(base + i);
+                }
+            }
         }
-        for i in &m.indices {
-            mesh.indices.push(base + i);
+        return (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh));
+    }
+    // Union every Cameo triangle and video rectangle into disjoint polygons, then triangulate the
+    // union: overlapping live masks must cover the overlay once, not blend it twice.
+    let mut polys: Vec<Vec<[f64; 2]>> = Vec::new();
+    let ccw = |mut poly: Vec<[f64; 2]>| -> Vec<[f64; 2]> {
+        if poly_area(&poly) < 0.0 {
+            poly.reverse();
+        }
+        poly
+    };
+    for r in rects {
+        polys.push(ccw(vec![
+            [f64::from(r.min.x), f64::from(r.min.y)],
+            [f64::from(r.max.x), f64::from(r.min.y)],
+            [f64::from(r.max.x), f64::from(r.max.y)],
+            [f64::from(r.min.x), f64::from(r.max.y)],
+        ]));
+    }
+    for m in meshes {
+        for tri in m.indices.chunks_exact(3) {
+            let mut poly = Vec::with_capacity(3);
+            for &i in tri {
+                let p = m.vertices[i as usize].pos;
+                poly.push([f64::from(p.x), f64::from(p.y)]);
+            }
+            polys.push(ccw(poly));
         }
     }
-    // Video rectangles can overlap. Split the union into disjoint cells and add each covered
-    // cell once, or a translucent band would be blended twice over the shared area.
-    let mut xs: Vec<f32> = rects.iter().flat_map(|r| [r.min.x, r.max.x]).collect();
-    let mut ys: Vec<f32> = rects.iter().flat_map(|r| [r.min.y, r.max.y]).collect();
-    xs.sort_by(f32::total_cmp);
-    xs.dedup();
-    ys.sort_by(f32::total_cmp);
-    ys.dedup();
-    for wx in xs.windows(2) {
-        for wy in ys.windows(2) {
-            let cell = Rect::from_min_max(pos2(wx[0], wy[0]), pos2(wx[1], wy[1]));
-            if cell.width() <= 0.0 || cell.height() <= 0.0 || !rects.iter().any(|r| r.contains(cell.center())) {
-                continue;
-            }
+    let Some(first) = polys.first().cloned() else { return None };
+    let mut contours: Vec<Vec<[f64; 2]>> = vec![first];
+    let mut rest = polys[1..].to_vec();
+    // Fold pairwise unions, keeping only outer contours for the next union (overlapping convex
+    // masks do not form holes unless they enclose a ring).
+    for poly in rest.drain(..) {
+        let next = vec![poly];
+        let out = contours.overlay(&next, OverlayRule::Union, FillRule::NonZero);
+        contours = out.into_iter().filter_map(|s| s.into_iter().next()).filter(|c| c.len() > 2).collect();
+    }
+    let mut mesh = Mesh::with_texture(texture);
+    for contour in &contours {
+        for tri in triangulate_contour(contour) {
             let base = mesh.vertices.len() as u32;
-            for p in [cell.min, pos2(cell.max.x, cell.min.y), cell.max, pos2(cell.min.x, cell.max.y)] {
-                mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: uv(p), color: Color32::WHITE });
+            for p in tri {
+                let pos = pos2(p[0] as f32, p[1] as f32);
+                mesh.vertices.push(egui::epaint::Vertex { pos, uv: uv(pos), color: Color32::WHITE });
             }
-            for i in [0, 1, 2, 0, 2, 3] {
-                mesh.indices.push(base + i);
-            }
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
         }
     }
     (!mesh.is_empty()).then(|| egui::Shape::mesh(mesh))
+}
+
+fn poly_area(p: &[[f64; 2]]) -> f64 {
+    let n = p.len();
+    (0..n).map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1]).sum::<f64>() / 2.0
+}
+
+/// Ear-clip a simple polygon into triangles (fan fallback for degenerate contours).
+fn triangulate_contour(poly: &[[f64; 2]]) -> Vec<[[f64; 2]; 3]> {
+    let mut v = poly.to_vec();
+    if poly_area(&v) < 0.0 {
+        v.reverse();
+    }
+    let mut out = Vec::new();
+    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    while v.len() > 3 {
+        let n = v.len();
+        let mut clipped = false;
+        for i in 0..n {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            if cross(a, b, c) <= 1e-9 {
+                continue;
+            }
+            let inside = v.iter().enumerate().any(|(j, &p)| {
+                j != (i + n - 1) % n && j != i && j != (i + 1) % n && cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
+            });
+            if inside {
+                continue;
+            }
+            out.push([a, b, c]);
+            v.remove(i);
+            clipped = true;
+            break;
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if v.len() == 3 {
+        out.push([v[0], v[1], v[2]]);
+    } else if v.len() > 3 {
+        for i in 1..v.len() - 1 {
+            out.push([v[0], v[i], v[i + 1]]);
+        }
+    }
+    out
 }
 
 /// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
@@ -1747,6 +1838,25 @@ mod tests {
         let egui::Shape::Mesh(mesh) = mesh else { panic!("a mesh") };
         assert_eq!(mesh.vertices.len(), 28, "seven disjoint union cells, four vertices each: {:?}", mesh.vertices);
         assert_eq!(mesh.indices.len(), 42, "each cell is two triangles");
+    }
+
+    #[test]
+    fn overlapping_cameo_masks_union_once() {
+        let quad = || {
+            let mut m = egui::Mesh::with_texture(egui::TextureId::Managed(0));
+            for p in [pos2(0.0, 0.0), pos2(100.0, 0.0), pos2(100.0, 100.0), pos2(0.0, 100.0)] {
+                m.vertices.push(egui::epaint::Vertex { pos: p, uv: pos2(0.0, 0.0), color: Color32::WHITE });
+            }
+            m.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+            m
+        };
+        let a = quad();
+        let b = quad();
+        let shape =
+            masked_overlay(egui::TextureId::Managed(0), &[a, b], &[], egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(200.0, 200.0))).expect("a mask");
+        let egui::Shape::Mesh(mesh) = shape else { panic!("a mesh") };
+        assert_eq!(mesh.vertices.len(), 4, "two identical overlapping masks union to one quad");
+        assert_eq!(mesh.indices.len(), 6, "one quad is two triangles");
     }
 
     /// The Cameo's box appears once in the ids the show's overlay is built from, so shapes stacked

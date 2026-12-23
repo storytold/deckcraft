@@ -2750,6 +2750,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "i_overlay",
  "log",
  "memory-stats",
  "serde",
