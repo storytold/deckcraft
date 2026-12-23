@@ -255,10 +255,12 @@ pub(super) fn ui(
             rec.ink.tool = ink_tool(mode);
         }
         let shown = show.ink_color();
-        if INK_COLORS.iter().all(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) != shown) {
-            // A deck pen colour outside the swatches: leave the swatch alone.
-        } else if let Some(i) = INK_COLORS.iter().position(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) == shown) {
+        if let Some(i) = INK_COLORS.iter().position(|c| deckcraft_model::Rgba::rgb(c.r(), c.g(), c.b()) == shown) {
             rec.ink.color = i;
+        } else {
+            // A deck pen colour outside the swatches: show no swatch selected rather than
+            // retaining the default swatch 0 while the pen draws another colour.
+            rec.ink.color = usize::MAX;
         }
     }
     rec.ink.active = show.ink_active();

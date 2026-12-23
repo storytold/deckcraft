@@ -80,8 +80,10 @@ pub(crate) fn run_pending_media(app: &mut SlideApp, show: &mut Show, doc_uid: u6
 
 /// Drop a clip's pending automatic start: the presenter took it over by hand, so the deadline
 /// must not fire the clip back up (or resume a manual pause) later.
-pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) {
+pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId) -> bool {
+    let before = show.pending_media.len();
     show.pending_media.retain(|(pending, _)| *pending != id);
+    show.pending_media.len() != before
 }
 
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
@@ -95,8 +97,9 @@ pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, 
 fn apply_cue(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, id: ShapeId, effect: &str) {
     let Some(clip) = crate::media::find_clip(doc, id, Some(show.state.slide)) else { return };
     // The presenter took over the clip: a start scheduled for it must not fire later.
-    cancel_pending_media(show, id);
+    let cancelled_start = cancel_pending_media(show, id);
     match effect {
+        "pause" if cancelled_start && !app.media.is_playing(id) => {}
         "pause" => app.media.toggle(doc_uid, doc, id, &clip, crate::media::Owner::Show),
         "stop" => app.media.stop(id),
         // Already playing (it also starts automatically): leave it running.

@@ -258,6 +258,7 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
     // A multi-pass layout replays the frame's events; only the pass that is kept may move slides,
     // but every pass must take the lines out so the canvas does not also turn the page.
     let act = !ctx.will_discard();
+    let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
     let mut steps = Vec::new();
     let mut handled = false;
     ctx.input_mut(|input| {
@@ -273,6 +274,12 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
                 || delta.y.abs() < delta.x.abs()
             {
                 return true;
+            }
+            if modal {
+                // The close confirmation blocks pointer input: consume wheel lines without
+                // navigating the slide underneath it.
+                handled = true;
+                return false;
             }
             if act {
                 if show.wheel_carry * delta.y < 0.0 {

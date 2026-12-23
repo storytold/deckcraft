@@ -258,6 +258,7 @@ impl SlideApp {
                         let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
                         show.set_record_notice(msg);
                         self.show = Some(show);
+                        self.notify(msg);
                         self.set_status(msg);
                         return embed::CloseDecision::Hold;
                     }
@@ -284,6 +285,7 @@ impl SlideApp {
                     let msg = "Could not save the take to disk; exit is held until recovery storage is available.";
                     show.set_record_notice(msg);
                     self.show = Some(show);
+                    self.notify(msg);
                     self.set_status(msg);
                     return embed::CloseDecision::Hold;
                 }

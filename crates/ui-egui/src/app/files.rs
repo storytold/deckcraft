@@ -236,6 +236,7 @@ impl SlideApp {
                             let msg = "Could not save the take to disk; close is held until recovery storage is available.";
                             show.set_record_notice(msg);
                             self.show = Some(show);
+                            self.notify(msg);
                             self.set_status(msg);
                             return;
                         }
@@ -274,6 +275,7 @@ impl SlideApp {
                             let msg = "Could not save the take to disk; close is held until recovery storage is available.";
                             show.set_record_notice(msg);
                             self.show = Some(show);
+                            self.notify(msg);
                             self.set_status(msg);
                             return;
                         }
