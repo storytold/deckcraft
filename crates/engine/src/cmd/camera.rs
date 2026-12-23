@@ -360,6 +360,9 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             existing = Some(sh.id);
             if let ShapeKind::Picture { fill } = &sh.kind {
                 superseded.push(fill.media);
+                if let Some(artistic) = &fill.artistic {
+                    superseded.push(artistic.original);
+                }
             }
             if let Some(recorded) = sh.cameo.as_ref().and_then(|c| c.recorded) {
                 superseded.push(recorded);
@@ -393,17 +396,6 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
         // is not charged twice; a failed edit rolls the added parts back.
         let media = doc.add_media_shared(&name, ct, data).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
         let poster_media = doc.add_media(&format!("{name}-poster.png"), poster_ct, poster.clone()).ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
-        let held: usize = doc.media.iter().map(|m| m.data.len()).sum();
-        if held > crate::cameo::MAX_TOTAL_BYTES {
-            return Err(bad(
-                "show.cameo",
-                format!(
-                    "the deck already holds {} MB of media; the {} MB camera cap leaves no room",
-                    held >> 20,
-                    crate::cameo::MAX_TOTAL_BYTES >> 20
-                ),
-            ));
-        }
         // Allocate an id only when a shape is really going to be added.
         let new_id = match existing {
             Some(_) => None,
@@ -423,6 +415,17 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             }
             None => None,
         };
+        let held: usize = doc.media.iter().map(|m| m.data.len()).sum();
+        if held > crate::cameo::MAX_TOTAL_BYTES {
+            return Err(bad(
+                "show.cameo",
+                format!(
+                    "the deck already holds {} MB of media; the {} MB camera cap leaves no room",
+                    held >> 20,
+                    crate::cameo::MAX_TOTAL_BYTES >> 20
+                ),
+            ));
+        }
         let slide = Arc::make_mut(&mut doc.slides[target]);
         let id = match existing {
             Some(id) => {

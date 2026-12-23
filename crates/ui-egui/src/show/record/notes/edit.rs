@@ -105,7 +105,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, rec: &mut RecordView, doc: &Ar
 }
 
 /// Write the draft back to its slide if it has an unsaved edit, then clear the flag.
-pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
+pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, _slide: usize) {
     if !rec.notes_edit.draft.edited {
         return;
     }
@@ -114,37 +114,37 @@ pub(super) fn save(app: &mut SlideApp, rec: &mut RecordView, slide: usize) {
     // index.
     let owning = rec.notes_edit.doc.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid));
     let owning = owning.or_else(|| if rec.notes_edit.doc.is_none() { app.session.active() } else { None });
-    let index = match (rec.notes_edit.slide, owning) {
-        (Some(id), Some(d)) => match d.doc.slide_index(id) {
-            Some(i) => {
-                let current_ptr = d.doc.slides.get(i).map(|s| Arc::as_ptr(s) as usize);
-                if rec.notes_edit.slide_ptr.is_some_and(|ptr| Some(ptr) != current_ptr) {
-                    log::warn!("record notes: the slide instance this edit belonged to was replaced; the edit is dropped");
-                    rec.notes_edit.draft.edited = false;
-                    return;
-                }
-                i
-            }
-            None => {
-                log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
-                rec.notes_edit.draft.edited = false;
-                return;
-            }
-        },
-        (Some(_), None) => {
-            log::warn!("record notes: the presentation this edit belonged to is closed; the edit is dropped");
-            rec.notes_edit.draft.edited = false;
-            return;
-        }
-        _ => slide,
+    let Some(slide_id) = rec.notes_edit.slide else {
+        rec.notes_edit.draft.edited = false;
+        return;
     };
+    let Some(d) = owning else {
+        log::warn!("record notes: the presentation this edit belonged to is closed; the edit is dropped");
+        rec.notes_edit.draft.edited = false;
+        return;
+    };
+    let Some(index) = d.doc.slide_index(slide_id) else {
+        log::warn!("record notes: the slide this edit was written on is gone; the edit is dropped");
+        rec.notes_edit.draft.edited = false;
+        return;
+    };
+    let current_ptr = d.doc.slides.get(index).map(|s| Arc::as_ptr(s) as usize);
+    if rec.notes_edit.slide_ptr.is_some_and(|ptr| Some(ptr) != current_ptr) {
+        log::warn!("record notes: the slide instance this edit belonged to was replaced; the edit is dropped");
+        rec.notes_edit.draft.edited = false;
+        return;
+    }
+    let owner_uid = d.uid;
     // The editor holds plain text; the command takes the formatted body. Rebuild it from what
     // was actually typed, otherwise a typed script is discarded on blur.
     deckcraft_model::edit::replace_text(&mut rec.notes_edit.draft.body, &rec.notes_edit.draft.text);
-    rec.notes_edit.draft.edited = false;
-    if let Err(e) = app.run("slide.notes", json!({"body": rec.notes_edit.draft.body.clone(), "index": index})) {
+    let target = crate::FileTarget::Document { doc: owner_uid, place: crate::state::FilePlace::Slide(slide_id) };
+    if let Err(e) = app.execute_on_target(&target, "Record notes", "slide.notes", &json!({"body": rec.notes_edit.draft.body.clone(), "index": index}))
+    {
         log::warn!("record notes: edit to slide {index} not saved: {e}");
+        return;
     }
+    rec.notes_edit.draft.edited = false;
 }
 
 /// Save an in-progress edit before the pane or the Record view goes away.
@@ -202,6 +202,27 @@ mod tests {
 
         flush(&mut app, &mut rec, &doc, 0);
         assert_eq!(notes_text(&app), "keep me");
+    }
+
+    #[test]
+    fn save_writes_notes_to_the_draft_owning_document() {
+        let mut session = deckcraft_engine::Session::with_new();
+        session.execute("slide.notes", &json!({"index": 0, "text": "A"})).unwrap();
+        let uid_a = session.active().unwrap().uid;
+        let doc_a = session.active().unwrap().doc.clone();
+        let slide_a = doc_a.slides[0].id;
+        let mut app = crate::test_harness::test_app(session, crate::Services::default());
+        let mut rec = RecordView::default();
+        rec.notes_edit.reset_in(uid_a, Some(slide_a), Some(Arc::as_ptr(&doc_a.slides[0]) as usize), &TextBody::from_text("A"));
+        rec.notes_edit.draft = Draft::new(&TextBody::from_text("edited A"));
+        rec.notes_edit.draft.edited = true;
+        app.session.execute("file.new", &json!({})).unwrap();
+        let uid_b = app.session.active().unwrap().uid;
+        assert_ne!(uid_a, uid_b);
+        flush(&mut app, &mut rec, &doc_a, 0);
+        let edited_a = app.session.documents().iter().find(|d| d.uid == uid_a).unwrap();
+        assert_eq!(edited_a.doc.slides[0].notes_text(), "edited A");
+        assert!(!rec.notes_edit.draft.edited);
     }
 
     #[test]
