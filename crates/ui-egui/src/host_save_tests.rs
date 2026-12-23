@@ -159,11 +159,17 @@ fn a_failed_save_says_so_in_the_interface_language() {
 }
 
 /// Saves from File > Save As with the Save button, the page in German and the first files failing
-/// at once, and returns the status as shown and in English.
-fn fail_from_the_save_as_page(files: ScriptedFiles, slides: usize, file_type: Option<&str>) -> (Option<String>, Option<String>) {
+/// at once, then gives the files still open the `later` answers, and returns the status as shown
+/// and in English.
+fn fail_from_the_save_as_page<const N: usize>(
+    files: ScriptedFiles,
+    slides: usize,
+    file_type: Option<&str>,
+    later: [Picked; N],
+) -> (Option<String>, Option<String>) {
     // Only the template is translated, so an English reason set as plain text stays English.
     crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
-    let (mut h, _) = host_app_with(files);
+    let (mut h, got) = host_app_with(files);
     h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
     h.state_mut().open_from_host(Some("deck.pptx"), &pptx(slides));
     // Opening finishes on a later frame and closes the File view.
@@ -183,6 +189,13 @@ fn fail_from_the_save_as_page(files: ScriptedFiles, slides: usize, file_type: Op
     }
     page(&h, "Save");
     h.run_steps(3);
+    for picked in later {
+        let ticket = h.state().pending_files.first().expect("a file still open").ticket;
+        assert!(got.answer_to(ticket, picked));
+        h.state_mut().take_file_answers();
+        h.run_steps(3);
+    }
+    assert!(h.state().pending_files.is_empty(), "every file has answered");
     let app = h.state_mut();
     assert!(app.backstage.is_some(), "a failed save leaves the File view open");
     let shown = app.shown_status();
@@ -196,7 +209,7 @@ fn fail_from_the_save_as_page(files: ScriptedFiles, slides: usize, file_type: Op
 #[test]
 fn a_save_that_fails_from_the_save_as_page_says_so_in_the_interface_language() {
     let files = ScriptedFiles::answering([Picked::Failed("the page is gone".into())]).in_browser().hosted();
-    let (shown, english) = fail_from_the_save_as_page(files, 1, None);
+    let (shown, english) = fail_from_the_save_as_page(files, 1, None, []);
     let (shown, english) = (shown.unwrap(), english.unwrap());
     assert!(shown.ends_with(" konnte nicht gespeichert werden: the page is gone"), "{shown}");
     assert!(english.starts_with("Couldn't save ") && english.ends_with(": the page is gone"), "{english}");
@@ -206,10 +219,29 @@ fn a_save_that_fails_from_the_save_as_page_says_so_in_the_interface_language() {
 #[test]
 fn the_first_of_several_failed_files_is_reported_in_the_interface_language() {
     let files = ScriptedFiles::answering([Picked::Failed("first".into()), Picked::Failed("second".into())]).in_browser().hosted();
-    let (shown, english) = fail_from_the_save_as_page(files, 2, Some("PNG Pictures, all slides (*.png)"));
+    let (shown, english) = fail_from_the_save_as_page(files, 2, Some("PNG Pictures, all slides (*.png)"), []);
     let (shown, english) = (shown.unwrap(), english.unwrap());
     assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
     assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+}
+
+/// A later file that downloads after the first one failed doesn't turn the save into a success,
+/// whether the failure came at once or was delayed as well (#2111).
+#[test]
+fn a_later_download_does_not_hide_the_first_failed_file() {
+    let failed = || Picked::Failed("first".into());
+    let downloaded = || Picked::Downloaded("second.png".into());
+    let png = Some("PNG Pictures, all slides (*.png)");
+    let check = |(shown, english): (Option<String>, Option<String>)| {
+        let (shown, english) = (shown.unwrap(), english.unwrap());
+        assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
+        assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+    };
+    let files = ScriptedFiles::held().in_browser().hosted();
+    files.queue(failed());
+    check(fail_from_the_save_as_page(files, 2, png, [downloaded()]));
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 2, png, [failed(), downloaded()]));
 }
 
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.

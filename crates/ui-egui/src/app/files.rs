@@ -1047,10 +1047,6 @@ impl SlideApp {
         }
         let mut batch = batch.borrow_mut();
         if batch.remaining == 0 {
-            // The status names the failure the outcome does, not the last file's result.
-            if let Some(failure) = batch.failure.take() {
-                self.set_status_message(failure);
-            }
             batch.outcome.clone()
         } else {
             batch.deferred = true;
@@ -1111,6 +1107,12 @@ impl SlideApp {
             (SaveOutcome::Downloaded, _) => SaveOutcome::Downloaded,
             _ => outcome,
         };
+        // The status names the failure the outcome does, not the last file's result.
+        if batch.remaining == 0
+            && let Some(failure) = batch.failure.take()
+        {
+            self.set_status_message(failure);
+        }
         if batch.remaining == 0
             && batch.deferred
             && succeeded(&batch.outcome)
