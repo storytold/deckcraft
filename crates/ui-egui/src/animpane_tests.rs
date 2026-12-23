@@ -412,3 +412,17 @@ fn ctrl_clicking_away_the_last_pick_disarms_the_animation_painter() {
     assert!(h.state().session.active().unwrap().selection.shapes.is_empty());
     assert!(h.state().session.anim_painter.is_none(), "the next click on a shape would overwrite its effects");
 }
+
+#[test]
+fn ctrl_clicking_away_the_last_pick_during_a_text_edit_leaves_no_shape_selected() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    let id = h.state().session.active().unwrap().selection.shapes[0].0;
+    h.state_mut().session.execute("animation.painter", &json!({})).unwrap();
+    h.state_mut().session.execute("text.edit", &json!({"id": id})).unwrap();
+    h.run_steps(2);
+    click_row_with(&mut h, 1, PRIMARY, egui::Modifiers::COMMAND);
+    let selection = &h.state().session.active().unwrap().selection;
+    assert!(selection.text.is_none() && selection.shapes.is_empty());
+    assert!(h.state().session.anim_painter.is_none());
+}
