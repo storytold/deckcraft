@@ -132,6 +132,41 @@ fn recovery_takeover_failure_keeps_an_actionable_notice_in_the_file_page() {
 }
 
 #[test]
+fn recovery_coordination_errors_are_visible_at_startup_and_from_the_file_page() {
+    for startup in [true, false] {
+        let dir = temp_dir(if startup { "recovery-startup-lock" } else { "recovery-page-lock" });
+        let mut source = Session::with_new();
+        source.recovery_dir = Some(dir.clone());
+        source.execute("slide.notes", &json!({"text": "work retained while another instance recovers"})).unwrap();
+        source.execute("file.recovery.save", &json!({})).unwrap();
+        let uid = source.active().unwrap().uid;
+        let lock = std::fs::File::create(dir.join("takeover.lock")).unwrap();
+        lock.try_lock().unwrap();
+        let mut session = Session::new();
+        session.recovery_dir = Some(dir.clone());
+        let mut h = harness(session, Arc::new(ScriptedFiles::new()));
+        if startup {
+            h.state_mut().recover_at_startup();
+            // Later startup notices must not erase the queued recovery failure before the first frame.
+            h.state_mut().set_status("A later startup notice");
+        } else {
+            h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
+            h.run_steps(3);
+            page_button(&h, "Recover Unsaved Presentations").click();
+        }
+        h.run_steps(3);
+        let status = h.state().fresh_status().unwrap();
+        assert!(status.contains("close other instances"), "{status}");
+        assert!(status.contains("try again"), "{status}");
+        assert!(h.query_all_by_label_contains("try again").next().is_some(), "the rendered accessibility tree exposes retry guidance");
+        assert!(h.state().session.documents().is_empty());
+        assert!(dir.join(format!("{uid}.deckcraft")).is_file());
+        lock.unlock().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn every_page_renders() {
     let mut h = new_app();
     let checks = [

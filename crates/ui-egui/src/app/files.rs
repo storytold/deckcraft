@@ -571,6 +571,18 @@ impl SlideApp {
         Ok(())
     }
 
+    /// Recover startup work while retaining queued per-document notices for the first frame.
+    pub fn recover_at_startup(&mut self) {
+        match self.session.execute("file.recovery.open", &json!({})) {
+            Ok(value) => {
+                if let Some(n) = value.get("opened").and_then(Value::as_array).map(Vec::len).filter(|n| *n > 0) {
+                    self.set_status(format!("Recovered {n} unsaved presentation{} from the last session", if n == 1 { "" } else { "s" }));
+                }
+            }
+            Err(error) => self.session.ui_requests.push(UiRequest::Message { text: error.to_string() }),
+        }
+    }
+
     /// Act on requests commands left for the UI.
     pub(super) fn drain_requests(&mut self) {
         for r in std::mem::take(&mut self.session.ui_requests) {

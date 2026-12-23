@@ -1049,11 +1049,11 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
         st.opened_format = None;
     }
     st.revision += 1;
-    if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc) {
-        st.recovery_damage.clear();
-        if let Some(dir) = &s.recovery_dir {
-            crate::recovery::discard(dir, uid);
-        }
+    st.recovery_damage.clear();
+    if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc)
+        && let Some(dir) = &s.recovery_dir
+    {
+        crate::recovery::discard(dir, uid);
     }
     Ok(())
 }
