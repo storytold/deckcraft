@@ -705,7 +705,7 @@ impl CameoRecorder {
                 // Preserve the time before the camera delivered its first frame with black samples;
                 // the first real frame starts at the boundary where it arrived.
                 let mut rgba = vec![0u8; need];
-                for pixel in rgba.chunks_exact_mut(4) {
+                for pixel in rgba.as_chunks_mut::<4>().0 {
                     pixel[3] = 255;
                 }
                 self.image = Some(SrcFrame { width: frame.width, height: frame.height, rgba: Arc::from(rgba) });
