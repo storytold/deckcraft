@@ -695,18 +695,15 @@ pub(crate) fn masked_overlay(texture: egui::TextureId, meshes: &[egui::Mesh], re
         }
     }
     let Some(first) = polys.first().cloned() else { return None };
-    let mut contours: Vec<Vec<[f64; 2]>> = vec![first];
-    let mut rest = polys[1..].to_vec();
-    // Fold pairwise unions, keeping only outer contours for the next union (overlapping convex
-    // masks do not form holes unless they enclose a ring).
-    for poly in rest.drain(..) {
-        let next = vec![poly];
-        let out = contours.overlay(&next, OverlayRule::Union, FillRule::NonZero);
-        contours = out.into_iter().filter_map(|s| s.into_iter().next()).filter(|c| c.len() > 2).collect();
+    // Fold pairwise unions keeping i_overlay's Shape structure (outer contour + hole contours).
+    let mut shapes: Vec<Vec<Vec<[f64; 2]>>> = vec![vec![first]];
+    for poly in polys.into_iter().skip(1) {
+        let clip = vec![vec![poly]];
+        shapes = shapes.overlay(&clip, OverlayRule::Union, FillRule::NonZero);
     }
     let mut mesh = Mesh::with_texture(texture);
-    for contour in &contours {
-        for tri in triangulate_contour(contour) {
+    for shape in &shapes {
+        for tri in triangulate_shape(shape) {
             let base = mesh.vertices.len() as u32;
             for p in tri {
                 let pos = pos2(p[0] as f32, p[1] as f32);
@@ -723,42 +720,50 @@ fn poly_area(p: &[[f64; 2]]) -> f64 {
     (0..n).map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1]).sum::<f64>() / 2.0
 }
 
-/// Ear-clip a simple polygon into triangles (fan fallback for degenerate contours).
-fn triangulate_contour(poly: &[[f64; 2]]) -> Vec<[[f64; 2]; 3]> {
-    let mut v = poly.to_vec();
-    if poly_area(&v) < 0.0 {
-        v.reverse();
+/// Triangulate a shape (outer contour plus any hole contours) exactly: split at every vertex y and
+/// fill each horizontal slab between sorted edge crossings under the even-odd rule. Holes stay
+/// open and concave contours are handled without ear-clipping assumptions.
+fn triangulate_shape(shape: &[Vec<[f64; 2]>]) -> Vec<[[f64; 2]; 3]> {
+    if shape.is_empty() {
+        return Vec::new();
     }
+    let mut ys: Vec<f64> = shape.iter().flatten().filter(|p| p[0].is_finite() && p[1].is_finite()).map(|p| p[1]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup();
     let mut out = Vec::new();
-    let cross = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    while v.len() > 3 {
-        let n = v.len();
-        let mut clipped = false;
-        for i in 0..n {
-            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
-            if cross(a, b, c) <= 1e-9 {
+    for pair in ys.windows(2) {
+        let (y0, y1) = (pair[0], pair[1]);
+        if y1 - y0 <= 1e-9 {
+            continue;
+        }
+        let mid = (y0 + y1) * 0.5;
+        let mut cross: Vec<(f64, f64, f64)> = Vec::new();
+        for contour in shape {
+            let n = contour.len();
+            for i in 0..n {
+                let (a, b) = (contour[i], contour[(i + 1) % n]);
+                if (a[1] <= mid && b[1] > mid) || (b[1] <= mid && a[1] > mid) {
+                    let x_at = |y: f64| a[0] + (b[0] - a[0]) * ((y - a[1]) / (b[1] - a[1]));
+                    let xm = x_at(mid);
+                    if xm.is_finite() {
+                        cross.push((xm, x_at(y0), x_at(y1)));
+                    }
+                }
+            }
+        }
+        cross.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for chunk in cross.chunks_exact(2) {
+            let (_, l0, l1) = chunk[0];
+            let (_, r0, r1) = chunk[1];
+            if (r0 - l0).abs() <= 1e-9 && (r1 - l1).abs() <= 1e-9 {
                 continue;
             }
-            let inside = v.iter().enumerate().any(|(j, &p)| {
-                j != (i + n - 1) % n && j != i && j != (i + 1) % n && cross(a, b, p) >= 0.0 && cross(b, c, p) >= 0.0 && cross(c, a, p) >= 0.0
-            });
-            if inside {
-                continue;
-            }
-            out.push([a, b, c]);
-            v.remove(i);
-            clipped = true;
-            break;
-        }
-        if !clipped {
-            break;
-        }
-    }
-    if v.len() == 3 {
-        out.push([v[0], v[1], v[2]]);
-    } else if v.len() > 3 {
-        for i in 1..v.len() - 1 {
-            out.push([v[0], v[i], v[i + 1]]);
+            let p00 = [l0, y0];
+            let p10 = [r0, y0];
+            let p11 = [r1, y1];
+            let p01 = [l1, y1];
+            out.push([p00, p10, p11]);
+            out.push([p00, p11, p01]);
         }
     }
     out
@@ -1866,6 +1871,20 @@ mod tests {
             })
             .sum();
         assert!((area - 10_000.0).abs() < 1.0, "covered area is the 100x100 union once: {area}");
+    }
+
+    #[test]
+    fn cameo_mask_union_preserves_holes() {
+        let outer = vec![[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]];
+        let hole = vec![[30.0, 30.0], [70.0, 30.0], [70.0, 70.0], [30.0, 70.0]];
+        let tris = triangulate_shape(&[outer, hole]);
+        let area: f64 = tris.iter().map(|[a, b, c]| ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs() * 0.5).sum();
+        assert!((area - (10_000.0 - 1_600.0)).abs() < 1.0, "ring area keeps the hole open: {area}");
+        for tri in &tris {
+            let cx = (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0;
+            let cy = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+            assert!(!(cx > 30.0 && cx < 70.0 && cy > 30.0 && cy < 70.0), "no triangle overlaps the hole: {tri:?}");
+        }
     }
 
     /// The Cameo's box appears once in the ids the show's overlay is built from, so shapes stacked
