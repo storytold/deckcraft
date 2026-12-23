@@ -124,7 +124,6 @@ pub const LANGS: &[(&str, &str)] = &[
     ("Norsk bokmål", "nb-NO"),
     ("Suomi", "fi-FI"),
     ("Čeština", "cs-CZ"),
-    ("Magyar", "hu-HU"),
     ("Українська", "uk-UA"),
     ("Русский", "ru-RU"),
     ("Беларуская", "be-BY"),

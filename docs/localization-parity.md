@@ -71,9 +71,9 @@ Serbian is offered in both scripts (`sr-Cyrl-RS`, `sr-Latn-RS`). The run's langu
 dictionary, and only one in the script the tag names: LibreOffice's `sr` and `sr-Latn`, Hunspell's
 `sr_RS` and `sr_Latn_RS`, Fedora's `sr_RS@latin`, and the Serbo-Croatian `sh_RS`/`sh_YU` for Latin.
 A dictionary of the other script would flag every word, so it is never used.
-Hungarian (`hu-HU`) is offered too. Its Hunspell dictionary writes every flag field as an `AF`
-alias number, which the reader resolves. Hungarian compounds that need `COMPOUNDRULE` are not
-checked, so some correct compounds may still be flagged.
+The Hungarian Hunspell dictionary writes every flag field as an `AF` alias number, which the
+reader resolves. Hungarian compounds that need `COMPOUNDRULE` are not checked, so some correct
+compounds may still be flagged.
 
 ## Revision history
 
