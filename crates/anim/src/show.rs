@@ -122,6 +122,15 @@ pub fn looping(pres: &Presentation) -> bool {
 }
 
 impl ShowState {
+    /// Shift the triggered-animation clock origin by a pause on Resume.
+    pub fn shift_trigger_clock(&mut self, dt: f64) {
+        if dt.is_finite()
+            && let Some(last) = self.last_now.as_mut()
+        {
+            *last += dt;
+        }
+    }
+
     /// Start at the first slide of the show order.
     pub fn new(pres: &Presentation) -> ShowState {
         match show_order(pres).first() {

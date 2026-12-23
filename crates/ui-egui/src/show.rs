@@ -780,9 +780,7 @@ impl Show {
         if dt.is_finite() {
             self.show_start += dt;
             self.last_move += dt;
-            if let Some(last) = self.state.last_now.as_mut() {
-                *last += dt;
-            }
+            self.state.shift_trigger_clock(dt);
         }
     }
 
