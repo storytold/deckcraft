@@ -132,15 +132,19 @@ pub fn specs() -> Vec<CommandSpec> {
             has_slide,
             ink_stroke
         ),
-        cmd!(
-            "show.narration",
-            "Record Narration",
-            ["Slide Show", "Record"],
-            None,
-            "{data: base64 wav | path, name?, index?: slide} → replaces the slide's Narration audio",
-            has_slide,
-            narration
-        ),
+        // Not journaled: the narration arrives as base64 WAV and would be retained in the session
+        // journal on every retake. Undo keeps the edit; the payload stays in the document.
+        CommandSpec {
+            id: "show.narration",
+            label: "Record Narration",
+            menu: &["Slide Show", "Record"],
+            shortcut: None,
+            params: "{data: base64 wav | path, name?, index?: slide} → replaces the slide's Narration audio",
+            enabled: has_slide,
+            run: narration,
+            journal: false,
+            undoable: true,
+        },
         cmd!(
             "show.laser",
             "Record Laser",

@@ -128,8 +128,8 @@ fn center_shadow() -> Shadow {
 /// user's Camera Shape choice), exactly as the gallery's first tile reads.
 pub fn apply(sh: &mut Shape, id: &str) -> bool {
     if id == "none" {
-        sh.line = None;
-        sh.effects = None;
+        sh.line = Some(Line::none());
+        sh.effects = Some(Effects::default());
         return true;
     }
     let Some(st) = look(id) else { return false };
@@ -139,7 +139,7 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
         None => Line::none(),
     });
     let fx = Effects { outer_shadow: st.shadow.then(center_shadow), soft_edge: st.soft_edge, ..Default::default() };
-    sh.effects = (!fx.is_empty()).then_some(fx);
+    sh.effects = Some(fx);
     true
 }
 
@@ -822,7 +822,8 @@ mod tests {
         s.execute("camera.style", &json!({"style": "none"})).expect("none");
         let sh = &cameo_shapes(&s)[0];
         assert_eq!(sh.geom.preset_name(), Some("diamond"), "No Style keeps the user's Camera Shape");
-        assert!(sh.line.is_none() && sh.effects.is_none());
+        assert!(sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(deckcraft_model::Fill::None))));
+        assert!(sh.effects.as_ref().is_none_or(|e| *e == deckcraft_model::style::Effects::default()));
         assert_eq!(super::style_of(sh), Some("none"));
         let mut custom = sh.clone();
         custom.geom = deckcraft_model::Geom::Custom { paths: vec![] };
