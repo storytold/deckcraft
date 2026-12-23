@@ -39,7 +39,8 @@ fn a_label_is_looked_up_before_its_values_are_filled_in() {
     assert_eq!(fmt(&tn(2, "{name} ({n} slide)", "{name} ({n} slides)"), &[("name", "Kurz")]), "Kurz (2 Folien)");
     // Without a row, the English text comes back with the values in it.
     assert_eq!(fmt(tl!("Opening {name}…"), &[("name", "deck.pptx")]), "Opening deck.pptx…");
-    set_current(Lang::EN);
+    // An English fixture: `Lang::EN` writes numbers as the system region does.
+    set_current(crate::i18n::fixture_lang("en", ""));
     assert_eq!(tn(1, "{n} Column", "{n} Columns"), "1 Column");
     assert_eq!(fmt(tl!("Accept All ({n})"), &[("n", "4")]), "Accept All (4)");
 }
@@ -70,6 +71,17 @@ fn language_rows_are_marked_in_the_interface_language() {
     assert_eq!(crate::dialogs::language::row_label("Deutsch", true), "Deutsch  (Wörterbuch)");
     assert_eq!(crate::dialogs::language::row_label("Deutsch", false), "Deutsch");
     crate::i18n::set_current(crate::i18n::Lang::EN);
+}
+
+/// A number put into a message has the digits of the counts beside it, whatever the region's are.
+#[test]
+fn numbers_in_messages_are_written_like_counts() {
+    let lang = use_fixture("de", "@id\tlanguage.name\tDeutsch\n");
+    lang.i18n().set_region(&craft_i18n::Region::from_tag("ar-EG"), craft_i18n::Digits::Locale);
+    set_current(lang);
+    assert_eq!(crate::i18n::integer(12), tn(12, "{n}", "{n}"));
+    assert_ne!(crate::i18n::integer(12), "12");
+    set_current(Lang::EN);
 }
 
 /// The strings the German smoke check on #2015 found in English: the closed Set Up Show choice,

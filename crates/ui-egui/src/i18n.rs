@@ -218,6 +218,12 @@ pub fn tn(n: u64, one: &str, other: &str) -> String {
     lang.i18n().trn(lang.lang, n, one, other)
 }
 
+/// `n` as [`tn`] writes its count (the region's digits and grouping), for numbers that go into
+/// another message.
+pub fn integer(n: u64) -> String {
+    current().i18n().format().integer(n)
+}
+
 /// A ribbon caption whose line break was saved as a space (a Quick Access Toolbar label such as
 /// `New Slide`, from `New\nSlide`) in the current language, on one line.
 pub fn t_flat(s: &str) -> String {
