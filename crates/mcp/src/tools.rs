@@ -169,8 +169,15 @@ pub fn tool_definitions() -> Vec<Value> {
         tool(
             "inspect_slide",
             "Inspect slide",
-            "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes.",
-            obj(json!({"index": int("Slide index (default: current)")}), &[]),
+            "One slide's shapes with ids, kinds, boxes [x,y,w,h], placeholder types, text, fills, tables, charts; plus background, transition, animations, notes. With master (and layout), that master's or layout's shapes instead.",
+            obj(
+                json!({
+                    "index": int("Slide index (default: what the view edits: the current slide, or the master or layout in Slide Master view)"),
+                    "master": int("Master index: read this master, not a slide"),
+                    "layout": int("Layout index within master: read this layout"),
+                }),
+                &[],
+            ),
             true,
         ),
         tool(

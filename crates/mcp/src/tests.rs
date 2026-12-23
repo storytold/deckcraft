@@ -62,6 +62,19 @@ fn handshake_and_tool_list() {
     assert!(s.handle_line("{}").is_some());
 }
 
+/// #1152: the tool reads the master and layout shapes that commands edit in Slide Master view.
+#[test]
+fn inspect_slide_reads_masters_and_layouts() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "run_command", json!({"command": "view.slideMaster", "params": {"master": 0, "layout": 0}}));
+    let shown = tool(&mut s, "inspect_slide", json!({}));
+    assert_eq!(shown["editing"]["kind"], "layout");
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0, "layout": 0})), shown);
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"master": 0}))["editing"]["kind"], "master");
+    assert_eq!(tool(&mut s, "inspect_slide", json!({"index": 0}))["index"], 0);
+}
+
 /// #2576: the listing names the open presentations.
 #[test]
 fn list_presentations_names_the_open_documents() {

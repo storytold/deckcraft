@@ -135,6 +135,18 @@ pub fn page_master(doc: &Presentation, t: Target) -> Option<&Arc<deckcraft_model
     }
 }
 
+/// `{kind, name}` of the master or layout `t` edits, `None` for slides or a missing page.
+pub(crate) fn editing(doc: &Presentation, t: Target) -> Option<Value> {
+    let (kind, name) = match t {
+        Target::Slides => return None,
+        Target::Master { master } => ("master", &doc.masters.get(master)?.name),
+        Target::Layout { master, layout } => ("layout", &doc.masters.get(master)?.layouts.get(layout)?.name),
+        Target::Handout => ("handout", &page_master(doc, t)?.name),
+        Target::NotesMaster => ("notesMaster", &page_master(doc, t)?.name),
+    };
+    Some(serde_json::json!({"kind": kind, "name": name}))
+}
+
 pub fn page_master_mut(doc: &mut Presentation, t: Target) -> Option<&mut Arc<deckcraft_model::Master>> {
     match t {
         Target::Handout => doc.handout_master.as_mut(),
@@ -802,17 +814,8 @@ impl Session {
     fn with_editing(&self, id: &str, mut r: Value) -> Value {
         let inserts = id.starts_with("insert.") || matches!(id, "shape.insert" | "shape.freeform" | "shape.connect" | "slide.new");
         let (true, Some(st), Some(o)) = (inserts, self.active(), r.as_object_mut()) else { return r };
-        let doc = &st.doc;
-        let edited = match st.selection.target {
-            Target::Master { master } => doc.masters.get(master).map(|m| ("master", m.name.clone())),
-            Target::Layout { master, layout } => doc.masters.get(master).and_then(|m| m.layouts.get(layout)).map(|l| ("layout", l.name.clone())),
-            t @ (Target::Handout | Target::NotesMaster) => {
-                page_master(doc, t).map(|m| (if matches!(t, Target::Handout) { "handout" } else { "notesMaster" }, m.name.clone()))
-            }
-            Target::Slides => None,
-        };
-        if let Some((kind, name)) = edited {
-            o.entry("editing").or_insert_with(|| serde_json::json!({"kind": kind, "name": name}));
+        if let Some(editing) = editing(&st.doc, st.selection.target) {
+            o.entry("editing").or_insert(editing);
         }
         r
     }
