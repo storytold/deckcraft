@@ -18,8 +18,8 @@ const DATE_LANGS: &[(&str, &str)] = &[
     ("sv-SE", "Swedish"),
 ];
 
-/// Samples `field_text` can compute for `lang`. Named months and AM/PM exist for English only;
-/// other languages keep the numeric date and the 24-hour times.
+/// Samples `field_text` can compute for `lang`. English and Japanese compute their own forms;
+/// other languages list the numeric date and the 24-hour times.
 pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
     let now = deckcraft_text::datetime::DateTime::now_local();
     let mut rows = Vec::new();
@@ -55,7 +55,15 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
                 let out = List::new("Available formats").select(SelectMode::Single).max_rows(10).selection(Bind::bound(&mut selection)).show_items(
                     ui,
                     &source,
-                    &mut |kind, _| ListRow::new(rows.iter().find(|row| row.0 == kind.as_str()).map_or_else(|| kind.clone(), |row| row.1.clone())),
+                    &mut |kind, _| {
+                        // Two kinds can compute the same text in some language. The row inserts its
+                        // kind, so name the kind whenever the sample alone is ambiguous.
+                        let Some((_, sample)) = rows.iter().find(|row| row.0 == kind.as_str()) else {
+                            return ListRow::new(kind.clone());
+                        };
+                        let ambiguous = rows.iter().filter(|(_, other)| other == sample).count() > 1;
+                        ListRow::new(if ambiguous { format!("{sample} ({kind})") } else { sample.clone() })
+                    },
                 );
                 if selection.items.first() != current.as_ref() {
                     if let Some(kind) = selection.items.first() {
@@ -76,7 +84,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             Param::read_only_text(
                 "language_note",
                 "",
-                tl!("Month names and AM/PM are listed for English. Other languages list the numeric date and 24-hour time."),
+                tl!("English and Japanese list their own date and time forms. Other languages list the numeric date and the 24-hour time."),
             )
             .full_width(),
             Param::new("update", tl!("Update automatically"), ParamKind::bool(true)),
