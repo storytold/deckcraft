@@ -63,6 +63,9 @@ impl SlideApp {
             Err(e) => self.set_status(e.clone()),
         }
         self.drain_requests();
+        if let Some(message) = self.queued_start_error.take() {
+            return Err(message);
+        }
         if let Some(d) = self.session.active()
             && before != Some(current(d))
         {
