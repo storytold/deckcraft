@@ -711,7 +711,7 @@ fn entry_media_calls(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>
 }
 
 fn entry_media_calls_with(e: &craft_xml::El, out: &mut std::collections::HashSet<u32>, click: bool, depth: usize, main_seq: Option<u32>) {
-    if depth > 32 || out.len() >= 10_000 {
+    if depth > 64 || out.len() >= 10_000 {
         return;
     }
     let mut click = click;
@@ -746,7 +746,7 @@ fn entry_media_calls_with(e: &craft_xml::El, out: &mut std::collections::HashSet
 /// The `p:video`/`p:audio` node targeting `spid`, with whether an enclosing time node waits for a
 /// click.
 fn media_node_for(e: &craft_xml::El, click: bool, spid: u32, depth: usize) -> Option<(&craft_xml::El, bool)> {
-    if depth > 32 {
+    if depth > 64 {
         return None;
     }
     let click = click || starts_on_click(e) || starts_late(e);

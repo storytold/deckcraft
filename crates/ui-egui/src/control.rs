@@ -890,6 +890,11 @@ fn command_write_error(
         if params.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false) && format != "png" {
             return Some(format!("a transparent background is for PNG export, not {format}"));
         }
+        if format == "pdf"
+            && let Err(error) = deckcraft_engine::cmd::file::pdf_options(params, slides)
+        {
+            return Some(error.to_string());
+        }
         if format == "gif" {
             let mut gp = params.clone();
             if let Some(text) = params.get("slides").and_then(Value::as_str) {
@@ -979,7 +984,9 @@ fn check_quit_staged_take(app: &SlideApp) -> Result<(), String> {
 pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), String> {
     let Some(doc) = app.session.documents().iter().find(|d| d.uid == uid) else { return Ok(()) };
     let (name, _format, refused) = crate::app::files::save_target(doc.path.as_deref(), &doc.title());
-    if let Some(original) = refused {
+    if let Some(original) = refused
+        && !app.host.files().saves_to_page()
+    {
         let ext = std::path::Path::new(&name).extension().unwrap_or_default().to_string_lossy();
         return Err(format!("DeckCraft can't save {original} in its file type; choose a name to save a copy as .{ext}"));
     }

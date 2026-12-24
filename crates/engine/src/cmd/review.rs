@@ -1436,7 +1436,13 @@ fn recording_scope(s: &Session, p: &Value, id: &str) -> Result<Vec<usize>> {
     match p.get("scope").filter(|v| !v.is_null()) {
         None => slide_scope(s, p, id),
         Some(Value::String(scope)) if scope == "all" => slide_scope(s, &with_all(p), id),
-        Some(Value::String(scope)) if scope == "current" => slide_scope(s, p, id),
+        Some(Value::String(scope)) if scope == "current" => {
+            let mut current = p.clone();
+            if let Some(map) = current.as_object_mut() {
+                map.remove("all");
+            }
+            slide_scope(s, &current, id)
+        }
         Some(_) => Err(bad(id, "scope must be \"current\" or \"all\"")),
     }
 }

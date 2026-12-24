@@ -205,6 +205,7 @@ impl SlideApp {
                 self.stop_mic();
             }
             show.pending_media.clear();
+            self.media.stop_owned(crate::media::Owner::Show);
             self.show = None;
             return;
         }
