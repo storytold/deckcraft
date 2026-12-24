@@ -3194,6 +3194,18 @@ fn ime_composition_uses_original_insertion_context_across_updates() {
     let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
     let runs: Vec<(&str, Option<&str>)> = para.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
     assert_eq!(runs, vec![("en – Hello ", Some("en-US")), ("שלום", Some("he-IL"))]);
+
+    // Empty en-US paragraph: preview Hebrew, then commit neutral dash must retain en-US
+    // even after deleting the temporary preview writes he-IL onto the empty end mark.
+    let id2 = s.execute("insert.textBox", &json!({"rect": [10, 120, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id2})).unwrap();
+    s.execute("format.language", &json!({"lang": "en-US"})).unwrap();
+    s.execute("text.compose", &json!({"text": "ש"})).unwrap();
+    s.execute("text.commit", &json!({"text": "–"})).unwrap();
+    let st = s.doc().unwrap();
+    let para2 = &st.shape(deckcraft_model::ShapeId(id2 as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let runs2: Vec<(&str, Option<&str>)> = para2.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
+    assert_eq!(runs2, vec![("–", Some("en-US"))]);
 }
 
 #[test]

@@ -191,7 +191,8 @@ pub(super) fn compose(s: &mut Session, p: &Value) -> Result<Value> {
             let (start, props) = edit_text(s, |body, t| {
                 let (a, b) = t.ordered();
                 let at = ed::delete(body, a, b);
-                let base_props = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
+                let base_props =
+                    if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at).or_else(|| Some(ed::props_at(body, at))) };
                 let c = insert_with_typed_lang(body, at, &text, base_props.clone());
                 t.anchor = c;
                 t.caret = c;

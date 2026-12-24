@@ -244,16 +244,8 @@ fn script_segments(text: &str) -> Vec<(&str, Option<TypedScript>)> {
 /// `he-IL`/`ar-SA` tag, and mixed-script inserts are split into per-script segments.
 pub(super) fn insert_with_typed_lang(body: &mut TextBody, at: Pos, text: &str, base: Option<RunProps>) -> Pos {
     let segments = script_segments(text);
-    let mut scripts = segments.iter().filter_map(|(_, sc)| *sc);
-    let Some(first) = scripts.next() else {
+    if segments.iter().all(|(_, sc)| sc.is_none()) {
         return ed::insert(body, at, text, base);
-    };
-    if scripts.next().is_none() {
-        let mut props = base.unwrap_or_else(|| ed::props_at(body, at));
-        if let Some(lang) = lang_for_script(first, props.lang.as_deref()) {
-            props.lang = lang;
-        }
-        return ed::insert(body, at, text, Some(props));
     }
     let base_props = base.unwrap_or_else(|| ed::props_at(body, at));
     let mut pos = at;
