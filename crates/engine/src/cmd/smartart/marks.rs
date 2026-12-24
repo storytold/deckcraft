@@ -142,11 +142,44 @@ pub(super) fn realign(old: &[DiagramNode], new: &[DiagramNode], mut marks: Vec<N
     from.into_iter().map(|f| f.or_else(|| left.next()).and_then(|i| marks.get_mut(i)).map(std::mem::take).unwrap_or_default()).collect()
 }
 
+/// Whether `c` belongs to a script written without spaces (Thai, Lao, Myanmar and Khmer too).
+fn unspaced(c: char) -> bool {
+    c >= '\u{2E80}' || matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}')
+}
+
+/// Whether `c` separates words: a space or punctuation, but not an apostrophe. Combining marks
+/// are neither, so they never split a word.
+fn separator(c: char) -> bool {
+    c.is_whitespace()
+        || (c.is_ascii_punctuation() && c != '\'')
+        || matches!(c, '¡' | '«' | '»' | '¿' | '،' | '؛' | '؟' | '۔' | '।' | '॥')
+        // General, CJK and full-width punctuation.
+        || matches!(c, '\u{2010}'..='\u{2018}' | '\u{201A}'..='\u{2027}' | '\u{2030}'..='\u{205E}')
+        || matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301F}' | '\u{30FB}')
+        || matches!(c, '\u{FF01}'..='\u{FF06}' | '\u{FF08}'..='\u{FF0F}' | '\u{FF1A}'..='\u{FF20}' | '\u{FF3B}'..='\u{FF40}' | '\u{FF5B}'..='\u{FF65}')
+}
+
+/// The marks of the scripts without spaces that stay with the character before them.
+fn combining(c: char) -> bool {
+    matches!(c, '\u{0E31}' | '\u{0E34}'..='\u{0E3A}' | '\u{0E47}'..='\u{0E4E}' | '\u{0EB1}' | '\u{0EB4}'..='\u{0EBC}' | '\u{0EC8}'..='\u{0ECE}')
+        || matches!(c, '\u{102B}'..='\u{103E}' | '\u{1056}'..='\u{1059}' | '\u{105E}'..='\u{1060}' | '\u{1062}'..='\u{1064}')
+        || matches!(c, '\u{1067}'..='\u{106D}' | '\u{1071}'..='\u{1074}' | '\u{1082}'..='\u{108D}' | '\u{108F}' | '\u{109A}'..='\u{109D}')
+        || matches!(c, '\u{17B4}'..='\u{17D3}' | '\u{17DD}' | '\u{3099}' | '\u{309A}' | '\u{FE00}'..='\u{FE0F}')
+}
+
+/// Whether a word starts at character `i`: after a separator, and at every character of a script
+/// written without spaces.
+fn word_start(s: &[char], i: usize) -> bool {
+    let Some(&c) = s.get(i).filter(|c| !separator(**c)) else { return false };
+    let Some(&before) = i.checked_sub(1).and_then(|k| s.get(k)) else { return true };
+    // The Khmer and Myanmar signs that stack the next consonant under this one.
+    let stacks = matches!(before, '\u{17D2}' | '\u{1039}');
+    separator(before) || (!combining(c) && !stacks && (unspaced(c) || unspaced(before)))
+}
+
 /// Whether text may be cut before character `i` without splitting a word (scripts written without
 /// spaces may be cut anywhere).
 fn word_edge(s: &[char], i: usize) -> bool {
-    // Thai, Lao, Myanmar and Khmer are written without spaces too.
-    let unspaced = |c: char| c >= '\u{2E80}' || matches!(c, '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}');
     let inside = |c: char| c.is_alphanumeric() && !unspaced(c);
     match (i.checked_sub(1).and_then(|k| s.get(k)), s.get(i)) {
         (Some(a), Some(b)) => !inside(*a) || !inside(*b),
@@ -164,10 +197,12 @@ fn letters(s: &[char]) -> Vec<char> {
 /// is about as close or holds all the old letters, or the text is too long to search. `same` says
 /// both hold the same letters.
 fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
-    let space = |i: usize| new.get(i).is_none_or(|c| c.is_whitespace());
-    let starts: Vec<usize> = (0..new.len()).filter(|&i| !space(i) && (i == 0 || space(i - 1))).collect();
-    // One word, or the same letters: nothing was added.
-    if same || starts.len() <= 1 {
+    let starts: Vec<usize> = (0..new.len()).filter(|&i| word_start(new, i)).collect();
+    // Without spaces every character counts as a word, so growth is what tells of added ones.
+    let characters = |s: &[char]| s.iter().filter(|c| !combining(**c)).count();
+    let no_longer = new.iter().all(|&c| unspaced(c) && !separator(c)) && characters(new) <= characters(old);
+    // One word, the same letters or no more characters: nothing was added.
+    if same || no_longer || starts.len() <= 1 {
         return Some((0, new.len()));
     }
     let old = letters(old);
@@ -175,7 +210,9 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     if old.is_empty() || old.len().saturating_mul(new.len()) > 10_000 {
         return None;
     }
-    let ends: Vec<usize> = (1..=new.len()).filter(|&i| space(i) && !space(i - 1)).collect();
+    let ends: Vec<usize> = (1..=new.len())
+        .filter(|&i| new.get(i - 1).is_some_and(|c| !separator(*c)) && new.get(i).is_none_or(|c| separator(*c) || word_start(new, i)))
+        .collect();
     // Each run of words as (from, to, common letters, edit distance, letters), up to 4 times as long.
     let scan = |seen: &mut dyn FnMut(usize, usize, usize, usize, usize)| {
         for (w, &from) in starts.iter().enumerate() {
@@ -282,7 +319,8 @@ fn char_marks(runs: &Runs, text: &[char]) -> Vec<RunProps> {
     typed.hover = inherit(&|p| &p.hover);
     let mut out: Vec<RunProps> = marks.iter().take(head).map(|p| (*p).clone()).collect();
     out.resize(n - tail, typed);
-    if corrected && !replaced.is_empty() {
+    // Also where it is no correction: an action that goes on at one side stops at added words.
+    if !replaced.is_empty() {
         // No range: only text with the same action on both sides stays inside it.
         let (from, to) = corrected_words(&old[replaced], &text[head..n - tail], same).unwrap_or((n, 0));
         // A side where the same action goes on has no added words to leave out.
@@ -449,6 +487,65 @@ mod tests {
         // Too long to search, but nothing was added.
         let one_word = format!("{}b", "a".repeat(100));
         assert_eq!(typed(&[(long.as_str(), link())], &one_word).0, one_word);
+    }
+
+    /// The parts of `new` with the link, after typing it over `old`, linked as a whole. A hover
+    /// action must cover the same parts.
+    fn linked(old: &str, new: &str) -> String {
+        let chars: Vec<char> = new.chars().collect();
+        let hover = RunProps { hover: link().link, ..RunProps::default() };
+        let hovered: String =
+            chars.iter().zip(char_marks(&vec![(old.into(), hover)], &chars)).map(|(c, m)| if m.hover.is_some() { *c } else { '.' }).collect();
+        let linked = typed(&[(old, link())], new).0;
+        assert_eq!(linked, hovered, "{old} -> {new}");
+        linked
+    }
+
+    #[test]
+    fn an_action_going_on_at_one_side_leaves_added_words_out() {
+        let cases = [
+            ("User guide", "User gide guidebook", "User .............."),
+            ("See report", "See rport reports", "See ............."),
+            ("my Home", "my Hme homestead", "my Hme.........."),
+            ("guide User", "guidebook gide User", ".............. User"),
+            ("report See", "reports rport See", "............. See"),
+            ("Home now", "homestead Hme now", "..........Hme now"),
+        ];
+        for (old, new, kept) in cases {
+            assert_eq!(linked(old, new), kept, "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn punctuation_and_unspaced_scripts_separate_added_words() {
+        let cases = [
+            ("Home", "Hoome,extra", "Hoome......"),
+            ("Home", "Hoome-extra", "Hoome......"),
+            ("Home", "Hoome/extra", "Hoome......"),
+            ("Home", "extra/Hoome", "......Hoome"),
+            ("Home", "Hoome、東京", "Hoome..."),
+            ("東京都庁", "東京部庁大阪", "東京部庁.."),
+        ];
+        for (old, new, kept) in cases {
+            assert_eq!(linked(old, new), kept, "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_link_stays_whole_where_nothing_was_added() {
+        let cases = [
+            ("my Home", "my Castle"),
+            ("東京都庁", "東京大阪"),
+            ("e-mail", "e-mial"),
+            ("cant", "can't"),
+            ("Read the guide", "Read the old guide"),
+            // Hindi with a virama and Thai with tone marks, one letter mistyped.
+            ("नमस्ते", "नमस्थे"),
+            ("ผู้ใหญ่", "ผู้ไหญ่"),
+        ];
+        for (old, new) in cases {
+            assert_eq!(linked(old, new), new, "{old} -> {new}");
+        }
     }
 
     #[test]
