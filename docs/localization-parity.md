@@ -78,6 +78,8 @@ Serbian is offered in both scripts (`sr-Cyrl-RS`, `sr-Latn-RS`). The run's langu
 dictionary, and only one in the script the tag names: LibreOffice's `sr` and `sr-Latn`, Hunspell's
 `sr_RS` and `sr_Latn_RS`, Fedora's `sr_RS@latin`, and the Serbo-Croatian `sh_RS`/`sh_YU` for Latin.
 A dictionary of the other script would flag every word, so it is never used.
+The dictionary files are decoded by craft-libs' shared reader (`craft_proof::hunspell::decode`):
+the `SET` encodings it knows and byte flags in UTF-8 files. The affix rules are still DeckCraft's.
 The Hungarian Hunspell dictionary writes every flag field as an `AF` alias number, which the
 reader resolves. Hungarian compounds that need `COMPOUNDRULE` are not checked, so some correct
 compounds may still be flagged.
