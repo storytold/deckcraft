@@ -416,13 +416,17 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             _ => None,
         });
         let artistic_replacement = match existing_fill.as_ref().and_then(|fill| fill.artistic.clone()) {
-            Some(artistic) => {
-                let png = super::artistic::process(&artistic.effect, &poster)?;
-                let media = doc
-                    .add_media(&format!("{}-{}.png", name.rsplit_once('.').map_or(name.as_str(), |x| x.0), artistic.effect), "image/png", png)
-                    .ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
-                Some((media, artistic.effect))
-            }
+            Some(artistic) => match super::artistic::process(&artistic.effect, &poster) {
+                Ok(png) => {
+                    let media = doc
+                        .add_media(&format!("{}-{}.png", name.rsplit_once('.').map_or(name.as_str(), |x| x.0), artistic.effect), "image/png", png)
+                        .ok_or_else(|| bad("show.cameo", NO_ID_SPACE))?;
+                    Some((media, artistic.effect))
+                }
+                // An unsupported imported artistic effect falls back to the unprocessed poster;
+                // recording must not be rejected because of decoration metadata.
+                Err(_) => None,
+            },
             None => None,
         };
         let held: usize = doc.media.iter().map(|m| m.data.len()).sum();
@@ -447,9 +451,7 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
                     _ => PictureFill::default(),
                 };
                 fill.media = artistic_replacement.as_ref().map_or(poster_media, |(media, _)| *media);
-                if let Some((_, effect)) = artistic_replacement {
-                    fill.artistic = Some(deckcraft_model::style::Artistic { effect, original: poster_media });
-                }
+                fill.artistic = artistic_replacement.map(|(_, effect)| deckcraft_model::style::Artistic { effect, original: poster_media });
                 sh.kind = ShapeKind::Picture { fill };
                 // Keep the imported feed (background in `raw`, device) with the new recording.
                 let kept = sh.cameo.take().unwrap_or_default();

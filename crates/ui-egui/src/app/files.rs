@@ -1003,7 +1003,7 @@ impl SlideApp {
     }
 
     /// Whether saving this document on this host will open a picker that can be cancelled.
-    fn save_needs_picker(&self, uid: u64) -> bool {
+    pub(crate) fn save_needs_picker(&self, uid: u64) -> bool {
         if self.host.files().saves_to_page() {
             return false;
         }
