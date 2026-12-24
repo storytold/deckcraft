@@ -399,6 +399,27 @@ fn color_image(frame: &CameraFrame) -> Option<ColorImage> {
     Some(ColorImage::new([width, height], pixels))
 }
 
+fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Option<(Xfrm, Xfrm)>, out: &mut Vec<(ShapeId, Xfrm)>) -> bool {
+    for shape in shapes {
+        let Some(x) = shape.xfrm else { continue };
+        let slide_x = match parent {
+            Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
+            None => x,
+        };
+        if shape.id == target {
+            return true;
+        }
+        if let deckcraft_model::ShapeKind::Group { children, child } = &shape.kind {
+            out.push((shape.id, slide_x));
+            if group_ancestors(children, target, Some((slide_x, *child)), out) {
+                return true;
+            }
+            out.pop();
+        }
+    }
+    false
+}
+
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
@@ -461,7 +482,38 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
-        layers.push((shape.id, cameo_shapes(&texture, shape, x, opacity, clip, &to_screen)));
+        let mut shapes = cameo_shapes(&texture, shape, x, opacity, clip, &to_screen);
+        if let Some((tl, time)) = frame.as_ref() {
+            let mut ancestors = Vec::new();
+            group_ancestors(&slide.shapes, shape.id, None, &mut ancestors);
+            for (ancestor, xfrm) in ancestors {
+                let parent = crate::canvas::preview::shape_state_at(tl, ancestor, *time);
+                let Some([l, t, r, b]) = parent.clip else { continue };
+                if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+                    shapes.clear();
+                    break;
+                }
+                let corner = |px: f64, py: f64| {
+                    let q = xfrm.affine() * Point::new(px * xfrm.w, py * xfrm.h);
+                    view.to_screen(kurbo::Point::new(q.x, q.y))
+                };
+                let quad = [corner(l, t), corner(r, t), corner(r, b), corner(l, b)];
+                shapes = shapes
+                    .into_iter()
+                    .filter_map(|shape| match shape {
+                        egui::Shape::Mesh(mesh) => {
+                            let clipped = crate::media::clip_mesh_to_quad(&mesh, quad);
+                            (!clipped.is_empty()).then(|| egui::Shape::mesh(clipped))
+                        }
+                        other => Some(other),
+                    })
+                    .collect();
+                if shapes.is_empty() {
+                    break;
+                }
+            }
+        }
+        layers.push((shape.id, shapes));
     }
     let _ = (ptr, editing);
     layers

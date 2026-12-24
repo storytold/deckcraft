@@ -438,7 +438,7 @@ impl Renderer {
                 * Affine::rotate(st.rotate.to_radians())
                 * Affine::scale_non_uniform(st.scale.0, st.scale.1)
                 * Affine::translate(-c.to_vec2());
-            m = parent * Affine::translate(st.offset) * x.affine() * around;
+            m = Affine::translate(st.offset) * parent * x.affine() * around;
         }
         if let Some(a) = camera_turn(rctx, s, x.w, x.h) {
             m *= a;
