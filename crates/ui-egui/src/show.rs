@@ -136,6 +136,8 @@ pub struct Show {
     slide_start: f64,
     step_end: f64,
     trans: Option<Transition>,
+    /// Recording-preview ink cutoff of the slide being departed, kept for transitions.
+    trans_ink: Option<u32>,
     /// When an input cut the slide's transition short (#2084): timed advancement waits until a
     /// later pass, so the revealed slide is drawn before an elapsed After timing moves on.
     trans_cut: Option<f64>,
@@ -362,6 +364,7 @@ impl Show {
             slide_start: 0.0,
             step_end: 0.0,
             trans: None,
+            trans_ink: None,
             trans_cut: None,
             remote_preview: None,
             remote_grid: vec![],
@@ -489,6 +492,7 @@ impl Show {
         self.expire_goto(now);
         if self.trans.as_ref().is_some_and(|trans| now - trans.start >= trans.dur.max(0.01)) {
             self.trans = None;
+            self.trans_ink = None;
         }
         let mut actions = Vec::new();
         let mut keep = self.queue_clock_actions(doc, now, &mut actions);
@@ -543,6 +547,7 @@ impl Show {
         let playing = self.trans.as_ref().is_some_and(|t| now - t.start < t.dur.max(0.01));
         if playing {
             self.trans = None;
+            self.trans_ink = None;
             self.trans_cut = Some(now);
         }
         playing
@@ -984,6 +989,7 @@ impl Show {
                 self.step_end = now;
             }
             ShowAction::Slide(i) => {
+                let departing_ink = self.recording_preview.then_some(((now - self.slide_start).max(0.0) * 1000.0).min(f64::from(u32::MAX)) as u32);
                 self.ended = false;
                 if self.record_paused_at.is_some() {
                     self.pause_entered = true;
@@ -1035,6 +1041,7 @@ impl Show {
                 } else {
                     None
                 };
+                self.trans_ink = self.trans.as_ref().and(departing_ink);
                 if !same_slide_take {
                     self.slide_start = now;
                     self.mic_started_ms = None;

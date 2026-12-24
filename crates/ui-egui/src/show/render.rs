@@ -252,6 +252,7 @@ pub(super) fn part_textures(
     from: Option<usize>,
     to: usize,
     size: (u32, u32),
+    from_ink_until_ms: Option<u32>,
     ink_until_ms: Option<u32>,
 ) -> [Option<egui::ColorImage>; 4] {
     use deckcraft_render::SlidePart;
@@ -268,8 +269,8 @@ pub(super) fn part_textures(
         crate::textures::to_color_image(&img, false)
     };
     [
-        from.map(|i| tex(i, SlidePart::Backdrop, None)),
-        from.map(|i| tex(i, SlidePart::Content, None)),
+        from.map(|i| tex(i, SlidePart::Backdrop, from_ink_until_ms)),
+        from.map(|i| tex(i, SlidePart::Content, from_ink_until_ms)),
         Some(tex(to, SlidePart::Backdrop, ink_until_ms)),
         Some(tex(to, SlidePart::Content, ink_until_ms)),
     ]

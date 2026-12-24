@@ -116,6 +116,7 @@ fn copy_opts<'a>(o: &RenderOpts<'a>) -> RenderOpts<'a> {
         now: o.now,
         transparent_background: o.transparent_background,
         ink_until_ms: o.ink_until_ms,
+        outgoing_ink_until_ms: o.outgoing_ink_until_ms,
     }
 }
 

@@ -689,6 +689,7 @@ fn prepare_transition(
     frame: &mut PaintFrame,
     ink_until_ms: Option<u32>,
 ) {
+    let outgoing_ink = show.trans_ink;
     let Some(tr) = &mut show.trans else { return };
     let p = tr.progress(now);
     if p >= 1.0 {
@@ -712,6 +713,7 @@ fn prepare_transition(
             state: Some(&state),
             threads: render_threads(),
             ink_until_ms,
+            outgoing_ink_until_ms: outgoing_ink,
             ..Default::default()
         };
         let text: Vec<_> = morph
@@ -737,20 +739,21 @@ fn prepare_transition(
     } else {
         if deckcraft_anim::uses_slide_parts(&tr.kind, &tr.option) {
             let ink_key = ink_until_ms.map(|cutoff| visible_ink_count(doc, slide, cutoff));
+            let from_ink_key = tr.from.and_then(|from| outgoing_ink.map(|cutoff| visible_ink_count(doc, from, cutoff)));
             let keys: [FrameKey; 4] = std::array::from_fn(|part| FrameKey::Part {
                 doc: frame.key.doc,
                 from: tr.from,
                 to: slide,
                 size,
                 part,
-                ink: (part >= 2).then_some(ink_key).flatten(),
+                ink: if part >= 2 { ink_key } else { from_ink_key },
             });
             let missing = keys
                 .iter()
                 .enumerate()
                 .any(|(part, key)| (part >= 2 || tr.from.is_some()) && store.state(ctx, key, key.revision()).shown().is_none());
             if missing {
-                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, ink_until_ms)) {
+                for (key, image) in keys.iter().zip(part_textures(doc, tr.from, slide, size, outgoing_ink, ink_until_ms)) {
                     if let Some(image) = image {
                         put_picture(store, ctx, key.clone(), doc, image);
                     }
@@ -763,9 +766,10 @@ fn prepare_transition(
             let mut key = entry_key(doc, from, size);
             key.step = step;
             key.hidden.clear();
+            key.ink = outgoing_ink.map(|cutoff| visible_ink_count(doc, from, cutoff));
             let key = FrameKey::Frame(key);
             if store.state(ctx, &key, key.revision()).shown().is_none() {
-                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, None);
+                let image = render_frame(doc, from, timeline, step, 0.0, size, vec![], &[], render_threads(), &[], &[], None, outgoing_ink);
                 put_frame(store, ctx, key.clone(), doc.clone(), image);
             }
             frame.old = Some(key);

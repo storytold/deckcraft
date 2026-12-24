@@ -224,7 +224,8 @@ impl Renderer {
         self.shadow_work = 0;
         self.skip = None;
         self.in_shadow_pass = false;
-        let old_opts = opts.without_ink_cutoff();
+        let mut old_opts = opts.without_ink_cutoff();
+        old_opts.ink_until_ms = opts.outgoing_ink_until_ms;
         let (mut ctx, w, h, view) = Self::canvas(pres, opts, needs_filters(pres, old.0) || needs_filters(pres, new.0));
         let (Some(co), Some(cn)) = (Ctx::for_slide(pres, old.0), Ctx::for_slide(pres, new.0)) else { return self.finish(ctx, w, h) };
         if mix < 1.0 {
