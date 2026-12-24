@@ -604,6 +604,41 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
     }
 }
 
+/// A cancelled transfer that completes after an off→on toggle must not undo the toggle's
+/// cleared suppression.
+#[test]
+fn a_late_cancelled_download_does_not_undo_an_off_on_reset() {
+    use std::sync::Arc;
+    use std::sync::mpsc;
+    let settings = on(SubtitleSettings::default());
+    let dir = temp_dir("late-cancel");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let mut subs = Subtitles::default();
+    subs.show_instance = Some(1);
+    subs.set_model_dir(dir.clone());
+    let (release, waiting) = mpsc::channel::<()>();
+    let hook: crate::services::ModelDownloadFn = Arc::new(move |_, _, _| {
+        let _ = waiting.recv();
+        Ok(())
+    });
+    subs.begin_download(hook);
+    subs.cancel_download();
+    let off = SubtitleSettings { on: false, ..settings.clone() };
+    subs.sync(&off, true);
+    subs.sync(&settings, true);
+    assert!(!subs.suppression_active(), "off→on clears the cancellation suppression");
+    let _ = release.send(());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while subs.download.is_some() && std::time::Instant::now() < deadline {
+        let _ = subs.sync(&settings, true);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(subs.download.is_none(), "the cancelled worker finishes");
+    assert!(!subs.suppression_active(), "a late completion does not undo the off→on reset");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A cancelled transfer that completed after cancellation acknowledges its files without
 /// replacing the folder the operator chose by hand.
 #[test]
