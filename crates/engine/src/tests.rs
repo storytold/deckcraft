@@ -3084,6 +3084,53 @@ fn explicit_ltr_override_is_preserved_when_typing_rtl() {
 }
 
 #[test]
+fn hebrew_rtl_text_keeps_spaces_on_both_sides_of_en_dash() {
+    // Regression test for #3174: entering Hebrew with `U+0020 U+2013 U+0020` in an RTL text box
+    // must keep one space on each side of the en dash rather than shifting a space across it.
+    let sample = "טקסט – עוד טקסט";
+    for by_char in [false, true] {
+        let mut s = session();
+        let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("format.rtl", &json!({"on": true})).unwrap();
+        if by_char {
+            for ch in sample.chars() {
+                s.execute("text.insert", &json!({"text": ch.to_string()})).unwrap();
+            }
+        } else {
+            s.execute("text.insert", &json!({"text": sample})).unwrap();
+        }
+        let st = s.doc().unwrap();
+        let t = st.selection.text.as_ref().unwrap();
+        let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+        assert!(para.runs.iter().all(|r| r.props.lang.as_deref() == Some("he-IL")), "by_char={by_char}: runs={:?}", para.runs);
+        let l = super::cmd::text::layout_for(st, t).unwrap();
+        let line = &l.lines[0];
+        let mid = |k: usize| (line.edges[k].0 + line.edges[k].1) / 2.0;
+        // Indices: 3='ט', 4=' ', 5='–' (U+2013), 6=' ', 7='ע'.
+        assert_eq!(&line.levels[4..=6], &[1, 1, 1], "by_char={by_char}: levels={:?}", line.levels);
+        assert!(
+            mid(4) > mid(5) && mid(5) > mid(6) && mid(3) >= mid(4) && mid(6) >= mid(7),
+            "by_char={by_char}: expected word␠–␠word right-to-left, edges={:?}",
+            &line.edges[3..=7]
+        );
+    }
+}
+
+#[test]
+fn typing_latin_after_hebrew_clears_auto_rtl_language_tag() {
+    let mut s = session();
+    let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    s.execute("text.insert", &json!({"text": "שלום "})).unwrap();
+    s.execute("text.insert", &json!({"text": "Hello"})).unwrap();
+    let st = s.doc().unwrap();
+    let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    assert_eq!(para.runs[0].props.lang.as_deref(), Some("he-IL"));
+    assert_eq!(para.runs[1].props.lang, None);
+}
+
+#[test]
 fn header_footer_fixed_date_is_the_slides_own_text() {
     use deckcraft_model::text::RunKind;
     let mut s = session();

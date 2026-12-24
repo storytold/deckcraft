@@ -96,7 +96,13 @@ pub(super) fn replace_selection(s: &mut Session, text: &str, props: Option<RunPr
     edit_text(s, |body, t| {
         let (a, b) = t.ordered();
         let at = ed::delete(body, a, b);
-        let props = props.clone().or_else(|| if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) });
+        let props = match props.clone() {
+            Some(p) => Some(p),
+            None => {
+                let base = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
+                apply_typed_lang(body, at, text, base)
+            }
+        };
         let c = ed::insert(body, at, text, props);
         t.anchor = c;
         t.caret = c;
@@ -136,6 +142,66 @@ fn inherited_aligns_for_edit(s: &Session) -> [bool; 9] {
         Some(t) if !t.notes => inherited_aligns(s, t.shape),
         _ => [false; 9],
     }
+}
+
+fn primary_lang(lang: &str) -> String {
+    lang.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase()
+}
+
+fn is_hebrew_char(c: char) -> bool {
+    matches!(c, '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}')
+}
+
+fn is_arabic_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0600}'..='\u{06FF}'
+            | '\u{0750}'..='\u{077F}'
+            | '\u{0870}'..='\u{089F}'
+            | '\u{08A0}'..='\u{08FF}'
+            | '\u{FB50}'..='\u{FDFF}'
+            | '\u{FE70}'..='\u{FEFE}'
+    )
+}
+
+fn script_presence(text: &str) -> (bool, bool, bool) {
+    let (mut has_he, mut has_ar, mut has_ltr) = (false, false, false);
+    for c in text.chars() {
+        if is_hebrew_char(c) {
+            has_he = true;
+        } else if is_arabic_char(c) {
+            has_ar = true;
+        } else if c.is_alphabetic() && !deckcraft_model::bidi::is_rtl_script(c) {
+            has_ltr = true;
+        }
+    }
+    (has_he, has_ar, has_ltr)
+}
+
+/// Tag newly entered Hebrew/Arabic text with `he-IL`/`ar-SA` (matching PowerPoint's keyboard
+/// tagging) so `deckcraft_text::bidi::levels_lang` resolves neutral spaces and punctuation such
+/// as en dashes with the surrounding right-to-left text (#3174). Existing matching RTL language
+/// tags are preserved, neutral-only input inherits the run's language, and strong left-to-right
+/// input clears an auto-applied `he-IL`/`ar-SA` tag.
+pub(super) fn apply_typed_lang(body: &TextBody, at: Pos, text: &str, props: Option<RunProps>) -> Option<RunProps> {
+    let flags = script_presence(text);
+    if flags == (false, false, false) {
+        return props;
+    }
+    let mut out = props.unwrap_or_else(|| ed::props_at(body, at));
+    let primary = out.lang.as_deref().map(primary_lang);
+    let next = match flags {
+        (true, false, false) if !matches!(primary.as_deref(), Some("he" | "iw" | "yi" | "ji")) => Some(Some("he-IL".to_string())),
+        (false, true, false) if !matches!(primary.as_deref(), Some("ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb")) => {
+            Some(Some("ar-SA".to_string()))
+        }
+        (false, false, true) if matches!(out.lang.as_deref(), Some("he-IL" | "ar-SA")) => Some(None),
+        _ => None,
+    };
+    if let Some(lang) = next {
+        out.lang = lang;
+    }
+    Some(out)
 }
 
 /// A paragraph with no direction of its own whose first strong character is right-to-left
