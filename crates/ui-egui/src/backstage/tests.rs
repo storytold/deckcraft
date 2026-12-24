@@ -95,9 +95,14 @@ fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
 }
 
 fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
+    // The picker and the read both run off the UI thread, so `opening` is
+    // still `None` until the attempt starts; returning then races the open
+    // itself on a slow machine. Wait for the attempt to start, then finish.
+    let mut started = false;
     for _ in 0..500 {
         h.run_steps(1);
-        if h.state().opening.is_none() {
+        started |= h.state().opening.is_some();
+        if started && h.state().opening.is_none() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
