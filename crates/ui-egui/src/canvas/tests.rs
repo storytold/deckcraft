@@ -955,14 +955,81 @@ fn the_dial_opens_the_angle_editor_from_the_keyboard() {
     assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the keyboard typed the angle: {:?}", h.state().session.view.ruler);
 }
 
-/// #1964: the degree readout keeps its contrast in the dark theme as well as in the light one.
+/// #1964: the ruler's token-derived colours keep their contrast in both themes: the body stands
+/// apart from the white slide, the scale and edge marks read on the body, the readout is text,
+/// and the dial's accent marks are controls.
 #[test]
-fn the_degree_readout_keeps_its_contrast_in_both_themes() {
+fn the_ruler_colours_keep_their_contrast_in_both_themes() {
+    let slide = egui::Color32::WHITE;
     for (name, tokens) in [("light", crate::theme::Tokens::light()), ("dark", crate::theme::Tokens::dark())] {
-        let (background, foreground) = super::stencil::dial_colours(&tokens);
-        let ratio = contrast_ratio(background, foreground);
-        assert!(ratio >= 4.5, "the {name} theme's readout contrast is {ratio:.2}: {foreground:?} on {background:?}");
+        let c = super::stencil::RulerColours::from_tokens(&tokens);
+        let body = over(c.body, slide);
+        let body_vs_slide = contrast_ratio(body, slide);
+        assert!(body_vs_slide >= 1.2, "the {name} theme's ruler body stands apart from the slide: {body_vs_slide:.2}");
+        let scale = contrast_ratio(c.label, body);
+        assert!(scale >= 4.5, "the {name} theme's scale text contrast is {scale:.2}: {:?} on {body:?}", c.label);
+        let edge = contrast_ratio(c.edge, body);
+        assert!(edge >= 3.0, "the {name} theme's edge marks contrast is {edge:.2}: {:?} on {body:?}", c.edge);
+        let readout = contrast_ratio(c.dial_fg, c.dial_bg);
+        assert!(readout >= 4.5, "the {name} theme's readout contrast is {readout:.2}: {:?} on {:?}", c.dial_fg, c.dial_bg);
+        let marks = contrast_ratio(c.dial_tick, c.dial_bg);
+        assert!(marks >= 3.0, "the {name} theme's dial mark contrast is {marks:.2}: {:?} on {:?}", c.dial_tick, c.dial_bg);
+        assert!(over(c.shadow, slide).r() < 255, "the {name} theme's shadow darkens the slide");
     }
+}
+
+/// `top` composited over the opaque colour `under`.
+fn over(top: egui::Color32, under: egui::Color32) -> egui::Color32 {
+    let [tr, tg, tb, ta] = top.to_srgba_unmultiplied();
+    let [ur, ug, ub, _] = under.to_srgba_unmultiplied();
+    let a = u32::from(ta);
+    let mix = |t: u8, u: u8| ((u32::from(t) * a + u32::from(u) * (255 - a) + 127) / 255) as u8;
+    egui::Color32::from_rgb(mix(tr, ur), mix(tg, ug), mix(tb, ub))
+}
+
+/// #1964: the degree dial and the exact-angle editor are labelled controls in the accessibility
+/// tree, and the keyboard drives both: focus the dial, open the editor, cancel with Escape,
+/// reopen with Space, type an angle and commit it with Return.
+#[test]
+fn the_dial_and_angle_editor_are_keyboard_and_accessibility_tree_controls() {
+    let mut h = harness();
+    h.state_mut().session.execute("draw.ruler", &json!({"on": true, "x": 300.0, "y": 200.0, "angle": 45.0})).unwrap();
+    h.run_steps(2);
+    {
+        let dial = h.get_by_role_and_label(Role::Button, "Ruler angle");
+        let node = dial.accesskit_node();
+        assert!(!node.is_disabled(), "the dial is an enabled control");
+        assert_eq!(node.numeric_value(), Some(45.0), "the dial exposes the current angle");
+    }
+    // Focus the dial through the accessibility tree and open the editor with the keyboard.
+    h.get_by_role_and_label(Role::Button, "Ruler angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    {
+        let editor = h.get_by_role_and_label(Role::TextInput, "Ruler angle");
+        let node = editor.accesskit_node();
+        assert!(!node.data().is_read_only(), "the angle field is editable");
+        assert_eq!(node.data().placeholder(), Some("0-360"), "the numeric range is its hint");
+        assert!(editor.is_focused(), "the editor takes the keyboard focus");
+    }
+    // Escape closes the editor without changing the angle.
+    h.get_by_role_and_label(Role::TextInput, "Ruler angle").type_text("30");
+    h.run_steps(1);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 45.0).abs() < 1e-6, "Escape kept the angle: {:?}", h.state().session.view.ruler);
+    assert!(h.query_by_role_and_label(Role::TextInput, "Ruler angle").is_none(), "the editor closed");
+    // Space opens it again; Return commits the typed angle.
+    h.get_by_role_and_label(Role::Button, "Ruler angle").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Ruler angle").type_text("30");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!((h.state().session.view.ruler.angle - 30.0).abs() < 1e-6, "the keyboard typed the angle: {:?}", h.state().session.view.ruler);
 }
 
 /// The WCAG contrast ratio of two opaque colours.

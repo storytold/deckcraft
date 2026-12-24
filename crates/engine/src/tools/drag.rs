@@ -217,7 +217,7 @@ impl Session {
             points.push(sample);
             // The distances to the ruler's edges are kept as the stroke grows, so the whole-stroke
             // test does not measure the stroke again on every event.
-            edges.push(points, ruler);
+            edges.push(points, &crate::ruler::edges(ruler));
             grown = true;
         }
         if grown {

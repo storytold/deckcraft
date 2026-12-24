@@ -309,7 +309,7 @@ impl Session {
                 // The ruler as it is now is the ruler this stroke is drawn against: the preview
                 // and the committed stroke follow it, so the line shown is the line drawn.
                 let ruler = self.view.ruler;
-                let edges = crate::ruler::EdgeDistances::measure(&[sample], &ruler);
+                let edges = crate::ruler::EdgeDistances::measure(&[sample], &crate::ruler::edges(&ruler));
                 self.tool.drag = Some(Drag::Ink { points: vec![sample], ruler, edges, straightened: false });
                 self.tool.ink_preview = vec![sample];
                 return Ok(Value::Null);

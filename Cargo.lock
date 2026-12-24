@@ -1559,6 +1559,15 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
 
 [[package]]
+name = "craft-geom"
+version = "0.1.0"
+source = "git+https://github.com/alosslessdev/craft-libs?rev=d9306d81cd3ff014d44dabb35d7e46c56e96d1c3#d9306d81cd3ff014d44dabb35d7e46c56e96d1c3"
+dependencies = [
+ "kurbo",
+ "serde",
+]
+
+[[package]]
 name = "craft-gpu"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=c7f3ca30aba60683533097983e3a3a18eace6348#c7f3ca30aba60683533097983e3a3a18eace6348"
@@ -2531,6 +2540,7 @@ name = "deckcraft-geom"
 version = "0.20.0"
 dependencies = [
  "craft-drawingml",
+ "craft-geom",
  "kurbo",
  "serde",
 ]

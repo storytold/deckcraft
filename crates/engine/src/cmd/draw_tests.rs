@@ -370,13 +370,13 @@ fn a_ruler_change_during_a_text_edit_does_not_drop_the_cancel_snapshot() {
         let st = s.doc().unwrap();
         st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().text()
     };
-    // AutoCorrect capitalises the text box's fixture when it is inserted.
+    // AutoCorrect capitalises the start of the sentence when the punctuation is typed.
     assert_eq!(text(&s), "Hello!");
     // Valid and invalid ruler commands both leave the text edit's cancel snapshot alone.
     s.execute("draw.ruler", &json!({"x": 200, "y": 150})).unwrap();
     assert!(s.execute("draw.ruler", &json!([1])).is_err());
     s.finish_text_edit_session(true).unwrap();
-    assert_eq!(text(&s), "Hello", "cancelling the text edit restored the original text");
+    assert_eq!(text(&s), "hello", "cancelling the text edit restored the text as editing began, before AutoCorrect");
     assert_eq!(ruler(&mut s)["x"].as_f64(), Some(200.0), "the valid ruler change still updated the view");
 }
 

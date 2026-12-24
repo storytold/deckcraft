@@ -310,6 +310,10 @@ fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
             .margin(vec2(3.0, 2.0))
             .hint_text("0-360"),
     );
+    // The field is a named control in the accessibility tree: the same translated name as the
+    // dial it replaces, with the numeric range as its placeholder hint.
+    let label = crate::tl!("Ruler angle");
+    ui.ctx().accesskit_node_builder(resp.id, |node| node.set_label(label));
     if !resp.has_focus() && !ed.focused {
         // The field asks for the keyboard focus until it has it, and then stops: asking again on
         // every frame would take the focus back from wherever the user clicked.
@@ -333,19 +337,50 @@ fn angle_editor(app: &mut SlideApp, ui: &mut Ui, dial: &Rect) -> bool {
     true
 }
 
-/// The degree readout's background and its text: the theme's own colours, so the angle stays
-/// readable in the dark theme as well as in the light one.
-pub(super) fn dial_colours(t: &Tokens) -> (Color32, Color32) {
-    (t.card, t.text)
+/// How translucent the ruler body is over the slide, in 0..=255.
+const BODY_ALPHA: u8 = 230;
+
+/// The ruler's colours, derived from the theme tokens so every theme draws it legibly: the body
+/// is the theme's control surface made translucent, the scale and outline use the theme's
+/// secondary text, the shadow its shadow, and the dial its card, text and accent colours.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RulerColours {
+    /// The translucent ruler body.
+    pub body: Color32,
+    /// The body outline, edge ticks and dial rim.
+    pub edge: Color32,
+    /// The numbers on the scale.
+    pub label: Color32,
+    /// The body and dial shadow.
+    pub shadow: Color32,
+    /// The degree dial's background, readout and marks.
+    pub dial_bg: Color32,
+    pub dial_fg: Color32,
+    pub dial_tick: Color32,
+}
+
+impl RulerColours {
+    pub(super) fn from_tokens(t: &Tokens) -> Self {
+        let control = t.control;
+        RulerColours {
+            body: Color32::from_rgba_unmultiplied(control.r(), control.g(), control.b(), BODY_ALPHA),
+            edge: t.text_dim,
+            label: t.text_dim,
+            shadow: t.shadow,
+            dial_bg: t.card,
+            dial_fg: t.text,
+            dial_tick: t.accent,
+        }
+    }
 }
 
 /// The ruler body, its scale and the degree dial.
 fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: deckcraft_geom::Unit) {
+    let colours = RulerColours::from_tokens(t);
     let quad = body(r, view);
     let shadow: Vec<Pos2> = quad.iter().map(|q| *q + vec2(1.5, 2.5)).collect();
-    p.add(egui::Shape::convex_polygon(shadow, Color32::from_rgba_unmultiplied(0, 0, 0, 30), Stroke::NONE));
-    let body_fill = Color32::from_rgba_unmultiplied(150, 150, 150, 64);
-    p.add(egui::Shape::convex_polygon(quad, body_fill, Stroke::new(1.0, t.text_faint)));
+    p.add(egui::Shape::convex_polygon(shadow, colours.shadow, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(quad, colours.body, Stroke::new(1.0, colours.edge)));
     let (dir, nor) = axes(r);
     let half = (ruler::LENGTH / 2.0) as f32;
     let edge = ruler::HALF_WIDTH as f32;
@@ -366,8 +401,8 @@ fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: 
         let is_major = fraction < 0.01 || 1.0 - fraction < 0.01;
         let len = if is_major { 11.0 } else { 5.5 };
         // Both edges, ticks pointing into the body.
-        p.line_segment([q - nor * edge * scale, q - nor * (edge - len) * scale], Stroke::new(1.0, t.text_faint));
-        p.line_segment([q + nor * edge * scale, q + nor * (edge - len) * scale], Stroke::new(1.0, t.text_faint));
+        p.line_segment([q - nor * edge * scale, q - nor * (edge - len) * scale], Stroke::new(1.0, colours.edge));
+        p.line_segment([q + nor * edge * scale, q + nor * (edge - len) * scale], Stroke::new(1.0, colours.edge));
     }
     // A number at each major step on both edges, counted from the left end as on a ruler.
     let a = text_angle(r);
@@ -376,26 +411,22 @@ fn paint(p: &egui::Painter, view: CanvasView, r: &RulerState, t: &Tokens, unit: 
         let label = format!("{v}");
         for side in [1.0, -1.0] {
             let at = q + nor * (side * 8.0) * scale;
-            let galley = p.layout_no_wrap(label.clone(), FontId::proportional(9.0), t.text_dim);
-            p.add(TextShape::new(at, galley, t.text_dim).with_angle(a));
+            let galley = p.layout_no_wrap(label.clone(), FontId::proportional(9.0), colours.label);
+            p.add(TextShape::new(at, galley, colours.label).with_angle(a));
         }
     }
     // The degree dial: the rotation grip and the readout.
     let rad = ruler::DIAL as f32 * view.zoom as f32;
-    p.circle_filled(c + vec2(1.0, 1.5), rad, Color32::from_rgba_unmultiplied(0, 0, 0, 30));
-    // The readout is drawn in the theme's own colours, so the angle stays readable in the dark
-    // theme as well as in the light one.
-    let (dial_bg, dial_fg) = dial_colours(t);
-    p.circle(c, rad, dial_bg, Stroke::new(1.0, t.text_faint));
-    let red = Color32::from_rgb(0xC0, 0x39, 0x2B);
+    p.circle_filled(c + vec2(1.0, 1.5), rad, colours.shadow);
+    p.circle(c, rad, colours.dial_bg, Stroke::new(1.0, colours.edge));
     for k in 0..12 {
         let ang = (k as f32) / 12.0 * std::f32::consts::TAU;
         let d = vec2(ang.cos(), ang.sin());
         if k % 3 == 0 {
-            p.line_segment([c + d * (rad - 0.5), c + d * (rad - 4.0)], Stroke::new(1.4, red));
+            p.line_segment([c + d * (rad - 0.5), c + d * (rad - 4.0)], Stroke::new(1.4, colours.dial_tick));
         }
     }
-    p.text(c, Align2::CENTER_CENTER, format!("{:.0}", r.angle), FontId::proportional(12.0), dial_fg);
+    p.text(c, Align2::CENTER_CENTER, format!("{:.0}", r.angle), FontId::proportional(12.0), colours.dial_fg);
 }
 
 /// Text along the ruler but never upside down, so both edges read.

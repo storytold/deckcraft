@@ -379,18 +379,7 @@ fn stroke_hit(stroke: &deckcraft_model::InkStroke, p: Point, tol: f64) -> bool {
     if points.iter().any(|q| (*q - p).hypot() <= reach) {
         return true;
     }
-    points.windows(2).any(|w| segment_distance(p, w[0], w[1]) <= reach)
-}
-
-/// The distance from `p` to the segment between `a` and `b`.
-fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
-    let v = b - a;
-    let len = v.dot(v);
-    if len <= f64::EPSILON {
-        return (p - a).hypot();
-    }
-    let t = ((p - a).dot(v) / len).clamp(0.0, 1.0);
-    (a + v * t - p).hypot()
+    points.windows(2).any(|w| deckcraft_geom::segment_distance(p, w[0], w[1]) <= reach)
 }
 
 /// Whether the shape's own edge is its frame: a picture, an icon, a text box, or an item whose

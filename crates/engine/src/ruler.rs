@@ -11,6 +11,7 @@
 //! Everything in this module is pure geometry over [`RulerState`]; the commands that change the
 //! state live in `cmd::draw`.
 
+pub use deckcraft_geom::{EdgeDistances, EdgeLine, StrokeExtrema};
 use deckcraft_geom::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -102,35 +103,6 @@ pub fn rotation_step(alt: bool, ctrl: bool) -> f64 {
     if alt && !ctrl { 15.0 } else { 1.0 }
 }
 
-/// One edge of the ruler body: a finite segment and its unit direction and normal.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EdgeLine {
-    pub from: Point,
-    pub to: Point,
-    /// Unit vector along the segment.
-    pub dir: Vec2,
-    /// Unit normal (`dir` turned 90° clockwise on screen).
-    pub normal: Vec2,
-}
-
-impl EdgeLine {
-    /// Perpendicular distance from `p` to the infinite line the segment lies on.
-    pub fn distance(&self, p: Point) -> f64 {
-        (p - self.from).cross(self.dir).abs()
-    }
-
-    /// Distance from `p` to the segment (past an end counts the along-axis gap too).
-    pub fn segment_distance(&self, p: Point) -> f64 {
-        let t = (p - self.from).dot(self.dir).clamp(0.0, (self.to - self.from).dot(self.dir));
-        (self.from + self.dir * t - p).hypot()
-    }
-
-    /// The point of the infinite line nearest `p`.
-    pub fn project(&self, p: Point) -> Point {
-        self.from + self.dir * (p - self.from).dot(self.dir)
-    }
-}
-
 /// The two edges of the body, from its centre, angle and length.
 pub fn edges(r: &RulerState) -> [EdgeLine; 2] {
     let a = normalize_angle(r.angle).to_radians();
@@ -160,98 +132,6 @@ pub fn nearest_edge(r: &RulerState, points: &[Point]) -> Option<(usize, f64)> {
         }
     }
     best
-}
-
-/// How far a stroke's samples reach from the ruler's two edges, how far they project along each
-/// edge, and whether every sample is finite, kept as the stroke grows. The whole-stroke tests then
-/// cost one measurement per sample instead of scanning the stroke again on every event.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct EdgeDistances {
-    /// The ruler the distances were measured against: they mean nothing for another one.
-    measured: Option<RulerState>,
-    /// How many samples were measured: a cache for a different stroke means nothing.
-    samples: usize,
-    /// Whether every measured sample had finite coordinates.
-    valid: bool,
-    /// The farthest sample's distance to each of the two edges.
-    max: [f64; 2],
-    /// The extent of the samples projected along each edge, with each end's pressure.
-    extrema: [Option<Extrema>; 2],
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Extrema {
-    lo: f64,
-    hi: f64,
-    start: (f64, f64, f32),
-    end: (f64, f64, f32),
-}
-
-impl EdgeDistances {
-    /// The distances of a stroke's samples, measured against `r`.
-    pub fn measure(samples: &[(f64, f64, f32)], r: &RulerState) -> Self {
-        let mut out = Self { measured: Some(*r), samples: samples.len(), valid: true, max: [0.0; 2], extrema: [None, None] };
-        for sample in samples {
-            out.add(*sample, r);
-        }
-        out
-    }
-
-    /// Add the newest sample of a stroke to the running distances. The stroke is measured again
-    /// only when the ruler has moved since the last sample, so a growing stroke costs one
-    /// measurement per event.
-    pub fn push(&mut self, samples: &[(f64, f64, f32)], r: &RulerState) {
-        if !self.matches(r) {
-            *self = Self::measure(samples, r);
-            return;
-        }
-        self.samples = samples.len();
-        if let Some(sample) = samples.last() {
-            self.add(*sample, r);
-        }
-    }
-
-    /// Whether these distances describe exactly `samples` against `r`, so they can be used
-    /// without measuring the stroke again.
-    fn fits(&self, samples: &[(f64, f64, f32)], r: &RulerState) -> bool {
-        self.measured == Some(*r) && self.samples == samples.len()
-    }
-
-    /// Whether the distances were measured against `r`.
-    pub fn matches(&self, r: &RulerState) -> bool {
-        self.measured == Some(*r)
-    }
-
-    /// The nearest edge and how far the farthest sample of the stroke is from it.
-    pub fn nearest(&self) -> Option<(usize, f64)> {
-        self.measured?;
-        Some(if self.max[0] <= self.max[1] { (0, self.max[0]) } else { (1, self.max[1]) })
-    }
-
-    fn add(&mut self, sample: (f64, f64, f32), r: &RulerState) {
-        let (x, y, _) = sample;
-        if !(x.is_finite() && y.is_finite()) {
-            self.valid = false;
-            return;
-        }
-        let p = Point::new(x, y);
-        for (i, e) in edges(r).iter().enumerate() {
-            let d = e.segment_distance(p);
-            if d > self.max[i] {
-                self.max[i] = d;
-            }
-            let at = (e.project(p) - e.from).dot(e.dir);
-            let entry = self.extrema[i].get_or_insert(Extrema { lo: at, hi: at, start: sample, end: sample });
-            if at < entry.lo {
-                entry.lo = at;
-                entry.start = sample;
-            }
-            if at > entry.hi {
-                entry.hi = at;
-                entry.end = sample;
-            }
-        }
-    }
 }
 
 /// Whether `p` is over the ruler body (the rotated rectangle), in slide points.
@@ -296,7 +176,7 @@ pub fn straighten(points: &[(f64, f64, f32)], r: &RulerState, tol: f64) -> Optio
     if !r.visible || points.len() < 2 {
         return None;
     }
-    straighten_with(points, r, tol, &EdgeDistances::measure(points, r))
+    straighten_with(points, r, tol, &EdgeDistances::measure(points, &edges(r)))
 }
 
 /// [`straighten`] with the stroke's distances to the ruler's edges already measured, so a stroke
@@ -307,17 +187,18 @@ pub fn straighten_with(points: &[(f64, f64, f32)], r: &RulerState, tol: f64, mea
     }
     // A cache from another stroke, another ruler or another point count is remeasured in full;
     // otherwise the distances, finiteness and projected extents all came from the growing stroke.
-    let measured = if measured.fits(points, r) { *measured } else { EdgeDistances::measure(points, r) };
-    if !measured.valid {
+    let lines = edges(r);
+    let measured = if measured.fits(points, &lines) { *measured } else { EdgeDistances::measure(points, &lines) };
+    if !measured.is_valid() {
         return None;
     }
-    let tol = if tol.is_finite() { tol.max(0.0) } else { SNAP };
+    let tol = snap_tol(tol);
     let (i, d) = measured.nearest()?;
     if d > tol {
         return None;
     }
-    let extrema = measured.extrema[i]?;
-    let e = edges(r).get(i).copied()?;
+    let extrema = measured.extrema(i)?;
+    let e = lines.get(i).copied()?;
     // The line keeps the stroke's whole extent along the edge: a stroke that runs out and back
     // ends where it reached, not where its last sample landed, and each end keeps the pressure of
     // the sample that reached it.
@@ -330,97 +211,14 @@ pub fn straighten_with(points: &[(f64, f64, f32)], r: &RulerState, tol: f64, mea
     Some(vec![(a.x, a.y, extrema.start.2), (b.x, b.y, extrema.end.2)])
 }
 
-/// The smallest along-axis movement among several outlines, as [`snap_outlines`] takes the
-/// smallest gap: the shape nearest a ruler edge decides where the whole selection goes.
+/// The smallest along-axis movement among several outlines: the shape nearest a ruler edge
+/// decides where the whole selection goes. The geometry is `craft_geom`'s; the ruler's
+/// visibility and default tolerance stay here.
 pub fn snap_outlines_along(outlines: &[Vec<Point>], r: &RulerState, tol: f64, axis: usize) -> Option<Vec2> {
-    outlines.iter().filter_map(|p| snap_points_along(p, r, tol, axis)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
-}
-
-/// Whether the side of `points` that faces the ruler's edge reaches the body's extent along it
-/// once the outline has been moved by `shift`: a vertex of that side inside the extent, or a
-/// segment of that side running over it.
-///
-/// The vertices alone are not enough. A U-shaped outline whose two tips sit past both ends of the
-/// body has a span that crosses the ruler although nothing of it lands on the edge after the move,
-/// so a tip-by-tip span would accept a contact that does not exist. Only the outline's own
-/// segments count, which is why `crate::tools::geometry` keeps them apart by subpath.
-fn side_reaches(points: &[Point], e: &EdgeLine, contact: f64, lo: f64, hi: f64, shift: f64) -> bool {
-    let mut previous: Option<(bool, f64)> = None;
-    for p in points {
-        let v = Vec2::new(p.x, p.y);
-        let facing = (v.dot(e.normal) - contact).abs() <= 1e-6;
-        let a = v.dot(e.dir) + shift;
-        if facing && a >= lo - 1e-6 && a <= hi + 1e-6 {
-            return true;
-        }
-        if let Some((was_facing, was)) = previous
-            && was_facing
-            && facing
-            && was.min(a) <= hi + 1e-6
-            && was.max(a) >= lo - 1e-6
-        {
-            return true;
-        }
-        previous = Some((facing, a));
-    }
-    false
-}
-
-/// Snap along a constrained drag axis (`axis` 0 is horizontal, 1 vertical): the translation
-/// `t * axis` that brings the outline's nearest point onto the nearest ruler edge. A Shift drag
-/// cannot take the edge's normal correction as it is — projected onto its axis, that would leave
-/// part of the gap — so the contact is solved for the movement the axis allows. `None` when the
-/// axis runs parallel to the edge (no movement along it closes the gap), when the outline is not
-/// near an edge, when the contact would fall past the body's end, or when the movement would be
-/// farther than `tol`.
-fn snap_points_along(points: &[Point], r: &RulerState, tol: f64, axis: usize) -> Option<(f64, Vec2)> {
-    if !r.visible || points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+    if !r.visible {
         return None;
     }
-    let tol = if tol.is_finite() { tol.max(0.0) } else { SNAP };
-    let along = if axis == 0 { Vec2::new(1.0, 0.0) } else { Vec2::new(0.0, 1.0) };
-    let mut best: Option<(f64, Vec2)> = None;
-    for edge in edges(r) {
-        let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in points {
-            let o = Vec2::new(p.x, p.y).dot(edge.normal);
-            off_lo = off_lo.min(o);
-            off_hi = off_hi.max(o);
-        }
-        let (lo, hi) = (Vec2::new(edge.from.x, edge.from.y).dot(edge.dir), Vec2::new(edge.to.x, edge.to.y).dot(edge.dir));
-        let line = Vec2::new(edge.from.x, edge.from.y).dot(edge.normal);
-        // An outline the line runs through is already aligned.
-        let (gap, side, above) = if off_hi <= line {
-            (line - off_hi, off_hi, true)
-        } else if off_lo >= line {
-            (off_lo - line, off_lo, false)
-        } else {
-            continue;
-        };
-        if gap <= 1e-6 || gap > tol {
-            continue;
-        }
-        // Moving by `t` along the axis changes the offset by `t * (axis · normal)`: a normal
-        // square to the axis cannot be met by any movement along it.
-        let reach = along.dot(edge.normal);
-        if reach.abs() < 1e-9 {
-            continue;
-        }
-        let t = if above { gap / reach } else { -gap / reach };
-        if !t.is_finite() || t.abs() > tol {
-            continue;
-        }
-        // The side that meets the line has to run over the body's own edge after the correction,
-        // not only the point that was nearest it: a side whose ends lie past both ends of the body
-        // still aligns what it runs over, while a side that only spans the ruler does not.
-        if !side_reaches(points, &edge, side, lo, hi, t * along.dot(edge.dir)) {
-            continue;
-        }
-        if best.is_none_or(|(b, _)| t.abs() < b) {
-            best = Some((t.abs(), along * t));
-        }
-    }
-    best
+    deckcraft_geom::snap_outlines_along(outlines, &edges(r), snap_tol(tol), axis)
 }
 
 /// Snap an outline's nearest point to the nearest ruler edge when it is within `tol`, returning
@@ -430,91 +228,29 @@ fn snap_points_along(points: &[Point], r: &RulerState, tol: f64, axis: usize) ->
 /// the edge already crosses, or runs through, is left alone, and so is one past either end of the
 /// body: only the body's own edge aligns anything.
 pub fn snap_outline(points: &[Point], r: &RulerState, tol: f64) -> Option<Vec2> {
-    snap_points(points, r, tol).map(|(_, d)| d)
+    if !r.visible {
+        return None;
+    }
+    deckcraft_geom::snap_outline(points, &edges(r), snap_tol(tol))
 }
 
 /// The smallest gap among several outlines: the shape nearest a ruler edge decides where the
 /// whole selection goes.
 pub fn snap_outlines(outlines: &[Vec<Point>], r: &RulerState, tol: f64) -> Option<Vec2> {
-    outlines.iter().filter_map(|p| snap_points(p, r, tol)).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, d)| d)
-}
-
-/// The nearest edge's gap and the translation that closes it, for one outline.
-fn snap_points(points: &[Point], r: &RulerState, tol: f64) -> Option<(f64, Vec2)> {
-    if !r.visible || points.is_empty() || !points.iter().all(|p| p.x.is_finite() && p.y.is_finite()) {
+    if !r.visible {
         return None;
     }
-    let tol = if tol.is_finite() { tol.max(0.0) } else { SNAP };
-    let mut best: Option<(f64, Vec2)> = None;
-    for e in edges(r) {
-        let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        for p in points {
-            let o = Vec2::new(p.x, p.y).dot(e.normal);
-            off_lo = off_lo.min(o);
-            off_hi = off_hi.max(o);
-        }
-        let (lo, hi) = (Vec2::new(e.from.x, e.from.y).dot(e.dir), Vec2::new(e.to.x, e.to.y).dot(e.dir));
-        let line = Vec2::new(e.from.x, e.from.y).dot(e.normal);
-        // Whichever side the outline is on, the points nearest the line are the ones that land on
-        // it. An outline the line runs through is already aligned.
-        let (gap, delta, contact) = if off_hi <= line {
-            let gap = line - off_hi;
-            (gap, e.normal * gap, off_hi)
-        } else if off_lo >= line {
-            let gap = off_lo - line;
-            (gap, -e.normal * gap, off_lo)
-        } else {
-            continue;
-        };
-        if gap <= 1e-6 || gap > tol {
-            continue;
-        }
-        // The contact must land on the body's own edge, not on its extended line: a vertex of the
-        // side that faces the edge inside the extent, or a segment of that side running over it.
-        if !side_reaches(points, &e, contact, lo, hi, 0.0) {
-            continue;
-        }
-        if best.is_none_or(|(bd, _)| gap < bd) {
-            best = Some((gap, delta));
-        }
-    }
-    best
+    deckcraft_geom::snap_outlines(outlines, &edges(r), snap_tol(tol))
+}
+
+/// The snap tolerance a call asks for: a non-finite value falls back to the ruler's [`SNAP`].
+fn snap_tol(tol: f64) -> f64 {
+    if tol.is_finite() { tol.max(0.0) } else { SNAP }
 }
 
 /// Whether any outline already lies on a ruler edge (gap ~ 0) with contact on the body.
 pub fn ruler_contact(outlines: &[Vec<Point>], r: &RulerState) -> bool {
-    if !r.visible {
-        return false;
-    }
-    for points in outlines {
-        if points.is_empty() {
-            continue;
-        }
-        for e in edges(r) {
-            let (mut off_lo, mut off_hi) = (f64::INFINITY, f64::NEG_INFINITY);
-            for p in points {
-                let o = Vec2::new(p.x, p.y).dot(e.normal);
-                off_lo = off_lo.min(o);
-                off_hi = off_hi.max(o);
-            }
-            let (lo, hi) = (Vec2::new(e.from.x, e.from.y).dot(e.dir), Vec2::new(e.to.x, e.to.y).dot(e.dir));
-            let line = Vec2::new(e.from.x, e.from.y).dot(e.normal);
-            let contact = if (off_hi - line).abs() <= 1e-6 {
-                off_hi
-            } else if (off_lo - line).abs() <= 1e-6 {
-                off_lo
-            } else {
-                continue;
-            };
-            if (contact - line).abs() > 1e-6 {
-                continue;
-            }
-            if side_reaches(points, &e, contact, lo, hi, 0.0) {
-                return true;
-            }
-        }
-    }
-    false
+    r.visible && deckcraft_geom::outline_contact(outlines, &edges(r))
 }
 
 /// Snap `rect`'s nearest side to the nearest ruler edge: its four corners are the outline.
@@ -566,42 +302,23 @@ mod tests {
         assert!((0.0..360.0).contains(&normalize_angle(-1e-9)), "{}", normalize_angle(-1e-9));
     }
 
+    /// The app wrappers keep the ruler policy: a hidden ruler snaps and contacts nothing, and a
+    /// hostile tolerance falls back to [`SNAP`].
     #[test]
-    fn only_an_outline_that_reaches_the_edge_snaps_to_it() {
+    fn snapping_wrappers_need_a_visible_ruler_and_a_sane_tolerance() {
         let r = ruler(0.0, 0.0, 0.0);
         let top = -HALF_WIDTH;
-        // A box whose bottom side lies 3 pt above the upper edge: the side reaches the edge.
         let box_ = [Point::new(240.0, top - 43.0), Point::new(340.0, top - 43.0), Point::new(340.0, top - 3.0), Point::new(240.0, top - 3.0)];
-        assert!(snap_outline(&box_, &r, SNAP).is_some(), "the side reaches the edge");
-        // The same side past the end of the body: the edge's line runs on, the edge does not.
-        let past = [Point::new(500.0, top - 43.0), Point::new(520.0, top - 43.0), Point::new(520.0, top - 3.0), Point::new(500.0, top - 3.0)];
-        assert!(snap_outline(&past, &r, SNAP).is_none(), "past the end of the body there is no edge");
-        // A shape that reaches over the body but whose nearest side is past the edge's end does
-        // not snap either: the part under the ruler is nowhere near the edge.
-        let over = [Point::new(500.0, top - 3.0), Point::new(520.0, top - 3.0), Point::new(520.0, top - 100.0), Point::new(0.0, top - 100.0)];
-        assert!(snap_outline(&over, &r, SNAP).is_none(), "the contact is past the end of the edge");
-    }
-
-    #[test]
-    fn a_shift_snap_reaches_the_edge_past_the_outlines_own_start() {
-        let r = ruler(0.0, 0.0, 45.0);
-        let [edge, _] = edges(&r);
-        let at = |p: Point| Vec2::new(p.x, p.y);
-        let lo = at(edge.from).dot(edge.dir);
-        let hi = at(edge.to).dot(edge.dir);
-        let line = at(edge.from).dot(edge.normal);
-        // A point 5 pt short of the edge's line and 4 pt past the end of the body: a horizontal
-        // drag brings it back onto the edge's last stretch.
-        let p = edge.dir * (hi + 4.0) + edge.normal * (line - 5.0);
-        let point = Point::new(p.x, p.y);
-        let (gap, move_by) = snap_points_along(&[point], &r, SNAP, 0).expect("the contact reaches the edge");
-        assert!(gap < SNAP, "the movement is within the threshold: {gap}");
-        assert!(move_by.y.abs() < 1e-9, "the movement stays on the axis: {move_by:?}");
-        // The point now meets the edge's line, on the body itself.
-        let moved = point + move_by;
-        assert!((at(moved).dot(edge.normal) - line).abs() < 1e-6, "the point meets the edge");
-        let along = at(moved).dot(edge.dir);
-        assert!(along >= lo - 1e-6 && along <= hi + 1e-6, "and it is on the body: {along} not in {lo}..{hi}");
+        assert!(snap_outline(&box_, &r, f64::NAN).is_some(), "a hostile tolerance still snaps at SNAP");
+        assert!(snap_outlines(&[box_.to_vec()], &r, SNAP).is_some());
+        assert!(snap_outlines_along(&[box_.to_vec()], &r, SNAP, 1).is_some(), "a vertical drag closes the gap");
+        let hidden = RulerState { visible: false, ..r };
+        assert!(snap_outline(&box_, &hidden, SNAP).is_none(), "a hidden ruler snaps nothing");
+        assert!(snap_outlines(&[box_.to_vec()], &hidden, SNAP).is_none());
+        assert!(snap_outlines_along(&[box_.to_vec()], &hidden, SNAP, 1).is_none());
+        let on = [Point::new(240.0, top), Point::new(340.0, top)];
+        assert!(ruler_contact(&[on.to_vec()], &r), "the outline lies on the edge");
+        assert!(!ruler_contact(&[on.to_vec()], &hidden), "a hidden ruler has no contact");
     }
 
     #[test]
@@ -625,17 +342,6 @@ mod tests {
         let [a, b] = edges(&r);
         assert!((a.from.x - (100.0 - HALF_WIDTH)).abs() < 1e-9, "{a:?}");
         assert!((b.from.x - (100.0 + HALF_WIDTH)).abs() < 1e-9, "{b:?}");
-    }
-
-    #[test]
-    fn projecting_a_point_lands_it_on_the_edge() {
-        let r = ruler(100.0, 100.0, 0.0);
-        let [a, b] = edges(&r);
-        let _ = a;
-        let q = b.project(Point::new(120.0, 40.0));
-        assert!((q.x - 120.0).abs() < 1e-9 && (q.y - (100.0 - HALF_WIDTH)).abs() < 1e-9, "{q:?}");
-        assert!(b.distance(Point::new(120.0, 40.0)) > 0.0);
-        assert!((b.segment_distance(Point::new(120.0, 40.0)) - (100.0 - HALF_WIDTH - 40.0)).abs() < 1e-6);
     }
 
     #[test]
@@ -757,66 +463,18 @@ mod tests {
         assert!(!on_dial(&r, Point::new(40.0, 0.0)));
     }
 
-    #[test]
-    fn an_outline_snaps_by_its_own_edge_not_its_box() {
-        let r = ruler(300.0, 300.0, 45.0);
-        let [e, _] = edges(&r);
-        let n = e.normal;
-        let line = Vec2::new(e.from.x, e.from.y).dot(n);
-        // A diamond (a square turned 45°) whose nearest vertex comes 3 pt inside the edge. Its
-        // axis-aligned box is more than twice as far out along the edge normal.
-        let want = 50.0 * n.x.abs() + 3.0;
-        let c = Point::new(300.0, 300.0) + n * (line + want - Vec2::new(300.0, 300.0).dot(n));
-        let diamond = [Point::new(c.x + 50.0, c.y), Point::new(c.x, c.y + 50.0), Point::new(c.x - 50.0, c.y), Point::new(c.x, c.y - 50.0)];
-        let d = snap_outline(&diamond, &r, SNAP).expect("the vertex snaps");
-        assert!((d.hypot() - 3.0).abs() < 1e-6, "{d:?}");
-        let moved: Vec<Point> = diamond.iter().map(|p| Point::new(p.x + d.x, p.y + d.y)).collect();
-        let nearest = moved.iter().map(|p| Vec2::new(p.x, p.y).dot(n)).fold(f64::INFINITY, f64::min);
-        assert!((nearest - line).abs() < 1e-6, "the nearest vertex is on the edge: {nearest} vs {line}");
-        // The box around it straddles the line, so a box snap would find nothing at all.
-        let box_ = Rect::new(c.x - 50.0, c.y - 50.0, c.x + 50.0, c.y + 50.0);
-        assert!(snap_rect(box_, &r, SNAP).is_none());
-    }
-
-    #[test]
-    fn the_shape_nearest_the_edge_decides_where_the_set_goes() {
-        let r = ruler(300.0, 200.0, 0.0);
-        let top = 200.0 - HALF_WIDTH;
-        let far = vec![Point::new(240.0, top - 40.0), Point::new(340.0, top - 40.0)];
-        let near = vec![Point::new(240.0, top - 6.0), Point::new(340.0, top - 6.0)];
-        let d = snap_outlines(&[far, near], &r, SNAP).expect("the nearer one snaps");
-        assert!(d.x.abs() < 1e-9 && (d.y - 6.0).abs() < 1e-9, "{d:?}");
-    }
-
-    /// The running distances of a growing stroke are the whole stroke's distances, and a ruler
-    /// that moved is measured again.
-    #[test]
-    fn the_running_distances_match_a_whole_measurement() {
-        let r = ruler(300.0, 200.0, 0.0);
-        let samples: Vec<(f64, f64, f32)> = (0..12).map(|i| (240.0 + i as f64 * 8.0, 174.0 + f64::from(i % 3), 0.6)).collect();
-        let mut running = EdgeDistances::measure(&samples[..1], &r);
-        for n in 2..=samples.len() {
-            running.push(&samples[..n], &r);
-        }
-        assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &r).nearest());
-        // A ruler that moved makes the old distances meaningless: the stroke is measured again.
-        let moved = ruler(300.0, 210.0, 0.0);
-        let mut running = EdgeDistances::measure(&samples, &r);
-        running.push(&samples, &moved);
-        assert_eq!(running.nearest(), EdgeDistances::measure(&samples, &moved).nearest());
-    }
-
     /// A growing stroke's straight line is the whole stroke's line: the extent and both end
     /// pressures come from the running cache, not from a rescan of every sample.
     #[test]
     fn a_growing_stroke_keeps_the_whole_strokes_line() {
         let r = ruler(300.0, 200.0, 0.0);
         let edge_y = 200.0 - HALF_WIDTH;
+        let lines = edges(&r);
         let samples: Vec<(f64, f64, f32)> =
             vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (340.0, edge_y - 3.0, 0.9), (300.0, edge_y - 4.0, 0.6)];
-        let mut running = EdgeDistances::measure(&samples[..1], &r);
+        let mut running = EdgeDistances::measure(&samples[..1], &lines);
         for n in 2..=samples.len() {
-            running.push(&samples[..n], &r);
+            running.push(&samples[..n], &lines);
         }
         assert_eq!(straighten_with(&samples, &r, SNAP, &running), straighten(&samples, &r, SNAP));
         let line = straighten_with(&samples, &r, SNAP, &running).expect("the stroke snapped");
@@ -830,15 +488,16 @@ mod tests {
     fn a_sample_outside_the_snap_band_keeps_the_running_stroke_freehand() {
         let r = ruler(300.0, 200.0, 0.0);
         let edge_y = 200.0 - HALF_WIDTH;
+        let lines = edges(&r);
         let samples: Vec<(f64, f64, f32)> = vec![(240.0, edge_y - 2.0, 0.1), (280.0, edge_y - 1.0, 0.2), (320.0, edge_y - 30.0, 0.9)];
-        let mut running = EdgeDistances::measure(&samples[..1], &r);
+        let mut running = EdgeDistances::measure(&samples[..1], &lines);
         for n in 2..=samples.len() {
-            running.push(&samples[..n], &r);
+            running.push(&samples[..n], &lines);
         }
         assert!(straighten(&samples, &r, SNAP).is_none());
         assert!(straighten_with(&samples, &r, SNAP, &running).is_none());
         let more = [(360.0, edge_y - 1.0, 0.4)];
-        running.push(&more, &r);
+        running.push(&more, &lines);
         assert!(straighten_with(&more, &r, SNAP, &running).is_none(), "a stale near-edge sample cannot restore a snap");
     }
 
@@ -848,9 +507,10 @@ mod tests {
     fn a_non_finite_sample_stops_the_running_stroke_from_straightening() {
         let r = ruler(300.0, 200.0, 0.0);
         let edge_y = 200.0 - HALF_WIDTH;
+        let lines = edges(&r);
         let samples = [(240.0, edge_y, 0.3), (f64::NAN, edge_y, 0.4)];
-        let mut running = EdgeDistances::measure(&samples[..1], &r);
-        running.push(&samples, &r);
+        let mut running = EdgeDistances::measure(&samples[..1], &lines);
+        running.push(&samples, &lines);
         assert!(straighten(&samples, &r, SNAP).is_none());
         assert!(straighten_with(&samples, &r, SNAP, &running).is_none());
     }
@@ -868,48 +528,6 @@ mod tests {
             (line[0].2 - 0.4).abs() < 1e-6 && (line[1].2 - 0.6).abs() < 1e-6,
             "each end keeps the pressure of the sample that reached it: {line:?}"
         );
-    }
-
-    /// A U whose tips lie past both ends of the body never touches the edge, so it does not snap.
-    #[test]
-    fn a_u_shaped_outline_that_never_touches_the_edge_does_not_snap() {
-        let r = ruler(0.0, 0.0, 0.0);
-        let top = -HALF_WIDTH;
-        // The two tips are 3 pt above the edge but past its ends (the body runs -480..480); the
-        // bridge between them is far above, so nothing of the outline lands on the edge.
-        let u = [Point::new(500.0, top - 3.0), Point::new(470.0, top - 60.0), Point::new(-470.0, top - 60.0), Point::new(-500.0, top - 3.0)];
-        assert!(snap_outline(&u, &r, SNAP).is_none(), "nothing of it touches the edge");
-        // The same outline with a tip inside the body does snap: that tip lands on the edge.
-        let mut inside = u;
-        inside[0] = Point::new(470.0, top - 3.0);
-        assert!(snap_outline(&inside, &r, SNAP).is_some(), "a tip inside the extent touches it");
-    }
-
-    /// A Shift drag takes the side that runs over the edge even when both of its ends lie past the
-    /// body's ends.
-    #[test]
-    fn a_shift_snap_takes_the_side_that_runs_over_the_edge() {
-        let r = ruler(0.0, 0.0, 45.0);
-        let [edge, _] = edges(&r);
-        let at = |p: Point| Vec2::new(p.x, p.y);
-        let lo = at(edge.from).dot(edge.dir);
-        let hi = at(edge.to).dot(edge.dir);
-        let line = at(edge.from).dot(edge.normal);
-        let corner = |along: f64, off: f64| {
-            let v = edge.dir * along + edge.normal * off;
-            Point::new(v.x, v.y)
-        };
-        // A rectangle whose side runs past both ends of the body, 3 pt short of the edge: the side
-        // aligns what it runs over, though neither of its corners lands on the body.
-        let side = [corner(-500.0, line - 3.0), corner(500.0, line - 3.0), corner(500.0, line - 43.0), corner(-500.0, line - 43.0)];
-        // Neither end of that side lands on the body: it runs from past one end to past the other.
-        assert!(at(side[0]).dot(edge.dir) < lo && at(side[1]).dot(edge.dir) > hi, "both ends are past the body: {lo}..{hi}");
-        let (gap, move_by) = snap_points_along(&side, &r, SNAP, 0).expect("the side runs over the edge");
-        assert!(gap < SNAP, "{gap}");
-        assert!(move_by.y.abs() < 1e-9, "the movement stays on the axis: {move_by:?}");
-        // The same side entirely past the end of the body aligns nothing.
-        let past = [corner(500.0, line - 3.0), corner(520.0, line - 3.0), corner(520.0, line - 43.0), corner(500.0, line - 43.0)];
-        assert!(snap_points_along(&past, &r, SNAP, 0).is_none(), "past the end of the body there is no edge");
     }
 
     #[test]
