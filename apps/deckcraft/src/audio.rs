@@ -19,6 +19,10 @@ use deckcraft_media::{AudioOut, MicIn};
 /// the callback only keeps the first error, and the UI thread logs it when the stream stops.
 type ErrorSlot = Arc<Mutex<Option<String>>>;
 
+/// Serializes device open and stream teardown across microphone workers so a replacement does
+/// not race the previous stream's release.
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
+
 /// Keep `e` unless an error is already kept. Never blocks: a busy slot drops the error.
 fn keep_stream_error(slot: &ErrorSlot, e: &dyn std::fmt::Display) {
     if let Ok(mut kept) = slot.try_lock()
@@ -344,6 +348,7 @@ impl MicIn for CpalIn {
             .spawn(move || {
                 // The device open runs on the worker: a stale attempt that was detached while
                 // still opening must not hand its stream to the take that replaced it.
+                let guard = OPEN_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
                 let opened = open_capture(&this);
                 match opened {
                     Ok((stream, _rate)) => {
@@ -354,6 +359,7 @@ impl MicIn for CpalIn {
                             drop(stream);
                             return;
                         }
+                        let _ = tx.send(Ok(()));
                         let (lock, cv) = &*worker_stop;
                         let mut done = lock.lock().unwrap_or_else(PoisonError::into_inner);
                         while !*done {
@@ -361,6 +367,7 @@ impl MicIn for CpalIn {
                         }
                         drop(done);
                         drop(stream);
+                        drop(guard);
                         // Only the current take's error slot is ours: a stale worker must not
                         // drain the take that replaced it.
                         if this.is_current() {
@@ -368,6 +375,7 @@ impl MicIn for CpalIn {
                         }
                     }
                     Err(e) => {
+                        drop(guard);
                         // Same rule for a late failure: it must not fail the take that
                         // replaced this attempt.
                         if !this.is_current() {
