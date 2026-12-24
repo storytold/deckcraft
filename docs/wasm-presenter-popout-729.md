@@ -1,65 +1,74 @@
-# WASM presenter-view popout (#729)
+# Browser Presenter View (#729)
 
-Tracks https://github.com/storytold/deckcraft/issues/729 (the reporter moved duplicate #726 here).
+The audience window owns slide playback, animation, media, navigation and the clock. A separate,
+same-origin browser popup displays the shared `presenter_body` over an audience `Snapshot`.
+It has the desktop Presenter View's current and next pictures, rich notes, timer, controls,
+zoom selection and All slides grid. It never advances a local show.
 
-## Implementation
+## Window lifecycle
 
-The browser presenter opens the same DeckCraft web build in a separate, same-origin window.
-That window starts its own eframe runner and renders only presenter controls, current/next
-previews and notes. The audience window remains the sole owner of slideshow state, animations,
-media and navigation. Presenter keyboard input uses the same navigation handler as the native
-presenter, so an input is applied once rather than advancing two independent shows.
+`presenter::opener` supplies `Services::presenter` with a framework `WindowLink`, implemented
+by `PopupOpener`. Opening it requests `popup,width=1100,height=700`. The framework gives the
+popup a `#craft-link=` role token. The browser entry point detects that role with `role_token`
+and constructs `PopupApp` with its platform `InstallSpec`.
 
-Messages check the exact origin, source window and a per-opening session identifier. Input
-queues and preview dimensions are bounded. Previews use the audience's rendered current frame;
-unchanged preview pixels are not retransmitted. Presenter updates are limited to five per second.
+`PopupApp` installs its runtime and fonts through `embed::install` and calls `embed::before_input`
+and `embed::logic` through its eframe hooks. Its document title is “Presenter View — DeckCraft”.
+`PopupPeer::connect` attaches to the audience and sends the ready handshake. Failure to connect
+returns “The audience window is unavailable” to the entry point.
 
-If the browser blocks the initial popup, an explicit Open presenter window button calls the
-browser API directly from its click handler. Browser policy can still require the user to allow
-popups, or choose to open a tab instead of a window. Closing the presenter leaves the audience
-running and offers the same button to reopen it. Ending the show closes the presenter. The
-presenter reports a closed or unresponsive audience rather than continuing an independent show.
-Native presenter view continues to use its existing egui viewport.
+The link reports a blocked popup to the audience; browser policy may require allowing popups
+before another opening attempt. A close or drop of the audience's opener closes its owned popup.
+The peer's close or drop detaches its listener and clears its inbox without closing the audience.
+Native show and presenter windows use the framework window host.
 
-No native second-display placement, Linux display-counting policy, laser/rehearsal changes or
-other contributors' unmerged presenter work is included.
+The popup shows centred, informational `Notice`s, in this precedence:
+
+- “The audience window has closed.” when the link is closed.
+- “The audience window is not responding.” after ten seconds without an accepted link message,
+  with “Return to the audience window to resume the connection.”
+- “Waiting for the audience window…” until the first snapshot arrives.
+
+These states have no action buttons. The timeout compares `Date::now()` with the peer's
+`last_heard()` timestamp, both in browser epoch milliseconds. Periodic repaint detects a quiet
+or closed audience even when no message wakes the page.
+
+## Commands and snapshots
+
+The popup's `AppShell::page` is an instance of the shared show command scope. `presenter_body`
+emits `Command::Run` with a `ShowCommands` identifier, `Goto` with a zero-based slide index,
+or `Zoom` with unit picture coordinates. Typed digits are the `Digit0` through `Digit9` command
+identifiers inside `Run`. The audience resolves identifiers through `ShowCommands::from_ref`
+and applies the resulting command to its own show. The popup uses the shared body's command
+routing and focus handling, including keyboard activation of All slides tiles.
+
+The framework transports app JSON text inside its `{type: "deckcraft:link", token, kind, payload}`
+envelope. It verifies the exact counterpart source, page origin and opening token, bounds the
+queue to 64 messages, accepts commands up to 8192 bytes and snapshots up to 16 MiB.
+`Command::from_payload` refuses malformed JSON, unknown or legacy variants and nonfinite zoom
+coordinates. `SnapshotDelta::from_payload` requires a finite positive slide aspect and actual
+boolean `currentChanged` and `nextChanged` flags.
+
+Snapshots carry rich `TextBody` notes, elapsed seconds and document aspect, including while
+pictures are pending. `DeltaCache::send` suppresses images only after successful transport.
+Each ready handshake, including popup reload, requests a full refresh. A failed refresh remains
+unacknowledged, so the following send retries the complete state even after the ready signal
+has been consumed. Explicitly absent previews are sent with their change flags set.
+
+The popup drains each pass's arriving payloads in order. `merge` keeps an image when its change
+flag is false, replaces or clears it when true, and keeps the grid when `slides` is omitted.
+An empty slide list clears the grid. A second pass within one frame sees only its own arrivals
+and input. Accepted image changes bump revisions in the popup's `TextureStore`; painting reuses
+the textures without comparing pixel buffers each pass. Grid texture keys preserve slide indices.
 
 ## Validation
 
-Candidate implementation; not yet qualified for release. The current-main reconciliation and
-transport/font corrections have had source inspection and static diff checks only. No local Rust
-builds, tests or formatter were run for this candidate; hosted compilation and regression tests
-remain pending. Earlier-head validation recorded in the PR does not qualify this changed tree.
-The original bug was reproduced on the deployed 0.7.0 browser build on 2026-10-14; that
-deployment's exact commit is unknown.
+Native protocol tests cover failed sends, reload refresh retries, explicit clears, delta merging,
+command rejection and round trips, mandatory boolean flags and invalid document aspect.
+The shared-body kittest trials cover focused Next activation, Space without duplicate commands,
+All slides picks and Enter on a focused tile, including a rerun within a frame. Preview tests
+check bounded dimensions, preserved aspect and pixel round trips.
 
-Regression coverage submitted for hosted execution checks successful image deduplication,
-failed-send retries, session/reload refresh and clearing previews. The independent popup uses
-the existing interface font definitions and UiFonts fallback discovery before laying out notes,
-discarding font-install passes before input forwarding. Its font regression checks bundled
-Arabic/Japanese/Hangul glyphs when those optional font inputs are present; missing optional
-inputs do not establish script coverage.
-
-Source inspection verifies these lifecycle paths: a blocked popup offers an explicit retry
-whose click handler calls the browser API; closing the popup offers reopening; ending the show
-closes the popup; incoming messages check origin, source window and opening-session token.
-This establishes the intended control flow, not empirical compatibility with each browser.
-
-Runtime checks that would add empirical coverage with a synthetic deck:
-
-- Popup allowed and blocked, explicit retry, and independent window positioning.
-- Initial popup behavior in Safari and Firefox, including whether explicit retry is needed on
-  each show start. These browser families have not been exercised for this candidate; missing
-  manual coverage alone is not evidence of a defect or a mandatory merge blocker.
-- Next/Previous, Home/End, numeric navigation, and no double advance on Space/Enter.
-- Current/next previews, notes, pause/reset, black/white screens, All Slides and zoom.
-- Navigation from both windows, including animation steps and the end screen.
-- Close/reopen the presenter, reload it, end/restart the show, and close/reload the audience.
-- Rejection of messages from the wrong origin, source window or prior session.
-- Native presenter regressions, WASM compilation and the full repository quality gates.
-
-All runtime items above, including actual browser popup/reload/end-show execution, remain
-unexecuted for this candidate. Shared native tests and source inspection do not constitute
-browser-executed validation. Font subsets can legitimately omit individual script families;
-the regression always checks installation/layout/discard handling, and checks a script's glyphs
-only when its corresponding bundled face is present.
+Framework popup tests own transport identity, ready handshakes, queue limits and lifecycle checks.
+Source review alone does not establish browser compatibility. Builds, test execution, browser
+popup/reload checks and visual comparisons remain for the integration validation run.

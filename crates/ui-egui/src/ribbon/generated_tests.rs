@@ -6,21 +6,14 @@ use deckcraft_engine::Session;
 use deckcraft_model::{CheckState, Generated};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 use crate::{Services, SlideApp};
 
 fn harness(s: Session, tab: &str) -> Harness<'static, SlideApp> {
-    let mut app = SlideApp::new(s, Services::default());
-    app.ui.tab = tab.into();
-    let mut h = Harness::builder().with_size(egui::vec2(2200.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(2200.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = tab.into();
     h.run_steps(3);
     h
 }
@@ -42,14 +35,23 @@ fn click(h: &mut Harness<'static, SlideApp>, role: Role, name: &str) {
     h.run_steps(3);
 }
 
+/// Chooses an open menu's or list's entry.
+fn pick(h: &mut Harness<'static, SlideApp>, name: &str) {
+    let entry = |n: &egui_kittest::Node<'_>| {
+        matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox | Role::ListBoxOption)
+    };
+    h.query_all_by_label(name).find(entry).expect("the entry is listed").click();
+    h.run_steps(3);
+}
+
 #[test]
 fn insert_menus_add_a_ball_and_a_checkbox() {
     let mut h = harness(blank(), "Insert");
     click(&mut h, Role::Button, "Harvey Ball options");
-    click(&mut h, Role::Button, "3/4");
+    pick(&mut h, "3/4");
     assert!(matches!(selected(&h), Generated::HarveyBall(b) if (b.value, b.of) == (3, 4)));
     click(&mut h, Role::Button, "Checkbox options");
-    click(&mut h, Role::Button, "Crossed");
+    pick(&mut h, "Crossed");
     assert!(matches!(selected(&h), Generated::Checkbox(c) if c.state == CheckState::Crossed));
     // The main halves insert the defaults.
     click(&mut h, Role::Button, "Harvey Ball");
@@ -70,11 +72,11 @@ fn shape_format_edits_the_selected_ball() {
     h.state_mut().run("harveyBall.set", json!({"value": 4})).unwrap();
     h.run_steps(3);
     click(&mut h, Role::ComboBox, "Parts");
-    click(&mut h, Role::Button, "3/3");
+    pick(&mut h, "3/3");
     assert!(matches!(selected(&h), Generated::HarveyBall(b) if (b.value, b.of) == (3, 3)));
     // No outline from the outline menu.
     click(&mut h, Role::Button, "Ball Outline");
-    click(&mut h, Role::Button, "No Outline");
+    pick(&mut h, "No Outline");
     assert!(matches!(selected(&h), Generated::HarveyBall(b) if b.outline.is_none()));
 }
 
@@ -84,7 +86,7 @@ fn shape_format_sets_the_checkbox_state() {
     s.execute("insert.checkbox", &json!({})).unwrap();
     let mut h = harness(s, "Shape Format");
     click(&mut h, Role::ComboBox, "Checkbox State");
-    click(&mut h, Role::Button, "Unchecked");
+    pick(&mut h, "Unchecked");
     assert!(matches!(selected(&h), Generated::Checkbox(c) if c.state == CheckState::Unchecked));
     // Nothing of the sort while a plain shape is selected.
     h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
@@ -102,7 +104,7 @@ fn shape_fill_and_outline_buttons_recolour_the_ball() {
     let accent1 = deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Accent1);
     assert!(matches!(selected(&h), Generated::HarveyBall(b) if b.fill == accent1), "Shape Fill's colour is the ball's fill");
     click(&mut h, Role::Button, "Shape Outline options");
-    click(&mut h, Role::Button, "No Outline");
+    pick(&mut h, "No Outline");
     assert!(matches!(selected(&h), Generated::HarveyBall(b) if b.outline.is_none()));
     h.state_mut().run("shape.sizePosition", json!({"w": 90, "h": 40})).unwrap();
     h.run_steps(3);

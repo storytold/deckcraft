@@ -23,6 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("guide.move", "Move Guide", [], None, "{index, pos: pt}", has_doc, guide_move),
         cmd!("guide.delete", "Delete Guide", [], None, "{index}", has_doc, guide_delete),
+        cmd!("guide.set", "Set Guides", [], None, "{guides: [{vertical: bool, pos: pt}]} replaces all guides in one undo step", has_doc, guide_set),
         cmd!(query "guide.list", "Guides", [], None, "{} → [{vertical, pos}]", has_doc, guide_list),
         cmd!("arrange.bringToFront", "Bring to Front", ["Arrange"], Some("Cmd+Shift+]"), "{ids?}", has_selection, |s, p| order(s, p, 2)),
         cmd!("arrange.bringForward", "Bring Forward", ["Arrange"], Some("Cmd+]"), "{ids?}", has_selection, |s, p| order(s, p, 1)),
@@ -201,11 +202,12 @@ fn group(s: &mut Session, p: &Value) -> Result<Value> {
         if group_depth(&members) + 1 > MAX_GROUP_DEPTH {
             return Err(bad("arrange.group", format!("groups can be nested at most {MAX_GROUP_DEPTH} deep")));
         }
+        // Keep the look slide placeholders inherit before grouping breaks their layout links.
+        super::edit::detach_on_slide(doc, sel, &mut members);
         for m in &mut members {
             if m.xfrm.is_none() {
                 m.xfrm = Some(xfrm_of(doc, sel, m));
             }
-            // Placeholders lose their link when grouped (PowerPoint keeps them out of groups).
             m.ph = None;
         }
         let xs: Vec<Xfrm> = members.iter().filter_map(|m| m.xfrm).collect();
@@ -348,10 +350,12 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad("arrange.ungroup", "no slide"))?;
         let mut out = Vec::with_capacity(list.len());
         let mut new_sel = vec![];
+        let mut gone = vec![];
         for sh in list.drain(..) {
             if ids.contains(&sh.id)
                 && let (ShapeKind::Group { children, child }, Some(gx)) = (&sh.kind, sh.xfrm)
             {
+                gone.push(sh.id);
                 for c in children {
                     let mut c = c.clone();
                     if let Some(cx) = c.xfrm {
@@ -386,6 +390,7 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
             };
             let freed_ids: Vec<ShapeId> = freed.iter().map(|c| c.id).collect();
             siblings.splice(at..=at, freed);
+            gone.push(*id);
             // Ungrouped along with an outer group, it was listed among that group's children (once per expanded ancestor).
             match new_sel.iter().position(|x| x == id) {
                 Some(i) => {
@@ -398,6 +403,17 @@ fn ungroup(s: &mut Session, p: &Value) -> Result<Value> {
         // A shape freed from a named group and then from a named group around it is listed once.
         let mut listed = std::collections::HashSet::new();
         new_sel.retain(|x| listed.insert(*x));
+        // As on delete: an ungrouped group's animations go with it, and effects it triggered join
+        // the main sequence.
+        if sel.target == crate::Target::Slides
+            && let Some(sl) = doc.slides.get_mut(sel.slide)
+        {
+            let sl = std::sync::Arc::make_mut(sl);
+            sl.animations.retain(|a| !gone.contains(&a.shape));
+            for a in sl.animations.iter_mut().filter(|a| a.trigger.is_some_and(|t| gone.contains(&t))) {
+                a.trigger = None;
+            }
+        }
         sel.shapes = new_sel.clone();
         Ok(json!({"ids": new_sel}))
     })
@@ -575,6 +591,25 @@ fn guide_delete(s: &mut Session, p: &Value) -> Result<Value> {
         if i < doc.guides.len() {
             doc.guides.remove(i);
         }
+        ok()
+    })
+}
+
+fn guide_set(s: &mut Session, p: &Value) -> Result<Value> {
+    let items = p.get("guides").and_then(Value::as_array).ok_or_else(|| bad("guide.set", "`guides` must be an array"))?;
+    if items.len() > MAX_GUIDES {
+        return Err(bad("guide.set", "too many guides"));
+    }
+    let mut guides: Vec<deckcraft_model::DrawGuide> =
+        serde_json::from_value(Value::Array(items.clone())).map_err(|_| bad("guide.set", "each guide needs `vertical` and a finite `pos`"))?;
+    for guide in &mut guides {
+        if !guide.pos.is_finite() {
+            return Err(bad("guide.set", "`pos` must be finite"));
+        }
+        guide.pos = guide.pos.clamp(0.0, guide_limit(s, guide.vertical)?);
+    }
+    s.edit(|doc, _| {
+        doc.guides = guides;
         ok()
     })
 }

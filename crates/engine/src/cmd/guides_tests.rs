@@ -1,5 +1,4 @@
-//! Drawing guides: commands, dragging a guide with the pointer, snapping shapes to guides, and
-//! the PPTX round trip.
+//! Drawing guides: commands, shape snapping while visible and the PPTX round trip.
 
 use serde_json::json;
 
@@ -32,17 +31,8 @@ fn drag_a_guide_drop_it_off_the_slide_and_snap_shapes_to_it() {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     s.execute("guide.add", &json!({"vertical": true, "pos": 300})).unwrap();
-    // Hidden guides can't be grabbed: the press starts a marquee instead.
-    ev(&mut s, PointerKind::Down, 300.0, 50.0);
-    ev(&mut s, PointerKind::Up, 300.0, 50.0);
-    assert_eq!(s.doc().unwrap().doc.guides[0].pos, 300.0);
+    s.execute("guide.move", &json!({"index": 0, "pos": 350})).unwrap();
     s.tool.guides_visible = true;
-    ev(&mut s, PointerKind::Down, 301.0, 50.0);
-    ev(&mut s, PointerKind::Drag, 350.4, 60.0);
-    assert_eq!(s.tool.guide_drag, Some((0, 350.0)), "whole points while dragging");
-    ev(&mut s, PointerKind::Up, 350.4, 60.0);
-    assert_eq!(s.doc().unwrap().doc.guides[0].pos, 350.0);
-    assert_eq!(s.tool.guide_drag, None);
 
     // A shape dragged near the guide snaps its left edge onto it.
     let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 200, 80, 60]})).unwrap()["id"].as_u64().unwrap();
@@ -52,15 +42,43 @@ fn drag_a_guide_drop_it_off_the_slide_and_snap_shapes_to_it() {
     ev(&mut s, PointerKind::Drag, 388.0, 231.0);
     ev(&mut s, PointerKind::Up, 388.0, 231.0);
     let x = s.doc().unwrap().shapes().iter().find(|sh| sh.id.0 as u64 == id).and_then(|sh| sh.xfrm).unwrap();
-    assert!((x.x - 350.0).abs() < 0.01, "{x:?}");
+    let guide = s.doc().unwrap().doc.guides[0].pos;
+    assert!((x.x - guide).abs() < 0.01, "{x:?}");
 
-    // Dropped off the slide: gone, and undo brings it back.
-    ev(&mut s, PointerKind::Down, 350.0, 10.0);
-    ev(&mut s, PointerKind::Drag, -40.0, 10.0);
-    ev(&mut s, PointerKind::Up, -40.0, 10.0);
+    s.execute("shape.setBounds", &json!({"id": id, "x": 100, "y": 200, "w": 80, "h": 60})).unwrap();
+    s.tool.guides_visible = false;
+    ev(&mut s, PointerKind::Down, 140.0, 230.0);
+    ev(&mut s, PointerKind::Drag, 200.0, 230.0);
+    ev(&mut s, PointerKind::Drag, 388.0, 231.0);
+    ev(&mut s, PointerKind::Up, 388.0, 231.0);
+    let hidden = s.doc().unwrap().shapes().iter().find(|sh| sh.id.0 as u64 == id).and_then(|sh| sh.xfrm).unwrap();
+    assert!((hidden.x - guide).abs() > 1.0, "a hidden guide does not snap the shape: {hidden:?}");
+}
+
+#[test]
+fn replacing_guides_validates_atomically_and_undoes_the_whole_vector() {
+    let mut s = Session::with_new();
+    for (vertical, pos) in [(true, 100.0), (false, 150.0), (true, 200.0)] {
+        s.execute("guide.add", &json!({"vertical": vertical, "pos": pos})).unwrap();
+    }
+    let before = s.doc().unwrap().doc.guides.clone();
+    let replacement = vec![
+        deckcraft_model::DrawGuide { pos: before[2].pos + 25.0, ..before[2] },
+        deckcraft_model::DrawGuide { pos: before[0].pos + 15.0, ..before[0] },
+    ];
+    s.execute("guide.set", &json!({"guides": replacement})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.guides, replacement, "one commit preserves the final order, moves and deletion");
+    assert!(s.execute("guide.set", &json!({"guides": [before[0], {"vertical": false, "pos": null}]})).is_err());
+    assert!(s.execute("guide.set", &json!({"guides": vec![before[0]; super::MAX_GUIDES + 1]})).is_err());
+    assert_eq!(s.doc().unwrap().doc.guides, replacement, "a refused vector changes no guide");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.guides, before, "one undo restores every moved and deleted guide");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().doc.guides, replacement);
+    s.execute("guide.set", &json!({"guides": []})).unwrap();
     assert!(s.doc().unwrap().doc.guides.is_empty());
     s.execute("edit.undo", &json!({})).unwrap();
-    assert_eq!(s.doc().unwrap().doc.guides.len(), 1);
+    assert_eq!(s.doc().unwrap().doc.guides, replacement);
 }
 
 #[test]

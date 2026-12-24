@@ -85,8 +85,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
     let d = Diagram { kind: kind.into(), nodes, ..Default::default() };
     let size = s.doc()?.doc.slide_size;
     let area = Xfrm::new(size.width * 0.1, size.height * 0.28, size.width * 0.8, size.height * 0.6);
-    let id = s.edit(|doc, sel| {
+    let (id, ids) = s.edit(|doc, sel| {
         let children = regenerate("insert.smartArt", doc, &d, area)?;
+        let ids: Vec<u32> = children.iter().map(|c| c.id.0).collect();
         let id = ShapeId(doc.alloc_id().ok_or_else(|| bad("insert.smartArt", NO_ID_SPACE))?);
         let g = Shape {
             id,
@@ -99,9 +100,9 @@ pub fn insert(s: &mut Session, kind: &str, mut nodes: Vec<DiagramNode>) -> Resul
         crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?.push(g);
         sel.shapes = vec![id];
         sel.text = None;
-        Ok(id)
+        Ok((id, ids))
     })?;
-    Ok(json!({"id": id.0}))
+    Ok(json!({"id": id.0, "ids": ids}))
 }
 
 pub(super) fn nodes(s: &mut Session, p: &Value) -> Result<Value> {
@@ -339,33 +340,47 @@ pub(super) fn set_picture(s: &mut Session, p: &Value) -> Result<Value> {
     })
 }
 
+/// The answer of a command that regenerated a graphic's shapes: the group's id and its new children's ids.
+fn regenerated(s: &Session, gid: ShapeId) -> Value {
+    let kids: Vec<u32> = match s.doc().ok().and_then(|st| st.shape(gid).map(|g| g.kind.clone())) {
+        Some(ShapeKind::Group { children, .. }) => children.iter().map(|c| c.id.0).collect(),
+        _ => vec![],
+    };
+    json!({"id": gid.0, "ids": kids})
+}
+
 pub(super) fn change_style(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.style";
     let v = str_param(p, "style").filter(|k| STYLES.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown style"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.style != v {
             d.style_xml = None;
         }
         d.style = v;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }
 
 pub(super) fn change_colors(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.colors";
     let v = str_param(p, "colors").filter(|k| COLORS.iter().any(|(id, _)| id == k)).ok_or_else(|| bad(CMD, "unknown colours"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.colors != v {
             d.colors_xml = None;
         }
         d.colors = v;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }
 
 pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "smartArt.layout";
     let kind = str_param(p, "kind").filter(|k| is_kind(k)).ok_or_else(|| bad(CMD, "unknown layout"))?.to_string();
+    let gid = target_group(s, p, CMD)?;
     edit_diagram(s, p, CMD, |d| {
         if d.kind != kind {
             // PowerPoint's own layout no longer applies.
@@ -374,5 +389,6 @@ pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
         }
         d.kind = kind;
         Ok(Value::Null)
-    })
+    })?;
+    Ok(regenerated(s, gid))
 }

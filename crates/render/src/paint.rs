@@ -3,7 +3,7 @@
 use deckcraft_color::Rgba;
 use deckcraft_geom::preset::FillMode;
 use deckcraft_model::resolve::Ctx;
-use deckcraft_model::style::{ColorRef, Fill, GradientShape, PictureFill, PictureMode};
+use deckcraft_model::style::{ColorRef, Fill, GradientFlip, GradientShape, PictureFill, PictureMode};
 use deckcraft_model::{PhType, Presentation};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
 use vello_cpu::{RenderContext, peniko};
@@ -51,16 +51,18 @@ pub fn fill_path(
             // its edges); a radial one ends on the circle around it, from a focus placed in the
             // shape's own box (PowerPoint's "from corner" presets centre the tile on the corner).
             let tile = tile_box(bounds, g.tile);
-            let stops: Vec<(f64, Rgba)> = g.stops.iter().map(|s| (s.pos, shade(rctx.color(&s.color, ph), mode))).collect();
-            ctx.set_paint(gradient(&g.shape, stops, bounds, alpha));
-
             let mut stops: Vec<(f64, Rgba)> = g.stops.iter().map(|s| (s.pos.clamp(0.0, 1.0), shade(rctx.color(&s.color, ph), mode))).collect();
             stops.sort_by(|a, b| a.0.total_cmp(&b.0));
             // Rectangle and outline paths: rasterised (see `pathgrad`).
             if let GradientShape::Path { path: kind, focus } = &g.shape
                 && matches!(kind.as_str(), "rect" | "shape")
             {
-                crate::pathgrad::fill(ctx, kind, *focus, &crate::ramp::expand(&stops), bounds, path, m, alpha);
+                let ramp = crate::ramp::expand(&stops);
+                if g.tile.iter().all(|v| *v == 0.0) {
+                    crate::pathgrad::fill(ctx, kind, *focus, &ramp, bounds, path, m, alpha);
+                } else {
+                    crate::pathgrad::fill_tiled_flipped(ctx, kind, *focus, &ramp, bounds, tile, g.flip.unwrap_or(GradientFlip::None), path, m, alpha);
+                }
                 return;
             }
             // PowerPoint's ramp between stops (linear light, S-shaped), see `ramp`.
@@ -308,6 +310,28 @@ pub fn tile_origin(bounds: Rect, align: &str, tile: (f64, f64), offset: (f64, f6
     };
     let (ox, oy) = (if offset.0.is_finite() { offset.0 } else { 0.0 }, if offset.1.is_finite() { offset.1 } else { 0.0 });
     Point::new(bounds.x0 + ax * (bounds.width() - tile.0) + ox, bounds.y0 + ay * (bounds.height() - tile.1) + oy)
+}
+
+/// Paint the marker and report whether it has visible image pixels.
+pub(crate) fn picture_bullet(ctx: &mut RenderContext, marker: &deckcraft_text::PictureBullet, m: Affine, alpha: f64, desaturation: f64) -> bool {
+    let bounds = marker.bounds;
+    let want = (bounds.width().max(bounds.height()) * crate::scale_of(m)).max(1.0);
+    let Some(mut pm) = images::decode_visible_marker(&marker.data, want) else { return false };
+    if desaturation > 0.0 {
+        // This linear colour mix works on premultiplied channels as well. Keep the original
+        // alpha and cached pixels, without retaining a separate image for each animation frame.
+        for pixel in std::sync::Arc::make_mut(&mut pm).data_mut() {
+            let color = deckcraft_anim::desaturate_color(Rgba::rgba(pixel.r, pixel.g, pixel.b, pixel.a), desaturation);
+            (pixel.r, pixel.g, pixel.b) = (color.r, color.g, color.b);
+        }
+    }
+    let (w, h) = (f64::from(pm.width()), f64::from(pm.height()));
+    let image = vello_cpu::Image {
+        image: vello_cpu::ImageSource::Pixmap(pm),
+        sampler: peniko::ImageSampler { quality: peniko::ImageQuality::High, ..Default::default() },
+    };
+    draw_image(ctx, &image, w, h, bounds, m, alpha.clamp(0.0, 1.0));
+    true
 }
 
 fn draw_image(ctx: &mut RenderContext, image: &vello_cpu::Image, iw: f64, ih: f64, dest: Rect, m: Affine, alpha: f64) {

@@ -461,6 +461,24 @@ fn shape_fill_and_outline_recolour_an_element_through_a_resize() {
     }
 }
 
+/// Shape Fill can name a slide that isn't shown. A ball there is refused, since its parts would lose
+/// the colour at the next redraw; a plain shape there is filled.
+#[test]
+fn shape_fill_on_another_slide_leaves_an_element_alone() {
+    let mut s = deck();
+    let at = s.doc().unwrap().selection.slide;
+    let b = id(&s.execute("insert.harveyBall", &json!({"value": 1})).unwrap());
+    let r = id(&s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 100, 50, 50]})).unwrap());
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    assert_ne!(s.doc().unwrap().selection.slide, at, "another slide is shown");
+    let before = s.doc().unwrap().doc.clone();
+    let e = s.execute("shape.fill", &json!({"id": b, "slide": at, "color": "#FF0000"})).unwrap_err().to_string();
+    assert!(e.contains("shape.fill"), "{e}");
+    assert_eq!(*s.doc().unwrap().doc, *before, "nothing changed");
+    s.execute("shape.fill", &json!({"id": r, "slide": at, "color": "#FF0000"})).unwrap();
+    assert_ne!(*s.doc().unwrap().doc, *before, "the rectangle is filled");
+}
+
 /// Flip is refused for a Harvey ball or checkbox, as for a Diagram graphic, also inside a group;
 /// a resize dragged past the opposite edge keeps it the right way round.
 #[test]

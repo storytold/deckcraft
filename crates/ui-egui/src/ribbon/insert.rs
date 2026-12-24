@@ -1,368 +1,354 @@
-use super::galleries::{Fl, kurbo_flatten, shapes_gallery};
-use super::home::layout_menu;
+use super::galleries::{Fl, kurbo_flatten, layout_gallery, shapes_gallery};
+use super::pictures::{Visual, picture};
 use super::view::zoom_menu;
-use super::{
-    Align2, Color32, CornerRadius, Icon, Rect, Sense, SlideApp, Stroke, Tokens, Ui, big, big_button, big_button_ex, enabled, group, json, menu_item,
-    pos2, rows, run, small_button_ex, theme, tip, vec2,
-};
-
-/// Photo Album is a split button: the main click starts a new album, the arrow edits one.
-fn photo_album_button(app: &mut SlideApp, ui: &mut Ui) {
-    let en = enabled(app, "insert.photoAlbum");
-    let (main, arrow) = big_button_ex(ui, Icon::Picture, "Photo\nAlbum", en, true, false);
-    let _ = main.clone().on_hover_text(tip("insert.photoAlbum", "Photo Album…"));
-    main.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, en, "Photo Album…"));
-    if let Some(a) = &arrow {
-        let _ = a.clone().on_hover_text("Photo Album options");
-        a.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, en, "Photo Album options"));
-    }
-    if main.clicked() {
-        run(app, "insert.photoAlbum", json!({}));
-    }
-    if let Some(a) = arrow {
-        egui::Popup::menu(&a).show(|ui| {
-            menu_item(app, ui, Icon::Picture, "New Photo Album…", "insert.photoAlbum", json!({}));
-            menu_item(app, ui, Icon::Picture, "Edit Photo Album…", "insert.photoAlbumEdit", json!({}));
-        });
-    }
-}
-
-// ---------- Insert ----------
-
-pub(super) fn insert(app: &mut SlideApp, ui: &mut Ui) {
-    group(ui, |ui| {
-        let (main, arrow) = big_button_ex(ui, Icon::NewSlide, "New\nSlide", enabled(app, "slide.new"), true, false);
-        if main.clicked() {
-            run(app, "slide.new", json!({}));
-        }
-        if let Some(a) = arrow {
-            egui::Popup::menu(&a).width(420.0).show(|ui| layout_menu(app, ui, "slide.new"));
-        }
-    });
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Table, "Table", enabled(app, "insert.table"));
-        egui::Popup::menu(&r).show(|ui| {
-            if let Some((rr, cc)) = table_grid_picker(ui) {
-                run(app, "insert.table", json!({"rows": rr, "cols": cc}));
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("Insert Table…").clicked() {
-                app.dialog = Some(crate::dialogs::Dialog::new("table"));
-                ui.close();
-            }
-            if ui.button("Draw Table").clicked() {
-                app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: deckcraft_engine::tools::DRAW_TABLE.into() });
-                ui.close();
-            }
-        });
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Picture, "Pictures", "app.insertPictureDialog", json!({}));
-        photo_album_button(app, ui);
-        let r = big_button(ui, Icon::Screenshot, "Screenshot", false);
-        let _ = r.on_hover_text("Screenshot (not available yet)");
-    });
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Shapes, "Shapes", enabled(app, "shape.insert"));
-        egui::Popup::menu(&r).show(|ui| {
-            if let Some(p) = shapes_gallery(ui) {
-                app.session.set_tool(deckcraft_engine::ToolKind::Shape { preset: p.to_string() });
-            }
-        });
-        let r = big_button(ui, Icon::Icons, "Icons", enabled(app, "insert.icon"));
-        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(340.0).show(|ui| icon_library(app, ui));
-        big(app, ui, Icon::SmartArt, "Diagram", "app.dialog", json!({"id": "smartart"}));
-        let r = big_button(ui, Icon::Chart, "Chart", enabled(app, "insert.chart"));
-        egui::Popup::menu(&r).show(|ui| {
-            for k in chart_menu_types() {
-                if k.is_none() {
-                    ui.separator();
-                }
-                if let Some(k) = k
-                    && ui.button(k.label()).clicked()
-                {
-                    run(app, "insert.chart", json!({"type": format!("{k:?}")}));
-                }
-            }
-        });
-    });
-    group(ui, |ui| {
-        let r = big_button(ui, Icon::Zoom, "Zoom", enabled(app, "insert.zoom"));
-        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).width(300.0).show(|ui| zoom_menu(app, ui));
-        big(app, ui, Icon::Link, "Link", "app.dialog", json!({"id": "hyperlink"}));
-        let r = big_button(ui, Icon::Action, "Action", enabled(app, "insert.actionButton"));
-        egui::Popup::menu(&r).show(|ui| {
-            for k in ["back", "forward", "beginning", "end", "home", "information", "return", "movie", "document", "sound", "help", "custom"] {
-                if ui.button(format!("Action Button: {k}")).clicked() {
-                    run(app, "insert.actionButton", json!({"kind": k}));
-                }
-            }
-            ui.separator();
-            let has_sel = app.session.active().is_some_and(|s| !s.selection.shapes.is_empty());
-            if ui.add_enabled(has_sel, egui::Button::new("Action Settings…")).clicked() {
-                app.dialog = Some(crate::dialogs::Dialog::new("action"));
-            }
-        });
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Comment, "Comment", "app.dialog", json!({"id": "comment"}));
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::TextBox, "Text\nBox", "insert.textBox", json!({}));
-        big(app, ui, Icon::HeaderFooter, "Header &\nFooter", "app.dialog", json!({"id": "headerFooter"}));
-        let r = big_button(ui, Icon::WordArt, "Decorative Text", enabled(app, "insert.wordArt"));
-        egui::Popup::menu(&r).show(|ui| {
-            for i in 0..6 {
-                if ui.button(format!("Decorative Text style {}", i + 1)).clicked() {
-                    run(app, "insert.wordArt", json!({"style": i}));
-                }
-            }
-        });
-        big(app, ui, Icon::DateTime, "Date &\nTime", "insert.dateTime", json!({}));
-        big(app, ui, Icon::SlideNumber, "Slide\nNumber", "insert.slideNumber", json!({}));
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Equation, "Equation", "app.dialog", json!({"id": "equation"}));
-        big(app, ui, Icon::Symbol, "Symbol", "app.dialog", json!({"id": "symbol"}));
-        rows(ui, |ui| {
-            harvey_ball_button(app, ui);
-            checkbox_button(app, ui);
-        });
-    });
-    group(ui, |ui| {
-        big(app, ui, Icon::Video, "Video", "app.insertVideoDialog", json!({}));
-        big(app, ui, Icon::Audio, "Audio", "app.insertAudioDialog", json!({}));
-    });
-}
+use super::{Icon, SlideApp, states};
+use craft::keymap::CommandRef;
+use craft::menu::ribbon::{RibbonGroup, RibbonRow};
+use craft::pages::ui::TableSizePicker;
+use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
+use craft::ui::contract::{Bind, BodyCx, Entry, MemoKey, MemoProps, Props as _, Show as _, ShowContainer as _, TooltipSpec, Trigger};
+use craft::ui::display::Divider;
+use craft::ui::layout_components::Stack;
+use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::pickers::{IconPicker, IconPickerGroup, IconPickerGroups, IconPickerItem, IconPickerSearch};
+use craft::ui::popover::Popover;
+use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::runtime::access::PopupKind;
+use craft::ui::runtime::commands;
+use craft::ui::style::UiTokens;
+use deckcraft_engine::ToolKind;
+use egui::{Color32, Rect, Ui, pos2};
+use serde_json::json;
+use std::sync::OnceLock;
 
 /// The states Insert ▸ Checkbox and Shape Format ▸ Checkbox offer, with their menu labels.
 pub(super) const CHECK_STATES: [(&str, &str); 3] = [("checked", "Checked"), ("unchecked", "Unchecked"), ("crossed", "Crossed")];
 
+/// "{name} options", the name of a split button's arrow.
+fn options_label(name: &str) -> String {
+    crate::i18n::fmt(tl!("{name} options"), &[("name", name)])
+}
+
 /// Insert ▸ Symbols ▸ Harvey Ball: the button inserts a quarter-filled ball; its menu offers 0/4 to 4/4.
 fn harvey_ball_button(app: &mut SlideApp, ui: &mut Ui) {
-    let en = enabled(app, "insert.harveyBall");
-    let (main, arrow) = small_button_ex(ui, Icon::HarveyBall, "Harvey Ball", en, false, true);
-    if main.on_hover_text("Insert a Harvey ball").clicked() {
-        run(app, "insert.harveyBall", json!({}));
-    }
-    if let Some(arrow) = arrow {
-        egui::Popup::menu(&arrow).show(|ui| {
-            for v in 0..=4u16 {
-                if picture_row(ui, &format!("{v}/4"), false, |p, r, ink| paint_harvey_ball(p, r, v, 4, ink)) {
-                    run(app, "insert.harveyBall", json!({"value": v, "of": 4}));
-                    ui.close();
-                }
+    let entries: Vec<_> = (0..=4u16)
+        .map(|value| {
+            let entry = Entry::new(value, format!("{value}/4"));
+            match picture(Visual::Ball { value, of: 4 }) {
+                Some(icon) => entry.icon(icon),
+                None => entry,
             }
-        });
+        })
+        .collect();
+    let ball = SplitButton::command("insert.harveyBall", SplitMenu::Entries(&entries))
+        .label(tl!("Harvey Ball"))
+        .icon(Icon::HarveyBall.id())
+        .tooltip(TooltipSpec::new(tl!("Insert a Harvey ball")))
+        .arrow_label(options_label(tl!("Harvey Ball")))
+        .show(ui);
+    if let Some(value) = ball.chosen {
+        let _ = app.run("insert.harveyBall", json!({"value": value, "of": 4}));
     }
 }
 
 /// Insert ▸ Symbols ▸ Checkbox: the button inserts a ticked box; its menu offers each state.
 fn checkbox_button(app: &mut SlideApp, ui: &mut Ui) {
-    let en = enabled(app, "insert.checkbox");
-    let (main, arrow) = small_button_ex(ui, Icon::Checkbox, "Checkbox", en, false, true);
-    if main.on_hover_text("Insert a checkbox").clicked() {
-        run(app, "insert.checkbox", json!({}));
+    let entries: Vec<_> = CHECK_STATES
+        .iter()
+        .map(|(state, label)| {
+            let entry = Entry::new(*state, crate::i18n::t(label));
+            match picture(Visual::Check(state)) {
+                Some(icon) => entry.icon(icon),
+                None => entry,
+            }
+        })
+        .collect();
+    let check = SplitButton::command("insert.checkbox", SplitMenu::Entries(&entries))
+        .label(tl!("Checkbox"))
+        .icon(Icon::Checkbox.id())
+        .tooltip(TooltipSpec::new(tl!("Insert a checkbox")))
+        .arrow_label(options_label(tl!("Checkbox")))
+        .show(ui);
+    if let Some(state) = check.chosen {
+        let _ = app.run("insert.checkbox", json!({"state": state}));
     }
-    if let Some(arrow) = arrow {
-        egui::Popup::menu(&arrow).show(|ui| {
-            for (state, label) in CHECK_STATES {
-                if picture_row(ui, label, false, |p, r, ink| paint_checkbox(p, r, state, ink)) {
-                    run(app, "insert.checkbox", json!({"state": state}));
-                    ui.close();
+}
+
+fn photo_album_button(app: &mut SlideApp, ui: &mut Ui) {
+    let entries = [
+        Entry::new("insert.photoAlbum", tl!("New Photo Album…")).enabled(commands::resolve(ui.ctx(), "insert.photoAlbum").enabled),
+        Entry::new("insert.photoAlbumEdit", tl!("Edit Photo Album…")).enabled(commands::resolve(ui.ctx(), "insert.photoAlbumEdit").enabled),
+    ];
+    let picked = SplitButton::command("insert.photoAlbum", SplitMenu::Entries(&entries))
+        .label(tl!("Photo Album"))
+        .icon(Icon::Picture.id())
+        .arrangement(Arrangement::Stacked)
+        .arrow_label(tl!("Photo Album options"))
+        .show(ui);
+    if let Some(id) = picked.chosen {
+        let _ = app.run(id, json!({}));
+    }
+}
+
+/// Opens the groups for inserting slide content.
+pub(crate) fn insert(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
+    row.group(RibbonGroup::new("slides", tl!("Slides"), Icon::NewSlide.id().into()), |ui| {
+        SplitButton::<()>::command("slide.new", SplitMenu::Body(Box::new(|ui, cx| layout_gallery(app, ui, cx, "slide.new", 0.0))))
+            .icon(Icon::NewSlide.id())
+            .arrangement(Arrangement::Stacked)
+            .arrow_label(crate::i18n::fmt(tl!("{name} options"), &[("name", crate::i18n::t_flat("New Slide").as_str())]))
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("tables", tl!("Tables"), Icon::Table.id().into()), |ui| {
+        let button = Button::new(tl!("Table"))
+            .icon(Icon::Table.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.table").enabled)
+            .show(ui);
+        Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Table"))])).opened_by(&button.response, Trigger::Click).show(
+            ui,
+            |ui, cx| {
+                if let Some((rows, columns)) = TableSizePicker::new(tl!("Insert Table")).show(ui).picked {
+                    let _ = app.run("insert.table", json!({"rows": rows, "cols": columns}));
+                    cx.request_close();
                 }
+                Divider::horizontal().show(ui);
+                if MenuItem::new(tl!("Insert Table…")).show(ui).ran {
+                    app.open_dialog("table", json!({}));
+                    cx.request_close();
+                }
+                MenuItem::command(states::tool_ref(&ToolKind::Shape { preset: deckcraft_engine::tools::DRAW_TABLE.into() }, false))
+                    .label(tl!("Draw Table"))
+                    .show(ui);
+            },
+        );
+    });
+    row.group(RibbonGroup::new("pictures", tl!("Images"), Icon::Picture.id().into()), |ui| {
+        Button::command("app.insertPictureDialog").label(tl!("Pictures")).icon(Icon::Picture.id()).arrangement(Arrangement::Stacked).show(ui);
+        photo_album_button(app, ui);
+        Button::new(tl!("Screenshot"))
+            .icon(Icon::Screenshot.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(false)
+            .tooltip(TooltipSpec::new(tl!("Screenshot")).disabled_text(tl!("Screenshot (not available yet)")))
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("illustrations", "Illustrations", Icon::Shapes.id().into()), |ui| {
+        let shapes = Button::new(tl!("Shapes"))
+            .icon(Icon::Shapes.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "shape.insert").enabled)
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(tl!("Shapes")).opened_by(&shapes.response, Trigger::Click).show(ui, |ui, cx| {
+            if let Some(preset) = shapes_gallery(ui, cx) {
+                let tool = states::tool_ref(&ToolKind::Shape { preset: preset.into() }, false);
+                let _ = app.run(&tool.id, tool.params);
+                cx.request_close();
             }
         });
-    }
-}
-
-/// A menu row: a 16-point picture drawn by `paint`, then `label`. True when clicked.
-pub(super) fn picture_row(ui: &mut Ui, label: &str, selected: bool, paint: impl FnOnce(&egui::Painter, Rect, Color32)) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(120.0), 24.0), Sense::click());
-    if selected {
-        ui.painter().rect_filled(rect, CornerRadius::same(3), t.selected);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(3), t.hover);
-    }
-    let pic = Rect::from_min_size(rect.min + vec2(6.0, 4.0), vec2(16.0, 16.0));
-    paint(ui.painter(), pic, t.text);
-    ui.painter().text(pos2(pic.max.x + 8.0, rect.center().y), Align2::LEFT_CENTER, label, theme::font(12.0), t.text);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
-    resp.clicked()
-}
-
-/// A Harvey ball `value` of `of` filled from 12 o'clock, drawn in `r` (menu pictures only; the
-/// slide's ball is the group of shapes the engine draws).
-pub(super) fn paint_harvey_ball(p: &egui::Painter, r: Rect, value: u16, of: u16, ink: Color32) {
-    let c = r.center();
-    let radius = (r.width().min(r.height()) / 2.0 - 1.0).max(1.0);
-    if of > 0 && value > 0 {
-        let sweep = std::f32::consts::TAU * f32::from(value.min(of)) / f32::from(of);
-        let n = 48u32;
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(c, ink);
-        for i in 0..=n {
-            let a = -std::f32::consts::FRAC_PI_2 + sweep * i as f32 / n as f32;
-            mesh.colored_vertex(c + vec2(a.cos(), a.sin()) * radius, ink);
-            if i > 0 {
-                mesh.add_triangle(0, i, i + 1);
-            }
+        let icons = Button::new(tl!("Icons"))
+            .icon(Icon::Icons.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.icon").enabled)
+            .popup(PopupKind::Dialog)
+            .show(ui);
+        Popover::new(tl!("Icons"), Bind::kept()).overlay(|overlay| overlay.opened_by(&icons.response, Trigger::Click)).show(ui, |ui, cx| {
+            icons_popup(app, ui, cx);
+        });
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "smartart"})))
+            .label(tl!("Diagram"))
+            .icon(Icon::SmartArt.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let chart = Button::new(tl!("Chart"))
+            .icon(Icon::Chart.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.chart").enabled)
+            .popup(PopupKind::Menu)
+            .show(ui);
+        let entries: Vec<_> = chart_menu_types()
+            .into_iter()
+            .map(|kind| match kind {
+                Some(kind) => Entry::new(format!("{kind:?}"), kind.label()),
+                None => Entry::separator(),
+            })
+            .collect();
+        if let Some(kind) = Menu::new("Chart types").opened_by(&chart.response, Trigger::Click).pick(ui, &entries).picked {
+            let _ = app.run("insert.chart", json!({"type": kind}));
         }
-        p.add(egui::Shape::mesh(mesh));
-    }
-    p.circle_stroke(c, radius, Stroke::new(1.0, ink));
-}
-
-/// A checkbox in `state` (`checked`, `unchecked`, `crossed`), drawn in `r` (menu pictures only).
-pub(super) fn paint_checkbox(p: &egui::Painter, r: Rect, state: &str, ink: Color32) {
-    let s = (r.width().min(r.height()) - 2.0).max(2.0);
-    let sq = Rect::from_center_size(r.center(), vec2(s, s));
-    p.rect_stroke(sq, CornerRadius::ZERO, Stroke::new(1.0, ink), egui::StrokeKind::Inside);
-    let at = |x: f32, y: f32| sq.min + vec2(sq.width() * x, sq.height() * y);
-    let mark = Stroke::new(1.6, ink);
-    match state {
-        "checked" => {
-            p.line_segment([at(0.20, 0.55), at(0.42, 0.75)], mark);
-            p.line_segment([at(0.42, 0.75), at(0.80, 0.28)], mark);
-        }
-        "crossed" => {
-            p.line_segment([at(0.25, 0.25), at(0.75, 0.75)], mark);
-            p.line_segment([at(0.75, 0.25), at(0.25, 0.75)], mark);
-        }
-        _ => {}
-    }
-}
-
-/// Hover-to-size table grid. Returns (rows, cols) when clicked.
-pub fn table_grid_picker(ui: &mut Ui) -> Option<(usize, usize)> {
-    let t = Tokens::get(ui.ctx());
-    let id = ui.scope_id().with("tgrid");
-    let mut hover: (usize, usize) = ui.data_mut(|d| d.get_temp(id).unwrap_or((0, 0)));
-    let cell = 16.0;
-    let label = if hover.0 > 0 { format!("{}x{} Table", hover.1, hover.0) } else { "Insert Table".into() };
-    ui.label(label);
-    let (rect, resp) = ui.allocate_exact_size(vec2(10.0 * (cell + 2.0), 8.0 * (cell + 2.0)), Sense::click());
-    if let Some(p) = resp.hover_pos() {
-        let c = ((p.x - rect.min.x) / (cell + 2.0)).floor() as usize + 1;
-        let r = ((p.y - rect.min.y) / (cell + 2.0)).floor() as usize + 1;
-        hover = (r.min(8), c.min(10));
-    }
-    for r in 0..8 {
-        for c in 0..10 {
-            let cr = Rect::from_min_size(rect.min + vec2(c as f32 * (cell + 2.0), r as f32 * (cell + 2.0)), vec2(cell, cell));
-            let on = r < hover.0 && c < hover.1;
-            ui.painter().rect(
-                cr,
-                CornerRadius::ZERO,
-                if on { t.accent.gamma_multiply(0.3) } else { t.card },
-                Stroke::new(1.0, if on { t.accent } else { t.border }),
-                egui::StrokeKind::Inside,
-            );
-        }
-    }
-    ui.data_mut(|d| d.insert_temp(id, hover));
-    if resp.clicked() && hover.0 > 0 { Some(hover) } else { None }
-}
-
-fn render_icon_categories(app: &mut SlideApp, ui: &mut Ui, icons: &[deckcraft_engine::icons::Icon], color: Color32, hover: Color32) {
-    let mut cats: Vec<&str> = Vec::new();
-    for icon in icons {
-        if !cats.contains(&icon.category) {
-            cats.push(icon.category);
-        }
-    }
-    for cat in cats {
-        ui.label(egui::RichText::new(cat).small().strong());
-        ui.horizontal_wrapped(|ui| {
-            for icon in icons.iter().filter(|i| i.category == cat) {
-                icon_cell(app, ui, icon, color, hover);
+    });
+    row.group(RibbonGroup::new("links", tl!("Links"), Icon::Link.id().into()), |ui| {
+        let zoom = Button::new(tl!("Zoom"))
+            .icon(Icon::Zoom.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.zoom").enabled)
+            .popup(PopupKind::Dialog)
+            .show(ui);
+        Popover::new("Zoom destinations", Bind::kept()).overlay(|overlay| overlay.opened_by(&zoom.response, Trigger::Click)).show(ui, |ui, cx| {
+            zoom_menu(app, ui, cx);
+        });
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "hyperlink"})))
+            .label(tl!("Link"))
+            .icon(Icon::Link.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let action = Button::new(tl!("Action"))
+            .icon(Icon::Action.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.actionButton").enabled)
+            .popup(PopupKind::Menu)
+            .show(ui);
+        Menu::new(crate::i18n::fmt(tl!("{name} options"), &[("name", tl!("Action"))])).opened_by(&action.response, Trigger::Click).show(
+            ui,
+            |ui, cx| {
+                // Named as the buttons' pictures read, not by their command ids.
+                for (kind, name) in [
+                    ("back", "Back or Previous"),
+                    ("forward", "Forward or Next"),
+                    ("beginning", "Beginning"),
+                    ("end", "End"),
+                    ("home", "Home"),
+                    ("information", "Information"),
+                    ("return", "Return"),
+                    ("movie", "Video"),
+                    ("document", "Document"),
+                    ("sound", "Sound"),
+                    ("help", "Help"),
+                    ("custom", "Custom"),
+                ] {
+                    MenuItem::command(CommandRef::with_params("insert.actionButton", json!({"kind": kind})))
+                        .label(crate::i18n::fmt(tl!("Action Button: {kind}"), &[("kind", tl!(name))]))
+                        .show(ui);
+                }
+                Divider::horizontal().show(ui);
+                let has_selection = app.session.active().is_some_and(|s| !s.selection.shapes.is_empty());
+                if MenuItem::new(tl!("Action Settings…")).enabled(has_selection).show(ui).ran {
+                    app.open_dialog("action", json!({}));
+                    cx.request_close();
+                }
+            },
+        );
+    });
+    row.group(RibbonGroup::new("comments", tl!("Comments"), Icon::Comment.id().into()), |ui| {
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "comment"})))
+            .label(tl!("Comment"))
+            .icon(Icon::Comment.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+    });
+    row.group(RibbonGroup::new("text", tl!("Text"), Icon::TextBox.id().into()), |ui| {
+        Button::command("insert.textBox").icon(Icon::TextBox.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command(CommandRef::with_params("app.dialog", json!({"id": "headerFooter"})))
+            .label(crate::i18n::t_flat("Header & Footer"))
+            .icon(Icon::HeaderFooter.id())
+            .arrangement(Arrangement::Stacked)
+            .show(ui);
+        let decorative = Button::new(tl!("Decorative Text"))
+            .icon(Icon::WordArt.id())
+            .arrangement(Arrangement::Stacked)
+            .enabled(commands::resolve(ui.ctx(), "insert.wordArt").enabled)
+            .show(ui);
+        Menu::new("Decorative Text styles").opened_by(&decorative.response, Trigger::Click).show(ui, |ui, _| {
+            for style in 0..6 {
+                MenuItem::command(CommandRef::with_params("insert.wordArt", json!({"style": style})))
+                    .label(crate::i18n::fmt(tl!("Decorative Text style {n}"), &[("n", (style + 1).to_string().as_str())]))
+                    .show(ui);
             }
         });
-    }
-}
-
-fn render_filtered_icons(app: &mut SlideApp, ui: &mut Ui, icons: &[deckcraft_engine::icons::Icon], q: &str, color: Color32, hover: Color32) {
-    let mut n = 0;
-    ui.horizontal_wrapped(|ui| {
-        for icon in icons {
-            if icon.name.contains(q) || icon.label.to_lowercase().contains(q) {
-                icon_cell(app, ui, icon, color, hover);
-                n += 1;
-            }
-        }
+        Button::command("insert.dateTime").icon(Icon::DateTime.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("insert.slideNumber").icon(Icon::SlideNumber.id()).arrangement(Arrangement::Stacked).show(ui);
     });
-    if n == 0 {
-        ui.label("No icons match.");
-    }
-}
-
-/// Lucide stroke icons (Insert › Icons). Search filters the gallery; a click inserts the outline.
-fn icon_library(app: &mut SlideApp, ui: &mut Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (color, hover) = (t.text, t.hover);
-    let id = ui.scope_id().with("icon-query");
-    let mut query = ui.data_mut(|d| d.get_temp::<String>(id).unwrap_or_default());
-    ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search icons").desired_width(ui.available_width()));
-    let q = query.trim().to_lowercase();
-    ui.data_mut(|d| d.insert_temp(id, query));
-    let icons = deckcraft_engine::icons::icons();
-    egui::ScrollArea::vertical().id_salt("icon-scroll").max_height(420.0).show(ui, |ui| {
-        if q.is_empty() {
-            render_icon_categories(app, ui, icons, color, hover);
-        } else {
-            render_filtered_icons(app, ui, icons, &q, color, hover);
+    row.group(RibbonGroup::new("symbols", tl!("Symbols"), Icon::Symbol.id().into()), |ui| {
+        for (id, icon, label) in [("equation", Icon::Equation, "Equation"), ("symbol", Icon::Symbol, "Symbol")] {
+            Button::command(CommandRef::with_params("app.dialog", json!({"id": id})))
+                .label(tl!(label))
+                .icon(icon.id())
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
         }
+        Stack::new().show(ui, |ui, _| {
+            harvey_ball_button(app, ui);
+            checkbox_button(app, ui);
+        });
+    });
+    row.group(RibbonGroup::new("media", tl!("Media"), Icon::Video.id().into()), |ui| {
+        Button::command("app.insertVideoDialog").label(tl!("Video")).icon(Icon::Video.id()).arrangement(Arrangement::Stacked).show(ui);
+        Button::command("app.insertAudioDialog").label(tl!("Audio")).icon(Icon::Audio.id()).arrangement(Arrangement::Stacked).show(ui);
     });
 }
 
-fn icon_cell(app: &mut SlideApp, ui: &mut Ui, icon: &deckcraft_engine::icons::Icon, color: Color32, hover: Color32) {
-    let (r, resp) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, CornerRadius::same(4), hover);
+fn icons_popup(app: &mut SlideApp, ui: &mut Ui, cx: &mut BodyCx<'_>) {
+    static GLYPHS: OnceLock<Vec<IconGlyph>> = OnceLock::new();
+    let glyphs = GLYPHS.get_or_init(|| deckcraft_engine::icons::icons().iter().map(|icon| IconGlyph { name: icon.name }).collect());
+    let mut groups: Vec<IconPickerGroup<&'static str>> = Vec::new();
+    for (icon, glyph) in deckcraft_engine::icons::icons().iter().zip(glyphs) {
+        let at = match groups.iter().position(|group| group.name == icon.category) {
+            Some(at) => at,
+            None => {
+                groups.push(IconPickerGroup::new(icon.category, Vec::new()));
+                groups.len() - 1
+            }
+        };
+        groups[at].items.push(IconPickerItem::new(icon.name, icon.label).keywords(vec![icon.label.to_lowercase()]).icon(IconSpec::glyph(glyph)));
     }
-    paint_icon(ui.painter(), r.shrink(6.0), icon, color);
-    if resp.on_hover_text(icon.label).clicked() {
-        let _ = app.run("insert.icon", json!({"name": icon.name}));
-        ui.close();
+    // The library scrolls its own rows under the search field, showing as many rows as production's 420-point list.
+    if let Some(name) = IconPicker::new(tl!("Icons"), Bind::given(None), &groups)
+        .group_display(IconPickerGroups::FlatWhileSearching)
+        .search(IconPickerSearch::KeepsQuery)
+        .empty(tl!("No icons match."))
+        .max_rows(12)
+        .columns(9)
+        .show(ui)
+        .picked
+    {
+        let _ = app.run("insert.icon", json!({"name": name}));
+        cx.request_close();
     }
 }
 
-/// Stroke a Lucide outline into a gallery cell. The line is the design stroke scaled to the cell.
-fn paint_icon(p: &egui::Painter, r: Rect, icon: &deckcraft_engine::icons::Icon, color: Color32) {
-    let Some(src) = deckcraft_engine::icons::outline(icon.name) else { return };
-    let mut bp = src.clone();
-    let (w, h) = (r.width().max(1.0) as f64, r.height().max(1.0) as f64);
-    bp.apply_affine(deckcraft_geom::Affine::scale_non_uniform(w / deckcraft_engine::icons::VIEW, h / deckcraft_engine::icons::VIEW));
-    let sw = ((r.width() * icon.stroke as f32) / deckcraft_engine::icons::VIEW as f32).clamp(1.0, 3.5);
-    let mut pts: Vec<egui::Pos2> = vec![];
-    let mut polys: Vec<(Vec<egui::Pos2>, bool)> = vec![];
-    kurbo_flatten(&bp, |el| match el {
-        Fl::Move(x, y) => {
-            if pts.len() > 1 {
-                polys.push((std::mem::take(&mut pts), false));
-            }
-            pts.clear();
-            pts.push(pos2(r.min.x + x as f32, r.min.y + y as f32));
-        }
-        Fl::Line(x, y) => pts.push(pos2(r.min.x + x as f32, r.min.y + y as f32)),
-        Fl::Close => {
-            if pts.len() > 1 {
-                polys.push((std::mem::take(&mut pts), true));
-            }
-        }
-    });
-    if pts.len() > 1 {
-        polys.push((pts, false));
+struct IconGlyph {
+    name: &'static str,
+}
+
+impl MemoProps for IconGlyph {
+    fn key(&self, key: &mut MemoKey) {
+        key.feed_hash(&self.name);
     }
-    for (poly, closed) in polys {
-        p.add(egui::Shape::Path(egui::epaint::PathShape {
-            points: poly,
-            closed,
-            fill: Color32::TRANSPARENT,
-            stroke: egui::epaint::PathStroke::new(sw, color),
-        }));
+}
+
+impl Glyph for IconGlyph {
+    fn paint(&self, painter: &egui::Painter, _tokens: &UiTokens, rect: Rect, color: Color32, _mirrored: bool) {
+        let Some(icon) = deckcraft_engine::icons::find(self.name) else { return };
+        let Some(outline) = deckcraft_engine::icons::outline(self.name) else { return };
+        let mut path = outline.clone();
+        let view = deckcraft_engine::icons::VIEW;
+        path.apply_affine(deckcraft_geom::Affine::scale_non_uniform(rect.width().max(1.0) as f64 / view, rect.height().max(1.0) as f64 / view));
+        let width = (rect.width() * icon.stroke as f32 / view as f32).clamp(1.0, 3.5);
+        let stroke_path = |points: Vec<egui::Pos2>, closed: bool| {
+            if points.len() > 1 {
+                if !closed {
+                    painter.circle_filled(points[0], width / 2.0, color);
+                    painter.circle_filled(points[points.len() - 1], width / 2.0, color);
+                }
+                painter.add(egui::Shape::Path(egui::epaint::PathShape {
+                    points,
+                    closed,
+                    fill: Color32::TRANSPARENT,
+                    stroke: egui::epaint::PathStroke::new(width, color),
+                }));
+            }
+        };
+        let mut points = Vec::new();
+        kurbo_flatten(&path, |element| match element {
+            Fl::Move(x, y) => {
+                stroke_path(std::mem::take(&mut points), false);
+                points.push(pos2(rect.min.x + x as f32, rect.min.y + y as f32));
+            }
+            Fl::Line(x, y) => points.push(pos2(rect.min.x + x as f32, rect.min.y + y as f32)),
+            Fl::Close => stroke_path(std::mem::take(&mut points), true),
+        });
+        stroke_path(points, false);
     }
 }
 

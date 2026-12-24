@@ -1,19 +1,14 @@
-//! Animation Pane advanced timeline: bar geometry and drag-to-retime maths.
-//!
-//! Pure functions so the layout and the drag results are unit-tested without a frame. Times
-//! come from [`deckcraft_anim::Timeline`], the same schedule the slide show plays.
+//! Animation Pane schedule rows and committed timing edits. Times come from
+//! [`deckcraft_anim::Timeline`], the same schedule the slide show plays.
 
 use deckcraft_anim::{EffectTiming, Sequence};
 
-/// Drags snap to this step (milliseconds), like PowerPoint's 0.05 s granularity.
+/// The timing slider's step in milliseconds.
 pub const SNAP_MS: u32 = 50;
 /// Shortest duration a drag can produce (milliseconds).
 pub const MIN_DURATION_MS: u32 = 50;
 /// Upper bound for delay and duration, matching `animation.timing`'s clamp.
 pub const MAX_MS: u32 = 600_000;
-/// Pixels per second are kept in this range whatever the pane width.
-const MIN_PPS: f32 = 8.0;
-const MAX_PPS: f32 = 120.0;
 
 /// One effect row of the timeline (first paragraph of a by-paragraph build).
 #[derive(Clone, Debug, PartialEq)]
@@ -54,40 +49,34 @@ pub fn ruler_seconds(bars: &[Option<Bar>]) -> u32 {
     if s.is_finite() && s >= 1.0 { s as u32 } else { 1 }
 }
 
-/// Pixels per second so `seconds` fit in `width`.
-pub fn pixels_per_second(width: f32, seconds: u32) -> f32 {
-    let secs = seconds.max(1) as f32;
-    let pps = if width.is_finite() { width / secs } else { MIN_PPS };
-    pps.clamp(MIN_PPS, MAX_PPS)
+/// The timing field changed by a committed span edit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Retime {
+    /// Delay before the effect, in milliseconds.
+    Delay(u32),
+    /// Duration of one iteration, in milliseconds.
+    Duration(u32),
 }
 
-fn snap(ms: f64) -> u32 {
-    if !ms.is_finite() || ms <= 0.0 {
-        return 0;
+/// Maps a committed displayed span to one animation timing edit.
+///
+/// Moving the whole span changes delay relative to its scheduled start. Moving only its end
+/// changes one iteration's duration, preserving repeats and auto-reverse. An unchanged span,
+/// including a click without a drag, produces no edit.
+pub fn timing_of(bar: &Bar, anim: &deckcraft_model::Animation, new: (f64, f64)) -> Option<Retime> {
+    if !new.0.is_finite() || !new.1.is_finite() || new == (bar.start, bar.start + bar.span) {
+        return None;
     }
-    let snapped = (ms / f64::from(SNAP_MS)).round() * f64::from(SNAP_MS);
-    if snapped >= f64::from(MAX_MS) { MAX_MS } else { snapped as u32 }
-}
-
-fn delta_ms(dx: f32, pps: f32) -> f64 {
-    if !dx.is_finite() || !pps.is_finite() || pps <= 0.0 { 0.0 } else { f64::from(dx) / f64::from(pps) * 1000.0 }
-}
-
-/// New delay after dragging a bar's body `dx` pixels.
-pub fn dragged_delay(delay_ms: u32, dx: f32, pps: f32) -> u32 {
-    snap(f64::from(delay_ms) + delta_ms(dx, pps))
-}
-
-/// New duration after dragging a bar's right edge `dx` pixels. The bar shows all `repeats`
-/// (auto-reverse doubles each), so the edge moves `factor` times as fast as one iteration.
-pub fn dragged_duration(duration_ms: u32, dx: f32, pps: f32, factor: f64) -> u32 {
-    let factor = if factor.is_finite() && factor >= 1.0 { factor } else { 1.0 };
-    snap(f64::from(duration_ms) + delta_ms(dx, pps) / factor).max(MIN_DURATION_MS)
-}
-
-/// Tooltip text for a bar: `Start: 0.5s, End: 2.5s`.
-pub fn label(bar: &Bar) -> String {
-    format!("Start: {:.2}s, End: {:.2}s", bar.start, bar.start + bar.span)
+    let delta = new.0 - bar.start;
+    if delta.abs() > f64::from(SNAP_MS) / 2000.0 {
+        let delay = (f64::from(anim.delay_ms) + (delta * 1000.0).round()).clamp(0.0, f64::from(MAX_MS)) as u32;
+        (delay != anim.delay_ms).then_some(Retime::Delay(delay))
+    } else {
+        let iter_secs = f64::from(anim.duration_ms) / 1000.0;
+        let factor = if iter_secs > 0.0 && bar.span > 0.0 { bar.span / iter_secs } else { 1.0 };
+        let duration = ((new.1 - new.0) / factor * 1000.0).round().clamp(f64::from(MIN_DURATION_MS), f64::from(MAX_MS)) as u32;
+        (duration != anim.duration_ms).then_some(Retime::Duration(duration))
+    }
 }
 
 #[cfg(test)]
@@ -122,29 +111,21 @@ mod tests {
     }
 
     #[test]
-    fn ruler_and_scale() {
-        assert_eq!(ruler_seconds(&[]), 1);
-        assert_eq!(ruler_seconds(&bars(1, &[eff(0, 0, 1.2, 2.0)])), 4);
-        assert_eq!(pixels_per_second(200.0, 4), 50.0);
-        assert_eq!(pixels_per_second(10_000.0, 1), MAX_PPS);
-        assert_eq!(pixels_per_second(f32::NAN, 0), MIN_PPS);
-    }
-
-    #[test]
     fn drags_snap_and_clamp() {
-        assert_eq!(dragged_delay(0, 25.0, 50.0), 500);
-        assert_eq!(dragged_delay(500, -100.0, 50.0), 0);
-        assert_eq!(dragged_delay(0, 13.0, 50.0), 250);
-        assert_eq!(dragged_delay(0, f32::INFINITY, 50.0), 0);
-        assert_eq!(dragged_delay(MAX_MS, 1.0e9, 1.0), MAX_MS);
-        assert_eq!(dragged_duration(500, 50.0, 50.0, 1.0), 1500);
-        assert_eq!(dragged_duration(500, 50.0, 50.0, 2.0), 1000);
-        assert_eq!(dragged_duration(500, -1000.0, 50.0, 1.0), MIN_DURATION_MS);
-        assert_eq!(dragged_duration(500, 0.0, 0.0, f64::NAN), 500);
-    }
-
-    #[test]
-    fn label_text() {
-        assert_eq!(label(&Bar { anim: 0, step: None, start: 0.5, span: 2.0 }), "Start: 0.50s, End: 2.50s");
+        let anim = deckcraft_model::Animation { delay_ms: 500, duration_ms: 500, ..Default::default() };
+        let bar = Bar { anim: 0, step: Some(0), start: 0.5, span: 0.5 };
+        let end = bar.start + bar.span;
+        assert_eq!(timing_of(&bar, &anim, (-1.0, -0.5)), Some(Retime::Delay(0)), "a span moved before the step starts with no delay");
+        let Some(Retime::Delay(late)) = timing_of(&bar, &anim, (1.0e9, 1.0e9 + bar.span)) else { panic!("a moved span changes the delay") };
+        assert!(late > anim.delay_ms && late <= MAX_MS, "{late}");
+        let Some(Retime::Duration(short)) = timing_of(&bar, &anim, (bar.start, bar.start + 0.001)) else {
+            panic!("a moved end changes the duration")
+        };
+        assert!(short < anim.duration_ms && short >= MIN_DURATION_MS, "{short}");
+        let Some(Retime::Duration(long)) = timing_of(&bar, &anim, (bar.start, 1.0e9)) else { panic!("a moved end changes the duration") };
+        assert!(long > anim.duration_ms && long <= MAX_MS, "{long}");
+        assert_eq!(timing_of(&bar, &anim, (bar.start, end)), None, "an unchanged span is no edit");
+        assert_eq!(timing_of(&bar, &anim, (f64::NAN, end)), None);
+        assert_eq!(timing_of(&bar, &anim, (bar.start, f64::INFINITY)), None);
     }
 }

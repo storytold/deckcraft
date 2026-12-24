@@ -33,6 +33,12 @@ pub fn content_type(name: &str, bytes: &[u8]) -> &'static str {
         "image/bmp"
     } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
         "image/tiff"
+    } else if let Some(kind) = craft_metafile::sniff(bytes) {
+        // The MIME types the PPTX writer saves as `.emf` / `.wmf` parts (#2392).
+        match kind {
+            craft_metafile::Kind::Emf => "image/x-emf",
+            craft_metafile::Kind::Wmf => "image/x-wmf",
+        }
     } else if bytes.starts_with(b"fLaC") {
         "audio/flac"
     } else if bytes.starts_with(b"OggS") {
@@ -73,13 +79,46 @@ pub fn content_type(name: &str, bytes: &[u8]) -> &'static str {
     }
 }
 
+/// The audio MIME for a container whose bytes are audio-only, so the PPTX writer stores it as
+/// sound rather than a movie. Video-bearing containers keep their `video/*` type.
+fn audio_content_type(ct: &'static str) -> &'static str {
+    match ct {
+        "video/x-ms-wmv" => "audio/x-ms-wma",
+        "video/mp4" => "audio/mp4",
+        "video/webm" => "audio/webm",
+        "video/ogg" => "audio/ogg",
+        "video/quicktime" => "audio/mp4",
+        _ => ct,
+    }
+}
+
+/// Whether a metafile's parsed size is a frame in points. Only a placeable WMF's frame and an EMF
+/// frame with its device calibration are physical; any other metafile measures its drawing in
+/// logical or device units, which are not the picture's natural size.
+fn has_frame_in_points(bytes: &[u8]) -> bool {
+    matches!(
+        craft_metafile::unit_facts(bytes),
+        Some(craft_metafile::UnitFacts::WmfPlaceableFrame) | Some(craft_metafile::UnitFacts::Emf { has_frame: true, device: Some(_) })
+    )
+}
+
 /// Natural size of an image in points (96 dpi), fitted inside the slide.
 fn fitted(s: &Session, bytes: &[u8]) -> (f64, f64) {
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()
-        .and_then(|r| r.into_dimensions().ok())
-        .map(|(w, h)| (w as f64 * 0.75, h as f64 * 0.75))
+    // A metafile's frame gives its size in points; the raster reader can't read EMF or WMF, so
+    // without it every metafile would take the 4:3 fallback size below, whatever its frame.
+    let metafile = has_frame_in_points(bytes)
+        .then(|| craft_metafile::parse(bytes))
+        .and_then(|parsed| parsed.ok())
+        .filter(|pic| pic.has_size())
+        .map(|pic| (f64::from(pic.width), f64::from(pic.height)));
+    let (w, h) = metafile
+        .or_else(|| {
+            image::ImageReader::new(std::io::Cursor::new(bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .map(|(w, h)| (w as f64 * 0.75, h as f64 * 0.75))
+        })
         .unwrap_or((288.0, 216.0));
     let size = s.active().map(|d| d.doc.slide_size).unwrap_or(deckcraft_model::defaults::WIDE);
     let k = (size.width * 0.9 / w.max(1.0)).min(size.height * 0.9 / h.max(1.0)).min(1.0);
@@ -175,6 +214,10 @@ fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
         Err(_) if !video && !ct.starts_with("audio/") => return Err(bad(cmd, format!("{name} is not a supported audio file ({ct})"))),
         _ => {}
     }
+    // The extension decides the container's MIME even when the probe finds only an audio stream
+    // (#2390): keep it `audio/*` so the writer stores sound, not a movie. The validation above
+    // still uses the original `ct`, because an unreadable file has no audio stream.
+    let ct = if !video && has_audio && !has_video { audio_content_type(ct) } else { ct };
     let (duration_ms, width, height, playable) = match &info {
         Ok(i) => {
             let (w, h) = i.video.as_ref().map(|v| (v.width, v.height)).unwrap_or((0, 0));
@@ -243,4 +286,24 @@ pub(super) fn audio(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn video(s: &mut Session, p: &Value) -> Result<Value> {
     media(s, p, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audio_content_type;
+
+    #[test]
+    fn audio_content_type_maps_every_audio_only_container() {
+        for (video, audio) in [
+            ("video/x-ms-wmv", "audio/x-ms-wma"),
+            ("video/mp4", "audio/mp4"),
+            ("video/webm", "audio/webm"),
+            ("video/ogg", "audio/ogg"),
+            ("video/quicktime", "audio/mp4"),
+        ] {
+            assert_eq!(audio_content_type(video), audio, "{video}");
+        }
+        assert_eq!(audio_content_type("audio/mpeg"), "audio/mpeg");
+        assert_eq!(audio_content_type("application/octet-stream"), "application/octet-stream");
+    }
 }

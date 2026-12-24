@@ -2,37 +2,41 @@
 //! the exports and Print hand that page, under which name, and whether it is a new file.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::path::Path;
+use std::sync::Arc;
+
+use craft::host::{Picked, ScriptedFiles};
+use egui_kittest::kittest::Queryable as _;
 
 use serde_json::json;
 
 use super::{Services, SlideApp};
 use crate::Session;
 
-/// What the page was handed: (name, Save As, bytes).
-type Got = Rc<RefCell<Vec<(String, bool, Vec<u8>)>>>;
+type Got = Arc<ScriptedFiles>;
 
-/// The web app inside such a page, with `host_save` and `download` pointed at it as the bridge
-/// does; `fail` makes every save miss the page.
-fn host_app(fail: bool) -> (SlideApp, Got) {
-    let got: Got = Rc::default();
-    let (saves, downloads) = (got.clone(), got.clone());
-    let services = Services {
-        host_save: Some(Box::new(move |name: &str, bytes: &[u8], save_as: bool| {
-            if fail {
-                return Err("the page is gone".into());
-            }
-            saves.borrow_mut().push((name.to_string(), save_as, bytes.to_vec()));
-            Ok(())
-        })),
-        download: Some(Box::new(move |name: &str, bytes: &[u8]| downloads.borrow_mut().push((name.to_string(), false, bytes.to_vec())))),
-        ..Default::default()
+/// Installs the hosted file service through the app's framework harness.
+fn host_app(fail: bool) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
+    let files = if fail {
+        ScriptedFiles::answering([Picked::Failed("the page is gone".into())]).in_browser().hosted()
+    } else {
+        ScriptedFiles::new().in_browser().hosted().saving_suggested()
     };
-    // Host mode starts as the web shell starts it: an empty presentation for the page's file.
-    let mut app = SlideApp::new(Session::new(), services);
-    app.start_for_host().unwrap();
-    (app, got)
+    host_app_with(files)
+}
+
+fn host_app_with(files: ScriptedFiles) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
+    let files = Arc::new(files);
+    host_app_with_files(files)
+}
+
+fn host_app_with_files(files: Got) -> (egui_kittest::Harness<'static, SlideApp>, Got) {
+    let installed = files.clone();
+    let mut h = crate::test_harness::harness_with(Session::new(), Services::default(), egui_kittest::Harness::builder(), move |platform| {
+        platform.host = platform.host.with_files(installed)
+    });
+    h.state_mut().start_for_host().unwrap();
+    (h, files)
 }
 
 /// A .pptx with `slides` slides, as the page would send it.
@@ -50,7 +54,7 @@ fn edit(app: &mut SlideApp) {
 }
 
 fn calls(got: &Got) -> Vec<(String, bool)> {
-    got.borrow().iter().map(|(n, s, _)| (n.clone(), *s)).collect()
+    got.requests().into_iter().map(|r| (r.file_name.unwrap_or_default(), r.save_as)).collect()
 }
 
 fn path(app: &SlideApp) -> Option<String> {
@@ -58,25 +62,26 @@ fn path(app: &SlideApp) -> Option<String> {
 }
 
 /// The bug this prevents: Save of a .pptx the page sent came back as `<name>.deckcraft`. Save
-/// now hands the page the opened file under its own name and format, not as a new file; Save As
+/// hands the page the opened file under its own name and format; Save As
 /// says it is a new file and becomes the file the next Save writes.
 #[test]
 fn host_saves_go_back_to_the_opened_file() {
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(Some("Lecture 3.pptx"), &pptx(2));
     assert_eq!(app.session.documents().len(), 1, "the untouched blank presentation gave way");
-    edit(&mut app);
+    edit(app);
     app.save();
     assert!(!app.session.active().unwrap().is_dirty());
-    edit(&mut app);
+    edit(app);
     app.save_as_dialog("deckcraft");
     assert!(!app.session.active().unwrap().is_dirty());
-    edit(&mut app);
+    edit(app);
     app.save();
     let names = [("Lecture 3.pptx", false), ("Lecture 3.deckcraft", true), ("Lecture 3.deckcraft", false)];
     assert_eq!(calls(&got), names.map(|(n, s)| (n.to_string(), s)));
     // The first save is a .pptx that reopens with the edit in it.
-    let first = got.borrow()[0].2.clone();
+    let first = got.file(Path::new(names[0].0)).unwrap();
     assert!(first.windows(20).any(|w| w == b"ppt/presentation.xml"), "Save writes PowerPoint, not .deckcraft");
     let reopened = deckcraft_engine::cmd::file::loaded_file("Lecture 3.pptx", &first).unwrap();
     assert_eq!(reopened.doc.slides.len(), 3);
@@ -86,11 +91,12 @@ fn host_saves_go_back_to_the_opened_file() {
 /// file of the same name. The next Save goes back to it.
 #[test]
 fn host_save_of_an_untitled_presentation_is_save_as() {
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     let name = format!("{}.deckcraft", app.session.active().unwrap().title());
-    edit(&mut app);
+    edit(app);
     app.save();
-    edit(&mut app);
+    edit(app);
     app.save();
     assert_eq!(calls(&got), [(name.clone(), true), (name, false)]);
 }
@@ -99,8 +105,9 @@ fn host_save_of_an_untitled_presentation_is_save_as() {
 /// its name isn't one the page holds: Save makes a new file.
 #[test]
 fn a_file_the_page_never_sent_saves_as_a_new_file() {
-    let (mut app, got) = host_app(false);
-    app.open_or_insert_bytes("dropped.pptx", &pptx(1));
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_or_insert_bytes("dropped.pptx", pptx(1));
     app.save();
     assert_eq!(calls(&got), [("dropped.deckcraft".to_string(), true)]);
 }
@@ -109,35 +116,150 @@ fn a_file_the_page_never_sent_saves_as_a_new_file() {
 /// presentation keeps its own file and its unsaved changes.
 #[test]
 fn host_exports_and_print_are_copies() {
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(Some("deck.pptx"), &pptx(1));
-    edit(&mut app);
+    edit(app);
     assert!(app.export_as("pdf", json!({})));
     assert!(app.print_pdf(json!({})));
     assert_eq!(calls(&got), [("deck.pdf".to_string(), false), ("deck.pdf".to_string(), false)]);
     assert!(app.session.active().unwrap().is_dirty());
-    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
+    assert_eq!(path(app).as_deref(), Some("deck.pptx"));
 }
 
 /// The page not getting the file is a failed save: the presentation keeps its changes.
 #[test]
 fn a_host_save_that_fails_leaves_the_presentation_unsaved() {
-    let (mut app, _) = host_app(true);
+    let (mut h, _) = host_app(true);
+    let app = h.state_mut();
     app.open_from_host(Some("deck.pptx"), &pptx(1));
-    edit(&mut app);
+    edit(app);
     app.save();
     assert!(app.session.active().unwrap().is_dirty());
     assert!(app.status.as_ref().is_some_and(|(m, _)| m.contains("Couldn't save deck.pptx")));
 }
 
+/// A failed save's message is filled in the interface language where it shows, while the control
+/// channel keeps the English text (#2110).
+#[test]
+fn a_failed_save_says_so_in_the_interface_language() {
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
+    let (mut h, _) = host_app(true);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(1);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    app.save();
+    let shown = app.shown_status();
+    let english = app.status.as_ref().map(|(m, _)| m.clone());
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    assert_eq!(shown.as_deref(), Some("deck.pptx konnte nicht gespeichert werden: the page is gone"));
+    assert_eq!(english.as_deref(), Some("Couldn't save deck.pptx: the page is gone"));
+}
+
+/// Saves from File > Save As with the Save button, the page in German and the first files failing
+/// at once, then gives the oldest files still open the `later` answers, and returns the status as
+/// shown and in English.
+fn fail_from_the_save_as_page<const N: usize>(
+    files: ScriptedFiles,
+    slides: usize,
+    file_type: Option<&str>,
+    later: [Picked; N],
+) -> (Option<String>, Option<String>) {
+    // Only the template is translated, so an English reason set as plain text stays English.
+    crate::i18n::use_fixture("de", "@id\tlanguage.name\tDeutsch\n\tCouldn't save {name}: {error}\t{name} konnte nicht gespeichert werden: {error}\n");
+    let (mut h, got) = host_app_with(files);
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().open_from_host(Some("deck.pptx"), &pptx(slides));
+    // Opening finishes on a later frame and closes the File view.
+    h.run_steps(3);
+    h.state_mut().run("app.backstage", json!({"page": "saveAs"})).unwrap();
+    h.run_steps(3);
+    let page = |h: &egui_kittest::Harness<'static, SlideApp>, label: &str| {
+        let group = h.get_by_role_and_label(egui::accesskit::Role::Group, "File view");
+        // The navigation's own Save comes first; the page's button is the last one.
+        group.query_all_by_role_and_label(egui::accesskit::Role::Button, label).last().expect("the page's button").click();
+    };
+    if let Some(file_type) = file_type {
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Save as type").click();
+        h.run_steps(3);
+        h.get_by_label(file_type).click();
+        h.run_steps(3);
+    }
+    page(&h, "Save");
+    h.run_steps(3);
+    assert_eq!(got.requests().len(), slides, "one save per file");
+    for picked in later {
+        let ticket = h.state().pending_files.first().expect("a file still open").ticket;
+        assert!(got.answer_to(ticket, picked));
+        h.state_mut().take_file_answers();
+        h.run_steps(3);
+    }
+    let app = h.state_mut();
+    assert!(app.backstage.is_some(), "a failed save leaves the File view open");
+    let shown = app.shown_status();
+    let english = app.status.as_ref().map(|(m, _)| m.clone());
+    crate::i18n::set_current(crate::i18n::Lang::EN);
+    (shown, english)
+}
+
+/// File > Save As keeps the failed save's message in the interface language: it set the English
+/// reason over it, as the page's save can fail before the button's click is handled (#2111).
+#[test]
+fn a_save_that_fails_from_the_save_as_page_says_so_in_the_interface_language() {
+    let files = ScriptedFiles::answering([Picked::Failed("the page is gone".into())]).in_browser().hosted();
+    let (shown, english) = fail_from_the_save_as_page(files, 1, None, []);
+    let (shown, english) = (shown.unwrap(), english.unwrap());
+    assert!(shown.ends_with(" konnte nicht gespeichert werden: the page is gone"), "{shown}");
+    assert!(english.starts_with("Couldn't save ") && english.ends_with(": the page is gone"), "{english}");
+}
+
+/// With a file per slide the first failure is the one reported, in the interface language too.
+#[test]
+fn the_first_of_several_failed_files_is_reported_in_the_interface_language() {
+    let files = ScriptedFiles::answering([Picked::Failed("first".into()), Picked::Failed("second".into())]).in_browser().hosted();
+    let (shown, english) = fail_from_the_save_as_page(files, 2, Some("PNG Pictures, all slides (*.png)"), []);
+    let (shown, english) = (shown.unwrap(), english.unwrap());
+    assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
+    assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+}
+
+/// A later file that downloads or is cancelled doesn't replace the first failure, whether that
+/// came at once or was delayed, also while other files are still open (#2111).
+#[test]
+fn a_later_download_does_not_hide_the_first_failed_file() {
+    let failed = || Picked::Failed("first".into());
+    let downloaded = || Picked::Downloaded("second.png".into());
+    let png = Some("PNG Pictures, all slides (*.png)");
+    let check = |(shown, english): (Option<String>, Option<String>)| {
+        let (shown, english) = (shown.unwrap(), english.unwrap());
+        assert!(shown.ends_with(" konnte nicht gespeichert werden: first"), "{shown}");
+        assert!(english.starts_with("Couldn't save ") && english.ends_with(": first"), "{english}");
+    };
+    let files = ScriptedFiles::held().in_browser().hosted();
+    files.queue(failed());
+    check(fail_from_the_save_as_page(files, 2, png, [downloaded()]));
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 2, png, [failed(), downloaded()]));
+    for later in [[failed(), Picked::Cancelled], [Picked::Cancelled, failed()]] {
+        let files = ScriptedFiles::held().in_browser().hosted();
+        check(fail_from_the_save_as_page(files, 2, png, later));
+    }
+    // The third file has not answered yet.
+    let files = ScriptedFiles::held().in_browser().hosted();
+    check(fail_from_the_save_as_page(files, 3, png, [failed(), downloaded()]));
+}
+
 /// Only an untouched start presentation gives way: one with changes stays open beside the file.
 #[test]
 fn an_edited_start_presentation_stays_open() {
-    let (mut app, _) = host_app(false);
-    edit(&mut app);
+    let (mut h, _) = host_app(false);
+    let app = h.state_mut();
+    edit(app);
     app.open_from_host(Some("deck.pptx"), &pptx(1));
     assert_eq!(app.session.documents().len(), 2);
-    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
+    assert_eq!(path(app).as_deref(), Some("deck.pptx"));
 }
 
 /// Only the first file from the page takes the start presentation's place. The bug this
@@ -145,25 +267,61 @@ fn an_edited_start_presentation_stays_open() {
 /// is, so the page's next file closed it.
 #[test]
 fn only_the_first_file_from_the_page_replaces_the_start_presentation() {
-    let (mut app, _) = host_app(false);
+    let (mut h, _) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(None, &pptx(2));
     app.open_from_host(Some("deck.pptx"), &pptx(3));
     let slides: Vec<usize> = app.session.documents().iter().map(|d| d.doc.slides.len()).collect();
     assert_eq!(slides, [2, 3], "the file sent without a name stays open beside the next one");
-    assert_eq!(path(&app).as_deref(), Some("deck.pptx"));
+    assert_eq!(path(app).as_deref(), Some("deck.pptx"));
 }
 
 /// The command palette runs `file.save` by id. With a file of its own the engine would write to
 /// that path, which a browser can't; in host mode it goes to the page like Ctrl+S.
 #[test]
 fn palette_save_goes_to_the_page() {
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(Some("deck.pptx"), &pptx(1));
-    edit(&mut app);
+    edit(app);
     let r = app.run("file.save", json!({})).unwrap();
     assert_eq!(r["path"], "deck.pptx");
     assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
     assert!(!app.session.active().unwrap().is_dirty());
+}
+
+#[test]
+fn hosted_pathless_save_validates_the_requested_format_before_sending_bytes() {
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    let snapshot = app.session.doc().unwrap().doc.clone();
+    let undo = app.session.doc().unwrap().history.undo.len();
+    for format in ["txt", "pdf", "gif", "outline", "deckcraft"] {
+        let error = app.run("file.save", json!({"format": format})).unwrap_err();
+        assert!(error.contains(if format == "deckcraft" { "does not match" } else { "Export" }), "{format}: {error}");
+        assert!(calls(&got).is_empty(), "invalid Save must not hand a file to the page");
+        assert!(Arc::ptr_eq(&app.session.doc().unwrap().doc, &snapshot));
+        assert!(app.session.doc().unwrap().is_dirty());
+        assert_eq!(app.session.doc().unwrap().history.undo.len(), undo);
+        assert_eq!(path(app).as_deref(), Some("deck.pptx"));
+    }
+    app.run("file.save", json!({"format": "pptx"})).unwrap();
+    assert_eq!(calls(&got), [("deck.pptx".to_string(), false)]);
+    assert!(!app.session.doc().unwrap().is_dirty());
+}
+
+/// The bug this prevents: `file.save` by id reported the file's name as saved when the page refused it, so an
+/// automation client could not tell the presentation still had unsaved changes.
+#[test]
+fn palette_save_the_page_refuses_is_an_error() {
+    let (mut h, _) = host_app(true);
+    let app = h.state_mut();
+    app.open_from_host(Some("deck.pptx"), &pptx(1));
+    edit(app);
+    assert!(app.run("file.save", json!({})).is_err());
+    assert!(app.session.active().unwrap().is_dirty());
 }
 
 /// A file the page sent without a name, or with a name that isn't a presentation's, has no file
@@ -171,11 +329,12 @@ fn palette_save_goes_to_the_page() {
 #[test]
 fn a_file_sent_without_a_presentation_name_saves_as_a_new_file() {
     for (name, saved) in [(None, "Presentation.deckcraft"), (Some("Talk"), "Talk.deckcraft")] {
-        let (mut app, got) = host_app(false);
+        let (mut h, got) = host_app(false);
+        let app = h.state_mut();
         app.open_from_host(name, &pptx(2));
         assert_eq!(app.session.documents().len(), 1, "{name:?}");
         assert_eq!(app.session.active().unwrap().doc.slides.len(), 2, "{name:?}");
-        assert_eq!(path(&app), None, "{name:?}");
+        assert_eq!(path(app), None, "{name:?}");
         app.save();
         assert_eq!(calls(&got), [(saved.to_string(), true)], "{name:?}");
     }
@@ -185,11 +344,12 @@ fn a_file_sent_without_a_presentation_name_saves_as_a_new_file() {
 /// desktop: the blank start presentation gives way, and Save is a new file.
 #[test]
 fn an_outline_from_the_page_opens_as_a_new_presentation() {
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(Some("notes.md"), b"# One\n\n# Two\n\n# Three\n");
     assert_eq!(app.session.documents().len(), 1);
     assert_eq!(app.session.active().unwrap().doc.slides.len(), 3);
-    assert_eq!(path(&app), None);
+    assert_eq!(path(app), None);
     app.save();
     assert_eq!(calls(&got), [("notes.deckcraft".to_string(), true)]);
 }
@@ -204,10 +364,134 @@ fn a_damaged_file_from_the_page_saves_as_a_new_repaired_file() {
     // Pictures are stored as they are, so flipping a byte breaks the entry's CRC.
     let at = bad.windows(13).position(|w| w == b"PICTURE-BYTES").unwrap();
     bad[at] ^= 0xff;
-    let (mut app, got) = host_app(false);
+    let (mut h, got) = host_app(false);
+    let app = h.state_mut();
     app.open_from_host(Some("talk.deckcraft"), &bad);
-    assert_eq!(path(&app), None);
+    assert_eq!(path(app), None);
     assert!(app.session.active().unwrap().title().ends_with("(Repaired)"));
     app.save();
     assert_eq!(calls(&got), [("talk (Repaired).deckcraft".to_string(), true)]);
+}
+
+/// A late acknowledgement records the bytes sent, preserving edits made while it was pending.
+#[test]
+fn a_delayed_save_records_its_snapshot_and_keeps_later_edits_dirty() {
+    let (mut h, files) = host_app_with(ScriptedFiles::held().in_browser().hosted());
+    let app = h.state_mut();
+    let name = "deck.pptx";
+    app.open_from_host(Some(name), &pptx(1));
+    app.session.execute("slide.new", &json!({})).unwrap();
+    let uid = app.session.active().unwrap().uid;
+    let serialized = app.session.active().unwrap().doc.clone();
+    app.save();
+    let ticket = app.pending_files.last().unwrap().ticket;
+    app.session.execute("slide.new", &json!({})).unwrap();
+    let edited = app.session.active().unwrap().doc.clone();
+    app.session.execute("file.new", &json!({})).unwrap();
+    let viewing = app.session.active().unwrap().uid;
+    files.answer_to(ticket, Picked::Saved { path: name.into(), file_type: None });
+    app.take_file_answers();
+    app.take_file_answers();
+    assert_eq!(app.session.active().unwrap().uid, viewing);
+    let original = app.session.documents().iter().find(|d| d.uid == uid).unwrap();
+    assert!(original.is_dirty());
+    assert!(Arc::ptr_eq(&original.doc, &edited));
+    assert!(Arc::ptr_eq(&original.saved_doc, &serialized));
+    let written = files.file(Path::new(name)).unwrap();
+    let reopened = deckcraft_engine::cmd::file::loaded_file(name, &written).unwrap();
+    assert_eq!(reopened.doc.slides.len(), serialized.slides.len());
+    assert!(reopened.doc.slides.len() < original.doc.slides.len());
+    let index = app.session.documents().iter().position(|d| d.uid == uid).unwrap();
+    app.session.set_active(index);
+    app.save();
+    let ticket = app.pending_files.last().unwrap().ticket;
+    files.answer_to(ticket, Picked::Saved { path: name.into(), file_type: None });
+    app.take_file_answers();
+    assert!(!app.session.active().unwrap().is_dirty());
+    let written = files.file(Path::new(name)).unwrap();
+    let reopened = deckcraft_engine::cmd::file::loaded_file(name, &written).unwrap();
+    assert_eq!(reopened.doc.slides.len(), edited.slides.len());
+}
+
+/// A native save failure remains actionable across a cancelled Save As and clears only after success.
+#[test]
+fn failed_native_save_can_retry_the_original_document_after_focus_changes() {
+    let original_bytes = pptx(1);
+    let files = Arc::new(
+        ScriptedFiles::answering([Picked::Cancelled, Picked::Saved { path: "Recovered.pptx".into(), file_type: None }])
+            .failing_writes("Original.pptx")
+            .with_file("Original.pptx", original_bytes.clone()),
+    );
+    let (mut h, got) = host_app_with_files(files.clone());
+    let app = h.state_mut();
+    app.open_from_host(Some("Original.pptx"), &original_bytes);
+    let original = app.session.active().unwrap().uid;
+    edit(app);
+    app.save();
+    assert!(app.session.active().unwrap().is_dirty());
+    assert!(app.dialogs.save_failures.contains_key(&original));
+    assert_eq!(
+        app.dialogs.save_failures[&original],
+        format!("Couldn't save Original.pptx: {}", craft::host::FileError::PermissionDenied("Original.pptx".into()))
+    );
+    assert!(files.written().is_empty());
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "The file was not saved")
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
+        .click();
+    h.run_steps(2);
+    assert!(h.state().dialogs.save_failures.contains_key(&original), "cancelling Save As retains the failure");
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
+    assert!(h.state().session.documents().iter().find(|doc| doc.uid == original).unwrap().is_dirty());
+
+    let app = h.state_mut();
+    app.session.execute("file.new", &json!({})).unwrap();
+    let other = app.session.active().unwrap().uid;
+    let target = app.session.documents().iter().find(|doc| doc.uid == original).unwrap();
+    let (name, format, _) = crate::app::files::save_target(target);
+    assert_eq!(format, "pptx");
+    assert_eq!(name, "Original.pptx");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "The file was not saved")
+        .get_by_role_and_label(egui::accesskit::Role::Button, "Save As…")
+        .click();
+    h.run_steps(2);
+    let app = h.state();
+    assert!(!app.dialogs.save_failures.contains_key(&original));
+    assert_eq!(app.session.active().unwrap().uid, other);
+    let doc = app.session.documents().iter().find(|doc| doc.uid == original).unwrap();
+    assert_eq!(doc.path.as_deref(), Some("Recovered.pptx"));
+    assert!(!doc.is_dirty());
+    assert_eq!(calls(&got), [("Original.pptx".to_string(), true), ("Original.pptx".to_string(), true)]);
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes));
+    assert!(files.written().contains(&std::path::PathBuf::from("Recovered.pptx")));
+    let recovered = files.file(std::path::Path::new("Recovered.pptx")).unwrap();
+    assert!(deckcraft_engine::cmd::file::loaded_file("Recovered.pptx", &recovered).is_ok());
+}
+
+/// Escape answers the prompt's Cancel-role Close choice, dismissing only the warning.
+#[test]
+fn escape_dismisses_save_failure_warning_without_saving_or_discarding() {
+    let original_bytes = pptx(1);
+    let files = Arc::new(ScriptedFiles::new().failing_writes("Original.pptx").with_file("Original.pptx", original_bytes.clone()));
+    let (mut h, got) = host_app_with_files(files.clone());
+    let app = h.state_mut();
+    app.open_from_host(Some("Original.pptx"), &original_bytes);
+    let uid = app.session.active().unwrap().uid;
+    edit(app);
+    app.save();
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Dialog, "The file was not saved").is_some());
+
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
+    assert!(h.state().session.documents().iter().find(|doc| doc.uid == uid).unwrap().is_dirty());
+    assert_eq!(files.file(std::path::Path::new("Original.pptx")), Some(original_bytes.clone()));
+    assert!(calls(&got).is_empty(), "Escape must not invoke Save As");
+
+    h.run_steps(2);
+    assert!(!h.state().dialogs.save_failures.contains_key(&uid));
+    assert!(crate::dialogs::top_dialog(&h.ctx).is_none());
 }

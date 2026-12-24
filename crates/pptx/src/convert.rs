@@ -1280,7 +1280,11 @@ fn chart_kept_from(k: cd_chart::ChartKept) -> dm_chart::ChartKept {
 }
 
 fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
+    // PLAN: plan error: the sheet assigns these Chart fields here, but their P3(unowned) marker forbids replacing their initializer.
     let mut out = cd_chart::Chart {
+        // P3(unowned): earlier framework Chart fields (no contract id)
+        category_format: Default::default(),
+        date_1904: Default::default(),
         kind: chart_type_to(c.kind),
         title: c.title.clone(),
         categories: c.categories.clone(),
@@ -1298,9 +1302,6 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
         gridlines: c.gridlines,
         minor_gridlines: c.minor_gridlines,
         axis_titles: c.axis_titles.clone(),
-        // DeckCraft's chart model keeps the raw category labels and the 1900 date system.
-        category_format: None,
-        date_1904: false,
         style: c.style,
         palette: c.palette.clone(),
         plot_fill: c.plot_fill.as_ref().map(fill_to),
@@ -1338,34 +1339,52 @@ fn chart_to(c: &dm_chart::Chart) -> cd_chart::Chart {
     };
     if !c.verbatim
         && let Some(raw) = &c.raw
-        && let Some(parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
+        && let Some(mut parsed) = cd_chart::read::read_chart_xml(raw.as_bytes()).or_else(|| cd_chart::chartex::read_chartex_xml(raw.as_bytes()))
     {
-        out.data_table = parsed.data_table;
+        out.category_format = parsed.category_format.clone();
+        out.date_1904 = parsed.date_1904;
+        out.data_table = parsed.data_table.clone();
         out.first_slice_angle = parsed.first_slice_angle;
-        out.pivot_source = parsed.pivot_source;
-        for (dst, src) in out.series.iter_mut().zip(parsed.series) {
-            dst.refs = src.refs;
+        out.pivot_source = parsed.pivot_source.clone();
+        for (dst, src) in out.series.iter_mut().zip(&parsed.series) {
+            dst.refs = src.refs.clone();
+        }
+        // The adapter understands series-level label deletion, but the shared reader does
+        // not. Compare using the same interpretation as import before letting its writer
+        // discard the original chart and its workbook/style/colour relationships.
+        if apply_series_dlbls_delete(raw, parsed.series.iter_mut().map(|s| &mut s.data_labels)) {
+            let kept = std::mem::take(&mut out.kept);
+            out.verbatim = out == parsed;
+            out.kept = kept;
+            if !out.verbatim {
+                // The shared reader could otherwise mistake an edit back to inherited
+                // labels for unchanged state and resurrect the original deletion.
+                out.raw = None;
+            }
         }
     }
     out
 }
 
-fn apply_series_dlbls_delete(raw: &str, series: &mut [dm_chart::Series]) {
+fn apply_series_dlbls_delete<'a>(raw: &str, series: impl Iterator<Item = &'a mut Option<bool>>) -> bool {
     let Ok(root) = craft_drawingml::xmlx::parse(raw.as_bytes()) else {
-        return;
+        return false;
     };
     let Some(pa) = root.path(&[craft_xml::Local("chart"), craft_xml::Local("plotArea")]) else {
-        return;
+        return false;
     };
+    let mut changed = false;
     let sers = pa.elements().flat_map(|g| g.children(craft_xml::Local("ser")));
     for (ser_el, dst) in sers.zip(series) {
         let deleted = ser_el
             .path(&[craft_xml::Local("dLbls"), craft_xml::Local("delete")])
             .map(|v| v.attr_local("val").and_then(craft_xml::value::to_bool).unwrap_or(true));
         if deleted == Some(true) {
-            dst.data_labels = Some(false);
+            changed |= *dst != Some(false);
+            *dst = Some(false);
         }
     }
+    changed
 }
 
 fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
@@ -1420,7 +1439,7 @@ fn chart_from(c: cd_chart::Chart) -> dm_chart::Chart {
         kept: chart_kept_from(c.kept),
     };
     if let Some(raw) = &out.raw {
-        apply_series_dlbls_delete(raw, &mut out.series);
+        apply_series_dlbls_delete(raw, out.series.iter_mut().map(|s| &mut s.data_labels));
     }
     out
 }
@@ -2199,6 +2218,8 @@ pub(crate) fn pres_to_craft(p: &deckcraft_model::Presentation) -> craft_pptx::Pr
         media: p.media.iter().map(media_item_to).collect(),
         first_slide_number: p.first_slide_number,
         next_id: p.next_id,
+        // The model keeps no subset choice: a save writes whole embedded faces, as before craft-pptx read the flag.
+        save_subset_fonts: false,
         embedded_fonts: p
             .embedded_fonts
             .iter()

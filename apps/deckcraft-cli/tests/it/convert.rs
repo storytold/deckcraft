@@ -55,3 +55,22 @@ fn run_rejects_unsupported_save_and_export_paths_before_running() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn run_save_refuses_export_only_destinations_and_export_still_writes_them() {
+    let dir = temp_dir("run-save-policy");
+    for extension in ["txt", "md", "rtf", "pdf"] {
+        let target = dir.join(format!("copy.{extension}"));
+        std::fs::write(&target, b"existing destination").unwrap();
+        let out = Command::new(crate::deckcraft_cli()).args(["run", "--sample", "--save"]).arg(&target).output().unwrap();
+        assert!(!out.status.success(), "{extension}: Save must refuse an export-only format");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("Export"), "{extension}: {:?}", out.stderr);
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing destination");
+        let out = Command::new(crate::deckcraft_cli()).args(["run", "--sample", "--export"]).arg(&target).output().unwrap();
+        assert!(out.status.success(), "{extension}: {}", String::from_utf8_lossy(&out.stderr));
+        let exported = std::fs::read(&target).unwrap();
+        assert!(!exported.is_empty());
+        assert_ne!(exported, b"existing destination");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

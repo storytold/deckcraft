@@ -12,7 +12,7 @@ use deckcraft_engine::Session;
 use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, vec2};
 use egui_kittest::Harness;
 
-use crate::{Services, SlideApp};
+use crate::SlideApp;
 
 const W: f32 = 1400.0;
 const H: f32 = 900.0;
@@ -22,6 +22,16 @@ const MAX_THUMBS: usize = 600;
 const MAX_JOURNAL: usize = 10_000;
 /// Mean wall time per frame, generous for slow CI machines (the test profile is optimized).
 const MAX_MEAN_FRAME: Duration = Duration::from_millis(250);
+
+/// RSS growth allowed between the warmed-up start and the end of a soak; generous because
+/// `cargo test` threads share the process.
+const MAX_RSS_GROWTH: u64 = 256 << 20;
+
+/// Physical memory in use, in bytes: the resident set size on Linux and macOS, the working set on
+/// Windows. `None` where the platform cannot say.
+fn rss_bytes() -> Option<u64> {
+    memory_stats::memory_stats().map(|m| m.physical_mem as u64)
+}
 
 struct Rng(u64);
 
@@ -71,15 +81,8 @@ const KEYS: &[Key] = &[
 fn harness() -> Harness<'static, SlideApp> {
     let mut s = Session::new();
     deckcraft_engine::sample::open_sample(&mut s).unwrap();
-    let app = SlideApp::new(s, Services::default());
     let mut h =
-        Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(W, H)).with_step_dt(1.0 / 60.0).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        crate::test_harness::harness_with(s, crate::Services::default(), Harness::builder().with_size(vec2(W, H)).with_step_dt(1.0 / 60.0), |_| {});
     h.run_steps(3);
     h
 }
@@ -154,7 +157,8 @@ fn check(h: &Harness<'_, SlideApp>, seed: u64, step: usize, log: &VecDeque<Strin
         assert!(d.selection.slide < d.doc.slides.len().max(1), "selection slide out of range; {}", ctx());
     }
     assert!(app.session.journal.len() <= MAX_JOURNAL, "journal {}; {}", app.session.journal.len(), ctx());
-    assert!(app.textures.thumb_count() <= MAX_THUMBS, "thumbnails {}; {}", app.textures.thumb_count(), ctx());
+    let thumbnails = crate::thumb_source::thumbnails(&h.ctx).cache().statistics(&h.ctx).entries;
+    assert!(thumbnails <= MAX_THUMBS, "thumbnails {thumbnails}; {}", ctx());
     assert_eq!(app.session.panics_caught, 0, "a command panicked (rolled back by the guard); {}", ctx());
     assert_eq!(deckcraft_render::panics_caught(), 0, "a render panic was caught and drawn blank; {}", ctx());
     let tex = h.ctx.tex_manager().read().num_allocated();
@@ -167,6 +171,7 @@ fn soak(seed: u64, steps: usize) {
     let mut log = VecDeque::new();
     let t0 = Instant::now();
     let mut frames = 0usize;
+    let mut rss_start = None;
     for step in 0..steps {
         log.push_back(act(&mut h, &mut r));
         if log.len() > 20 {
@@ -174,6 +179,11 @@ fn soak(seed: u64, steps: usize) {
         }
         h.run_steps(2);
         frames += 8;
+        // Sample after a quarter of the run and its frames, so texture caches and allocator arenas
+        // are warm. Short runs sample only after their first completed action.
+        if step + 1 == (steps / 4).max(1) {
+            rss_start = rss_bytes();
+        }
         if step % 10 == 9 {
             check(&h, seed, step, &log);
         }
@@ -190,6 +200,11 @@ fn soak(seed: u64, steps: usize) {
     let mean = t0.elapsed() / frames.max(1) as u32;
     eprintln!("ui soak seed {seed}: {steps} actions, {edits} commands, ~{frames} frames, mean frame {mean:?}");
     assert!(mean <= MAX_MEAN_FRAME, "mean frame {mean:?} over {MAX_MEAN_FRAME:?}; seed {seed}");
+    if let (Some(start), Some(end)) = (rss_start, rss_bytes()) {
+        let grew = end.saturating_sub(start);
+        eprintln!("ui soak seed {seed}: memory {} -> {} MiB", start >> 20, end >> 20);
+        assert!(grew <= MAX_RSS_GROWTH, "memory grew {} MiB over {} MiB; seed {seed}", grew >> 20, MAX_RSS_GROWTH >> 20);
+    }
 }
 
 fn env(name: &str, default: u64) -> u64 {

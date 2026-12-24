@@ -507,11 +507,13 @@ pub(crate) enum Format {
 /// group's own formatting pass leaves its parts alone (`shape::appearance::edit_group_appearance`).
 pub(crate) fn route_format(s: &mut Session, p: &Value, cmd: &str) -> Result<Format> {
     let ids = super::targets(s, p)?;
+    let target = super::target_selection(s, p, cmd)?;
     let (mut elements, mut others, mut inside) = (vec![], vec![], vec![]);
-    {
+    let off_screen = {
         let st = s.doc()?;
+        let shapes = super::current_shapes(&st.doc, &target);
         for id in ids {
-            match st.shape(id) {
+            match shapes.and_then(|list| deckcraft_model::find_shape(list, id)) {
                 Some(sh) if sh.generated.is_some() => elements.extend(sh.generated.clone().map(|g| (id, g))),
                 Some(sh) => {
                     others.push(id.0);
@@ -520,9 +522,15 @@ pub(crate) fn route_format(s: &mut Session, p: &Value, cmd: &str) -> Result<Form
                 None => others.push(id.0),
             }
         }
-    }
+        (target.slide, target.target) != (st.selection.slide, st.selection.target)
+    };
     if elements.is_empty() && inside.is_empty() {
         return Ok(Format::Unchanged);
+    }
+    // The elements' own commands work on the slide shown; formatting the drawn parts instead would
+    // be lost at the next redraw.
+    if off_screen {
+        return Err(bad(cmd, "a Harvey ball or checkbox is formatted on its own slide: go to that slide first"));
     }
     let n = elements.len();
     for (id, g) in elements {

@@ -1,13 +1,12 @@
-use super::{
-    Align2, BLUE, Color32, DARK, FontId, GOLD, GREEN, Mesh, ORANGE, PI, PURPLE, Painter, PathShape, Pos2, RED, Rect, Shape, Stroke, StrokeKind,
-    TextShape, pos2, vec2,
-};
+//! SVG document toolkit on the icons' 24 by 24 design grid.
 
-// ---------------------------------------------------------------------------------------------
-// Drawing toolkit
-// ---------------------------------------------------------------------------------------------
+use std::cell::{Cell, RefCell};
+use std::fmt::Write;
+use std::sync::OnceLock;
 
-/// A logical colour, resolved against the theme ink and the disabled flag.
+use super::{BLUE, Color32, DARK, GOLD, GREEN, Icon, ORANGE, PI, PURPLE, RED, draw};
+
+/// A logical colour: ink (unclassed), a fixed accent or white (`fixed`), or none.
 #[derive(Clone, Copy)]
 pub(super) enum C {
     Ink(f32),
@@ -62,15 +61,27 @@ pub(super) enum Glyph {
     Check,
 }
 
-pub(super) struct Pen<'a> {
-    pub(super) p: &'a Painter,
-    pub(super) o: Pos2,
-    /// Points per design unit.
-    pub(super) k: f32,
-    /// Base stroke width in points.
-    pub(super) sw: f32,
-    pub(super) ink: Color32,
-    pub(super) dis: bool,
+/// The design stroke; the framework scales its attributes to the icon stroke token.
+pub(super) const BASE_STROKE: f32 = 1.5;
+
+/// Base ink relative to a white mark's ink, preserving legibility in one disabled silhouette.
+pub(super) const WHITE_MARK_BASE_OPACITY: f32 = 0.58;
+
+/// Collects homogeneous SVG parts in paint order, with look visibility inside colour wrappers.
+pub(super) struct Pen {
+    out: RefCell<String>,
+    look: Cell<Option<&'static str>>,
+}
+
+/// The icon's SVG document, suitable for the framework's app icon registry.
+pub(super) fn document(icon: Icon) -> Vec<u8> {
+    let pen = Pen { out: RefCell::new(String::new()), look: Cell::new(None) };
+    draw(&pen, icon);
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" stroke-linecap=\"round\" stroke-linejoin=\"round\">{}</svg>",
+        pen.out.into_inner()
+    )
+    .into_bytes()
 }
 
 pub(super) fn rad(deg: f32) -> f32 {
@@ -159,97 +170,138 @@ pub(super) fn tf(c: P2, ang: f32, pts: &[P2]) -> Vec<P2> {
     pts.iter().map(|&(u, v)| (c.0 + u * co - v * s, c.1 + u * s + v * co)).collect()
 }
 
-fn point_in_tri(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
-    let d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
-    let d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
-    let d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
-    let neg = d1 < 0.0 || d2 < 0.0 || d3 < 0.0;
-    let pos = d1 > 0.0 || d2 > 0.0 || d3 > 0.0;
-    !(neg && pos)
+/// The embedded face used for icon glyphs; system fonts cannot supply SVG build input.
+// PLAN: assumed ttf-parser = "0.25" in crates/ui-egui/Cargo.toml (shell-w11)
+pub(super) fn text_face() -> Option<&'static ttf_parser::Face<'static>> {
+    static FACE: OnceLock<Option<ttf_parser::Face<'static>>> = OnceLock::new();
+    FACE.get_or_init(|| {
+        // The suite's interface face ships with the framework's default faces; its bytes live for the process.
+        let face = craft::ui::fonts::deflated_default_definitions()
+            .font_data
+            .get("Inter-Regular")
+            .map(|data| &*Box::leak((*data.font).as_ref().to_vec().into_boxed_slice()))
+            .and_then(|bytes| ttf_parser::Face::parse(bytes, 0).ok());
+        if face.is_none() {
+            log::warn!("DeckCraft icon text omitted: the framework's Inter Regular is missing or invalid");
+        }
+        face
+    })
+    .as_ref()
 }
 
-/// Ear-clipping triangulation of a simple polygon.
-pub(super) fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
-    let n = pts.len();
-    let mut tris = Vec::new();
-    if n < 3 {
-        return tris;
-    }
-    let area: f32 = (0..n)
-        .map(|i| {
-            let a = pts[i];
-            let b = pts[(i + 1) % n];
-            a.x * b.y - b.x * a.y
-        })
-        .sum();
-    let mut idx: Vec<usize> = (0..n).collect();
-    if area < 0.0 {
-        idx.reverse();
-    }
-    while idx.len() > 3 {
-        let m = idx.len();
-        let mut clipped = false;
-        for i in 0..m {
-            let (ia, ib, ic) = (idx[(i + m - 1) % m], idx[i], idx[(i + 1) % m]);
-            let (a, b, c) = (pts[ia], pts[ib], pts[ic]);
-            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-            if cross <= 1e-7 {
-                continue;
-            }
-            let blocked = idx.iter().any(|&j| j != ia && j != ib && j != ic && point_in_tri(pts[j], a, b, c));
-            if blocked {
-                continue;
-            }
-            tris.push([ia as u32, ib as u32, ic as u32]);
-            idx.remove(i);
-            clipped = true;
-            break;
-        }
-        if !clipped {
-            // Degenerate input: drop a vertex and carry on rather than loop forever.
-            idx.remove(0);
-        }
-    }
-    if let [a, b, c] = idx[..] {
-        tris.push([a as u32, b as u32, c as u32]);
-    }
-    tris
+struct GlyphOutline {
+    path: String,
+    origin: P2,
+    scale: f32,
+    current: P2,
 }
 
-impl Pen<'_> {
-    fn pt(&self, (x, y): P2) -> Pos2 {
-        pos2(self.o.x + x * self.k, self.o.y + y * self.k)
+impl GlyphOutline {
+    fn point(&self, x: f32, y: f32) -> P2 {
+        (self.origin.0 + x * self.scale, self.origin.1 - y * self.scale)
+    }
+}
+
+impl ttf_parser::OutlineBuilder for GlyphOutline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        let point = self.point(x, y);
+        let _ = write!(self.path, "M{} {} ", point.0, point.1);
+        self.current = (x, y);
     }
 
-    fn v(&self, pts: &[P2]) -> Vec<Pos2> {
-        pts.iter().map(|&p| self.pt(p)).collect()
+    fn line_to(&mut self, x: f32, y: f32) {
+        let point = self.point(x, y);
+        let _ = write!(self.path, "L{} {} ", point.0, point.1);
+        self.current = (x, y);
     }
 
-    fn col(&self, c: C) -> Color32 {
-        let dim = if self.dis { 0.35 } else { 1.0 };
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        // SVG paths use cubic segments so both TrueType and CFF outlines share one vocabulary.
+        let a = (self.current.0 + (x1 - self.current.0) * 2.0 / 3.0, self.current.1 + (y1 - self.current.1) * 2.0 / 3.0);
+        let b = (x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0);
+        ttf_parser::OutlineBuilder::curve_to(self, a.0, a.1, b.0, b.1, x, y);
+    }
+
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let a = self.point(x1, y1);
+        let b = self.point(x2, y2);
+        let end = self.point(x, y);
+        let _ = write!(self.path, "C{} {} {} {} {} {} ", a.0, a.1, b.0, b.1, end.0, end.1);
+        self.current = (x, y);
+    }
+
+    fn close(&mut self) {
+        self.path.push_str("Z ");
+    }
+}
+
+impl Pen {
+    fn col(c: C) -> Option<(&'static str, Color32, f32)> {
         match c {
-            C::Ink(a) => self.ink.gamma_multiply(a * dim),
-            C::Acc(col, a) => {
-                if self.dis {
-                    self.ink.gamma_multiply(a * dim)
-                } else {
-                    col.gamma_multiply(a)
-                }
-            }
-            C::White => {
-                if self.dis {
-                    // Glyphs on solid fills stay legible as a darker mark.
-                    self.ink.gamma_multiply(0.6)
-                } else {
-                    Color32::WHITE
-                }
-            }
-            C::None => Color32::TRANSPARENT,
+            C::Ink(a) => Some(("", Color32::BLACK, a)),
+            C::Acc(col, a) => Some(("fixed", col, a)),
+            C::White => Some(("fixed", Color32::WHITE, 1.0)),
+            C::None => None,
         }
     }
 
-    fn stroke(&self, c: C, w: f32) -> Stroke {
-        Stroke::new(self.sw * w, self.col(c))
+    fn look(&self, look: &'static str, draw: impl FnOnce(&Self)) {
+        let previous = self.look.replace(Some(look));
+        draw(self);
+        self.look.set(previous);
+    }
+
+    /// Parts that paint only in the enabled look.
+    pub(super) fn on(&self, draw: impl FnOnce(&Self)) {
+        self.look("on", draw);
+    }
+
+    /// Parts that paint only in the disabled silhouette.
+    pub(super) fn off(&self, draw: impl FnOnce(&Self)) {
+        self.look("off", draw);
+    }
+
+    fn element(&self, tag: &str, geometry: &str, c: C, stroke: Option<f32>) {
+        let Some((class, color, opacity)) = Self::col(c) else { return };
+        let mut out = self.out.borrow_mut();
+        // Each root part has one colour class, including when its visibility is conditional.
+        if !class.is_empty() {
+            let _ = write!(out, "<g class=\"{class}\">");
+        }
+        if let Some(look) = self.look.get() {
+            let _ = write!(out, "<g class=\"{look}\">");
+        }
+        let rgb = format!("#{:02X}{:02X}{:02X}", color.r(), color.g(), color.b());
+        if let Some(w) = stroke {
+            let _ =
+                write!(out, "<{tag} {geometry} fill=\"none\" stroke=\"{rgb}\" stroke-opacity=\"{opacity}\" stroke-width=\"{}\"/>", BASE_STROKE * w);
+        } else {
+            let _ = write!(out, "<{tag} {geometry} fill=\"{rgb}\" fill-opacity=\"{opacity}\" stroke=\"none\"/>");
+        }
+        if self.look.get().is_some() {
+            out.push_str("</g>");
+        }
+        if !class.is_empty() {
+            out.push_str("</g>");
+        }
+    }
+
+    fn filled(&self, tag: &str, geometry: &str, fill: C, stroke: C, w: f32) {
+        // A fixed fill must not carry an ink outline into the fixed-colour run.
+        self.element(tag, geometry, fill, None);
+        self.element(tag, geometry, stroke, Some(w));
+    }
+
+    fn path(pts: &[P2], closed: bool) -> String {
+        let mut out = String::new();
+        for (i, &(x, y)) in pts.iter().enumerate() {
+            let command = if i == 0 { 'M' } else { 'L' };
+            let _ = write!(out, "{command}{x} {y} ");
+        }
+        if closed {
+            out.push('Z');
+        }
+        out
     }
 
     // --- lines ---
@@ -258,32 +310,8 @@ impl Pen<'_> {
         if pts.len() < 2 {
             return;
         }
-        let col = self.col(c);
-        if col == Color32::TRANSPARENT {
-            return;
-        }
-        let v = self.v(pts);
-        if let [a, b] = v[..] {
-            // Single segments get round caps: draw them as one convex capsule.
-            let d = b - a;
-            let len = d.length();
-            let r = self.sw * w * 0.5;
-            if len < 1e-3 {
-                self.p.circle_filled(a, r, col);
-                return;
-            }
-            let ang = d.y.atan2(d.x);
-            let mut cap = Vec::with_capacity(20);
-            for (c, start) in [(b, ang - PI * 0.5), (a, ang + PI * 0.5)] {
-                for i in 0..=8 {
-                    let t = start + PI * i as f32 / 8.0;
-                    cap.push(c + vec2(t.cos(), t.sin()) * r);
-                }
-            }
-            self.p.add(PathShape::convex_polygon(cap, col, Stroke::NONE));
-            return;
-        }
-        self.p.add(PathShape::line(v, Stroke::new(self.sw * w, col)));
+        let cap = if pts.len() == 2 { "round" } else { "butt" };
+        self.element("path", &format!("d=\"{}\" stroke-linecap=\"{cap}\"", Self::path(pts, false)), c, Some(w));
     }
 
     pub(super) fn line(&self, pts: &[P2], c: C) {
@@ -307,47 +335,42 @@ impl Pen<'_> {
     }
 
     pub(super) fn dashed(&self, pts: &[P2], c: C, dash: f32, gap: f32) {
-        let v = self.v(pts);
-        self.p.extend(Shape::dashed_line(&v, self.stroke(c, 1.0), dash * self.k, gap * self.k));
+        self.dashed_w(pts, c, dash, gap, 1.0);
     }
 
     pub(super) fn dashed_w(&self, pts: &[P2], c: C, dash: f32, gap: f32, w: f32) {
-        let v = self.v(pts);
-        self.p.extend(Shape::dashed_line(&v, self.stroke(c, w), dash * self.k, gap * self.k));
+        if pts.len() < 2 {
+            return;
+        }
+        self.element("path", &format!("d=\"{}\" stroke-dasharray=\"{dash} {gap}\"", Self::path(pts, false)), c, Some(w));
     }
 
     pub(super) fn dotted(&self, pts: &[P2], c: C, spacing: f32, r: f32) {
-        let v = self.v(pts);
-        self.p.extend(Shape::dotted_line(&v, self.col(c), spacing * self.k, r * self.sw));
+        if spacing <= 0.0 {
+            return;
+        }
+        let mut distance = 0.0;
+        for segment in pts.windows(2) {
+            let (a, b) = (segment[0], segment[1]);
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let length = dx.hypot(dy);
+            while distance < length {
+                let t = distance / length;
+                self.dot((a.0 + dx * t, a.1 + dy * t), r * BASE_STROKE, c);
+                distance += spacing;
+            }
+            distance -= length;
+        }
     }
 
     // --- filled shapes ---
 
-    /// Any simple polygon: filled via triangulation, stroked as a closed path.
+    /// A closed path, with fill before outline so overlapping icon parts keep their paint order.
     pub(super) fn shape_w(&self, pts: &[P2], fill: C, stroke: C, w: f32) {
         if pts.len() < 3 {
             return;
         }
-        let v = self.v(pts);
-        let fc = self.col(fill);
-        if fc != Color32::TRANSPARENT {
-            let mut mesh = Mesh::default();
-            for &p in &v {
-                mesh.colored_vertex(p, fc);
-            }
-            for [a, b, c] in triangulate(&v) {
-                mesh.add_triangle(a, b, c);
-            }
-            self.p.add(Shape::mesh(mesh));
-            // A hairline in the fill colour anti-aliases the mesh edge.
-            if matches!(stroke, C::None) {
-                self.p.add(PathShape::closed_line(v.clone(), Stroke::new(0.6_f32.min(self.sw * 0.5), fc)));
-            }
-        }
-        let sc = self.col(stroke);
-        if sc != Color32::TRANSPARENT {
-            self.p.add(PathShape::closed_line(v, Stroke::new(self.sw * w, sc)));
-        }
+        self.filled("path", &format!("d=\"{}\"", Self::path(pts, true)), fill, stroke, w);
     }
 
     pub(super) fn shape(&self, pts: &[P2], fill: C, stroke: C) {
@@ -358,19 +381,17 @@ impl Pen<'_> {
         self.shape(&round_pts(pts, r, true), fill, stroke);
     }
 
-    /// Convex polygon (anti-aliased fill).
+    /// A polygon with SVG antialiasing.
     pub(super) fn poly(&self, pts: &[P2], fill: C, stroke: C) {
         self.poly_w(pts, fill, stroke, 1.0);
     }
 
     pub(super) fn poly_w(&self, pts: &[P2], fill: C, stroke: C, w: f32) {
-        let v = self.v(pts);
-        self.p.add(PathShape::convex_polygon(v, self.col(fill), self.stroke(stroke, w)));
+        self.shape_w(pts, fill, stroke, w);
     }
 
     fn rect_w(&self, (x0, y0, x1, y1): Box4, r: f32, fill: C, stroke: C, w: f32) {
-        let rect = Rect::from_min_max(self.pt((x0, y0)), self.pt((x1, y1)));
-        self.p.rect(rect, r * self.k, self.col(fill), self.stroke(stroke, w), StrokeKind::Middle);
+        self.filled("rect", &format!("x=\"{x0}\" y=\"{y0}\" width=\"{}\" height=\"{}\" rx=\"{r}\"", x1 - x0, y1 - y0), fill, stroke, w);
     }
 
     pub(super) fn rect(&self, b: Box4, r: f32, fill: C, stroke: C) {
@@ -378,7 +399,7 @@ impl Pen<'_> {
     }
 
     fn circle_w(&self, c: P2, r: f32, fill: C, stroke: C, w: f32) {
-        self.p.circle(self.pt(c), r * self.k, self.col(fill), self.stroke(stroke, w));
+        self.filled("circle", &format!("cx=\"{}\" cy=\"{}\" r=\"{r}\"", c.0, c.1), fill, stroke, w);
     }
 
     pub(super) fn circle(&self, c: P2, r: f32, fill: C, stroke: C) {
@@ -386,7 +407,7 @@ impl Pen<'_> {
     }
 
     pub(super) fn dot(&self, c: P2, r: f32, fill: C) {
-        self.p.circle_filled(self.pt(c), r * self.k, self.col(fill));
+        self.circle_w(c, r, fill, N, 1.0);
     }
 
     pub(super) fn ellipse(&self, c: P2, rx: f32, ry: f32, fill: C, stroke: C) {
@@ -398,7 +419,16 @@ impl Pen<'_> {
     // --- arcs and arrows ---
 
     pub(super) fn arc(&self, c: P2, r: f32, a0: f32, a1: f32, col: C) {
-        self.line(&arc_pts(c, r, r, a0, a1), col);
+        let start = rad(a0);
+        let mut path = format!("M{} {} ", c.0 + r * start.cos(), c.1 + r * start.sin());
+        // Half-circle segments also represent full turns, whose endpoints coincide.
+        let n = (((a1 - a0).abs() / 180.0).ceil() as usize).max(1);
+        let sweep = u8::from(a1 >= a0);
+        for i in 1..=n {
+            let angle = rad(a0 + (a1 - a0) * i as f32 / n as f32);
+            let _ = write!(path, "A{r} {r} 0 0 {sweep} {} {} ", c.0 + r * angle.cos(), c.1 + r * angle.sin());
+        }
+        self.element("path", &format!("d=\"{path}\" stroke-linecap=\"butt\""), col, Some(1.0));
     }
 
     /// Filled arrow head with its tip at `tip`, pointing along `dir` degrees.
@@ -410,7 +440,7 @@ impl Pen<'_> {
     }
 
     pub(super) fn head_size(&self) -> f32 {
-        (2.2 * self.sw / self.k).max(3.6)
+        (2.2 * BASE_STROKE).max(3.6)
     }
 
     pub(super) fn arrow(&self, a: P2, b: P2, c: C) {
@@ -452,7 +482,7 @@ impl Pen<'_> {
         let hs = self.head_size();
         let sign = if a1 >= a0 { 1.0 } else { -1.0 };
         let back = (hs * 0.6 / r).to_degrees() * sign;
-        self.line(&arc_pts(c, r, r, a0, a1 - back), col);
+        self.arc(c, r, a0, a1 - back, col);
         let tip_a = rad(a1);
         let tip = (c.0 + r * tip_a.cos(), c.1 + r * tip_a.sin());
         // Tangent direction of travel, nudged inward to sit on the arc.
@@ -461,46 +491,65 @@ impl Pen<'_> {
     }
 
     pub(super) fn curve(&self, p0: P2, p1: P2, p2: P2, p3: P2, c: C) {
-        self.line(&cubic_pts(p0, p1, p2, p3, 24), c);
+        self.curve_w(p0, p1, p2, p3, c, 1.0);
     }
 
     pub(super) fn curve_w(&self, p0: P2, p1: P2, p2: P2, p3: P2, c: C, w: f32) {
-        self.line_w(&cubic_pts(p0, p1, p2, p3, 24), c, w);
+        self.element(
+            "path",
+            &format!("d=\"M{} {} C{} {} {} {} {} {}\" stroke-linecap=\"butt\"", p0.0, p0.1, p1.0, p1.1, p2.0, p2.1, p3.0, p3.1),
+            c,
+            Some(w),
+        );
     }
 
     // --- text ---
 
     pub(super) fn text(&self, s: &str, at: P2, size: f32, c: C) {
-        self.p.text(self.pt(at), Align2::CENTER_CENTER, s, FontId::proportional(size * self.k), self.col(c));
+        self.text_rot(s, at, size, c, 0.0);
     }
 
     pub(super) fn text_bold(&self, s: &str, at: P2, size: f32, c: C) {
-        let d = 0.32 * self.sw / self.k;
-        let reps: &[f32] = if self.dis { &[0.0] } else { &[-d, 0.0, d] };
-        for &dx in reps {
-            self.text(s, (at.0 + dx, at.1), size, c);
-        }
+        let d = 0.32 * BASE_STROKE;
+        self.on(|p| {
+            for dx in [-d, 0.0, d] {
+                p.text(s, (at.0 + dx, at.1), size, c);
+            }
+        });
+        self.off(|p| p.text(s, at, size, c));
     }
 
     pub(super) fn text_rot(&self, s: &str, at: P2, size: f32, c: C, angle_deg: f32) {
-        let col = self.col(c);
-        let galley = self.p.layout_no_wrap(s.to_owned(), FontId::proportional(size * self.k), col);
-        let rot = egui::emath::Rot2::from_angle(rad(angle_deg));
-        let pos = self.pt(at) - rot * (galley.size() * 0.5);
-        self.p.add(TextShape::new(pos, galley, col).with_angle(rad(angle_deg)));
+        let Some(face) = text_face() else { return };
+        let glyphs: Vec<_> = s.chars().filter_map(|ch| face.glyph_index(ch)).collect();
+        let scale = size / f32::from(face.units_per_em());
+        let width: f32 = glyphs.iter().map(|&id| f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale).sum();
+        let mut x = at.0 - width * 0.5;
+        let baseline = at.1 + (f32::from(face.ascender()) + f32::from(face.descender())) * scale * 0.5;
+        for id in glyphs {
+            let mut outline = GlyphOutline { path: String::new(), origin: (x, baseline), scale, current: (0.0, 0.0) };
+            if face.outline_glyph(id, &mut outline).is_some() && !outline.path.is_empty() {
+                self.element("path", &format!("d=\"{}\" transform=\"rotate({angle_deg} {} {})\"", outline.path, at.0, at.1), c, None);
+            }
+            x += f32::from(face.glyph_hor_advance(id).unwrap_or(0)) * scale;
+        }
     }
 
     // --- composite parts ---
 
     /// Round badge with a white glyph (outline + ink glyph when disabled).
     pub(super) fn badge(&self, c: P2, r: f32, fill: C, glyph: Glyph) {
-        let gc = if self.dis {
-            self.circle(c, r, N, fill);
-            K
-        } else {
-            self.circle(c, r, fill, N);
-            W
-        };
+        self.on(|p| {
+            p.circle(c, r, fill, N);
+            p.badge_glyph(c, r, glyph, W);
+        });
+        self.off(|p| {
+            p.circle(c, r, N, fill);
+            p.badge_glyph(c, r, glyph, K);
+        });
+    }
+
+    fn badge_glyph(&self, c: P2, r: f32, glyph: Glyph, gc: C) {
         let g = r * 0.5;
         let w = 0.95;
         match glyph {
@@ -726,25 +775,26 @@ impl Pen<'_> {
     }
 
     pub(super) fn clock_badge(&self, c: P2, r: f32, fill: C) {
-        let hc = if self.dis {
-            self.circle(c, r, N, fill);
-            K
-        } else {
-            self.circle(c, r, fill, N);
-            W
-        };
-        self.line_w(&[(c.0, c.1 - r * 0.6), c, (c.0 + r * 0.5, c.1 + r * 0.2)], hc, 0.9);
+        let hands = [(c.0, c.1 - r * 0.6), c, (c.0 + r * 0.5, c.1 + r * 0.2)];
+        self.on(|p| {
+            p.circle(c, r, fill, N);
+            p.line_w(&hands, W, 0.9);
+        });
+        self.off(|p| {
+            p.circle(c, r, N, fill);
+            p.line_w(&hands, K, 0.9);
+        });
     }
 
     pub(super) fn gear_badge(&self, c: P2, r: f32, fill: C) {
-        self.gear(c, r, r * 0.74, 8, fill, N);
-        if self.dis {
-            self.gear(c, r, r * 0.74, 8, N, fill);
-        }
-        self.dot(c, r * 0.32, if self.dis { N } else { W });
-        if self.dis {
-            self.circle(c, r * 0.32, N, fill);
-        }
+        self.on(|p| {
+            p.gear(c, r, r * 0.74, 8, fill, N);
+            p.dot(c, r * 0.32, W);
+        });
+        self.off(|p| {
+            p.gear(c, r, r * 0.74, 8, N, fill);
+            p.circle(c, r * 0.32, N, fill);
+        });
     }
 
     pub(super) fn lock(&self, x0: f32, y0: f32, x1: f32, y1: f32) {

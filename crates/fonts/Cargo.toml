@@ -8,7 +8,11 @@ description = "DeckCraft fonts: font database (craft-fonts + system), substitute
 [lints]
 workspace = true
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+craft = { workspace = true, features = ["platform"] }
+
 [dependencies]
+craft = { workspace = true, features = ["font-catalog"] }
 kurbo = { workspace = true }
 skrifa = { workspace = true }
 harfrust = { workspace = true }
