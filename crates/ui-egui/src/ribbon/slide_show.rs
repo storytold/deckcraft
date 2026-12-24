@@ -1,10 +1,10 @@
 use super::{Icon, SlideApp, json};
-use craft::keymap::CommandRef;
 use craft::menu::ribbon::{RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, ToggleButton};
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, TooltipSpec};
 use craft::ui::layout_components::Stack;
+use craft::ui::runtime::commands::{self, CommandRef};
 
 /// Opens the slide show's start, setup, rehearsal and playback controls.
 pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
@@ -79,11 +79,11 @@ pub(crate) fn record(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
         ToggleButton::new("Cameo".to_owned(), Bind::bound(&mut camera_state))
             .icon(Icon::Cameo.id())
             .arrangement(Arrangement::Stacked)
-            .enabled(app.camera_available())
+            .enabled(app.camera_available() && commands::resolve(ui.ctx(), "cameo.preview").enabled)
             .tooltip(TooltipSpec::new(app.camera_status_text()))
             .show(ui);
         if camera_state != app.camera_preview_on() {
-            app.set_camera_preview(camera_state);
+            let _ = app.run("cameo.preview", json!({"on": camera_state}));
         }
         Button::command(CommandRef::new("show.record"))
             .icon(Icon::PlayFromStart.id())

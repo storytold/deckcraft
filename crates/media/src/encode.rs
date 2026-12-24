@@ -97,11 +97,12 @@ impl H264Mp4Track {
         Ok(self.push_checked(rgba, u64::MAX)?.0)
     }
 
-    /// Encode one picture, writing it only when the finished MP4 stays within `byte_budget`.
-    /// Returns whether the sample was written: `false` ends the clip at the cap with what it
-    /// holds, instead of letting [`H264Mp4Track::finish`] reject the whole take. The refused
-    /// sample is still encoded, so a refusal must end the clip — the encoder's picture state
-    /// has already moved on.
+    /// Encode one picture, writing it only when the encoded sample bytes stay within
+    /// `byte_budget` (the MP4 container overhead is outside this budget). Returns whether the
+    /// sample was written: `false` ends the clip at the cap with what it holds, instead of
+    /// letting [`H264Mp4Track::finish`] reject the whole take. The refused sample is still
+    /// encoded, so a refusal must end the clip — the encoder's picture state has already moved
+    /// on.
     pub fn push_rgba_capped(&mut self, rgba: &[u8], byte_budget: u64) -> Result<bool> {
         Ok(self.push_checked(rgba, byte_budget)?.1)
     }

@@ -217,9 +217,13 @@ impl CameoRun {
         for event in drained.events {
             match event {
                 CameraEvent::Frame(frame) => {
-                    let lag = now.saturating_duration_since(frame.at).as_millis();
-                    let lag = u64::try_from(lag).unwrap_or(u64::MAX);
-                    let at_ms = now_ms.saturating_sub(lag);
+                    let at_ms = if frame.at >= now {
+                        let lead = u64::try_from(frame.at.duration_since(now).as_millis()).unwrap_or(u64::MAX);
+                        now_ms.saturating_add(lead)
+                    } else {
+                        let lag = u64::try_from(now.duration_since(frame.at).as_millis()).unwrap_or(u64::MAX);
+                        now_ms.saturating_sub(lag)
+                    };
                     if let Some(rec) = &mut self.recorder
                         && let Err(e) = rec.push(&frame, at_ms)
                     {

@@ -313,8 +313,24 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
 }
 
 /// Convert and forward one frame. Returns false when the UI dropped the session.
-fn deliver(running: &mut Running, frame: cameras::Frame) -> bool {
+fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
     let (width, height) = (frame.width, frame.height);
+    let row_bytes = match frame.pixel_format {
+        cameras::PixelFormat::Rgb8 => (width as usize).checked_mul(3),
+        cameras::PixelFormat::Rgba8 => (width as usize).checked_mul(4),
+        _ => None,
+    };
+    if let Some(row) = row_bytes {
+        let stride = if frame.stride == 0 { row } else { frame.stride as usize };
+        if stride != row && frame.plane_primary.len() >= stride.saturating_mul(height as usize) {
+            let mut packed = Vec::with_capacity(row.saturating_mul(height as usize));
+            for y in 0..height as usize {
+                packed.extend_from_slice(&frame.plane_primary[y * stride..y * stride + row]);
+            }
+            frame.plane_primary = packed.into();
+            frame.stride = row as u32;
+        }
+    }
     let source_format = pixel_format(frame.pixel_format);
     let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
     // The device's own numbers: validate them before the conversion allocates a picture from them.
