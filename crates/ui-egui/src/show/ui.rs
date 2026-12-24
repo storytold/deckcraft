@@ -123,8 +123,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &mut app.services.mic, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
-    let record_escape =
-        show.record && !show.recording_preview && (show.record_view.status != super::record::RecordStatus::Idle || show.record_view.close_confirm);
+    let record_escape = show.record && !show.recording_preview;
     if out.keep && !record_escape && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &mut app.services.mic, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
     }
@@ -180,7 +179,12 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
     show.wheel_taken = false;
-    if !show.pen && !show.zoomed {
+    let record_chrome_wheel = show.record && !show.recording_preview && {
+        let pos = pointer::frame(&ctx).pos;
+        let layout = super::record::layout(ui.max_rect(), p.doc, &show.record_view);
+        pos.is_some_and(|pos| !layout.slide.contains(pos) || show.record_view.overlay.is_some_and(|r| r.contains(pos)))
+    };
+    if !show.pen && !show.zoomed && !show.record_view.close_confirm && !record_chrome_wheel {
         wheel_lines(&ctx, show, p.doc, p.now, out);
     }
     let mut media_wake = None;
@@ -217,14 +221,17 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         bars::show(ui, show, p.doc, p.room, p.now);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
-                    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
+                    let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
+                    if !modal {
+                        commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
-                    // Commands may reset the view; the tool must receive that view in this pass.
-                    space.set_view(show.view);
-                    pass.space = Some(space);
-                    pass.view = Some(show.view);
-                    run_tool(ui, show, p, out, &pass, &mut app.services.mic);
-                    advance(app, show, p.doc_uid, p.doc, p.now, out);
+                        // Commands may reset the view; the tool must receive that view in this pass.
+                        space.set_view(show.view);
+                        pass.space = Some(space);
+                        pass.view = Some(show.view);
+                        run_tool(ui, show, p, out, &pass, &mut app.services.mic);
+                        advance(app, show, p.doc_uid, p.doc, p.now, out);
+                    }
                     if !show.zoomed {
                         show.view.rect = pass.rect;
                         ViewCommands::FitOnScreen.apply(&mut show.view, &target, None, p.zoom.pixels_per_point, p.zoom.scheme);

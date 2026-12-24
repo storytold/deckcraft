@@ -83,12 +83,9 @@ impl SlideApp {
                     if self.media.owner_in(doc.uid, id) != Some(media::Owner::Editor) {
                         return None;
                     }
-                    let mut exists = false;
-                    for slide in &doc.doc.slides {
-                        for shape in &slide.shapes {
-                            deckcraft_model::walk(std::slice::from_ref(shape), &mut |sh, _| exists |= sh.id == id);
-                        }
-                    }
+                    let exists = doc.doc.slides.iter().enumerate().any(|(i, _)| {
+                        media::clip_on(&doc.doc, i, id).is_some_and(|clip| self.media.editor_clip_matches(doc.uid, &doc.doc, id, &clip))
+                    });
                     (!exists).then_some((doc.uid, id))
                 })
             })
@@ -106,7 +103,9 @@ impl SlideApp {
                 .into_iter()
                 .filter(|id| {
                     self.media.owner_in(active_uid, *id) == Some(media::Owner::Editor)
-                        && (!here.contains(id) || !self.media.voice_on_slide_in(active_uid, *id, current_slide))
+                        && (!here.contains(id)
+                            || !self.media.voice_on_slide_in(active_uid, *id, current_slide)
+                            || !media::clip_on(&doc, slide, *id).is_some_and(|clip| self.media.editor_clip_matches(active_uid, &doc, *id, &clip)))
                 })
                 .collect();
             for id in gone {

@@ -360,6 +360,12 @@ impl MediaHost {
         self.primary_key(id).is_none_or(|(doc, _)| self.voice_on_slide_in(doc, id, slide))
     }
 
+    /// Whether the Editor voice for `id` is still playing the same media source as `clip`.
+    pub fn editor_clip_matches(&self, doc_uid: u64, doc: &Presentation, id: ShapeId, clip: &MediaClip) -> bool {
+        self.owners.get(&(doc_uid, id)).is_some_and(|o| o.owner == Owner::Editor && o.clip.media == clip.media)
+            && self.same_source(doc_uid, doc, id, clip)
+    }
+
     pub fn voice_on_slide_in(&self, doc_uid: u64, id: ShapeId, slide: Option<SlideId>) -> bool {
         self.owners.get(&(doc_uid, id)).is_none_or(|owned| owned.slide.is_none() || owned.slide == slide)
     }

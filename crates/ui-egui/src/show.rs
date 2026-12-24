@@ -1042,9 +1042,11 @@ impl Show {
                 self.step_start = now;
                 self.step_end = now;
                 self.media_clock = None;
-                self.strokes.clear();
-                self.stroke_ids.clear();
-                self.stroke_styles.clear();
+                if !same_slide_take {
+                    self.strokes.clear();
+                    self.stroke_ids.clear();
+                    self.stroke_styles.clear();
+                }
                 if self.preview_only {
                     return false;
                 }

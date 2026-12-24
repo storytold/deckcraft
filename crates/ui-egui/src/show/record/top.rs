@@ -17,6 +17,7 @@ mod record;
 mod reset;
 mod timer;
 
+use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::windows::WindowHost;
 use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, Rect, RichText, Ui, UiBuilder, vec2};
 
@@ -81,6 +82,14 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
     let mut close_requested = false;
     // A focused button must not swallow Ctrl+R / Ctrl+Shift+P / Ctrl+Z; only the notes editor
     // owns the keyboard.
+    let cancel_intent = with_window_intents(ui.ctx(), false, |intents| intents.take(Intent::Cancel));
+    if cancel_intent {
+        if rec.close_confirm {
+            rec.close_confirm = false;
+        } else {
+            close_requested = true;
+        }
+    }
     if reads_shortcuts(rec, ui.ctx()) {
         let presses: Vec<(egui::Key, egui::Modifiers)> = ui.input(|i| {
             i.events
