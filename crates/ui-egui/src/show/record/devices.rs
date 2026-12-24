@@ -57,6 +57,12 @@ pub(super) fn connect(rec: &mut RecordView, services: &crate::Services) {
     } else if mic.status == DeviceStatus::Unavailable && !mic.failed {
         mic.status = DeviceStatus::On;
     }
+    let camera = &mut rec.devices.camera;
+    if services.camera_in.is_none() {
+        camera.status = DeviceStatus::Unavailable;
+    } else if camera.status == DeviceStatus::Unavailable && !camera.failed {
+        camera.status = DeviceStatus::Off;
+    }
 }
 
 pub(super) fn camera_button(ui: &mut Ui, rec: &mut RecordView, _now: f64) -> bool {

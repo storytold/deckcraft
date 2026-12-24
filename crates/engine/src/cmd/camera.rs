@@ -277,6 +277,7 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
         }
         sel.target = crate::Target::Slides;
         sel.slide = target;
+        sel.slides = vec![doc.slides[target].id];
         sel.text = None;
         let Some(first) = on_target.or_else(|| ids.first().copied()) else {
             return Err(bad("insert.cameo", "no slide"));
@@ -481,6 +482,7 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
         };
         sel.target = crate::Target::Slides;
         sel.slide = target;
+        sel.slides = vec![doc.slides[target].id];
         sel.text = None;
         sel.shapes = vec![id];
         Ok((target, id, media, poster_media))

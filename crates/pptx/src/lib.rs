@@ -638,26 +638,24 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
                     .and_then(|x| x.find(craft_xml::Local("svgBlip")))
                     .and_then(|bl| {
                         const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-                        fn collect(el: &craft_xml::El, out: &mut Vec<String>) {
+                        fn collect(el: &craft_xml::El, bindings: &mut std::collections::HashMap<String, String>) {
                             for (k, v) in &el.attrs {
-                                if v == REL_NS
-                                    && let Some(p) = k.strip_prefix("xmlns:")
-                                {
-                                    out.push(p.to_string());
+                                if let Some(p) = k.strip_prefix("xmlns:") {
+                                    bindings.insert(p.to_string(), v.clone());
                                 }
                             }
                             for c in el.elements() {
-                                collect(c, out);
+                                collect(c, bindings);
                             }
                         }
-                        let mut prefixes: Vec<String> = outer_ns
+                        let mut bindings: std::collections::HashMap<String, String> =
+                            outer_ns.iter().filter_map(|(k, v)| k.strip_prefix("xmlns:").map(|p| (p.to_string(), v.clone()))).collect();
+                        collect(el, &mut bindings);
+                        let rid = bindings
                             .iter()
-                            .filter_map(|(k, v)| {
-                                (v == REL_NS).then(|| k.strip_prefix("xmlns:")).flatten().filter(|p| !p.is_empty()).map(str::to_owned)
-                            })
-                            .collect();
-                        collect(el, &mut prefixes);
-                        let rid = prefixes.iter().find_map(|p| bl.attr(&format!("{p}:embed"))).or_else(|| bl.attr("r:embed"));
+                            .filter(|(_, ns)| ns.as_str() == REL_NS)
+                            .find_map(|(p, _)| bl.attr(&format!("{p}:embed")))
+                            .or_else(|| bl.attr("r:embed"));
                         rid.and_then(|rid| rel_part(rels, Some(rid)))
                     });
                 let name = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr("name")).map(str::to_owned);

@@ -588,7 +588,12 @@ pub(crate) fn prepare(
             && clip.full_screen
             && media.is_playing_in(media_uid, *id)
             && (!crate::media::is_recorded_cameo(doc, slide, *id) || {
-                let state = anim(*id);
+                let mut state = anim(*id);
+                for ancestor in ancestors_of(&doc.slides[slide].shapes, *id) {
+                    let parent = anim(ancestor);
+                    state.visible &= parent.visible && !hidden.contains(&ancestor);
+                    state.opacity *= parent.opacity;
+                }
                 state.visible && state.opacity > 0.0
             })
     });

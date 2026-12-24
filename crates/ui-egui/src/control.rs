@@ -912,7 +912,7 @@ fn command_write_error(
                 return Some(error);
             }
         }
-    } else if matches!(id, "file.save" | "file.saveAs") {
+    } else if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
         let doc = app.session.documents().iter().find(|d| Some(d.uid) == uid);
         let title = if id == "file.save" { doc.map(|d| d.title()) } else { None };
         let Some((path, format)) = resolved_save_target(
@@ -1082,7 +1082,7 @@ fn split_at_settlement(commands: &[Value]) -> Option<BatchSplit> {
 }
 
 fn settling_command(id: &str, params: &Value) -> bool {
-    if matches!(id, "file.save" | "file.saveAs") {
+    if matches!(id, "file.save" | "file.saveAs" | "file.saveTemplate") {
         return true;
     }
     if id == "file.export" {

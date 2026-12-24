@@ -105,7 +105,6 @@ pub struct AltTextDraft {
     pub uid: u64,
     pub shape: u32,
     pub place: FilePlace,
-    pub addr: usize,
     pub base: String,
     pub text: String,
 }

@@ -24,7 +24,7 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 fn is_serializing_save(id: &str, params: &Value) -> bool {
     match id {
-        "file.save" | "file.saveAs" | "file.saveTemplate" => true,
+        "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" => true,
         "file.export" => {
             let format = params
                 .get("format")
