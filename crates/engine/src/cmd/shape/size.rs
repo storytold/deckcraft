@@ -166,7 +166,7 @@ pub(super) fn size_position(s: &mut Session, p: &Value) -> Result<Value> {
             let mut next = *x;
             apply_size(&mut next, spec);
             // The dialog sends the rotation back unchanged, so only a new angle is refused.
-            if framed && next.rot != x.rot && next.rot != 0.0 {
+            if framed && next.rot != norm_deg(x.rot) && next.rot != 0.0 {
                 return Err(bad(SIZE_POS, NO_TURN));
             }
             *x = next;
@@ -194,22 +194,38 @@ pub(super) fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
         s.commit_named("Rotation");
         return Ok(json!({}));
     }
+    let mut started = false;
     if p.get("gesture").and_then(Value::as_str) == Some("move") {
+        let open = s.active().is_some_and(|st| st.interaction.is_some());
         s.begin("Rotation");
+        started = !open && s.active().is_some_and(|st| st.interaction.is_some());
     }
     let (abs, by) = (f64_param(p, "deg"), f64_param(p, "by"));
-    edit_geometry(s, p, "shape.rotate", |sh| {
+    let out = edit_geometry(s, p, "shape.rotate", |sh| {
         let framed = holds_table_or_chart(sh);
         if let Some(x) = sh.xfrm.as_mut() {
             let r = abs.unwrap_or(x.rot) + by.unwrap_or(0.0);
-            let r = ((r % 360.0) + 360.0) % 360.0;
-            if framed && r != x.rot && r != 0.0 {
+            let r = norm_turn(r);
+            // The stored angle may be unnormalized (or lose bits in the sum above), so compare normalized.
+            if framed && r != norm_turn(x.rot) && r != 0.0 {
                 return Err(bad("shape.rotate", NO_TURN));
             }
             x.rot = r;
         }
         Ok(())
-    })
+    });
+    // A refused gesture step leaves no interaction behind to own a later, unrelated edit's undo.
+    if out.is_err()
+        && started
+        && let Some(st) = s.active_mut()
+    {
+        st.interaction = None;
+    }
+    out
+}
+
+fn norm_turn(r: f64) -> f64 {
+    ((r % 360.0) + 360.0) % 360.0
 }
 
 pub(super) fn flip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -288,6 +304,32 @@ mod size_position_tests {
             assert_eq!(geom(&mut s, id).0, 12.0);
             let group = s.execute("arrange.group", &json!({"ids": [rect, id]})).unwrap()["id"].as_u64().unwrap() as u32;
             refused(&mut s, group);
+        }
+    }
+
+    #[test]
+    fn refused_rotation_leaves_no_interaction_and_keeps_the_stored_angle_allowed() {
+        for (cmd, params) in [("insert.table", json!({"rows": 2, "cols": 2})), ("insert.chart", json!({"type": "column"}))] {
+            let (mut s, rect) = deck();
+            let id = s.execute(cmd, &params).unwrap()["id"].as_u64().unwrap() as u32;
+            let err = s.execute("shape.rotate", &json!({"ids": [id], "by": 30, "gesture": "move"})).unwrap_err().to_string();
+            assert!(err.contains("cannot be rotated or flipped"), "{cmd}: {err}");
+            assert!(s.doc().unwrap().interaction.is_none(), "{cmd}");
+            // An interaction that was already open stays open.
+            s.begin("Move");
+            s.execute("shape.rotate", &json!({"ids": [id], "by": 30, "gesture": "move"})).unwrap_err();
+            assert_eq!(s.doc().unwrap().interaction.as_ref().unwrap().label, "Move");
+            s.cancel_drag();
+            // A stored angle that a file may hold stays allowed when it is sent back.
+            s.edit(|doc, sel| {
+                let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id)).unwrap().xfrm.as_mut().unwrap().rot = 0.1;
+                Ok(())
+            })
+            .unwrap();
+            s.execute("shape.sizePosition", &json!({"ids": [id], "x": 13.0, "rot": 0.1})).unwrap();
+            s.execute("shape.rotate", &json!({"ids": [id], "deg": 0.1})).unwrap();
+            let _ = rect;
         }
     }
 
