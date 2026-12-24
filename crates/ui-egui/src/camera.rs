@@ -423,7 +423,18 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
     for (shape, x) in cameo_boxes(&slide.shapes) {
-        let st = frame.as_ref().map(|(tl, t)| crate::canvas::preview::shape_state_at(tl, shape.id, *t));
+        let st = frame.as_ref().map(|(tl, t)| {
+            let mut state = crate::canvas::preview::shape_state_at(tl, shape.id, *t);
+            for ancestor in crate::show::frames::ancestors_of(&slide.shapes, shape.id) {
+                let parent = crate::canvas::preview::shape_state_at(tl, ancestor, *t);
+                state.visible &= parent.visible;
+                state.opacity *= parent.opacity;
+                if state.clip.is_none() {
+                    state.clip = parent.clip;
+                }
+            }
+            state
+        });
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }

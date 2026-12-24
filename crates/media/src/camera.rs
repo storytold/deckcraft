@@ -716,9 +716,10 @@ impl CameoRecorder {
         let elapsed = now_ms - self.start_ms;
         let want = (elapsed.saturating_mul(u64::from(self.fps)) / 1000).min(self.max_frames());
         self.target = self.target.max(want);
+        let boundary = want.max(self.written);
         let src = SrcFrame { width: frame.width, height: frame.height, rgba: frame.rgba.clone() };
         if self.image.is_none() {
-            if self.target > 0 {
+            if boundary > 0 {
                 // Preserve the time before the camera delivered its first frame with black samples;
                 // the first real frame starts at the boundary where it arrived.
                 let mut rgba = vec![0u8; need];
@@ -726,19 +727,19 @@ impl CameoRecorder {
                     pixel[3] = 255;
                 }
                 self.image = Some(SrcFrame { width: frame.width, height: frame.height, rgba: Arc::from(rgba) });
-                self.pending.push_back((self.target, src));
+                self.pending.push_back((boundary, src));
             } else {
                 // A frame captured at slide entry is active from sample zero.
                 self.image = Some(src);
             }
-        } else if self.written >= self.target && self.pending.is_empty() {
+        } else if self.written >= boundary && self.pending.is_empty() {
             self.image = Some(src);
-        } else if let Some((boundary, pending)) = self.pending.back_mut()
-            && *boundary == self.target
+        } else if let Some((last, pending)) = self.pending.back_mut()
+            && *last == boundary
         {
             *pending = src;
         } else {
-            self.pending.push_back((self.target, src));
+            self.pending.push_back((boundary, src));
             while self.pending.len() > MAX_PENDING_FRAMES {
                 self.pending.pop_front();
             }

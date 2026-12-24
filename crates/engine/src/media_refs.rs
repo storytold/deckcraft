@@ -190,10 +190,16 @@ macro_rules! walkers {
                 }
             }
             // A recorded Cameo plays a media item that paste and slide reuse must copy and remap.
-            if let Some(c) = &$($m)? s.cameo
-                && let Some(id) = &$($m)? c.recorded
-            {
-                f(id);
+            if let Some(c) = &$($m)? s.cameo {
+                if let Some(id) = &$($m)? c.recorded {
+                    f(id);
+                }
+                if let Some(clip) = &$($m)? c.playback {
+                    f(&$($m)? clip.media);
+                    if let Some(poster) = &$($m)? clip.poster {
+                        f(poster);
+                    }
+                }
             }
         }
 

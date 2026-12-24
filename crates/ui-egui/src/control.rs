@@ -611,6 +611,9 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     {
         return err("a recording take is open; save or discard it locally before closing the presentation");
     }
+    if matches!(id, "edit.cut" | "edit.delete" | "edit.duplicate" | "shape.move") {
+        crate::panels::flush_alt_text(app);
+    }
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
     let previous_revision = session_revision(app, owner_uid);
     let mut undo_prefix: Option<Value> = None;

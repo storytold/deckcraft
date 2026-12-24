@@ -275,7 +275,13 @@ fn open_capture_into(
     if live.load(Ordering::Relaxed) != generation {
         return Err("the microphone attempt was superseded".to_string());
     }
-    stream.play().map_err(|e| e.to_string())?;
+    if let Err(e) = stream.play() {
+        let mut slot = rate_slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if live.load(Ordering::Relaxed) == generation {
+            slot.rate = 0;
+        }
+        return Err(e.to_string());
+    }
     Ok((stream, rate))
 }
 

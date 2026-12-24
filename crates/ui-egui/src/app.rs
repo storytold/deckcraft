@@ -239,6 +239,7 @@ impl SlideApp {
             return embed::CloseDecision::Hold;
         }
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         // Drop a staged take only when its owning document received an explicit Quit discard
         // answer; a take on an unanswered document still goes through the dirty scan.
         let owner = self

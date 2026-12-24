@@ -387,7 +387,7 @@ fn next_ink_due(doc: &Presentation, slide: usize, cutoff: u32) -> Option<u32> {
     doc.slides.get(slide).and_then(|slide| walk(&slide.shapes, cutoff, 0))
 }
 
-fn ancestors_of(shapes: &[deckcraft_model::Shape], target: ShapeId) -> Vec<ShapeId> {
+pub(crate) fn ancestors_of(shapes: &[deckcraft_model::Shape], target: ShapeId) -> Vec<ShapeId> {
     fn walk(shapes: &[deckcraft_model::Shape], target: ShapeId, stack: &mut Vec<ShapeId>, out: &mut Vec<ShapeId>) -> bool {
         for shape in shapes {
             if shape.id == target {

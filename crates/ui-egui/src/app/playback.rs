@@ -209,6 +209,7 @@ impl SlideApp {
             return;
         }
         let held_time = show.clock(show_time);
+        crate::show::queue_entry_media(self, &mut show, doc_uid, &doc, held_time);
         crate::show::run_pending_media_hidden(self, &mut show, doc_uid, &doc, held_time);
         if let Some(deadline) = show.next_wake(&doc, show_time) {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
