@@ -609,7 +609,7 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
 #[test]
 fn a_late_cancelled_download_does_not_undo_an_off_on_reset() {
     use std::sync::Arc;
-    use std::sync::mpsc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let settings = on(SubtitleSettings::default());
     let dir = temp_dir("late-cancel");
     let _ = std::fs::remove_dir_all(&dir);
@@ -617,9 +617,12 @@ fn a_late_cancelled_download_does_not_undo_an_off_on_reset() {
     let mut subs = Subtitles::default();
     subs.show_instance = Some(1);
     subs.set_model_dir(dir.clone());
-    let (release, waiting) = mpsc::channel::<()>();
+    let release = Arc::new(AtomicBool::new(false));
+    let waiting = release.clone();
     let hook: crate::services::ModelDownloadFn = Arc::new(move |_, _, _| {
-        let _ = waiting.recv();
+        while !waiting.load(Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
         Ok(())
     });
     subs.begin_download(hook);
@@ -628,7 +631,7 @@ fn a_late_cancelled_download_does_not_undo_an_off_on_reset() {
     subs.sync(&off, true);
     subs.sync(&settings, true);
     assert!(!subs.suppression_active(), "off→on clears the cancellation suppression");
-    let _ = release.send(());
+    release.store(true, Ordering::Relaxed);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while subs.download.is_some() && std::time::Instant::now() < deadline {
         let _ = subs.sync(&settings, true);
