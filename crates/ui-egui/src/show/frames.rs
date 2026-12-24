@@ -476,18 +476,6 @@ pub(crate) fn prepare(
         .map(|clip| clip.0)
         .collect();
     let mut shape_hidden = hidden.clone();
-    shape_hidden.extend(
-        clips
-            .iter()
-            .filter(|(id, _, clip)| {
-                clip.video
-                    && !hidden.contains(id)
-                    && crate::media::is_recorded_cameo(doc, slide, *id)
-                    && media.texture_in(show.doc_uid, *id).is_some()
-                    && show.trans.is_none()
-            })
-            .map(|(id, ..)| *id),
-    );
     let animating = show.state.playing || show.state.trigger_playing();
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let plays = show.state.trigger_plays();
@@ -501,6 +489,37 @@ pub(crate) fn prepare(
         let deadline = show.slide_start + f64::from(due) / 1000.0;
         wake = Some(wake.map_or(deadline, |w| w.min(deadline)));
     }
+    let tl = show.timeline(doc).clone();
+    let anim = super::live_state(&tl, show.state.step, t, &plays, &stamps);
+    shape_hidden.extend(
+        clips
+            .iter()
+            .filter(|(id, _, clip)| {
+                if !clip.video
+                    || hidden.contains(id)
+                    || !crate::media::is_recorded_cameo(doc, slide, *id)
+                    || media.texture_in(show.doc_uid, *id).is_none()
+                {
+                    return false;
+                }
+                let alpha = doc.slides.get(slide).and_then(|s| s.shape(*id)).map_or(1.0, |shape| match &shape.kind {
+                    deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
+                    _ => 1.0,
+                });
+                let state = anim(*id);
+                let mut opacity = if state.visible { state.opacity } else { 0.0 };
+                for ancestor in ancestors_of(&doc.slides[slide].shapes, *id) {
+                    let parent = anim(ancestor);
+                    if !parent.visible || hidden.contains(&ancestor) {
+                        opacity = 0.0;
+                        break;
+                    }
+                    opacity *= parent.opacity;
+                }
+                alpha < 1.0 || opacity < 1.0
+            })
+            .map(|(id, ..)| *id),
+    );
     let key = Key {
         slide,
         step: show.state.step,
@@ -524,7 +543,6 @@ pub(crate) fn prepare(
         show.frames.receive(ctx, doc);
         texture = store.state(ctx, &frame_key, frame_key.revision()).shown();
     }
-    let tl = show.timeline(doc).clone();
     let rendered = texture.is_none();
     let changed = show.frames.current.as_ref().is_none_or(|(key, _)| key != &frame_key);
     let texture = texture.unwrap_or_else(|| {
@@ -564,7 +582,6 @@ pub(crate) fn prepare(
     // Only a painted camera frame is a live layer: without one the slide texture already shows
     // the shape, and adding its id would double-draw everything above it in the overlay.
     let camera_texture = camera.texture().cloned();
-    let anim = super::live_state(&tl, key.step, t, &plays, &stamps);
     let clip_states: Vec<(ShapeId, ShapeState)> = clips
         .iter()
         .filter(|(id, ..)| crate::media::is_recorded_cameo(doc, slide, *id))
