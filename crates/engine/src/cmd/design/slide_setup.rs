@@ -403,9 +403,8 @@ fn set_date(
         }
         (_, None) if sh.text.as_ref().is_some_and(|t| t.text() == fixed) => return,
         _ => {
-            if shown.is_none() {
-                props.lang = deck.map(str::to_owned);
-            }
+            // Named on the run: the paragraph that may have given it is replaced.
+            props.lang = shown.or(deck).map(str::to_owned);
             (fixed.to_string(), RunKind::Text)
         }
     };

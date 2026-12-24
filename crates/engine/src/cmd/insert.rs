@@ -706,6 +706,28 @@ mod tests {
     }
 
     #[test]
+    fn fixed_text_in_header_and_footer_keeps_the_language_its_paragraph_gave() {
+        let mut s = session();
+        title_in(&mut s, "de-DE");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            let para = &mut date.text.as_mut().unwrap().paragraphs[0];
+            para.runs[0].props.lang = None;
+            para.def_props.lang = Some("en-GB".into());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": "Spring"})).unwrap();
+        let run = date_runs(&s)[0].clone();
+        assert_eq!((run.text.as_str(), run.props.lang.as_deref()), ("Spring", Some("en-GB")));
+        // So is the automatic date that takes its place.
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": ""})).unwrap();
+        assert_eq!(date_runs(&s)[0].text, now_in("datetime2", Some("en-GB")));
+    }
+
+    #[test]
     fn each_date_field_without_a_language_takes_the_decks() {
         let mut s = session();
         title_in(&mut s, "de-DE");
