@@ -93,7 +93,7 @@ fn toggle(ui: &mut Ui, state: &mut DeviceState, name: &str, allow_on: bool) -> b
     };
     let resp = resp.on_hover_text(detail);
     if resp.clicked() {
-        if state.status != DeviceStatus::On && !allow_on {
+        if !allow_on {
             return false;
         }
         state.failed = false;
