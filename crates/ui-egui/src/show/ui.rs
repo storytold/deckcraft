@@ -228,6 +228,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
                     let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
+                    let paused = show.record && !show.recording_preview && show.record_view.status == super::record::RecordStatus::Paused;
                     if !modal {
                         commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
@@ -236,7 +237,9 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         pass.space = Some(space);
                         pass.view = Some(show.view);
                         run_tool(ui, show, p, out, &pass, &mut app.services.mic);
-                        advance(app, show, p.doc_uid, p.doc, p.now, out);
+                        if !paused {
+                            advance(app, show, p.doc_uid, p.doc, p.now, out);
+                        }
                     }
                     if !show.zoomed {
                         show.view.rect = pass.rect;

@@ -323,6 +323,7 @@ impl CameoRun {
                 out.push((slide, take, origin, clip));
             }
         }
+        out.sort_by_key(|(slide, ..)| *slide);
         out
     }
 
@@ -428,15 +429,14 @@ impl CameoRun {
             Ok(Seal::Done(clip, cap)) => {
                 *budget = budget.saturating_sub(clip.frames.saturating_sub(before));
                 self.keep(slide, take, origin, clip);
-                if let Some(cap) = cap
-                    && self.recorder.is_none()
-                    && self.status == CameoStatus::Recording
-                {
-                    self.status = CameoStatus::Ready;
+                if let Some(cap) = cap {
                     self.reason = Some(match cap {
                         CameoCap::Duration => format!("the clip reached {} minutes", MAX_CLIP_MS / 60_000),
                         CameoCap::Bytes => format!("the clip reached {} MB", MAX_CLIP_BYTES >> 20),
                     });
+                    if self.recorder.is_none() && self.status == CameoStatus::Recording {
+                        self.status = CameoStatus::Ready;
+                    }
                 }
             }
             Ok(Seal::Pending(rec)) => {

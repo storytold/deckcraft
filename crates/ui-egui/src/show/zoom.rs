@@ -147,7 +147,7 @@ pub(crate) const GRID_CAP: usize = 48;
 /// The slide aspect used by previews and the overview grid.
 pub(super) fn slide_aspect(doc: &Presentation) -> f32 {
     let aspect = doc.slide_size.width as f32 / doc.slide_size.height.max(1.0) as f32;
-    if aspect.is_finite() && aspect > 0.05 { aspect } else { 16.0 / 9.0 }
+    if aspect.is_finite() && aspect > 0.0 { aspect } else { 16.0 / 9.0 }
 }
 
 /// Toggle the requested fixed audience colour.

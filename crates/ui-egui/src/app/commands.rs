@@ -39,7 +39,13 @@ fn is_serializing_save(id: &str, params: &Value) -> bool {
 fn nested_serializing_save(value: &Value) -> bool {
     match value {
         Value::Object(map) => {
-            map.get("id").and_then(Value::as_str).is_some_and(|id| is_serializing_save(id, value)) || map.values().any(nested_serializing_save)
+            if let Some(id) = map.get("id").and_then(Value::as_str) {
+                let params = map.get("params").unwrap_or(value);
+                if is_serializing_save(id, params) {
+                    return true;
+                }
+            }
+            map.values().any(nested_serializing_save)
         }
         Value::Array(items) => items.iter().any(nested_serializing_save),
         _ => false,
@@ -54,6 +60,7 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        crate::panels::flush_alt_text(self);
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);

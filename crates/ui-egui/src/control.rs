@@ -1126,7 +1126,7 @@ fn alt_flush_command(id: &str, params: &Value) -> bool {
 }
 
 fn serializing_command(id: &str, params: &Value) -> bool {
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveTemplate" | "file.close") {
         return true;
     }
     id == "edit.batch"

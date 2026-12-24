@@ -34,11 +34,6 @@ pub(crate) fn effective_shape_state(
         let parent = crate::canvas::preview::shape_state_at(tl, ancestor, time);
         state.visible &= parent.visible;
         state.opacity *= parent.opacity;
-        state.clip = match (state.clip, parent.clip) {
-            (Some(a), Some(b)) => Some([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]),
-            (None, Some(b)) => Some(b),
-            _ => state.clip,
-        };
     }
     state
 }
