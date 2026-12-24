@@ -370,6 +370,9 @@ impl Session {
             }
             Some(Hit::Rotate { id }) => {
                 let ids: Vec<ShapeId> = if st.selection.shapes.contains(&id) { st.selection.shapes.clone() } else { vec![id] };
+                if ids.iter().filter_map(|i| st.shape(*i)).any(cmd::shape::holds_table_or_chart) {
+                    return Err(cmd::bad("shape.rotate", cmd::shape::NO_TURN));
+                }
                 let origs: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|i| st.shape(*i).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
                 let center = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s).center()).unwrap_or(p);
                 let start = (p.y - center.y).atan2(p.x - center.x);

@@ -234,10 +234,12 @@ DirectX 12 shaders are compiled with FXC, which is part of Windows, so no `dxcom
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `deckcraft-<ver>-macos-universal.dmg` | Signed and notarized; `DeckCraft.app/Contents/MacOS/deckcraft-cli` is the command-line tool |
-| Command-line tool, universal | `deckcraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
+| App, Apple silicon or Intel | `deckcraft-<ver>-macos-<arch>.dmg` | Signed and notarized; `DeckCraft.app/Contents/MacOS/deckcraft-cli` is the command-line tool |
+| Command-line tool, Apple silicon or Intel | `deckcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
 ### Linux
 

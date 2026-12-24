@@ -235,8 +235,11 @@ pub struct SlideApp {
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
     pub media: media::MediaHost,
-    /// A transient status message and its monotonic timestamp in milliseconds.
+    /// A transient status message in English (what the control channel reports) and its monotonic
+    /// timestamp in milliseconds.
     pub status: Option<(String, f64)>,
+    /// The status message as a template, when it was set as one ([`SlideApp::set_status_message`]).
+    pub status_message: Option<i18n::Message>,
     /// A notice that stays while nothing fresher is in `status` (opening a file clears `status`,
     /// not this): the app runs where Finder can't make it the default app (#1305).
     standing_status: Option<String>,
@@ -255,6 +258,10 @@ pub struct SlideApp {
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
+    /// For each clip playing in the editor: the play that started it, the editor's slide when it
+    /// started, and its selected shapes (those it started with, then advanced each tick it plays
+    /// on). Leaving that slide, or a selection change that leaves the clip out, stops it.
+    media_seen: HashMap<deckcraft_model::ShapeId, (u64, Option<deckcraft_model::SlideId>, Vec<deckcraft_model::ShapeId>)>,
     #[cfg(not(target_arch = "wasm32"))]
     print_previews: craft::platform::temp::TempFiles,
     #[cfg(not(target_arch = "wasm32"))]
