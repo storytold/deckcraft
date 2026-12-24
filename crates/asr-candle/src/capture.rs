@@ -89,7 +89,7 @@ impl Capture {
     /// Open `name` (a device as [`input_devices`] spells it), or the system default when `None`.
     pub fn open(name: Option<&str>) -> Result<Capture, AsrError> {
         let host = cpal::default_host();
-        let device = match name.map(str::trim).filter(|n| !n.is_empty()) {
+        let device = match name.filter(|n| !n.trim().is_empty()) {
             Some(wanted) => host
                 .input_devices()
                 .map_err(|e| AsrError::new(format!("cannot list microphones: {e}")))?

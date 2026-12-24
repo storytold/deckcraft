@@ -346,19 +346,22 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
     }
     if app.subtitles.dialog_open && matches!(method, "ui.dialog.close" | "ui.dialog.cancel") {
         let named = params.get("dialog").and_then(Value::as_str);
-        let no_host_dialog = params.get("dialog").is_none() && WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top().is_none());
+        let no_host_dialog =
+            matches!(named, None | Some("top")) && WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top().is_none());
         if named == Some("subtitles") || no_host_dialog {
-            // A dialog restore runs outside the command dispatcher; keep the request's grant so a
-            // later provider restart does not inherit desktop authority.
             // Only Cancel restores provider settings; Close must leave a pending grant alone.
             if method == "ui.dialog.cancel" {
-                let roots = deckcraft_engine::file_access::current();
-                // Bind to the running show, as synchronization does, not to the cached subtitle
-                // instance from a previous frame.
-                let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
-                app.subtitles.remember_start_grant_for(roots, show);
+                let before = app.session.prefs.subtitles.clone();
+                subtitles::close(app, true);
+                // A restore only changes authority when it actually changes provider settings.
+                if !app.session.prefs.subtitles.provider_equivalent(&before) {
+                    let roots = deckcraft_engine::file_access::current();
+                    let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
+                    app.subtitles.remember_start_grant_for(roots, show);
+                }
+                return Some(Ok(Value::Null));
             }
-            subtitles::close(app, method == "ui.dialog.cancel");
+            subtitles::close(app, false);
             return Some(Ok(Value::Null));
         }
     }

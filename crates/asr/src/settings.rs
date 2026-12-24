@@ -134,10 +134,9 @@ impl SubtitleSettings {
         let d = SubtitleSettings::default();
         self.spoken = language(&self.spoken, AUTO_LANGUAGE, true);
         self.subtitle = language(&self.subtitle, "en", false);
-        self.microphone = self.microphone.and_then(|m| {
-            let m = m.trim();
-            if m.is_empty() { None } else { Some(m.chars().take(200).collect()) }
-        });
+        // Keep the enumerated device name byte-for-byte: capture matches it exactly, and a
+        // padded or long microphone name is a real identity, not something to normalize.
+        self.microphone = self.microphone.filter(|m| !m.trim().is_empty());
         let font = if self.font_pt.is_finite() { self.font_pt.clamp(MIN_FONT_PT, MAX_FONT_PT) } else { d.font_pt };
         self.font_pt = font;
         self.max_lines = self.max_lines.clamp(1, MAX_LINES_CAP);
@@ -169,7 +168,7 @@ fn language(value: &str, fallback: &str, allow_auto: bool) -> String {
     if v == AUTO_LANGUAGE {
         return if allow_auto { AUTO_LANGUAGE.to_string() } else { fallback.to_string() };
     }
-    if !v.chars().all(|c| c.is_ascii_alphabetic() || c == '-') {
+    if !v.chars().all(|c| c.is_ascii_alphabetic() || c == '-') || !is_known_language(&v) {
         return fallback.to_string();
     }
     v
@@ -225,15 +224,17 @@ mod tests {
         let long = SubtitleSettings { spoken: "e".repeat(100), microphone: Some("m".repeat(1000)), ..Default::default() };
         let s = long.sanitized();
         assert_eq!(s.spoken, AUTO_LANGUAGE);
-        assert_eq!(s.microphone.as_deref().map(str::len), Some(200));
+        assert_eq!(s.microphone.as_deref(), Some("m".repeat(1000).as_str()));
     }
 
     #[test]
     fn language_tokens_are_kept_short_and_plain() {
         let s = SubtitleSettings { spoken: "PT-BR".into(), subtitle: " ZH ".into(), ..Default::default() };
         let s = s.sanitized();
-        assert_eq!((s.spoken.as_str(), s.subtitle.as_str()), ("pt-br", "zh"));
-        assert_eq!(s.language_hint(), Some("pt-br"));
+        assert_eq!((s.spoken.as_str(), s.subtitle.as_str()), ("auto", "zh"), "an unknown tag falls back instead of failing warm-up");
+        assert_eq!(s.language_hint(), None);
+        let known = SubtitleSettings { spoken: "pt".into(), subtitle: "zh".into(), ..Default::default() }.sanitized();
+        assert_eq!((known.spoken.as_str(), known.subtitle.as_str()), ("pt", "zh"));
         let auto = SubtitleSettings { spoken: AUTO_LANGUAGE.into(), ..Default::default() };
         assert_eq!(auto.language_hint(), None);
         let a = SubtitleSettings { on: true, spoken: "en".into(), microphone: Some("mic".into()), ..Default::default() };

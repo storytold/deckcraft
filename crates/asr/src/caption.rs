@@ -323,6 +323,12 @@ pub fn wrap_tail(text: &str, per_line: usize, max_lines: usize) -> (Vec<String>,
     let text: String = if total_chars > MAX_TEXT_CHARS { text.chars().skip(total_chars - MAX_TEXT_CHARS).collect() } else { text.to_string() };
     // Keep at most the newest characters that can fit by units — a run with no spaces (CJK)
     // has no word boundary to cut on — then start at a word boundary where there is one.
+    // A text that already fits must keep all of its words; dropping a unit for the space before
+    // wrapping is what made a two-word caption lose its first word.
+    let (whole, whole_over) = wrap(&text, per_line, max_lines);
+    if !whole_over {
+        return (whole, total_chars > MAX_TEXT_CHARS);
+    }
     let capacity = per_line.saturating_mul(max_lines);
     let tail = tail_by_units(&text, capacity);
     let tail = if tail.len() < text.len() {
@@ -343,8 +349,20 @@ pub fn wrap_tail(text: &str, per_line: usize, max_lines: usize) -> (Vec<String>,
     let mut start = 0;
     loop {
         let (lines, over) = wrap(&words.get(start..).unwrap_or_default().join(" "), per_line, max_lines);
-        if !over || start + 1 >= words.len() {
+        if !over {
             return (lines, dropped || over);
+        }
+        if start + 1 >= words.len() {
+            // The last word alone still overflows the box: keep its newest glyphs that fit.
+            let word = words.get(start).copied().unwrap_or_default();
+            for (i, _) in word.char_indices().skip(1) {
+                let suffix = word.get(i..).unwrap_or_default();
+                let (lines, still_over) = wrap(suffix, per_line, max_lines);
+                if !still_over {
+                    return (lines, true);
+                }
+            }
+            return (lines, true);
         }
         start += 1;
         dropped = true;
@@ -576,7 +594,8 @@ mod tests {
         assert_eq!(tail_by_units("abcd efgh ij", 7), "efgh ij", "the cut lands right after a space");
         assert_eq!(wrap_tail("abcd efgh ij", 7, 1), (vec!["efgh ij".to_string()], true));
         assert_eq!(tail_by_units("agent cdef", 4), "cdef", "a cut inside a word starts after it");
-        assert_eq!(wrap_tail("abcd cdef", 4, 2), (vec!["cdef".to_string()], true));
+        assert_eq!(wrap_tail("abcd cdef", 4, 2), (vec!["abcd".to_string(), "cdef".to_string()], false));
+        assert_eq!(wrap_tail("甲乙丙丁戊", 5, 2), (vec!["乙丙".to_string(), "丁戊".to_string()], true));
     }
 
     #[test]

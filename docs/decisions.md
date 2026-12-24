@@ -75,8 +75,9 @@ host-reported `Session::subtitle_status`. Consequences:
   explanation.
 - The UI thread does not wait for inference while captions run: the provider runs on its own
   thread and the overlay polls a channel once per frame. Starting a show does not stall the first
-  frame beyond building the provider; stopping joins the worker so no thread or microphone is left
-  behind, which means a stop can wait for the decode already in flight.
+  frame beyond building the provider; stopping hands the join to a short-lived reaper thread and
+  returns without waiting for an in-flight decode, so the microphone and model can stay held until
+  that decode finishes.
 - `show.subtitles` and `show.subtitles.state` are ordinary engine commands, so the control channel,
   the CLI and MCP drive the same settings as the ribbon and the dialog.
 

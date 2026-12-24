@@ -243,7 +243,7 @@ mod tests {
         s.subtitle_status = deckcraft_asr::ProviderStatus::failed("/home/operator/models/whisper-tiny: not installed");
         let roots = crate::file_access::AutomationRoots::none();
         let confined = crate::file_access::confine(Some(&roots), || s.execute("show.subtitles.state", &json!({})).unwrap());
-        assert!(confined["provider"].get("detail").is_none(), "a confined caller must not receive the host path");
+        assert_eq!(confined["provider"]["detail"], Value::Null, "a confined caller must not receive the host path");
         let operator = s.execute("show.subtitles.state", &json!({})).unwrap();
         assert!(operator["provider"]["detail"].as_str().is_some_and(|detail| detail.contains("/home/operator")), "the operator keeps the diagnostic");
     }

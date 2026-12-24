@@ -41,9 +41,10 @@ Two paths, both supported:
    is not re-checked), and progress is reported. Each file is written to an exclusive,
    process-tagged `.part` file, checked against the manifest's size and SHA-256, and only then
    renamed, so an interrupted download never looks installed and a pre-planted file or symlink is
-   not followed. A `manifest.json` provenance sidecar is written beside the files when the set is
-   complete. The download installs under the first root below; a folder chosen with **Choose
-   Files…** is never a download target.
+   not followed. A `manifest.json` provenance sidecar is written before the files are fetched;
+   its presence does not prove the set is complete, since a later fetch can fail. The download
+   installs under the first root below; a folder chosen with **Choose Files…** is never a download
+   target.
 2. **By hand.** Put `model.safetensors`, `config.json` and `tokenizer.json` in a `whisper-tiny`
    folder under one of the roots below, then press **Check Again**, which re-checks the folder in
    use. A file placed in a different root after the dialog opened is not discovered by **Check
@@ -154,8 +155,9 @@ library, so a machine with OpenVINO installed but no backend behaves exactly lik
   opens.
 - Captions survive slide changes; they are covered by a blank screen and by See All Slides; they
   end with the show. Ending the show, turning subtitles off, or losing the microphone stops the
-  provider and releases the model and the device; the reported status becomes `stopped` (a
-  `failed` status stays visible). Release is not instant when a decode is in flight: the worker
+  provider and releases the model and the device; turning subtitles off reports `idle`, while
+  ending the show reports `stopped` even when the preceding status was `failed`. Release is not
+  instant when a decode is in flight: the worker
   notices the stop flag after the decode (seconds, up to ~27 s on a loaded machine) and the
   capture stream stays open until then, so a few more audio samples may be collected while the
   status already reads `stopped`. The UI thread is never blocked by that wait.

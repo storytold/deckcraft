@@ -37,6 +37,8 @@ pub struct DownloadJob {
     roots: Option<Arc<file_access::AutomationRoots>>,
     /// The show that started the download; a late cancellation must not suppress a successor.
     show_instance: Option<u64>,
+    /// The caption activation generation at cancellation; an off→on reset keeps captions starting.
+    activation: u64,
 }
 
 enum DownloadEvent {
@@ -102,6 +104,8 @@ pub struct Subtitles {
     pub(crate) show_instance: Option<u64>,
     /// The previous caption switch, so an explicit off→on clears cancelled-install suppression.
     was_on: bool,
+    /// Incremented on each off→on; a cancelled completion only suppresses the same activation.
+    activation: u64,
     /// The grant the last discovery ran under; a different grant must be able to re-discover.
     discovery_confined: bool,
     discovery_grant: Option<Arc<file_access::AutomationRoots>>,
@@ -135,6 +139,7 @@ impl Default for Subtitles {
             suppress_retry: false,
             show_instance: None,
             was_on: false,
+            activation: 0,
             discovery_confined: false,
             discovery_grant: None,
             start_roots: None,
@@ -199,10 +204,17 @@ impl Subtitles {
                 _ => false,
             };
         // A different grant must be able to re-discover; a manual folder is never discarded.
-        if same_scope || self.adopted.is_some() {
+        if same_scope {
             return;
         }
         self.checked = true;
+        if let Some(dir) = self.adopted.clone() {
+            // Keep the manual selection, but reconcile its diagnosis under the new grant.
+            self.discovery_confined = current.is_some();
+            self.discovery_grant = current.clone();
+            self.verify_off_thread(dir);
+            return;
+        }
         self.locate();
         if self.model.state != ModelState::Absent {
             let dir = self.model.dir.clone().unwrap_or_else(|| self.install_dir.clone());
@@ -281,6 +293,15 @@ impl Subtitles {
     /// the shared status bar.
     pub(crate) fn has_restricted_start(&self) -> bool {
         self.start_roots.is_some()
+            && match self.start_roots_show {
+                None => true,
+                Some(show) => self.show_instance == Some(show),
+            }
+    }
+
+    /// Whether a provider is still owned by the host and may have a terminal event to poll.
+    pub(crate) fn has_provider(&self) -> bool {
+        self.provider.is_some()
     }
 
     #[cfg(test)]
@@ -343,6 +364,7 @@ impl Subtitles {
         };
         if denied {
             self.cancel_verification();
+            self.model_dir = dir.clone();
             self.model =
                 ModelStatus { state: ModelState::Incomplete, dir: Some(dir), problem: Some("the model files are outside the read grant".into()) };
             self.checked = true;
@@ -531,6 +553,7 @@ impl Subtitles {
         let roots = file_access::current();
         let job_roots = roots.clone();
         let job_show = self.show_instance;
+        let job_activation = self.activation;
         let (tx, rx) = channel::<DownloadEvent>();
         let progress = tx.clone();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -549,8 +572,15 @@ impl Subtitles {
         match spawned {
             Ok(_) => {
                 self.download_error = None;
-                self.download =
-                    Some(DownloadJob { rx, cancel, done: 0, total: whisper_tiny().total_bytes(), roots: job_roots, show_instance: job_show });
+                self.download = Some(DownloadJob {
+                    rx,
+                    cancel,
+                    done: 0,
+                    total: whisper_tiny().total_bytes(),
+                    roots: job_roots,
+                    show_instance: job_show,
+                    activation: job_activation,
+                });
             }
             Err(e) => self.download_error = Some(format!("cannot start the download: {e}")),
         }
@@ -562,9 +592,10 @@ impl Subtitles {
     pub fn cancel_download(&mut self) {
         if let Some(job) = &mut self.download {
             job.cancel.store(true, Ordering::Relaxed);
-            // The show that receives Cancel owns the suppression, even if the job started in
-            // an earlier show.
+            // The show and activation that receive Cancel own the suppression, even if the job
+            // started in an earlier show or before an off→on reset.
             job.show_instance = self.show_instance;
+            job.activation = self.activation;
         }
     }
 
@@ -651,6 +682,7 @@ impl Subtitles {
             // its `.part` path with it. Completion keeps the grant of the job that started it.
             let job_roots = self.download.as_ref().and_then(|job| job.roots.clone());
             let job_show = self.download.as_ref().and_then(|job| job.show_instance);
+            let job_activation = self.download.as_ref().map(|job| job.activation);
             self.download = None;
             if cancelled {
                 // A failed cancelled install has no result to take over the operator's chosen
@@ -659,9 +691,9 @@ impl Subtitles {
                 if result.is_err() {
                     return;
                 }
-                // Only the show that owned the cancellation is suppressed; a successor keeps its
-                // own start path and may recover from the completed files.
-                self.suppress_retry = self.show_instance == job_show;
+                // Only the show and activation that owned the cancellation are suppressed; a
+                // successor or an off→on reset keeps its own start path.
+                self.suppress_retry = self.show_instance == job_show && job_activation == Some(self.activation);
                 if self.adopted.is_none() {
                     let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
                     self.verify_off_thread_under(dir, job_roots);
@@ -711,6 +743,7 @@ impl Subtitles {
         self.poll_verification();
         if settings.on && !self.was_on {
             self.suppress_retry = false;
+            self.activation = self.activation.wrapping_add(1);
         }
         self.was_on = settings.on;
         // A preference changed with no active show must not lend its grant to a later desktop
@@ -726,9 +759,9 @@ impl Subtitles {
             // rather than every frame of this one.
             self.applied = None;
             self.suppress_retry = false;
-            // A remembered command grant belongs to the show it started; a replacement show's
-            // grant must survive until that show itself ends.
-            if self.show_instance.is_some() {
+            // A remembered command grant belongs to the show it started; keep it through the
+            // end screen while that show can resume, and clear it when the show is gone.
+            if self.start_roots_show.is_some_and(|show| self.show_instance != Some(show)) {
                 self.start_roots = None;
             }
             if !settings.on {
@@ -774,6 +807,7 @@ impl Subtitles {
                     if !self.explicit_check
                         && let Some(status) = self.provider.as_ref().and_then(|provider| provider.model_status()).filter(&current)
                     {
+                        self.cancel_verification();
                         self.model = status;
                         self.checked = true;
                         self.verify_error = None;
@@ -856,24 +890,29 @@ impl Subtitles {
         if self.model_dir.as_os_str().is_empty() || (self.adopted.is_none() && !same_scope) {
             self.locate();
         }
-        // Starting a show reads and hashes the model; a direct command's grant (or the current
-        // pass's grant) must remain in force through startup.
+        // Starting a show reads and hashes the model; both the current pass's grant and the
+        // initiating command's grant (when one is remembered for this show) must allow it. A
+        // broader pass grant must not widen what the command was allowed to read.
         if !self.model_dir.as_os_str().is_empty() {
             let manifest = whisper_tiny();
-            let roots = file_access::current().or_else(|| {
-                self.start_roots.clone().filter(|_| match self.start_roots_show {
-                    None => true,
-                    Some(show) => self.show_instance == Some(show),
+            let current_grant = file_access::current();
+            let start_grant = self.start_roots.clone().filter(|_| match self.start_roots_show {
+                None => true,
+                Some(show) => self.show_instance == Some(show),
+            });
+            let readable_under = |roots: Option<&Arc<file_access::AutomationRoots>>| {
+                file_access::confine(roots, || {
+                    file_access::check_read_path(&self.model_dir).is_ok()
+                        && manifest
+                            .files
+                            .iter()
+                            .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()))
                 })
-            });
-            let readable = file_access::confine(roots.as_ref(), || {
-                file_access::check_read_path(&self.model_dir).is_ok()
-                    && manifest
-                        .files
-                        .iter()
-                        .all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&self.model_dir.join(name)).is_ok()))
-            });
+            };
+            let readable = (current_grant.is_none() || readable_under(current_grant.as_ref()))
+                && (start_grant.is_none() || readable_under(start_grant.as_ref()));
             if !readable {
+                self.cancel_verification();
                 self.model = ModelStatus {
                     state: ModelState::Incomplete,
                     dir: Some(self.model_dir.clone()),
@@ -939,7 +978,12 @@ impl SlideApp {
             self.set_status(if self.subtitles.has_restricted_start() { "Subtitles unavailable".to_string() } else { text });
         }
         let status = self.subtitles.status();
-        if status.state.is_active() || self.subtitles.caption.is_some() || self.subtitles.download.is_some() || self.subtitles.is_verifying() {
+        if status.state.is_active()
+            || self.subtitles.has_provider()
+            || self.subtitles.caption.is_some()
+            || self.subtitles.download.is_some()
+            || self.subtitles.is_verifying()
+        {
             // Partial lines, download progress and the hash result must appear without waiting for
             // the pointer.
             ctx.request_repaint_after(std::time::Duration::from_millis(120));

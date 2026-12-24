@@ -188,7 +188,7 @@ impl ModelRoots {
     /// Where a download goes: the explicit root when set, else the config directory. `None`
     /// when the host has neither, in which case the user places the files by hand.
     pub fn install_root(&self) -> Option<PathBuf> {
-        self.env.clone().or_else(|| self.config.clone()).or_else(|| self.exe.clone())
+        [&self.env, &self.config, &self.exe].into_iter().flatten().find(|p| !p.as_os_str().is_empty()).cloned()
     }
 }
 

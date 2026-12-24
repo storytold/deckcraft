@@ -55,11 +55,14 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     });
     row.group(RibbonGroup::new("slideShow.subtitles", "Subtitles", Icon::Subtitles.id().into()), |ui| {
         let available = app.subtitles.available();
+        let verifying = app.subtitles.is_verifying();
         let on = app.session.prefs.subtitles.on;
         // A toggle that is on stays clickable even when the model has gone: the ribbon is the
         // only way to turn captions off without opening the dialog.
         let hint = if available {
             "Always use subtitles in the slide show"
+        } else if verifying {
+            "Checking the whisper-tiny model files…"
         } else if on {
             "Subtitles are on but the whisper-tiny model is missing. Click to turn them off; open Subtitle Settings to download it"
         } else {
