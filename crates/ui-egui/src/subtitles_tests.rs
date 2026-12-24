@@ -604,6 +604,32 @@ fn a_cancelled_download_does_not_retry_a_failed_start() {
     }
 }
 
+/// A cancelled transfer that completed after cancellation acknowledges its files without
+/// replacing the folder the operator chose by hand.
+#[test]
+fn a_cancelled_completed_download_keeps_the_chosen_folder() {
+    use std::sync::Arc;
+    let chosen = temp_dir("cancelled-chosen");
+    let _ = std::fs::remove_dir_all(&chosen);
+    std::fs::create_dir_all(&chosen).expect("chosen folder");
+    let mut subs = Subtitles::default();
+    subs.adopt_dir(chosen.clone());
+    let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _| Ok(()));
+    subs.begin_download(hook);
+    subs.cancel_download();
+    let settings = on(SubtitleSettings::default());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while subs.download.is_some() && std::time::Instant::now() < deadline {
+        let _ = subs.sync(&settings, false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(subs.download.is_none(), "the cancelled worker finishes");
+    assert_eq!(subs.adopted_dir(), Some(chosen.as_path()), "the operator's chosen folder stays selected");
+    assert_eq!(subs.model_dir, chosen, "the cancelled completion does not switch to the install root");
+    assert!(!subs.is_verifying(), "no check of the install root replaces the chosen folder");
+    let _ = std::fs::remove_dir_all(&chosen);
+}
+
 /// An agent clicking Download is held to the folder grant in force when the job started: the
 /// worker cannot write the model under the host's root when that root is outside the grant.
 #[test]

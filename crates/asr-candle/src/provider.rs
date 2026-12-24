@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -57,6 +57,13 @@ pub fn capabilities(requested: Accelerator) -> Capabilities {
     deckcraft_asr::accelerator::resolve(requested, &detected_accelerators())
 }
 
+/// One model worker at a time across every transcriber in the process, so a replacement does
+/// not open a second microphone or load a second model while the retired worker finishes.
+fn process_worker_gate() -> Arc<Mutex<()>> {
+    static GATE: LazyLock<Arc<Mutex<()>>> = LazyLock::new(|| Arc::new(Mutex::new(())));
+    GATE.clone()
+}
+
 /// A Whisper transcriber.
 pub struct WhisperTranscriber {
     model_dir: PathBuf,
@@ -87,7 +94,7 @@ impl WhisperTranscriber {
             events: None,
             stop: None,
             handle: None,
-            worker_gate: Arc::new(Mutex::new(())),
+            worker_gate: process_worker_gate(),
         }
     }
 
@@ -710,6 +717,14 @@ mod tests {
         assert!(matches!(first, Event::Error { .. }), "{first:?}");
         assert!(rx.try_recv().is_err(), "the error is reported once");
         assert_eq!(status.lock().unwrap_or_else(PoisonError::into_inner).state, ProviderState::Failed);
+    }
+
+    /// Two transcribers, as the UI creates them across a settings change, share one worker gate.
+    #[test]
+    fn every_transcriber_shares_the_process_worker_gate() {
+        let first = WhisperTranscriber::new("one", SubtitleSettings::default());
+        let second = WhisperTranscriber::new("two", SubtitleSettings::default());
+        assert!(Arc::ptr_eq(&first.worker_gate, &second.worker_gate), "a successor waits for the retired worker's microphone and model");
     }
 
     /// A replacement worker must wait for the retired worker's model slot instead of stacking a

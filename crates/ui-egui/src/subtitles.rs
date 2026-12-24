@@ -329,12 +329,18 @@ impl Subtitles {
     }
 
     /// Verify under the grant that owns the job, not whichever frame happens to receive it.
+    /// `None` is desktop authority, not "inherit this frame": a completion received during a
+    /// confined automation pass keeps the desktop job's unrestricted authority.
     fn verify_off_thread_under(&mut self, dir: PathBuf, roots: Option<Arc<file_access::AutomationRoots>>) {
-        let denied = file_access::confine(roots.as_ref(), || {
+        fn readable(dir: &std::path::Path) -> bool {
             let manifest = whisper_tiny();
-            file_access::check_read_path(&dir).is_err()
-                || manifest.files.iter().any(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&dir.join(name)).is_err()))
-        });
+            file_access::check_read_path(dir).is_ok()
+                && manifest.files.iter().all(|file| file.safe_name().is_some_and(|name| file_access::check_read_path(&dir.join(name)).is_ok()))
+        }
+        let denied = match roots.as_ref() {
+            Some(grant) => file_access::confine(Some(grant), || !readable(&dir)),
+            None => file_access::unconfined(|| !readable(&dir)),
+        };
         if denied {
             self.cancel_verification();
             self.model =
@@ -345,7 +351,7 @@ impl Subtitles {
         }
         self.verify_off_thread_with(dir, move |worker_dir, worker_stop, tx| {
             std::thread::Builder::new().name("deckcraft-model-check".into()).spawn(move || {
-                let status = file_access::confine(roots.as_ref(), || {
+                let check = || {
                     let manifest = whisper_tiny();
                     let readable = file_access::check_read_path(&worker_dir).is_ok()
                         && manifest
@@ -360,7 +366,11 @@ impl Subtitles {
                         });
                     }
                     model::check_dir_until(&worker_dir, &manifest, &worker_stop)
-                });
+                };
+                let status = match roots.as_ref() {
+                    Some(grant) => file_access::confine(Some(grant), check),
+                    None => file_access::unconfined(check),
+                };
                 if let Some(status) = status {
                     let _ = tx.send(status);
                 }
@@ -644,17 +654,18 @@ impl Subtitles {
             self.download = None;
             if cancelled {
                 // A failed cancelled install has no result to take over the operator's chosen
-                // folder. A completed transfer updates the installed diagnosis without retrying
-                // or activating the current show.
+                // folder. A completed transfer acknowledges the installed files without retrying
+                // or replacing the operator's session-selected folder.
                 if result.is_err() {
                     return;
                 }
                 // Only the show that owned the cancellation is suppressed; a successor keeps its
                 // own start path and may recover from the completed files.
                 self.suppress_retry = self.show_instance == job_show;
-                self.adopted = None;
-                let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
-                self.verify_off_thread_under(dir, job_roots);
+                if self.adopted.is_none() {
+                    let dir = if self.install_dir.as_os_str().is_empty() { self.model_dir.clone() } else { self.install_dir.clone() };
+                    self.verify_off_thread_under(dir, job_roots);
+                }
                 return;
             }
             match result {
