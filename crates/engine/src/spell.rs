@@ -128,8 +128,10 @@ pub struct Dictionary {
 fn decode(aff: &[u8], dic: &[u8]) -> (String, String) {
     craft_proof::hunspell::decode(aff, dic).unwrap_or_else(|e| {
         log::warn!("spelling dictionary: {e}");
-        // Still use what can be read, with replacement characters for the rest.
-        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        // Still use what can be read: the other ISO 8859 parts as Latin-1, anything else as
+        // UTF-8 with replacement characters.
+        let latin1 = e.starts_with("unsupported encoding ISO");
+        let text = |b: &[u8]| if latin1 { b.iter().map(|b| char::from(*b)).collect() } else { String::from_utf8_lossy(b).into_owned() };
         (text(aff), text(dic))
     })
 }
@@ -1400,7 +1402,10 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         // ISO 8859-2 (Polish): byte 0xB3 is `ł`.
         let d = Dictionary::parse(b"SET ISO8859-2\n", b"1\n\xb3\xf3d\xbc\n");
         assert!(d.check("łódź"));
-        // A UTF-8 file with a stray byte still loads.
+        // An encoding the shared reader doesn't know still loads, read as Latin-1.
+        let d = Dictionary::parse(b"SET ISO8859-13\n", b"2\nhello\ncaf\xe9\n");
+        assert!(d.check("hello") && d.check("café"));
+        // So does a UTF-8 file with a stray byte.
         let d = Dictionary::parse(b"SET UTF-8\n", b"2\nhello\nbad\xff\n");
         assert!(d.check("hello"));
     }
