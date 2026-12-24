@@ -230,7 +230,7 @@ fn measure_label_width(rctx: &Ctx, text: &str, size: f64) -> f64 {
     deckcraft_text::layout(rctx, &shape, &body, &opts).content_width
 }
 
-fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
+fn clipped_wrapped_label_layout(rctx: &Ctx, text: &str, r: Rect, style: LabelStyle) -> deckcraft_text::TextLayout {
     let LabelStyle { size, align, anchor, col, bold } = style;
     let mut body = TextBody::from_text(text);
     body.body.inset_l = Some(0.0);
@@ -252,16 +252,19 @@ fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, te
         }
     }
     let tmp = Shape { text: Some(body.clone()), ..Default::default() };
-    ctx.set_transform(m);
-    ctx.push_clip_layer(&r.to_path(0.1));
-    crate::draw_text(
-        ctx,
+    deckcraft_text::layout(
         rctx,
         &tmp,
         &body,
-        m,
         &deckcraft_text::Opts { rect: r, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false },
-    );
+    )
+}
+
+fn draw_clipped_wrapped_label(ctx: &mut RenderContext, rctx: &Ctx, m: Affine, text: &str, r: Rect, style: LabelStyle) {
+    let layout = clipped_wrapped_label_layout(rctx, text, r, style);
+    ctx.set_transform(m);
+    ctx.push_clip_layer(&r.to_path(0.1));
+    crate::draw_layout(ctx, &layout, r, m);
     ctx.pop_layer();
 }
 
@@ -1720,6 +1723,30 @@ mod tests {
         let pts = [Point::new(20.0, 80.0), Point::new(180.0, 15.0)];
         let (x, y) = caption_at(plot, 60.0, 20.0, &pts, 0);
         assert!(x > 100.0 && y > 40.0, "label on the line at {x} {y}");
+    }
+
+    #[test]
+    fn clipped_wrapped_label_shrinks_multiline_text_to_fit_band() {
+        let p = deckcraft_model::Presentation::default();
+        let rctx = Ctx::for_slide(&p, &p.slides[0]).expect("slide context");
+        // Same band height as a 12-category 500x400 bar chart: plot.y = 76..415.2, half_h = band * 0.48.
+        let band = (415.2 - 76.0) / 12.0;
+        let rect = Rect::new(20.0, 0.0, 93.8, band * 0.96);
+        let layout = clipped_wrapped_label_layout(
+            &rctx,
+            "North\nAmerica\nSales",
+            rect,
+            LabelStyle { size: 18.0, align: Align::Right, anchor: Anchor::Middle, col: Rgba::BLACK, bold: false },
+        );
+        assert_eq!(layout.lines.len(), 3, "expected all three lines to remain separate: {}", layout.lines.len());
+        assert!(!layout.overflow, "expected shrink autofit to fit all three lines inside {rect:?}");
+        assert!(layout.font_scale < 1.0, "expected shrink autofit to scale font down, got {}", layout.font_scale);
+        assert!(
+            layout.content_height <= rect.height() + 0.5,
+            "expected content_height {} to fit inside band height {}",
+            layout.content_height,
+            rect.height()
+        );
     }
 
     #[test]
