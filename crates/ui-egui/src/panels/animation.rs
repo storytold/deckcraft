@@ -27,20 +27,37 @@ pub struct AnimPaneState {
     picked: Option<Picked>,
 }
 
-/// A selection made in the pane. It stands while the document, the slide, the effect sequence and
-/// the slide's object selection are what they were; otherwise the pane follows the objects.
+/// A selection made in the pane. It stands while the document, the slide, the set of effects and
+/// the slide's object selection are what they were; otherwise the pane follows the objects. It
+/// goes with its effects when they are reordered.
 struct Picked {
     doc: u64,
     slide: usize,
-    effects: Vec<EffectId>,
+    /// The effects as last seen, so that a reorder shows even between two of the same kind.
+    anims: Vec<Animation>,
     shapes: Vec<ShapeId>,
     rows: Selection<usize>,
 }
 
-type EffectId = (ShapeId, AnimClass, String);
+/// Where each effect of `old` is in `new`, if `new` is `old` reordered or unchanged. Equal effects
+/// keep their order among themselves.
+fn reordered(old: &[Animation], new: &[Animation]) -> Option<Vec<usize>> {
+    if old.len() != new.len() {
+        return None;
+    }
+    old.iter()
+        .enumerate()
+        .map(|(i, a)| {
+            let earlier = old.iter().take(i).filter(|b| *b == a).count();
+            new.iter().enumerate().filter(|(_, b)| *b == a).nth(earlier).map(|(k, _)| k)
+        })
+        .collect()
+}
 
-fn effect_ids(anims: &[Animation]) -> Vec<EffectId> {
-    anims.iter().map(|a| (a.shape, a.class, a.effect.clone())).collect()
+/// Whether `new` has the same kinds of effect on the same shapes as `old`, row by row. Timing and
+/// options may differ.
+fn same_rows(old: &[Animation], new: &[Animation]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| (a.shape, a.class, &a.effect) == (b.shape, b.class, &b.effect))
 }
 
 struct Rows {
@@ -65,19 +82,34 @@ impl DisplayOrder<usize> for Rows {
 
 impl ItemSource<usize> for Rows {}
 
-/// Drops a pick that no longer matches the document. It also runs every frame while the pane is
-/// hidden: once outdated a pick is gone, and going back to the same object selection must not
+/// Brings the pick up to date with the document: moved rows are followed (Move, Undo, Redo, from
+/// anywhere), and a pick that no longer matches is dropped. It also runs every frame while the pane
+/// is hidden: once outdated a pick is gone, and going back to the same object selection must not
 /// revive it.
 pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
-    let Some(p) = &app.anim_pane.picked else { return };
-    let current = app.session.active().is_some_and(|st| {
-        st.uid == p.doc
-            && st.selection.slide == p.slide
-            && st.selection.shapes == p.shapes
-            && st.current_slide().is_some_and(|s| effect_ids(&s.animations) == p.effects)
-    });
-    if !current {
-        app.anim_pane.picked = None;
+    let Some(p) = &mut app.anim_pane.picked else { return };
+    let anims = app
+        .session
+        .active()
+        .filter(|st| st.uid == p.doc && st.selection.slide == p.slide && st.selection.shapes == p.shapes)
+        .and_then(|st| st.current_slide())
+        .map(|s| &s.animations);
+    match anims {
+        Some(anims) if *anims == p.anims => {}
+        Some(anims) => {
+            if let Some(to) = reordered(&p.anims, anims) {
+                let row = |i: usize| to.get(i).copied();
+                p.rows.items = p.rows.items.iter().filter_map(|&i| row(i)).collect();
+                p.rows.items.sort_unstable();
+                p.rows.lead = p.rows.lead.and_then(row);
+                p.rows.anchor = p.rows.anchor.and_then(row);
+            } else if !same_rows(&p.anims, anims) {
+                app.anim_pane.picked = None;
+                return;
+            }
+            p.anims.clone_from(anims);
+        }
+        None => app.anim_pane.picked = None,
     }
 }
 
@@ -282,7 +314,7 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: S
     run(app, "edit.select", json!({"ids": ids}));
     let Some(st) = app.session.active() else { return };
     let shapes = st.selection.shapes.clone();
-    app.anim_pane.picked = Some(Picked { doc, slide, effects: effect_ids(anims), shapes, rows });
+    app.anim_pane.picked = Some(Picked { doc, slide, anims: anims.to_vec(), shapes, rows });
 }
 
 /// Moves the effect in row `from` to row `to` and leaves it, alone, picked.

@@ -426,3 +426,36 @@ fn ctrl_clicking_away_the_last_pick_during_a_text_edit_leaves_no_shape_selected(
     assert!(selection.text.is_none() && selection.shapes.is_empty());
     assert!(h.state().session.anim_painter.is_none());
 }
+
+#[test]
+fn the_pick_follows_one_of_two_like_effects_through_move_and_undo() {
+    let mut h = harness();
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    // Two fades on one shape, told apart only by their duration.
+    h.state_mut().session.execute("animation.remove", &json!({"index": 1})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "fade", "ids": [first], "duration": 500})).unwrap();
+    h.run_steps(2);
+    let durations = |h: &Harness<'_, SlideApp>| -> Vec<u32> {
+        h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.duration_ms).collect()
+    };
+    click_row(&mut h, 2, PRIMARY);
+    click_row(&mut h, 2, egui::PointerButton::Secondary);
+    h.get_by_label("Move Up").click();
+    h.run_steps(3);
+    assert_eq!(durations(&h), [500, 1000]);
+    undo(&mut h);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(durations(&h), [1000], "the moved fade, back in its old row");
+
+    // A move from elsewhere, then its redo, then a new time: the pick stays on the same effect.
+    undo(&mut h);
+    click_row(&mut h, 1, PRIMARY);
+    for (command, params) in [("animation.move", json!({"index": 0, "to": 1})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
+        h.state_mut().session.execute(command, &params).unwrap();
+        h.run_steps(2);
+    }
+    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": 700})).unwrap();
+    h.run_steps(2);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(durations(&h), [500]);
+}
