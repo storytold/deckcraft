@@ -51,6 +51,13 @@ impl From<deckcraft_anim::AnimState> for ShapeState {
     }
 }
 
+impl From<deckcraft_anim::ShapeFrame> for ShapeState {
+    /// The show's per-shape state ([`deckcraft_anim::state_for`]) as the renderer takes it.
+    fn from(f: deckcraft_anim::ShapeFrame) -> Self {
+        ShapeState { paras: f.paras.into_iter().map(|(p, a)| (p, ParaState::from(a))).collect(), ..ShapeState::from(f.state) }
+    }
+}
+
 /// Animation state of one paragraph, relative to its shape.
 #[derive(Clone, Copy, Debug)]
 pub struct ParaState {

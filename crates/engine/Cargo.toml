@@ -23,6 +23,7 @@ deckcraft-format = { workspace = true }
 deckcraft-pptx = { workspace = true }
 deckcraft-ppt = { workspace = true }
 deckcraft-media = { workspace = true }
+deckcraft-anim = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 i_overlay = { workspace = true }
@@ -33,7 +34,6 @@ chrono = { workspace = true }
 unicode-properties = { workspace = true }
 
 [dev-dependencies]
-deckcraft-anim = { workspace = true }
 memory-stats = "1.2.0"
 zip = { workspace = true }
 craft-metafile = { workspace = true, features = ["write"] }

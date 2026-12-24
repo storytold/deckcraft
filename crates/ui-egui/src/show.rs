@@ -7,7 +7,7 @@ use craft::behavior::kurbo::{Point, Size};
 use deckcraft_anim::{Click, HitShape, Layer, LinkJump, ShowAction, ShowState, Source, StepStamp, Timeline, TriggerPlay};
 use deckcraft_model::text::Hyperlink;
 use deckcraft_model::{Presentation, ShapeId};
-use deckcraft_render::{ParaState, PlacedLink, PlacedShape, RenderOpts, ShapeState};
+use deckcraft_render::{PlacedLink, PlacedShape, RenderOpts, ShapeState};
 use egui::{Color32, Mesh, Rect, Ui, pos2, vec2};
 use serde_json::json;
 
@@ -592,12 +592,9 @@ impl Show {
     }
 }
 
+/// The show's per-shape state ([`deckcraft_anim::state_for`]) as the renderer takes it.
 fn state_for(tl: &Timeline, id: ShapeId, step: usize, t: f64, plays: &[TriggerPlay], stamps: &[StepStamp]) -> ShapeState {
-    let a = tl.state_ordered(id, None, step, t, plays, stamps);
-    ShapeState {
-        paras: tl.paragraph_targets(id).into_iter().map(|p| (p, ParaState::from(tl.state_ordered(id, Some(p), step, t, plays, stamps)))).collect(),
-        ..ShapeState::from(a)
-    }
+    ShapeState::from(deckcraft_anim::state_for(tl, id, step, t, plays, stamps))
 }
 
 /// Whether starting the show takes the whole screen. Reading view and "Browsed by an individual (window)" stay in the window.
