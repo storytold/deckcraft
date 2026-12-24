@@ -107,8 +107,8 @@ impl Default for MediaHost {
     }
 }
 
-fn key(doc_uid: u64, id: ShapeId) -> u64 {
-    ((doc_uid & 0xffff_ffff) << 32) | id.0 as u64
+fn key(doc_uid: u64, id: ShapeId) -> u128 {
+    (u128::from(doc_uid) << 32) | u128::from(id.0)
 }
 
 impl MediaHost {
@@ -491,7 +491,7 @@ impl MediaHost {
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
     /// UI phase: a hidden window accumulates no texture uploads and catches up when it appears.
     pub fn sync_video_textures(&mut self, ctx: &egui::Context) {
-        let store = TextureStore::<u64>::in_context(ctx, "deckcraft.media-frames", TextureStoreOptions::frames());
+        let store = TextureStore::<u128>::in_context(ctx, "deckcraft.media-frames", TextureStoreOptions::frames());
         for ((doc, id), v) in &mut self.videos {
             let Some(st) = self.player.status(key(*doc, *id)) else { continue };
             let Some(feed) = v.feed.as_mut() else { continue };
@@ -504,7 +504,7 @@ impl MediaHost {
                 v.frame = Some(f);
             }
         }
-        let live: HashSet<u64> = self.videos.keys().map(|(doc, id)| key(*doc, *id)).collect();
+        let live: HashSet<u128> = self.videos.keys().map(|(doc, id)| key(*doc, *id)).collect();
         store.retain(ctx, |id| live.contains(id));
     }
 

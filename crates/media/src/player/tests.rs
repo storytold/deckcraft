@@ -130,7 +130,7 @@ fn audible(duration: f64) -> VoiceSpec {
 }
 
 /// First mixed sample of voice `key`, after its audio has decoded.
-fn first_sample(p: &Player, key: u64) -> f32 {
+fn first_sample(p: &Player, key: u128) -> f32 {
     assert!(p.wait_loaded(key, std::time::Duration::from_secs(5)), "decode");
     let mut buf = vec![0.0f32; 4];
     p.render(&mut buf, 1, 8_000);
@@ -208,7 +208,7 @@ impl Flaky {
     }
 }
 
-fn pos(p: &Player, key: u64) -> f64 {
+fn pos(p: &Player, key: u128) -> f64 {
     p.status(key).map(|s| s.position).unwrap_or(-1.0)
 }
 

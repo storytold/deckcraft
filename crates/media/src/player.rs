@@ -116,7 +116,7 @@ struct CachedAudio {
 }
 
 struct Voice {
-    key: u64,
+    key: u128,
     /// Identity of the bytes this voice is playing. A different key replaces `audio`.
     media_key: u64,
     audio: Option<Slot>,
@@ -325,7 +325,7 @@ impl Player {
     /// Play voice `key` (a shape) from `from` seconds (default: the trimmed start). Resumes a
     /// paused voice when `from` is `None` and `media_key` is unchanged. A different `media_key`
     /// replaces the decoded audio and starts the new clip (at `from`, or at its start).
-    pub fn play(&mut self, key: u64, media_key: u64, bytes: &Bytes, spec: VoiceSpec, from: Option<f64>) {
+    pub fn play(&mut self, key: u128, media_key: u64, bytes: &Bytes, spec: VoiceSpec, from: Option<f64>) {
         let audio = spec.audio.then(|| self.slot(media_key, bytes));
         self.with(|m| {
             if let Some(v) = m.voices.iter_mut().find(|v| v.key == key) {
@@ -382,7 +382,7 @@ impl Player {
         }
     }
 
-    pub fn pause(&mut self, key: u64) {
+    pub fn pause(&mut self, key: u128) {
         self.with(|m| {
             if let Some(v) = m.voices.iter_mut().find(|v| v.key == key && v.state == PlayState::Playing) {
                 v.state = PlayState::Paused;
@@ -391,7 +391,7 @@ impl Player {
     }
 
     /// Remove voice `key`.
-    pub fn stop(&mut self, key: u64) {
+    pub fn stop(&mut self, key: u128) {
         self.with(|m| m.voices.retain(|v| v.key != key));
     }
 
@@ -400,7 +400,7 @@ impl Player {
     }
 
     /// Move voice `key` to `t` seconds (clamped to its played range).
-    pub fn seek(&mut self, key: u64, t: f64) {
+    pub fn seek(&mut self, key: u128, t: f64) {
         self.with(|m| {
             if let Some(v) = m.voices.iter_mut().find(|v| v.key == key) {
                 let (s, e) = v.spec.clip.range(v.duration());
@@ -412,7 +412,7 @@ impl Player {
         });
     }
 
-    pub fn status(&self, key: u64) -> Option<VoiceStatus> {
+    pub fn status(&self, key: u128) -> Option<VoiceStatus> {
         self.with(|m| {
             m.voices.iter().find(|v| v.key == key).map(|v| VoiceStatus {
                 state: if v.state == PlayState::Playing && v.loading() { PlayState::Loading } else { v.state },
@@ -424,7 +424,7 @@ impl Player {
     }
 
     /// Keys of all voices (playing, paused or ended).
-    pub fn keys(&self) -> Vec<u64> {
+    pub fn keys(&self) -> Vec<u128> {
         self.with(|m| m.voices.iter().map(|v| v.key).collect())
     }
 
@@ -506,7 +506,7 @@ impl Player {
     }
 
     /// Block until voice `key`'s audio has decoded (tests, offline rendering).
-    pub fn wait_loaded(&self, key: u64, timeout: std::time::Duration) -> bool {
+    pub fn wait_loaded(&self, key: u128, timeout: std::time::Duration) -> bool {
         let slot = self.with(|m| m.voices.iter().find(|v| v.key == key).and_then(|v| v.audio.clone()));
         let Some(slot) = slot else { return true };
         let t0 = web_now();
