@@ -117,29 +117,36 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let visible = visible_region(space.view.visible(), scale);
     // A live camera frame replaces the Cameo's placeholder in the base picture; the preview
     // layer paints the frame (with the picture's opacity) over the slide instead.
-    let live_skip: Vec<ShapeId> = if target == Target::Slides && app.camera.preview_on() && app.camera.texture().is_some() {
-        slide
-            .as_deref()
-            .map(|slide| {
-                crate::camera::cameo_boxes(&slide.shapes)
-                    .into_iter()
-                    .filter_map(|(shape, _)| {
-                        let alpha = match &shape.kind {
-                            deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
-                            _ => 1.0,
-                        };
-                        let animated = anim.map_or(1.0, |(timeline, time)| {
-                            let state = crate::preview::shape_state_at(timeline, shape.id, time);
-                            if state.visible { state.opacity } else { 0.0 }
-                        });
-                        (alpha < 1.0 || animated < 1.0).then_some(shape.id)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        vec![]
-    };
+    let mut live_skip: Vec<ShapeId> = Vec::new();
+    if target == Target::Slides
+        && let Some(slide) = slide.as_deref()
+    {
+        if app.camera.preview_on() && app.camera.texture().is_some() {
+            live_skip.extend(crate::camera::cameo_boxes(&slide.shapes).into_iter().filter_map(|(shape, _)| {
+                let alpha = match &shape.kind {
+                    deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
+                    _ => 1.0,
+                };
+                let animated = anim.map_or(1.0, |(timeline, time)| {
+                    let state = crate::preview::shape_state_at(timeline, shape.id, time);
+                    if state.visible { state.opacity } else { 0.0 }
+                });
+                (alpha < 1.0 || animated < 1.0).then_some(shape.id)
+            }));
+        }
+        // A translucent recorded Cameo must not blend its decoded frame over the retained poster.
+        for (id, _, clip) in crate::media::slide_media(&doc, index) {
+            if clip.video
+                && crate::media::is_recorded_cameo(&doc, index, id)
+                && app.media.texture_in(uid, id).is_some()
+                && slide
+                    .shape(id)
+                    .is_some_and(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Picture { fill } if fill.alpha.unwrap_or(1.0) < 1.0))
+            {
+                live_skip.push(id);
+            }
+        }
+    }
     let picture = &mut app.picture;
     let source = picture.source.get_or_insert(Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
     if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
