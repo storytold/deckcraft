@@ -373,8 +373,10 @@ impl SlideApp {
                 .collect();
             intake.sender().dropped(dropped);
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = raw;
+        // Fields other than the slide's take words only, never the invisible text of a copied object.
+        if crate::canvas::text_host::other_field_focused(ctx) {
+            raw.events.retain(|event| !matches!(event, egui::Event::Paste(text) if text == clipboard::TEXTLESS_COPY));
+        }
         embed::before_input(ctx, |output| {
             for fired in &output.fired {
                 self.fire(ctx, fired);

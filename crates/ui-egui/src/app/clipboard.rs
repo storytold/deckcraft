@@ -3,6 +3,11 @@ use super::{SlideApp, Value, json};
 use craft::platform::clipboard::HTML;
 use craft::ui::runtime::commands::{ClipContent, ClipItem, ClipboardHandle};
 
+/// The plain text offered for a copy that has no words (a picture, an empty shape, an untitled
+/// slide): invisible, but not empty. It replaces what was on the system clipboard, and the
+/// platform delivers no Paste for an empty clipboard.
+pub(crate) const TEXTLESS_COPY: &str = "\u{2060}";
+
 /// Whether pasted `text` (and the clipboard's `html`) only name a picture that is on the clipboard
 /// too, as a browser's Copy Image leaves them: the picture's address, perhaps followed by its alt
 /// text, or HTML that is a lone `<img>`. Then Ctrl+V pastes the picture, as PowerPoint does.
@@ -62,17 +67,44 @@ impl SlideApp {
     pub(crate) fn offer_clipboard(&mut self, ctx: &egui::Context, reply: &Value) {
         let text = reply.get("text").and_then(Value::as_str).unwrap_or("");
         let html = reply.get("html").and_then(Value::as_str).filter(|html| !html.is_empty());
-        let items = if self.session.clipboard.slides.is_empty()
+        let items = if text.is_empty() {
+            // Copy at a caret copies nothing and keeps the last copy, which must not be offered again.
+            let caret = self.session.active().is_some_and(|d| d.selection.text.is_some());
+            if caret || !self.copied_textless_objects() {
+                return;
+            }
+            vec![ClipItem::Text(TEXTLESS_COPY.into())]
+        } else if self.session.clipboard.slides.is_empty()
             && let Some(html) = html
         {
             vec![ClipItem::Html(html.into()), ClipItem::Text(text.into())]
-        } else if !text.is_empty() {
-            vec![ClipItem::Text(text.into())]
         } else {
-            return;
+            vec![ClipItem::Text(text.into())]
         };
         if let Err(error) = ClipboardHandle::of(ctx).offer(&items) {
             self.set_status(error.to_string());
+        }
+    }
+
+    /// Whether the last copy made in this window is shapes or slides without any words.
+    fn copied_textless_objects(&self) -> bool {
+        let copied = &self.session.clipboard;
+        copied.plain.is_empty() && !(copied.shapes.is_empty() && copied.slides.is_empty())
+    }
+
+    /// Pastes the objects [`TEXTLESS_COPY`] stands for, when they are this window's current copy.
+    pub(crate) fn paste_textless_copy(&mut self, ctx: &egui::Context) {
+        let clipboard = ClipboardHandle::of(ctx);
+        // Another window offers the same marker, and its objects are not here to paste. A host whose
+        // clipboard cannot be read (the web app) names no formats and cannot tell.
+        let ours = clipboard.holds_ours() || clipboard.formats().is_empty();
+        // At a caret the engine pastes shapes beside the text; slides have no place there.
+        let editing = self.session.active().is_some_and(|d| d.selection.text.is_some());
+        if !ours || !self.copied_textless_objects() || (editing && self.session.clipboard.shapes.is_empty()) {
+            return;
+        }
+        if let Err(error) = self.run("edit.paste", json!({})) {
+            self.set_status(error);
         }
     }
 
@@ -111,6 +143,10 @@ impl SlideApp {
                 Some(text) => Some(text.to_string()),
                 None => clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty()),
             };
+            if text.as_deref() == Some(TEXTLESS_COPY) {
+                self.paste_textless_copy(ctx);
+                return Ok(());
+            }
             let mut params = json!({});
             if let Some(text) = text {
                 params["text"] = json!(text);
@@ -133,7 +169,7 @@ impl SlideApp {
             let clipboard = ClipboardHandle::of(ctx);
             let system = clipboard.read_text().map_err(|e| e.to_string())?.filter(|text| !text.is_empty());
             let text = match system {
-                Some(text) if text != "\u{2060}" => text,
+                Some(text) if text != TEXTLESS_COPY => text,
                 Some(_) => self.session.clipboard.plain.clone(),
                 None if clipboard.formats().iter().all(|mime| mime.starts_with("text/plain")) => self.session.clipboard.plain.clone(),
                 None => String::new(),

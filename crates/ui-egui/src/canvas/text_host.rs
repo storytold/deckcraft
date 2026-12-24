@@ -17,6 +17,8 @@ use deckcraft_model::{edit, text::TextBody};
 use deckcraft_text::{Affinity, Pos, TextLayout};
 use egui::{Rect, Ui};
 
+use crate::app::clipboard::TEXTLESS_COPY;
+
 /// Paragraph boundaries in the editor's character coordinates, including one separator per paragraph pair.
 struct TextOffsets {
     text: String,
@@ -87,11 +89,13 @@ struct EngineTextHost<'a> {
     offsets: TextOffsets,
     frame: Option<(TextLayout, Affine)>,
     error: Option<String>,
+    /// The paste stands for copied objects, which the app pastes once the editor is done.
+    objects_pasted: bool,
 }
 
 impl<'a> EngineTextHost<'a> {
     fn new(session: &'a mut Session, target: TextSel) -> Self {
-        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None };
+        let mut host = Self { session, target, offsets: TextOffsets::new(None), frame: None, error: None, objects_pasted: false };
         host.refresh();
         host
     }
@@ -141,6 +145,10 @@ impl TextEditorHost for EngineTextHost<'_> {
     }
 
     fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
+        if kind == EditKind::Pasted && text == TEXTLESS_COPY {
+            self.objects_pasted = true;
+            return None;
+        }
         let kind = match kind {
             EditKind::Typed => TextReplaceKind::Typed,
             EditKind::Pasted => TextReplaceKind::Pasted,
@@ -380,11 +388,22 @@ fn document_bounds(points: [deckcraft_geom::Point; 4], transform: Affine) -> Rec
     }))
 }
 
+/// Where [`show_editor`] keeps the id of the editor it last showed, and the frame.
+fn shown_key() -> egui::Id {
+    egui::Id::unique("slide-text-editor-shown")
+}
+
+/// Whether a text field other than the slide's own editor has the keyboard (the notes, a dialog's field).
+pub(crate) fn other_field_focused(ctx: &egui::Context) -> bool {
+    let slide = ctx.data(|data| data.get_temp::<(egui::Id, u64)>(shown_key())).map(|(id, _)| id);
+    focus::focused_rec(ctx).is_some_and(|record| record.stop.text && Some(record.stop.id) != slide)
+}
+
 /// Hosts the edited shape or cell while no dialog, palette, File view, opening overlay or other text field owns input.
 /// The editor takes keyboard focus in the first pass it is shown, and again after a pass without it, including
 /// frames in which the canvas was not laid out at all (the File view replaces it).
 pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &CanvasSpace) -> Option<TextEditorOutput> {
-    let shown = egui::Id::unique("slide-text-editor-shown");
+    let shown = shown_key();
     let frame = ui.ctx().cumulative_frame_nr();
     let hosted = ui.data(|data| data.get_temp::<(egui::Id, u64)>(shown)).filter(|(_, at)| at + 1 >= frame).map(|(id, _)| id);
     let blocked = crate::dialogs::modal_open(ui.ctx()) || app.palette_open || app.backstage_open() || app.opening.is_some();
@@ -420,6 +439,7 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
     if output.selection_changed || output.changed {
         host.select(selection);
     }
+    let objects_pasted = host.objects_pasted;
     let error = host.error.take();
     if let Some(error) = error {
         app.set_status(error);
@@ -431,6 +451,9 @@ pub(crate) fn show_editor(app: &mut crate::SlideApp, ui: &mut Ui, space: &Canvas
             }
             Err(error) => app.set_status(error.to_string()),
         }
+    }
+    if objects_pasted {
+        app.paste_textless_copy(ui.ctx());
     }
     Some(output)
 }

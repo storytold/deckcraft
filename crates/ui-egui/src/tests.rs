@@ -885,6 +885,160 @@ fn copy_then_paste_shortcut_duplicates_an_object_without_text() {
     assert!(pasted.text.as_ref().is_none_or(|t| t.text().is_empty()), "a copy of the rectangle, not a text box");
 }
 
+/// #2547, #3074: a picture, an empty text box or an untitled slide put no words on the system
+/// clipboard, so Ctrl+V pasted the words copied before it, or nothing.
+#[test]
+fn copy_then_paste_shortcut_ignores_older_text_on_the_system_clipboard() {
+    let png = deckcraft_engine::cmd::base64_encode(&deckcraft_render::Image { width: 2, height: 2, pixels: vec![255; 16] }.to_png());
+    for copied in ["picture", "empty title", "slide"] {
+        let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+        h.run_steps(2);
+        let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+        match copied {
+            "picture" => h.state_mut().run("insert.picture", json!({"name": "a.png", "data": png})),
+            "empty title" => h.state_mut().run("edit.select", json!({"ids": [title.0]})),
+            _ => h.state_mut().run("edit.selectAll", json!({"scope": "slides"})),
+        }
+        .unwrap();
+        h.run_steps(2);
+        let clipboard = ClipboardHandle::of(&h.ctx);
+        assert_eq!(clipboard.offer(&[ClipItem::Text("older words".into())]).unwrap(), Written::Written);
+        let count = |h: &egui_kittest::Harness<'_, SlideApp>| {
+            let slides = &h.state().session.doc().unwrap().doc.slides;
+            (slides.len(), slides[0].shapes.len())
+        };
+        let (slides, shapes) = count(&h);
+        h.event(egui::Event::Copy);
+        h.run_steps(2);
+        // The platform delivers Ctrl+V as the text it finds, and nothing when there is none.
+        let words = clipboard.read_text().unwrap().unwrap_or_default();
+        assert!(!words.is_empty(), "{copied}: an empty clipboard drops Ctrl+V");
+        h.event(egui::Event::Paste(words));
+        h.run_steps(2);
+
+        assert_eq!(count(&h), if copied == "slide" { (slides + 1, shapes) } else { (slides, shapes + 1) }, "{copied}");
+        let doc = &h.state().session.doc().unwrap().doc;
+        let pasted = doc.slides[0].shapes.last().unwrap();
+        assert_eq!(matches!(pasted.kind, deckcraft_model::ShapeKind::Picture { .. }), copied == "picture", "{copied}");
+        let words: String = doc.slides.iter().flat_map(|s| &s.shapes).filter_map(|s| s.text.as_ref()).map(|t| t.text()).collect();
+        assert_eq!(words, "", "{copied}: no words are pasted");
+    }
+}
+
+/// A copy at a caret copies nothing: it leaves the system clipboard alone, even after an object
+/// without text was copied.
+#[test]
+fn copy_at_a_caret_does_not_offer_the_last_textless_copy_again() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id.0;
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let clipboard = ClipboardHandle::of(&h.ctx);
+    assert_eq!(clipboard.offer(&[ClipItem::Text("other words".into())]).unwrap(), Written::Written);
+    h.state_mut().run("text.edit", json!({"id": title})).unwrap();
+    h.run_steps(1);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    assert_eq!(clipboard.read_text().unwrap().as_deref(), Some("other words"));
+}
+
+/// A shape without text pastes as a shape while a text box is being edited, and its invisible
+/// clipboard text never lands in the words.
+#[test]
+fn a_textless_copy_pasted_at_a_caret_adds_the_shape_and_no_character() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let marker = ClipboardHandle::of(&h.ctx).read_text().unwrap().unwrap();
+    h.state_mut().run("text.edit", json!({"id": title.0})).unwrap();
+    h.run_steps(2);
+    let before = h.state().session.doc().unwrap().doc.slides[0].shapes.len();
+    h.event(egui::Event::Paste(marker));
+    h.run_steps(2);
+    let slide = &h.state().session.doc().unwrap().doc.slides[0];
+    assert_eq!(slide.shape(title).unwrap().text.as_ref().unwrap().text(), "");
+    assert_eq!(slide.shapes.len(), before + 1);
+}
+
+/// The speaker notes take words only, so a copied shape without text leaves them as they are.
+#[test]
+fn a_textless_copy_pasted_in_the_notes_adds_no_character() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let marker = ClipboardHandle::of(&h.ctx).read_text().unwrap().unwrap();
+    let before = h.state().session.doc().unwrap().doc.slides.clone();
+    h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, "Notes").click();
+    h.run_steps(2);
+    h.event(egui::Event::Paste(marker));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides, before);
+    h.event(egui::Event::Paste("words".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().doc.slides[0].notes_text(), "words", "the notes had the keyboard");
+}
+
+/// A marker another window put on the clipboard does not paste this window's older copy.
+#[test]
+fn another_windows_textless_copy_pastes_nothing_here() {
+    use craft::platform::clipboard::{Clipboard, ClipboardBackend, ClipboardError, ClipboardImage, Flavor};
+    /// A clipboard whose last write was another process's once `taken` is set.
+    struct Shared(craft::platform::clipboard::MemoryClipboard, Arc<std::sync::atomic::AtomicBool>);
+    impl ClipboardBackend for Shared {
+        fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
+            self.0.write(flavors)
+        }
+        fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {
+            self.0.read(mimes, limit)
+        }
+        fn read_image(&mut self, limit: u64) -> Result<Option<ClipboardImage>, ClipboardError> {
+            self.0.read_image(limit)
+        }
+        fn read_files(&mut self, limit: usize) -> Result<Option<Vec<std::path::PathBuf>>, ClipboardError> {
+            self.0.read_files(limit)
+        }
+        fn has(&mut self, mimes: &[&str]) -> bool {
+            self.0.has(mimes)
+        }
+        fn formats(&mut self) -> Vec<String> {
+            self.0.formats()
+        }
+        fn owns(&mut self) -> Option<bool> {
+            Some(!self.1.load(std::sync::atomic::Ordering::Relaxed))
+        }
+    }
+    let taken = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let shared = Shared(Default::default(), taken.clone());
+    let builder = egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0));
+    let mut h = crate::test_harness::harness_with(Session::with_new(), Services::default(), builder, |platform| {
+        platform.install = craft::ui::runtime::InstallSpec::new(Default::default(), Arc::new(craft::window::system::SystemWindows))
+            .app_id("deckcraft")
+            .clipboard(Clipboard::new(shared));
+    });
+    h.run_steps(2);
+    h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap();
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let marker = ClipboardHandle::of(&h.ctx).read_text().unwrap().unwrap();
+    let count = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.doc().unwrap().doc.slides[0].shapes.len();
+    let before = count(&h);
+    taken.store(true, std::sync::atomic::Ordering::Relaxed);
+    h.event(egui::Event::Paste(marker.clone()));
+    h.run_steps(2);
+    assert_eq!(count(&h), before);
+    taken.store(false, std::sync::atomic::Ordering::Relaxed);
+    h.event(egui::Event::Paste(marker));
+    h.run_steps(2);
+    assert_eq!(count(&h), before + 1, "its own copy does");
+}
+
 /// #188: Ctrl/Cmd+A with the slide thumbnail pane focused selects every slide; with the
 /// canvas focused it still selects shapes.
 #[test]
