@@ -1,3 +1,5 @@
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
+
 use super::autocorrect::autocorrect;
 use super::layout::{ctx_for, pos_param};
 use super::{
@@ -96,14 +98,13 @@ pub(super) fn replace_selection(s: &mut Session, text: &str, props: Option<RunPr
     edit_text(s, |body, t| {
         let (a, b) = t.ordered();
         let at = ed::delete(body, a, b);
-        let props = match props.clone() {
-            Some(p) => Some(p),
+        let c = match props.clone() {
+            Some(p) => ed::insert(body, at, text, Some(p)),
             None => {
                 let base = if a != b { Some(ed::props_at(body, at)) } else { unlinked_at_link_end(body, at) };
-                apply_typed_lang(body, at, text, base)
+                insert_with_typed_lang(body, at, text, base)
             }
         };
-        let c = ed::insert(body, at, text, props);
         t.anchor = c;
         t.caret = c;
         let last = body.paragraphs.len().saturating_sub(1);
@@ -164,44 +165,108 @@ fn is_arabic_char(c: char) -> bool {
     )
 }
 
-fn script_presence(text: &str) -> (bool, bool, bool) {
-    let (mut has_he, mut has_ar, mut has_ltr) = (false, false, false);
-    for c in text.chars() {
-        if is_hebrew_char(c) {
-            has_he = true;
-        } else if is_arabic_char(c) {
-            has_ar = true;
-        } else if c.is_alphabetic() && !deckcraft_model::bidi::is_rtl_script(c) {
-            has_ltr = true;
-        }
-    }
-    (has_he, has_ar, has_ltr)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypedScript {
+    Hebrew,
+    Arabic,
+    Ltr,
 }
 
-/// Tag newly entered Hebrew/Arabic text with `he-IL`/`ar-SA` (matching PowerPoint's keyboard
-/// tagging) so `deckcraft_text::bidi::levels_lang` resolves neutral spaces and punctuation such
-/// as en dashes with the surrounding right-to-left text (#3174). Existing matching RTL language
-/// tags are preserved, neutral-only input inherits the run's language, and strong left-to-right
-/// input clears an auto-applied `he-IL`/`ar-SA` tag.
-pub(super) fn apply_typed_lang(body: &TextBody, at: Pos, text: &str, props: Option<RunProps>) -> Option<RunProps> {
-    let flags = script_presence(text);
-    if flags == (false, false, false) {
-        return props;
+fn char_script(c: char) -> Option<TypedScript> {
+    // Only strong letter characters should determine script tagging: digits (including
+    // Arabic-Indic U+0660..=U+0669 and Extended Arabic-Indic U+06F0..=U+06F9), marks, and
+    // punctuation stay neutral.
+    if c.general_category_group() != GeneralCategoryGroup::Letter {
+        return None;
     }
-    let mut out = props.unwrap_or_else(|| ed::props_at(body, at));
-    let primary = out.lang.as_deref().map(primary_lang);
-    let next = match flags {
-        (true, false, false) if !matches!(primary.as_deref(), Some("he" | "iw" | "yi" | "ji")) => Some(Some("he-IL".to_string())),
-        (false, true, false) if !matches!(primary.as_deref(), Some("ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb")) => {
+    if is_hebrew_char(c) {
+        Some(TypedScript::Hebrew)
+    } else if is_arabic_char(c) {
+        Some(TypedScript::Arabic)
+    } else if !deckcraft_model::bidi::is_rtl_script(c) {
+        Some(TypedScript::Ltr)
+    } else {
+        None
+    }
+}
+
+fn lang_for_script(script: TypedScript, current: Option<&str>) -> Option<Option<String>> {
+    let primary = current.map(primary_lang);
+    match script {
+        TypedScript::Hebrew if !matches!(primary.as_deref(), Some("he" | "iw" | "yi" | "ji")) => Some(Some("he-IL".to_string())),
+        TypedScript::Arabic if !matches!(primary.as_deref(), Some("ar" | "fa" | "ur" | "ps" | "sd" | "ug" | "ckb")) => {
             Some(Some("ar-SA".to_string()))
         }
-        (false, false, true) if matches!(out.lang.as_deref(), Some("he-IL" | "ar-SA")) => Some(None),
+        TypedScript::Ltr if matches!(current, Some("he-IL" | "ar-SA")) => Some(None),
         _ => None,
-    };
-    if let Some(lang) = next {
-        out.lang = lang;
     }
-    Some(out)
+}
+
+fn script_segments(text: &str) -> Vec<(&str, Option<TypedScript>)> {
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut cur: Option<TypedScript> = None;
+    for (idx, c) in text.char_indices() {
+        let Some(sc) = char_script(c) else { continue };
+        match cur {
+            None => {
+                if idx > start
+                    && let Some(prefix) = text.get(start..idx)
+                {
+                    out.push((prefix, None));
+                    start = idx;
+                }
+                cur = Some(sc);
+            }
+            Some(prev) if prev != sc => {
+                if let Some(seg) = text.get(start..idx) {
+                    out.push((seg, Some(prev)));
+                }
+                start = idx;
+                cur = Some(sc);
+            }
+            Some(_) => {}
+        }
+    }
+    if start < text.len()
+        && let Some(tail) = text.get(start..)
+    {
+        out.push((tail, cur));
+    }
+    out
+}
+
+/// Insert `text` at `at`, tagging newly entered Hebrew/Arabic text with `he-IL`/`ar-SA`
+/// (matching PowerPoint's keyboard tagging) so `deckcraft_text::bidi::levels_lang` resolves
+/// neutral spaces and punctuation such as en dashes with the surrounding right-to-left text
+/// (#3174). Existing matching RTL language tags are preserved, digit-only and neutral-only
+/// input inherits the run's language, strong left-to-right input clears an auto-applied
+/// `he-IL`/`ar-SA` tag, and mixed-script inserts are split into per-script segments.
+pub(super) fn insert_with_typed_lang(body: &mut TextBody, at: Pos, text: &str, base: Option<RunProps>) -> Pos {
+    let segments = script_segments(text);
+    let mut scripts = segments.iter().filter_map(|(_, sc)| *sc);
+    let Some(first) = scripts.next() else {
+        return ed::insert(body, at, text, base);
+    };
+    if scripts.next().is_none() {
+        let mut props = base.unwrap_or_else(|| ed::props_at(body, at));
+        if let Some(lang) = lang_for_script(first, props.lang.as_deref()) {
+            props.lang = lang;
+        }
+        return ed::insert(body, at, text, Some(props));
+    }
+    let base_props = base.unwrap_or_else(|| ed::props_at(body, at));
+    let mut pos = at;
+    for (seg, sc) in segments {
+        let mut props = base_props.clone();
+        if let Some(sc) = sc
+            && let Some(lang) = lang_for_script(sc, base_props.lang.as_deref())
+        {
+            props.lang = lang;
+        }
+        pos = ed::insert(body, pos, seg, Some(props));
+    }
+    pos
 }
 
 /// A paragraph with no direction of its own whose first strong character is right-to-left

@@ -3131,6 +3131,72 @@ fn typing_latin_after_hebrew_clears_auto_rtl_language_tag() {
 }
 
 #[test]
+fn digit_only_arabic_indic_input_keeps_inherited_language() {
+    let mut s = session();
+    let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    s.execute("format.language", &json!({"lang": "en-US"})).unwrap();
+    s.execute("text.insert", &json!({"text": "۱۲ – ۳۴"})).unwrap();
+    let st = s.doc().unwrap();
+    let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    assert_eq!(para.runs[0].props.lang.as_deref(), Some("en-US"));
+    // Also check standard Arabic-Indic digits (U+0660..=U+0669) in an untagged box.
+    let id2 = s.execute("insert.textBox", &json!({"rect": [10, 120, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id2})).unwrap();
+    s.execute("text.insert", &json!({"text": "١٢ – ٣٤"})).unwrap();
+    let st = s.doc().unwrap();
+    let para2 = &st.shape(deckcraft_model::ShapeId(id2 as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    assert_eq!(para2.runs[0].props.lang, None);
+}
+
+#[test]
+fn mixed_script_insert_splits_runs_by_script() {
+    let mut s = session();
+    let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    s.execute("format.rtl", &json!({"on": true})).unwrap();
+    s.execute("text.insert", &json!({"text": "שלום "})).unwrap();
+    s.execute("text.insert", &json!({"text": "Hello. עולם"})).unwrap();
+    let st = s.doc().unwrap();
+    let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let runs: Vec<(&str, Option<&str>)> = para.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
+    assert_eq!(runs, vec![("שלום ", Some("he-IL")), ("Hello. ", None), ("עולם", Some("he-IL"))]);
+    // Check leading neutrals before LTR keep the preceding Hebrew run's language.
+    let id2 = s.execute("insert.textBox", &json!({"rect": [10, 120, 400, 100], "text": ""})).unwrap()["id"].as_u64().unwrap();
+    s.execute("text.edit", &json!({"id": id2})).unwrap();
+    s.execute("text.insert", &json!({"text": "שלום"})).unwrap();
+    s.execute("text.insert", &json!({"text": " – Hello"})).unwrap();
+    let st = s.doc().unwrap();
+    let para2 = &st.shape(deckcraft_model::ShapeId(id2 as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let runs2: Vec<(&str, Option<&str>)> = para2.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
+    assert_eq!(runs2, vec![("שלום – ", Some("he-IL")), ("Hello", None)]);
+}
+
+#[test]
+fn ime_composition_uses_original_insertion_context_across_updates() {
+    let mut s = session();
+    let id = s.execute("insert.textBox", &json!({"rect": [10, 10, 400, 100], "text": "en "})).unwrap()["id"].as_u64().unwrap();
+    s.execute("format.language", &json!({"lang": "en-US"})).unwrap();
+    s.execute("text.edit", &json!({"id": id, "at": [0, 3]})).unwrap();
+    // Preview Hebrew, replace with Latin, then commit neutral dash: must stay en-US (not leak he-IL).
+    s.execute("text.compose", &json!({"text": "ש"})).unwrap();
+    s.execute("text.compose", &json!({"text": "a"})).unwrap();
+    s.execute("text.commit", &json!({"text": "–"})).unwrap();
+    let st = s.doc().unwrap();
+    let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let runs: Vec<(&str, Option<&str>)> = para.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
+    assert_eq!(runs, vec![("en –", Some("en-US"))]);
+
+    // Preview Hebrew, then commit mixed text at an en-US insertion point: matches text.insert.
+    s.execute("text.compose", &json!({"text": "ש"})).unwrap();
+    s.execute("text.commit", &json!({"text": " Hello שלום"})).unwrap();
+    let st = s.doc().unwrap();
+    let para = &st.shape(deckcraft_model::ShapeId(id as u32)).unwrap().text.as_ref().unwrap().paragraphs[0];
+    let runs: Vec<(&str, Option<&str>)> = para.runs.iter().map(|r| (r.text.as_str(), r.props.lang.as_deref())).collect();
+    assert_eq!(runs, vec![("en – Hello ", Some("en-US")), ("שלום", Some("he-IL"))]);
+}
+
+#[test]
 fn header_footer_fixed_date_is_the_slides_own_text() {
     use deckcraft_model::text::RunKind;
     let mut s = session();
