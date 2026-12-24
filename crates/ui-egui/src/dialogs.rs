@@ -345,9 +345,10 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
         return None;
     }
     if app.subtitles.dialog_open && matches!(method, "ui.dialog.close" | "ui.dialog.cancel") {
-        let named = params.get("dialog").and_then(Value::as_str);
-        let no_host_dialog =
-            matches!(named, None | Some("top")) && WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top().is_none());
+        let dialog_param = params.get("dialog");
+        let named = dialog_param.and_then(Value::as_str);
+        let omitted_or_top = dialog_param.is_none() || named == Some("top");
+        let no_host_dialog = omitted_or_top && WindowDialogs::of(ctx, &WindowKey::main()).with(|host| host.stack().top().is_none());
         if named == Some("subtitles") || no_host_dialog {
             // Only Cancel restores provider settings; Close must leave a pending grant alone.
             if method == "ui.dialog.cancel" {

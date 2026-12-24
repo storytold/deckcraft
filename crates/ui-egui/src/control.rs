@@ -457,7 +457,7 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         if deckcraft_engine::file_access::current().is_some() {
             // The screenshot is painted later, on an ordinary desktop pass; hide path labels a
             // confined recipient must not receive from that capture.
-            app.redact_model_path = true;
+            app.redact_model_path.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
@@ -545,6 +545,10 @@ fn write_capture(app: &SlideApp, path: &Path, bytes: &[u8]) -> Result<bool, craf
 /// Writes through the installed host while the library owns encoding and reply settlement.
 pub(crate) fn finish_captures(app: &SlideApp, channel: &mut ControlChannel, finished: Vec<Finished>) {
     channel.finish_captures(finished, &mut |path, bytes| write_capture(app, Path::new(path), bytes).map(|_| ()).map_err(|error| error.to_string()));
+    // Redaction lasts only while a confined capture is still being painted/written.
+    if !channel.captures.any_pending() && !channel.captures.any_unissued() {
+        app.redact_model_path.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 fn window_target(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Result<(egui::ViewportId, Value), String> {

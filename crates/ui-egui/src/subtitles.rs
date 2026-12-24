@@ -175,6 +175,7 @@ impl Subtitles {
     /// hashed off the UI thread, and the state stays unverified until the result arrives.
     pub fn ensure_checked(&mut self) {
         let current = file_access::current();
+        let preserve_explicit = self.explicit_check;
         // A Check Again result is fresher than any later automatic re-discovery, but the scope
         // marker still advances so a later automatic pass uses the current grant.
         if self.explicit_check {
@@ -213,12 +214,18 @@ impl Subtitles {
             self.discovery_confined = current.is_some();
             self.discovery_grant = current.clone();
             self.verify_off_thread(dir);
+            if preserve_explicit {
+                self.explicit_check = true;
+            }
             return;
         }
         self.locate();
         if self.model.state != ModelState::Absent {
             let dir = self.model.dir.clone().unwrap_or_else(|| self.install_dir.clone());
             self.verify_off_thread(dir);
+        }
+        if preserve_explicit {
+            self.explicit_check = true;
         }
     }
 
@@ -571,6 +578,8 @@ impl Subtitles {
         });
         match spawned {
             Ok(_) => {
+                // A new explicit download supersedes an earlier cancellation's suppression.
+                self.suppress_retry = false;
                 self.download_error = None;
                 self.download = Some(DownloadJob {
                     rx,

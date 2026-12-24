@@ -143,7 +143,7 @@ impl SlideApp {
             control,
             control_roots: None,
             agent_input: None,
-            redact_model_path: false,
+            redact_model_path: std::sync::atomic::AtomicBool::new(false),
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             autosave: None,

@@ -652,10 +652,16 @@ fn a_cancelled_completed_download_keeps_the_chosen_folder() {
     std::fs::create_dir_all(&chosen).expect("chosen folder");
     let mut subs = Subtitles::default();
     subs.adopt_dir(chosen.clone());
+    let settings = on(SubtitleSettings::default());
+    let verify_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while subs.is_verifying() && std::time::Instant::now() < verify_deadline {
+        let _ = subs.sync(&settings, false);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!subs.is_verifying(), "the chosen-folder verification finishes before the download starts");
     let hook: crate::services::ModelDownloadFn = Arc::new(|_, _, _| Ok(()));
     subs.begin_download(hook);
     subs.cancel_download();
-    let settings = on(SubtitleSettings::default());
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while subs.download.is_some() && std::time::Instant::now() < deadline {
         let _ = subs.sync(&settings, false);
