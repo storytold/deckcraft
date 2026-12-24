@@ -213,13 +213,16 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     let ends: Vec<usize> = (1..=new.len())
         .filter(|&i| new.get(i - 1).is_some_and(|c| !separator(*c)) && new.get(i).is_none_or(|c| separator(*c) || word_start(new, i)))
         .collect();
-    // Each run of words as (from, to, common letters, edit distance, letters), up to 4 times as long.
+    // Each run of words as (from, to, common letters, edit distance, letters), up to 4 times as long. Swapping two neighbouring letters is one edit.
     let scan = |seen: &mut dyn FnMut(usize, usize, usize, usize, usize)| {
         for (w, &from) in starts.iter().enumerate() {
             // common[k]: the longest common subsequence of old[..k] and the words from `from` on;
             // edits[k]: their edit distance.
-            let mut common = vec![0; old.len() + 1];
+            let mut common = vec![0usize; old.len() + 1];
             let mut edits: Vec<usize> = (0..=old.len()).collect();
+            // The distances one letter back, for swapped letters, and room for the next ones.
+            let (mut earlier, mut next) = (edits.clone(), edits.clone());
+            let mut last = None;
             let (mut at, mut length) = (from, 0);
             for &to in ends.iter().skip(w) {
                 for c in letters(new.get(at..to).unwrap_or_default()) {
@@ -231,16 +234,29 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
                         (diagonal, left) = (up, *cell);
                     }
                     length += 1;
-                    let (mut diagonal, mut left) = (length - 1, length);
-                    for (k, cell) in old.iter().zip(edits.iter_mut().skip(1)) {
-                        let up = *cell;
-                        *cell = (diagonal + usize::from(*k != c)).min(up + 1).min(left + 1);
-                        (diagonal, left) = (up, *cell);
+                    let mut left = length;
+                    if let Some(first) = next.first_mut() {
+                        *first = left;
                     }
+                    for (i, ((k, pair), cell)) in old.iter().zip(edits.windows(2)).zip(next.iter_mut().skip(1)).enumerate() {
+                        let &[diagonal, up] = pair else { continue };
+                        left = (diagonal + usize::from(*k != c)).min(up + 1).min(left + 1);
+                        if let Some(j) = i.checked_sub(1)
+                            && last == Some(*k)
+                            && old.get(j) == Some(&c)
+                        {
+                            left = left.min(earlier.get(j).map_or(left, |d| d + 1));
+                        }
+                        *cell = left;
+                    }
+                    std::mem::swap(&mut earlier, &mut edits);
+                    std::mem::swap(&mut edits, &mut next);
+                    last = Some(c);
                 }
                 at = to;
+                let total = common.last().copied().unwrap_or_default();
                 let distance = if length == 0 { old.len() } else { edits.last().copied().unwrap_or_default() };
-                seen(from, to, common.last().copied().unwrap_or_default(), distance, length);
+                seen(from, to, total, distance, length);
                 if length > 4 * old.len() {
                     break;
                 }
@@ -514,6 +530,13 @@ mod tests {
             ("User guide", "User nice day", "User ........"),
         ];
         for (old, new, kept) in cases {
+            assert_eq!(linked(old, new), kept, "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_swapped_letter_word_is_a_rival() {
+        for (old, new, kept) in [("see page", "see pgae pages", "see .........."), ("our page", "our pgae and pages", "our ..............")] {
             assert_eq!(linked(old, new), kept, "{old} -> {new}");
         }
     }
