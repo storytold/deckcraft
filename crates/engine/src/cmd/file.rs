@@ -957,10 +957,10 @@ fn recovery_open(s: &mut Session, _p: &Value) -> Result<Value> {
 fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {
     let dir = recovery_dir(s)?;
     match p.get("uid").and_then(Value::as_u64) {
-        Some(uid) => crate::recovery::discard(&dir, uid),
+        Some(uid) => crate::recovery::discard(&dir, uid)?,
         None => {
             for (uid, _) in crate::recovery::list(&dir) {
-                crate::recovery::discard(&dir, uid);
+                crate::recovery::discard(&dir, uid)?;
             }
         }
     }
@@ -1053,7 +1053,7 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
     if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc)
         && let Some(dir) = &s.recovery_dir
     {
-        crate::recovery::discard(dir, uid);
+        crate::recovery::discard(dir, uid)?;
     }
     Ok(())
 }

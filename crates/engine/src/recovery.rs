@@ -144,6 +144,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Presentations reopened per start; the rest stay on disk for the next one, so a folder
 /// full of entries can't stall start-up.
 pub const MAX_REOPEN: usize = 32;
+/// Bound failed parsing/takeover work separately, leaving room past a full reopen quota.
+const MAX_FAILED_REOPEN: usize = MAX_REOPEN * 4;
 /// Largest entry read back.
 const MAX_ENTRY_BYTES: u64 = 2 << 30;
 const MAX_META_BYTES: u64 = 8 << 20;
@@ -213,11 +215,17 @@ fn now_secs() -> u64 {
 }
 
 /// Remove a presentation's recovery entry (it was saved or closed).
-pub fn discard(dir: &Path, uid: u64) {
+pub fn discard(dir: &Path, uid: u64) -> Result<()> {
     let (d, m) = files(dir, uid);
-    let _ = std::fs::remove_file(d);
-    let _ = std::fs::remove_file(m);
-    let _ = std::fs::remove_file(repair_path(dir, uid));
+    // Keep ownership and loss evidence until the checkpoint is confirmed absent.
+    for path in [d, m, repair_path(dir, uid)] {
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(EngineError::Other(format!("Could not remove recovery entry {}: {e}", path.display()))),
+        }
+    }
+    Ok(())
 }
 
 /// Write entries for the unsaved presentations (and drop those of saved ones). Returns how many
@@ -232,19 +240,29 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
     builder.create(dir).map_err(|e| EngineError::Other(format!("{}: {e}", dir.display())))?;
     claim_dir(dir)?;
     let mut n = 0;
+    let mut failures = Vec::new();
     for d in s.documents() {
-        if !d.is_dirty() {
-            discard(dir, d.uid);
-            continue;
+        let result = (|| {
+            if !d.is_dirty() {
+                return discard(dir, d.uid);
+            }
+            let (doc, meta) = files(dir, d.uid);
+            let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id()});
+            let metadata = json_bytes(&m, MAX_OWNER_META_BYTES)?;
+            let bytes = deckcraft_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
+            write_repair_record(dir, d.uid, &d.recovery_damage)?;
+            // Publish readable ownership before a new checkpoint can become discoverable.
+            write_atomic(&meta, &metadata)?;
+            write_atomic(&doc, &bytes)?;
+            n += 1;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            failures.push(format!("{}: {error}", d.title()));
         }
-        let (doc, meta) = files(dir, d.uid);
-        let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id()});
-        let metadata = json_bytes(&m, MAX_OWNER_META_BYTES)?;
-        write_repair_record(dir, d.uid, &d.recovery_damage)?;
-        let bytes = deckcraft_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
-        write_atomic(&doc, &bytes)?;
-        write_atomic(&meta, &metadata)?;
-        n += 1;
+    }
+    if !failures.is_empty() {
+        return Err(EngineError::Other(failures.join("\n")));
     }
     Ok(n)
 }
@@ -282,7 +300,7 @@ pub struct OpenReport {
     pub failed_entries: Vec<RecoveryFailure>,
 }
 
-/// A checkpoint preserved on disk because its ownership could not safely be taken.
+/// A checkpoint preserved on disk because it could not be read or safely taken over.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryFailure {
@@ -319,6 +337,11 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
         if report.opened.len() >= MAX_REOPEN {
             break;
         }
+        if report.failed_entries.len() >= MAX_FAILED_REOPEN {
+            notices
+                .push("Recovery paused after repeated failures. Check the recovery folder and try again to recover remaining presentations.".into());
+            break;
+        }
         if s.documents().iter().any(|d| d.uid == uid) {
             continue;
         }
@@ -329,9 +352,18 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
             continue;
         }
         let (doc, meta_path) = files(dir, uid);
-        let Some(bytes) = read_regular(&doc, MAX_ENTRY_BYTES) else { continue };
-        let Ok((d, media)) = deckcraft_format::load_checked(&bytes) else { continue };
         let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
+        let loaded = read_regular(&doc, MAX_ENTRY_BYTES)
+            .ok_or_else(|| EngineError::Other("Checkpoint is unreadable or exceeds the recovery size limit".into()))
+            .and_then(|bytes| deckcraft_format::load_checked(&bytes).map_err(|e| EngineError::Other(format!("Invalid recovery checkpoint: {e}"))));
+        let (d, media) = match loaded {
+            Ok(loaded) => loaded,
+            Err(e) => {
+                notices.push(format!("Could not recover {title}: {e}. Check the recovery folder's permissions and try again."));
+                report.failed_entries.push(RecoveryFailure { uid, title, message: e.to_string() });
+                continue;
+            }
+        };
         let damaged = match checkpoint_damage(dir, uid, &mut meta, media) {
             Ok(damaged) => damaged,
             Err(e) => {
@@ -507,7 +539,7 @@ mod tests {
             }
             assert_eq!(s.execute("file.recovery.save", &json!({})).is_err(), fail_metadata);
             let (_, damage) = deckcraft_format::load_checked(&std::fs::read(&checkpoint).unwrap()).unwrap();
-            assert!(damage.is_empty(), "the repaired model no longer contains the original damage evidence");
+            assert_eq!(damage.is_empty(), !fail_metadata, "a failed ownership write must not replace the damaged package");
             if fail_metadata {
                 std::fs::remove_dir(metadata.with_extension("json.tmp")).unwrap();
             }
@@ -523,6 +555,83 @@ mod tests {
             assert!(resumed.doc().unwrap().recovery_damage.is_empty());
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    #[test]
+    fn first_checkpoint_requires_readable_owner_metadata_and_preserves_later_documents() {
+        let dir = temp("recovery-first-owner-write");
+        let mut source = Session::with_new();
+        source.execute("slide.notes", &json!({"text": "first unsaved document"})).unwrap();
+        let uid = source.doc().unwrap().uid;
+        let (checkpoint, metadata) = files(&dir, uid);
+        std::fs::create_dir_all(metadata.with_extension("json.tmp")).unwrap();
+        source.execute("file.new", &json!({})).unwrap();
+        source.execute("slide.notes", &json!({"text": "later unsaved document"})).unwrap();
+        let later = source.doc().unwrap().uid;
+        assert!(save(&source, &dir).is_err());
+        assert!(!checkpoint.exists(), "a discoverable checkpoint must never lack its live owner");
+        assert!(!metadata.exists());
+        assert!(files(&dir, later).0.exists(), "one failed write must not stop unrelated checkpoints");
+        std::fs::remove_dir(metadata.with_extension("json.tmp")).unwrap();
+        assert_eq!(save(&source, &dir).unwrap(), 2);
+        let persisted: Value = serde_json::from_slice(&std::fs::read(metadata).unwrap()).unwrap();
+        assert_eq!(persisted["owner"], instance_id());
+        assert!(owner_alive(&dir, instance_id()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn oversized_display_metadata_does_not_stop_later_checkpoints() {
+        let dir = temp("recovery-oversized-display");
+        let mut source = Session::with_new();
+        source.execute("slide.notes", &json!({"text": "retain this checkpoint"})).unwrap();
+        let uid = source.doc().unwrap().uid;
+        save(&source, &dir).unwrap();
+        let (checkpoint, metadata) = files(&dir, uid);
+        let before = (std::fs::read(&checkpoint).unwrap(), std::fs::read(&metadata).unwrap());
+        source.doc_mut().unwrap().title = "x".repeat(MAX_OWNER_META_BYTES as usize);
+        source.execute("file.new", &json!({})).unwrap();
+        source.execute("slide.notes", &json!({"text": "later recoverable work"})).unwrap();
+        let later = source.doc().unwrap().uid;
+        assert!(save(&source, &dir).is_err());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), before.0);
+        assert_eq!(std::fs::read(&metadata).unwrap(), before.1);
+        let (doc, _) = deckcraft_format::load_checked(&std::fs::read(files(&dir, later).0).unwrap()).unwrap();
+        assert_eq!(doc.slides[0].notes.text(), "later recoverable work");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_checkpoint_removal_preserves_owner_and_loss_report_and_reports_failure() {
+        let dir = temp("recovery-discard-failure");
+        let mut source = Session::with_new();
+        source.recovery_dir = Some(dir.clone());
+        source.execute("slide.notes", &json!({"text": "recoverable repaired work"})).unwrap();
+        source.doc_mut().unwrap().recovery_damage = vec!["Missing generated picture".into()];
+        save(&source, &dir).unwrap();
+        let uid = source.doc().unwrap().uid;
+        let (checkpoint, metadata) = files(&dir, uid);
+        let bytes = std::fs::read(&checkpoint).unwrap();
+        let before = (std::fs::read(&metadata).unwrap(), std::fs::read(repair_path(&dir, uid)).unwrap());
+        std::fs::remove_file(&checkpoint).unwrap();
+        std::fs::create_dir(&checkpoint).unwrap();
+        assert!(source.execute("file.recovery.discard", &json!({"uid": uid})).is_err());
+        assert_eq!(std::fs::read(&metadata).unwrap(), before.0);
+        assert_eq!(std::fs::read(repair_path(&dir, uid)).unwrap(), before.1);
+        source.close_document(0);
+        assert!(
+            source
+                .ui_requests
+                .iter()
+                .any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Could not remove recovery entry")))
+        );
+        std::fs::remove_dir(&checkpoint).unwrap();
+        std::fs::write(&checkpoint, bytes).unwrap();
+        let report = open(&mut Session::new(), &dir).unwrap();
+        assert_eq!(report.damaged_documents[0].damaged_media, vec!["Missing generated picture"]);
+        discard(&dir, uid).unwrap();
+        assert!(!checkpoint.exists() && !metadata.exists() && !repair_path(&dir, uid).exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -897,13 +1006,50 @@ mod tests {
         std::fs::write(dir.join("7.deckcraft"), b"not a presentation").unwrap();
         std::fs::write(dir.join("7.json"), b"[1, 2]").unwrap();
         let mut s = Session::new();
-        assert!(open(&mut s, &dir).unwrap().opened.is_empty());
+        let report = open(&mut s, &dir).unwrap();
+        assert!(report.opened.is_empty());
+        assert_eq!(report.failed_entries[0].uid, 7);
+        assert!(report.failed_entries[0].message.contains("Invalid recovery checkpoint"));
+        assert!(s.ui_requests.iter().any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Could not recover"))));
         assert_eq!(std::fs::read(dir.join("7.deckcraft")).unwrap(), b"not a presentation");
         assert_eq!(std::fs::read(dir.join("7.json")).unwrap(), b"[1, 2]");
         s.recovery_dir = Some(dir.clone());
         let v = s.execute("file.recovery.list", &json!({})).unwrap();
         assert_eq!(v.as_array().map(Vec::len), Some(1));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_checkpoints_are_reported_without_reading_or_removing_them() {
+        let dir = temp("recovery-unreadable-checkpoint");
+        std::fs::create_dir_all(&dir).unwrap();
+        let checkpoint = files(&dir, 7).0;
+        File::create(&checkpoint).unwrap().set_len(MAX_ENTRY_BYTES + 1).unwrap();
+        let mut session = Session::new();
+        let report = open(&mut session, &dir).unwrap();
+        assert!(report.opened.is_empty());
+        assert_eq!(report.failed_entries[0].uid, 7);
+        assert!(report.failed_entries[0].message.contains("unreadable"));
+        assert!(
+            session.ui_requests.iter().any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Could not recover")))
+        );
+        assert_eq!(std::fs::metadata(checkpoint).unwrap().len(), MAX_ENTRY_BYTES + 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn repeated_invalid_checkpoints_bound_recovery_work_and_report_remaining_entries() {
+        let dir = temp("recovery-bounded-failures");
+        std::fs::create_dir_all(&dir).unwrap();
+        for uid in 1..=MAX_FAILED_REOPEN as u64 + 1 {
+            std::fs::write(files(&dir, uid).0, b"not a presentation").unwrap();
+        }
+        let mut session = Session::new();
+        let report = open(&mut session, &dir).unwrap();
+        assert!(report.opened.is_empty());
+        assert!(report.failed_entries.len() < list(&dir).len(), "recovery must stop parsing repeated failures");
+        assert!(session.ui_requests.iter().any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Recovery paused"))));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// On Unix the recovery folder is owner-only like its entries, and a folder that already

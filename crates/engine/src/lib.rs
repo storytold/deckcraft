@@ -653,8 +653,10 @@ impl Session {
         let was = self.active().map(|d| d.uid);
         if i < self.docs.len() {
             let d = self.docs.remove(i);
-            if let Some(dir) = &self.recovery_dir {
-                recovery::discard(dir, d.uid);
+            if let Some(dir) = &self.recovery_dir
+                && let Err(error) = recovery::discard(dir, d.uid)
+            {
+                self.ui_requests.push(UiRequest::Message { text: error.to_string() });
             }
             self.active = if self.docs.is_empty() { None } else { Some(i.min(self.docs.len() - 1)) };
         }
