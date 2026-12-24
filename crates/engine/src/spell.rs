@@ -165,12 +165,33 @@ impl Dictionary {
             _ => FlagMode::Char,
         };
         let utf8_flags = flag_type == Some("UTF-8");
-        let parse_flags = |s: &str| if utf8_flags { parse_flags(&text(s), mode) } else { parse_flags(s, mode) };
+        // UTF-8 flags are UTF-8 whatever `SET` says about the words.
+        let utf8 = |s: &str| String::from_utf8_lossy(&s.chars().map(|c| c as u8).collect::<Vec<u8>>()).into_owned();
+        let parse_flags = |s: &str| if utf8_flags { parse_flags(&utf8(s), mode) } else { parse_flags(s, mode) };
         let one_flag = |s: &str| parse_flags(s).first().copied();
         let mut d = Dictionary { compound_min: 3, ..Dictionary::default() };
+        // `#` may be a flag, so only a whole line or a field that no record expects is a comment.
+        let mut lines = aff.lines().filter(|l| !l.trim_ascii_start().starts_with('#'));
         // `AF` flag aliases: with them, a flag field in the .dic and after an affix's `/` is the
         // 1-based number of an alias line instead of the flags themselves (hu_HU uses them).
+        // Read first, as Hunspell does, so a rule above the table resolves its numbers too.
         let mut aliases: Vec<Vec<Flag>> = Vec::new();
+        let mut table = lines.clone();
+        let count = table.find_map(|l| {
+            let mut w = l.split_ascii_whitespace();
+            if w.next() != Some("AF") {
+                return None;
+            }
+            w.next()?.parse::<usize>().ok()
+        });
+        for _ in 0..count.unwrap_or(0) {
+            let Some(line) = table.next() else { break };
+            let r: Vec<&str> = line.split_ascii_whitespace().collect();
+            aliases.push(match r.as_slice() {
+                ["AF", f, ..] => parse_flags(f),
+                _ => vec![],
+            });
+        }
         // A field that is no alias number then has no flags (not the flags it spells), as in Hunspell.
         let flags = |s: &str, aliases: &[Vec<Flag>]| {
             if aliases.is_empty() {
@@ -178,8 +199,6 @@ impl Dictionary {
             }
             s.parse::<usize>().ok().and_then(|n| aliases.get(n.checked_sub(1)?).cloned()).unwrap_or_default()
         };
-        // `#` may be a flag, so only a whole line or a field that no record expects is a comment.
-        let mut lines = aff.lines().filter(|l| !l.trim_ascii_start().starts_with('#'));
         while let Some(l) = lines.next() {
             let w: Vec<&str> = l.split_ascii_whitespace().collect();
             match w.as_slice() {
@@ -197,16 +216,6 @@ impl Dictionary {
                 ["COMPOUNDPERMITFLAG", f, ..] => d.compound_permit = one_flag(f),
                 ["COMPOUNDMIN", n, ..] => d.compound_min = n.parse::<usize>().unwrap_or(3).max(1),
                 ["COMPOUNDWORDMAX", n, ..] => d.compound_max = n.parse().unwrap_or(0),
-                ["AF", n, ..] if aliases.is_empty() && n.parse::<usize>().is_ok() => {
-                    for _ in 0..n.parse::<usize>().unwrap_or(0) {
-                        let Some(line) = lines.next() else { break };
-                        let r: Vec<&str> = line.split_ascii_whitespace().collect();
-                        aliases.push(match r.as_slice() {
-                            ["AF", f, ..] => parse_flags(f),
-                            _ => vec![],
-                        });
-                    }
-                }
                 ["REP", n, ..] => {
                     for _ in 0..n.parse::<usize>().unwrap_or(0) {
                         // The count is the file's claim: stop when the records run out.
@@ -1437,6 +1446,21 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert!(d.check("cats") && d.check("cates"));
         assert!(!d.check("catx"));
         assert_eq!(d.rep, [("f".to_string(), "ph".to_string())]);
+    }
+
+    #[test]
+    fn utf8_flags_read_as_utf8_whatever_set_says_about_words() {
+        let aff = "SET ISO8859-1\nFLAG UTF-8\nSFX é Y 1\nSFX é 0 s .\nSFX á Y 1\nSFX á 0 ed .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\ncat/é\n".as_bytes());
+        assert!(d.check("cats"));
+        assert!(!d.check("cated"));
+    }
+
+    #[test]
+    fn an_af_table_below_the_affix_rules_still_resolves_their_numbers() {
+        let aff = "SFX A Y 1\nSFX A 0 ban/1 .\nSFX B Y 1\nSFX B 0 i .\nAF 2\nAF B\nAF A\n";
+        let d = Dictionary::parse(aff.as_bytes(), b"1\nhaz/2\n".as_slice());
+        assert!(d.check("hazban") && d.check("hazbani"));
     }
 
     #[test]
