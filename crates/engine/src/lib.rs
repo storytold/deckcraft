@@ -685,6 +685,7 @@ impl Session {
                     st.history.costs.remove(&(Arc::as_ptr(&entry.doc) as usize));
                 }
             }
+            settle_undo(st);
         }
     }
     /// Push one undo step restoring `doc` and `selection` for presentation `uid`.
@@ -709,6 +710,7 @@ impl Session {
                 st.history.costs.remove(&(Arc::as_ptr(&entry.doc) as usize));
             }
         }
+        settle_undo(st);
         true
     }
     /// Drop undo entries whose document is not one of `keep`, then prune stale cost keys.
@@ -1102,6 +1104,29 @@ pub fn undo_cost(doc: &Presentation, newer: &Presentation) -> usize {
         n += m.data.len();
     }
     n
+}
+
+/// Refresh the retained step's cost against the current document, then enforce the byte budget.
+fn settle_undo(st: &mut DocState) {
+    if let Some(last) = st.history.undo.last() {
+        let key = Arc::as_ptr(&last.doc) as usize;
+        let doc = last.doc.clone();
+        let cost = undo_cost(&doc, &st.doc);
+        st.history.costs.insert(key, cost);
+    }
+    let budget = if st.history.byte_limit == 0 { UNDO_BYTE_BUDGET } else { st.history.byte_limit };
+    let cost = |h: &History, e: &HistoryEntry| h.costs.get(&(Arc::as_ptr(&e.doc) as usize)).copied().unwrap_or(0);
+    let mut total: usize = st.history.undo.iter().map(|e| cost(&st.history, e)).sum();
+    let mut drop = 0;
+    while total > budget && drop + 1 < st.history.undo.len() {
+        total -= cost(&st.history, &st.history.undo[drop]);
+        drop += 1;
+    }
+    if drop > 0 {
+        for entry in st.history.undo.drain(..drop) {
+            st.history.costs.remove(&(Arc::as_ptr(&entry.doc) as usize));
+        }
+    }
 }
 
 pub(crate) fn push_undo(st: &mut DocState, e: HistoryEntry) {

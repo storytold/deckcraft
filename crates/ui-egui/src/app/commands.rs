@@ -64,7 +64,11 @@ impl SlideApp {
         }
         self.drain_requests();
         if let Some(message) = self.queued_start_error.take() {
-            return Err(message);
+            if id == "edit.batch" {
+                self.queued_start_error = Some(message);
+            } else {
+                return Err(message);
+            }
         }
         if let Some(d) = self.session.active()
             && before != Some(current(d))

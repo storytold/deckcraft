@@ -148,18 +148,23 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
     let ctx = ui.ctx().clone();
     publish(bcx, show);
     bars::show(ui, show, p.doc, p.room, p.now);
+    let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
         grid::sheet(ui, grid::GridSource::Deck { doc: p.doc, thumbs: &thumbs, source: &source }, show.state.slide, super::zoom::slide_aspect(p.doc));
-    if let Some(index) = picked {
+    if let Some(index) = picked
+        && !modal
+    {
         show.grid = false;
         show.blank = None;
         show.dismiss_zoom(&p.zoom);
         out.actions.push(show.state.goto(p.doc, index));
     }
-    commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
-    advance(app, show, p.doc_uid, p.doc, p.now, out);
+    if !modal {
+        commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
+        advance(app, show, p.doc_uid, p.doc, p.now, out);
+    }
     let room = bars::slide_room(p.room, show.reading);
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }

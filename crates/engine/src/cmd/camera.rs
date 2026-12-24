@@ -239,6 +239,9 @@ fn insert_cameo(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("insert.cameo", "rect needs a positive width and height"));
     }
     let (target, ids, id) = s.edit(|doc, sel| {
+        if wanted.is_none() && !all && sel.target != crate::Target::Slides {
+            return Err(bad("insert.cameo", "select a slide before inserting a Cameo"));
+        }
         let n = doc.slides.len();
         if n == 0 {
             return Err(bad("insert.cameo", "no slides"));

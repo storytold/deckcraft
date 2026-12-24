@@ -442,6 +442,12 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
             let mut sl: Slide = from.as_ref().clone();
             remap_table_styles(&mut sl.shapes, &table_style_map, 0);
             scale_shapes(&mut sl.shapes, sx, sy, 0);
+            if let Some(laser) = &mut sl.laser {
+                for sample in &mut laser.points {
+                    sample.x *= sx;
+                    sample.y *= sy;
+                }
+            }
             media_refs::visit_mut::slide(&mut sl, &mut remap(&media_map));
             sl.id = SlideId(doc.alloc_id().ok_or_else(|| bad("slide.reuse", NO_ID_SPACE))?);
             sl.instance = deckcraft_model::Slide::fresh_instance();

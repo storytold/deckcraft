@@ -310,7 +310,7 @@ impl CameoRun {
             let same = out.last().is_some_and(|(last_slide, _, last_origin, _)| {
                 *last_slide == slide
                     && match (last_origin, &origin) {
-                        (Some((doc_a, slide_a)), Some((doc_b, slide_b))) => doc_a == doc_b && Arc::ptr_eq(slide_a, slide_b),
+                        (Some((doc_a, slide_a)), Some((doc_b, slide_b))) => doc_a == doc_b && slide_a.instance == slide_b.instance,
                         (None, None) => true,
                         _ => false,
                     }
