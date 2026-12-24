@@ -202,12 +202,27 @@ impl CanvasTool for ShowTool<'_> {
             && stroke.last() != Some(&at)
         {
             stroke.push(at);
+            let index = self.show.strokes.len().saturating_sub(1);
+            let id = self.show.stroke_ids.get(index).copied().flatten();
+            let w = self.doc.slide_size.width.max(1.0) as f32;
+            let h = self.doc.slide_size.height.max(1.0) as f32;
+            let point = egui::pos2((at.x / w as f64) as f32, (at.y / h as f64) as f32);
             if let Some(ink) = self.show.ink_strokes.last_mut()
                 && ink.in_take
+                && ink.id == id
             {
-                let w = self.doc.slide_size.width.max(1.0) as f32;
-                let h = self.doc.slide_size.height.max(1.0) as f32;
-                ink.points.push(egui::pos2((at.x / w as f64) as f32, (at.y / h as f64) as f32));
+                ink.points.push(point);
+            } else if self.show.keeps_recording() {
+                let now = self.time(cx);
+                self.show.ink_strokes.push(InkStroke {
+                    id,
+                    points: vec![point],
+                    mode: self.show.ink_mode,
+                    color: self.show.ink_color,
+                    width: f64::from(INK_WIDTH) * self.show.ink_mode.width_scale(),
+                    at_ms: Some(((now - self.show.slide_start).max(0.0) * 1000.0) as u32),
+                    in_take: true,
+                });
             }
             cx.request_repaint();
         }
@@ -308,9 +323,11 @@ impl CanvasTool for ShowTool<'_> {
             self.show.strokes.pop();
             let id = self.show.stroke_ids.pop();
             self.show.stroke_styles.pop();
-            self.show.ink_strokes.pop();
             if let Some(Some(id)) = id {
+                self.show.ink_strokes.retain(|ink| ink.id != Some(id));
                 self.show.recorded.retain(|(_, _, _, _, _, _, stroke_id)| *stroke_id != Some(id));
+            } else {
+                self.show.ink_strokes.pop();
             }
             cx.request_repaint();
         }

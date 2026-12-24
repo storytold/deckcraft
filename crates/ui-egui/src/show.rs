@@ -884,12 +884,8 @@ impl Show {
         }
         let id = if index < self.stroke_ids.len() { self.stroke_ids.remove(index) } else { None };
         if let Some(id) = id {
-            if let Some(ink) = self.ink_strokes.iter().position(|ink| ink.id == Some(id)) {
-                self.ink_strokes.remove(ink);
-            }
-            if let Some(recorded) = self.recorded.iter().position(|(_, _, _, _, _, _, stroke_id)| *stroke_id == Some(id)) {
-                self.recorded.remove(recorded);
-            }
+            self.ink_strokes.retain(|ink| ink.id != Some(id));
+            self.recorded.retain(|(_, _, _, _, _, _, stroke_id)| *stroke_id != Some(id));
         }
         true
     }
