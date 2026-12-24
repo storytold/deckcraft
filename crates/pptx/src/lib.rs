@@ -556,9 +556,24 @@ fn post_import_timing(bytes: &[u8], pres: &mut Presentation) {
 /// the parts a recording and an SVG placeholder live in (resolved to part names via the rels).
 struct CameoMark {
     spid: u32,
+    name: Option<String>,
     raw: String,
     recorded: Option<String>,
     svg: Option<String>,
+}
+
+fn cameo_shape_by_name(shapes: &[deckcraft_model::Shape], name: &str) -> Option<deckcraft_model::ShapeId> {
+    for shape in shapes {
+        if shape.name == name {
+            return Some(shape.id);
+        }
+        if let ShapeKind::Group { children, .. } = &shape.kind
+            && let Some(id) = cameo_shape_by_name(children, name)
+        {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// The part a relationship points at. [`craft_opc::Rel::target`] is already resolved against the
@@ -616,7 +631,8 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
                     .and_then(|x| x.find(craft_xml::Local("svgBlip")))
                     .and_then(|bl| bl.attr("r:embed"))
                     .and_then(|rid| rel_part(rels, Some(rid)));
-                out.push(CameoMark { spid, raw: cameo_feed_xml(&props, &inner_ns, outer_ns), recorded, svg });
+                let name = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr("name")).map(str::to_owned);
+                out.push(CameoMark { spid, name, raw: cameo_feed_xml(&props, &inner_ns, outer_ns), recorded, svg });
             }
         }
         let mut child_ns = outer_ns.to_vec();
@@ -765,7 +781,12 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
     let mut poster: Option<deckcraft_model::MediaId> = None;
     let mut svg_parts: std::collections::HashMap<String, deckcraft_model::MediaId> = std::collections::HashMap::new();
     for mark in marks {
-        let id = deckcraft_model::ShapeId(mark.spid);
+        let mark_id = deckcraft_model::ShapeId(mark.spid);
+        let id = if pres.slides.get(slide_idx).and_then(|sl| sl.shape(mark_id)).is_some() {
+            mark_id
+        } else {
+            mark.name.as_deref().and_then(|name| pres.slides.get(slide_idx).and_then(|sl| cameo_shape_by_name(&sl.shapes, name))).unwrap_or(mark_id)
+        };
         // Resolve every media id before the mutable shape pass below borrows the document.
         let recorded = mark.recorded.as_deref().and_then(|part| media_by_part(pres, part));
         let svg = mark.svg.as_deref().and_then(|part| {
