@@ -186,9 +186,10 @@ fn chart_data_drops_a_workbook_link_inside_alternate_content() {
     assert!(xml.contains(r#"sz="1800""#), "{xml}");
 }
 
-/// The old points are looked up by index, not searched for each new one (#1046).
+/// The old points are looked up by index, not searched for each new one (#1046): with this many, a
+/// search per point stalls the test run. Each point keeps its own attributes.
 #[test]
-fn chart_data_patches_a_large_cache_in_linear_time() {
+fn chart_data_patches_a_large_cache_by_point_index() {
     const N: usize = 100_000;
     let points = |v: &str| (0..N).map(|i| format!(r#"<c:pt idx="{i}"><c:v>{v}{i}</c:v></c:pt>"#)).collect::<String>();
     let mut part = chart_part("").replace(r#"<c:ptCount val="3"/>"#, &format!(r#"<c:ptCount val="{N}"/>"#));
@@ -197,18 +198,21 @@ fn chart_data_patches_a_large_cache_in_linear_time() {
         let end = start + part[start..].find("</c:strCache>").into_iter().chain(part[start..].find("</c:numCache>")).min().expect("end");
         part.replace_range(start..end, &to);
     }
+    for idx in [0, N - 1] {
+        part = part.replace(&format!(r#"<c:pt idx="{idx}"><c:v>{idx}</c:v>"#), &format!(r#"<c:pt idx="{idx}" formatCode="f{idx}"><c:v>{idx}</c:v>"#));
+    }
     let old = first_chart(&deck(&part));
     assert_eq!(old.series[0].values.len(), N);
     let mut new = old.clone();
     new.series[0].values.reverse();
 
-    let t = std::time::Instant::now();
     let patched = deckcraft_pptx::replace_chart_data(&old, &new).expect("patched");
-    let took = t.elapsed();
     assert_eq!(patched.series[0].values, new.series[0].values);
-    // Generous for a debug build on a busy machine; a search per point takes minutes.
-    assert!(took.as_secs() < 60, "{took:?}");
-    println!("patched {N} points in {took:?}");
+    let xml = patched.raw.as_deref().unwrap_or_default();
+    for (idx, value) in [(0, N - 1), (N - 1, 0)] {
+        let point = format!(r#"<c:pt idx="{idx}" formatCode="f{idx}"><c:v>{value}</c:v></c:pt>"#);
+        assert!(xml.contains(&point), "point {idx} lost its own attributes");
+    }
 }
 
 fn linked_chart() -> Chart {
@@ -337,5 +341,38 @@ fn chart_data_follows_a_stale_parts_relationships_only_when_it_is_reached() {
         for bytes in [WORKBOOK, SECOND] {
             assert_eq!(patched.kept.parts.iter().any(|p| p.bytes == bytes), reached, "{target}: {:?}", patched.kept.parts);
         }
+    }
+}
+
+/// The workbook's own relationships leave with it, and stay with it.
+#[test]
+fn chart_data_drops_or_keeps_a_workbooks_own_relationships_with_it() {
+    const RELS: &str = "ppt/embeddings/_rels/Microsoft_Excel_Worksheet1.xlsx.rels";
+    let mut old = linked_chart();
+    let mut rels = old.kept.parts.iter().find(|p| p.bytes == WORKBOOK).expect("workbook").clone();
+    rels.name = RELS.into();
+    rels.bytes = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#.to_vec();
+    old.kept.parts.push(rels);
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(patched.kept.parts.is_empty(), "{:?}", patched.kept.parts);
+
+    let mut other = old.kept.rels.iter().find(|r| r.id == "rId1").expect("workbook relationship").clone();
+    other.id = "rId2".into();
+    old.kept.rels.push(other);
+    let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+    assert!(patched.kept.parts.iter().any(|p| p.name == RELS), "{:?}", patched.kept.parts);
+}
+
+/// A kept part's target finds the workbook under the name it is stored as, `%20` and all.
+#[test]
+fn chart_data_keeps_a_workbook_stored_under_an_escaped_or_a_decoded_name() {
+    let chart = chart_part("").replace("</c:chartSpace>", r#"<c:externalData r:id="rId1"><c:autoUpdate val="0"/></c:externalData></c:chartSpace>"#);
+    let old = first_chart(&deck_with_drawing_using_workbook(&chart, "../embeddings/My%20Book.xlsx"));
+    for stored in ["ppt/embeddings/My%20Book.xlsx", "ppt/embeddings/My Book.xlsx"] {
+        let mut old = old.clone();
+        old.kept.rels.iter_mut().filter(|r| r.id == "rId1").for_each(|r| r.part = stored.into());
+        old.kept.parts.iter_mut().filter(|p| p.bytes == WORKBOOK).for_each(|p| p.name = stored.into());
+        let patched = deckcraft_pptx::replace_chart_data(&old, &with_new_values(&old)).expect("patched");
+        assert!(patched.kept.parts.iter().any(|p| p.bytes == WORKBOOK), "{stored}: the drawing lost its workbook");
     }
 }

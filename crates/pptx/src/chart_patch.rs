@@ -73,10 +73,9 @@ pub fn replace_chart_data(old: &Chart, new: &Chart) -> Option<Chart> {
     let stale: Vec<String> = out.kept.rels.iter().filter(|r| !r.external && workbook.contains(&r.id)).map(|r| normalize(&r.part)).collect();
     out.kept.rels.retain(|r| !workbook.contains(&r.id));
     let used = reached(&out.kept, &stale);
-    out.kept.parts.retain(|p| {
-        let name = normalize(&p.name);
-        !stale.contains(&name) || used.contains(&name)
-    });
+    // A part that goes takes its own relationships with it.
+    let gone: HashSet<String> = stale.iter().filter(|n| !used.contains(*n)).flat_map(|n| [n.clone(), normalize(&rels_path(n))]).collect();
+    out.kept.parts.retain(|p| !gone.contains(&normalize(&p.name)));
     Some(out)
 }
 
@@ -92,7 +91,9 @@ fn reached(kept: &ChartKept, stale: &[String]) -> HashSet<String> {
         if rels.is_empty() {
             used.extend(stale.iter().cloned());
         }
-        for r in Rels::parse(rels, &source).list.into_iter().filter(|r| !r.external) {
+        // A target may name a part with its `%hh` escapes or decoded: the stored name decides.
+        let stored = |name: &str| Some(normalize(name)).filter(|n| parts.contains_key(n));
+        for r in Rels::parse_in(rels, &source, stored).list.into_iter().filter(|r| !r.external) {
             let target = normalize(&r.target);
             if used.insert(target.clone()) && stale.contains(&target) {
                 queue.push(target);
