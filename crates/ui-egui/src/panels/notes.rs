@@ -30,6 +30,11 @@ craft::ui::words! {
 
 /// Converts document notes into the shared editor's rich text.
 pub fn to_notes(body: &TextBody) -> NotesText {
+    to_notes_colored(body, None)
+}
+
+/// Converts document notes with an optional colour override for every run and default ink.
+pub fn to_notes_colored(body: &TextBody, override_color: Option<Color32>) -> NotesText {
     NotesText::new(
         body.paragraphs
             .iter()
@@ -67,7 +72,7 @@ pub fn to_notes(body: &TextBody) -> NotesText {
                             .italic(run.props.italic == Some(true))
                             .underline(run.props.underline.as_deref().is_some_and(|value| value != "none"))
                             .strikethrough(matches!(run.props.strike, Some(Strike::Single | Strike::Double)))
-                            .color(color)
+                            .color(override_color.or(color))
                     })
                     .collect();
                 NotesParagraph::new(runs).list(paragraph.level, marker).margins(paragraph.props.margin_left, paragraph.props.indent)

@@ -825,7 +825,7 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
             // The recording as a media shape: its blipFill poster (or a fallback for a file whose
             // poster part is gone) becomes the picture's fill.
             ShapeKind::Media(clip) => {
-                let media = clip.poster.or(poster).or(svg);
+                let media = clip.poster.or(svg).or(poster);
                 let Some(media) = media else { continue };
                 recorded = Some(clip.media);
                 playback = Some(clip.clone());

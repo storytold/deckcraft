@@ -59,7 +59,7 @@ impl Draft {
 /// Draw read-only notes with their formatting (bold, italic, bullets and indents) at the chosen size.
 pub(super) fn view(ui: &mut Ui, body: &deckcraft_model::text::TextBody, look: &Look) -> egui::Response {
     use craft::ui::contract::{Props as _, Show as _};
-    let mut notes = crate::notes::to_notes(body);
+    let mut notes = crate::notes::to_notes_colored(body, look.color);
     ui.scope(|ui| {
         if let Some(color) = look.color {
             ui.visuals_mut().override_text_color = Some(color);
