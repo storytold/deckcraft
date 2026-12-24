@@ -382,18 +382,21 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let st = s.doc()?;
-    let param_cell = p.get("cell").and_then(Value::as_array).and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
-    let (id, cell) = match id_param(p, "id", "text.get")? {
-        Some(i) => (i, param_cell),
+    let (id, edited_cell) = match id_param(p, "id", "text.get")? {
+        Some(i) => (i, None),
         None => match &st.selection.text {
-            Some(t) => (t.shape, param_cell.or(t.cell)),
-            None => (st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?, param_cell),
+            Some(t) => (t.shape, t.cell),
+            None => (st.selection.shapes.first().copied().ok_or_else(|| bad("text.get", "missing `id`"))?, None),
         },
     };
     let sh = st.shape(id).ok_or_else(|| bad("text.get", "no such shape"))?;
-    let t = match (&sh.kind, cell) {
-        (ShapeKind::Table(tb), Some((r, c))) => tb.cell(r, c).map(|x| x.text.clone()).ok_or_else(|| bad("text.get", "no such cell"))?,
-        (ShapeKind::Table(_), None) => return Err(bad("text.get", "no text here (tables need `cell`)")),
+    let t = match &sh.kind {
+        ShapeKind::Table(tb) => {
+            // A malformed `cell` is an error, never a fall back to the edited cell.
+            let cell = crate::cmd::table::cell_param(p, "cell", "text.get")?.or(edited_cell);
+            let (r, c) = cell.ok_or_else(|| bad("text.get", "no text here (tables need `cell`)"))?;
+            tb.cell(r, c).map(|x| x.text.clone()).ok_or_else(|| bad("text.get", "no such cell"))?
+        }
         _ => sh.text.clone().unwrap_or_default(),
     };
     Ok(json!({"text": t.text(), "paragraphs": t.paragraphs.iter().map(|p| json!({"level": p.level, "text": p.text()})).collect::<Vec<_>>()}))
@@ -433,5 +436,7 @@ mod select_paragraph_tests {
         assert_eq!(s.execute("text.get", &json!({"id": id, "cell": [1, 1]})).unwrap()["text"], "");
         assert!(s.execute("text.get", &json!({"id": id})).is_err());
         assert!(s.execute("text.get", &json!({"id": id, "cell": [9, 9]})).is_err());
+        // A malformed `cell` does not read the cell being edited instead.
+        assert!(s.execute("text.get", &json!({"cell": [0]})).is_err());
     }
 }
