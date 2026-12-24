@@ -333,7 +333,9 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
         return;
     }
     app.anim_pane.picked = None;
-    run(app, "animation.remove", json!({"indices": rows}));
+    // Its own command: an engine without it refuses, where `animation.remove` would ignore the
+    // list and remove every effect of the selected objects.
+    run(app, "animation.removeEffects", json!({"indices": rows}));
     // A selected object stands for all its effects, so a second Delete would take ones never picked
     // (or, with the list gone, the object itself).
     // Not `edit.deselect`: during a text edit that selects the edited shape instead.

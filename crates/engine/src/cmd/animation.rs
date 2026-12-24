@@ -31,14 +31,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             add
         ),
+        cmd!("animation.remove", "Remove Animation", ["Animation Pane"], None, "{index} | {ids? (all of the shapes' animations)}", has_slide, remove),
         cmd!(
-            "animation.remove",
-            "Remove Animation",
+            "animation.removeEffects",
+            "Remove Animations",
             ["Animation Pane"],
             None,
-            "{index} | {indices: [n, …] (those effects, one undo step)} | {ids? (all of the shapes' animations)}",
+            "{indices: [n, …]} — removes those effects in one undo step",
             has_slide,
-            remove
+            remove_effects
         ),
         cmd!("animation.move", "Reorder Animation", ["Animations", "Timing"], None, "{index, to}", has_slide, move_anim),
         cmd!(
@@ -355,26 +356,14 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn remove(s: &mut Session, p: &Value) -> Result<Value> {
-    let index = opt_usize_param(p, "index", "animation.remove")?;
-    let indices = indices_param(p, "animation.remove")?;
-    if index.is_some() && indices.is_some() {
-        return Err(bad("animation.remove", "give `index` or `indices`, not both"));
+    // A list ignored here would fall through to removing all of the selected shapes' effects.
+    if p.get("indices").is_some_and(|v| !v.is_null()) {
+        return Err(bad("animation.remove", "`indices` belongs to `animation.removeEffects`"));
     }
-    let ids = if index.is_none() && indices.is_none() { targets(s, p)? } else { vec![] };
+    let index = opt_usize_param(p, "index", "animation.remove")?;
+    let ids = if index.is_none() { targets(s, p)? } else { vec![] };
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.remove", "no slide"))?);
-        if let Some(indices) = &indices {
-            if indices.iter().any(|&i| i >= sl.animations.len()) {
-                return Err(bad("animation.remove", "no such animation"));
-            }
-            let mut k = 0;
-            sl.animations.retain(|_| {
-                let keep = !indices.contains(&k);
-                k += 1;
-                keep
-            });
-            return Ok(());
-        }
         match index {
             Some(i) if i < sl.animations.len() => {
                 sl.animations.remove(i);
@@ -387,14 +376,30 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     ok()
 }
 
-/// `indices`: the effects to act on, as positions in the slide's sequence.
-fn indices_param(p: &Value, cmd: &str) -> Result<Option<HashSet<usize>>> {
-    let Some(v) = p.get("indices").filter(|v| !v.is_null()) else { return Ok(None) };
-    v.as_array()
+/// Removes the effects at `indices`, positions in the slide's sequence. A command of its own, so
+/// that an engine without it refuses instead of removing more.
+fn remove_effects(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "animation.removeEffects";
+    let indices: HashSet<usize> = p
+        .get("indices")
+        .and_then(Value::as_array)
         .filter(|list| !list.is_empty())
         .and_then(|list| list.iter().map(|i| i.as_u64().and_then(|i| usize::try_from(i).ok())).collect())
-        .map(Some)
-        .ok_or_else(|| bad(cmd, "`indices` must be a non-empty array of effect positions"))
+        .ok_or_else(|| bad(CMD, "`indices` must be a non-empty array of effect positions"))?;
+    s.edit(|doc, sel| {
+        let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad(CMD, "no slide"))?);
+        if indices.iter().any(|&i| i >= sl.animations.len()) {
+            return Err(bad(CMD, "no such animation"));
+        }
+        let mut k = 0;
+        sl.animations.retain(|_| {
+            let keep = !indices.contains(&k);
+            k += 1;
+            keep
+        });
+        Ok(())
+    })?;
+    ok()
 }
 
 fn move_anim(s: &mut Session, p: &Value) -> Result<Value> {
@@ -843,15 +848,19 @@ mod tests {
             s.execute("animation.add", &json!({"effect": effect, "ids": [id]})).unwrap();
         }
         let before = s.execute("animation.get", &json!({})).unwrap();
-        for bad_indices in [json!([]), json!([0, 3]), json!([0, -1]), json!([0, "1"]), json!(0)] {
-            assert!(s.execute("animation.remove", &json!({"indices": bad_indices})).is_err(), "{bad_indices}");
+        for bad_indices in [json!(null), json!([]), json!([0, 3]), json!([0, -1]), json!([0, "1"]), json!(0)] {
+            assert!(s.execute("animation.removeEffects", &json!({"indices": bad_indices})).is_err(), "{bad_indices}");
             assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before, "{bad_indices}");
         }
+        // `animation.remove` takes no list: ignoring one would remove all of the selected shape's effects.
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        assert!(s.execute("animation.remove", &json!({"indices": [1]})).is_err());
         assert!(s.execute("animation.remove", &json!({"index": 0, "indices": [1]})).is_err());
+        assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
         // `null` is a missing key, as for `index`.
         s.execute("animation.remove", &json!({"index": 0, "indices": null})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
-        s.execute("animation.remove", &json!({"indices": [2, 0, 0]})).unwrap();
+        s.execute("animation.removeEffects", &json!({"indices": [2, 0, 0]})).unwrap();
         assert_eq!(s.execute("animation.get", &json!({})).unwrap(), json!([before[1].clone()]));
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
