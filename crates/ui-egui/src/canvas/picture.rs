@@ -184,7 +184,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     size: Some(region.size()),
                     state,
                     editing_text,
-                    skip: &live_skip,
+                    skip_fill: &live_skip,
                     ..Default::default()
                 };
                 match layout {

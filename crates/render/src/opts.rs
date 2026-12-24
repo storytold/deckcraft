@@ -89,6 +89,8 @@ pub struct RenderOpts<'a> {
     pub state: Option<&'a dyn Fn(ShapeId) -> ShapeState>,
     /// Don't draw these shapes (being edited in place, drawn by the UI).
     pub skip: &'a [ShapeId],
+    /// Don't draw these shapes' fill/content, but keep their outline and effects.
+    pub skip_fill: &'a [ShapeId],
     /// Hide the text of this shape (the UI draws it while editing).
     pub skip_text: Option<ShapeId>,
     /// Text being edited: replace its prompt with gray markers on empty list paragraphs.
@@ -126,6 +128,7 @@ impl RenderOpts<'_> {
             show_hidden: self.show_hidden,
             state: self.state,
             skip: self.skip,
+            skip_fill: self.skip_fill,
             skip_text: self.skip_text,
             editing_text: self.editing_text,
             gif_times: self.gif_times,
@@ -149,6 +152,7 @@ impl Default for RenderOpts<'_> {
             show_hidden: false,
             state: None,
             skip: &[],
+            skip_fill: &[],
             skip_text: None,
             editing_text: None,
             gif_times: &[],

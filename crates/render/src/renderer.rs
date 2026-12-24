@@ -91,6 +91,7 @@ struct ShapeDraw<'a, 'ctx> {
     outline: BezPath,
     is_pic: bool,
     empty_ph: bool,
+    skip_fill: bool,
 }
 
 impl ShapeDraw<'_, '_> {
@@ -643,7 +644,29 @@ impl Renderer {
         // Placeholders in the editor: dashed outline and prompt, nothing else when empty.
         let empty_ph = s.ph.is_some() && s.text.as_ref().is_none_or(TextBody::is_empty) && !is_pic && !matches!(s.kind, ShapeKind::Media(_));
         let fill = if let Some(t) = st.tint { Some(Fill::solid(deckcraft_model::ColorRef::rgb(t))) } else { fill };
-        let d = ShapeDraw { f, rctx, s, st, m, w, h, depth, geo, fades, fill, fill_ph, line, line_ph, effects, fx_ph, outline, is_pic, empty_ph };
+        let skip_fill = f.opts.skip_fill.contains(&s.id);
+        let d = ShapeDraw {
+            f,
+            rctx,
+            s,
+            st,
+            m,
+            w,
+            h,
+            depth,
+            geo,
+            fades,
+            fill,
+            fill_ph,
+            line,
+            line_ph,
+            effects,
+            fx_ph,
+            outline,
+            is_pic,
+            empty_ph,
+            skip_fill,
+        };
         self.cast_effects(ctx, &d);
         let soft = d.effects.as_ref().and_then(|e| e.soft_edge).filter(|r| *r > 0.0);
         if let Some(r) = soft {
@@ -768,6 +791,9 @@ impl Renderer {
     }
 
     fn draw_fill(&mut self, ctx: &mut RenderContext, d: &ShapeDraw) {
+        if d.skip_fill {
+            return;
+        }
         let m = d.m;
         let w = d.w;
         let h = d.h;
