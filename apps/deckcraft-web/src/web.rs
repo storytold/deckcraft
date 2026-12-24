@@ -46,6 +46,7 @@ pub fn start() {
         let presenter_disabled =
             bridge.is_some() && Mode::detect(&query(), None) == Some(Mode::Parent) && query_param("presenter").as_deref() == Some("false");
         let app_bridge = bridge.clone();
+        let standalone = web_sys::window().is_some_and(|window| window.parent().ok().flatten().as_ref() == Some(&window));
         let hide_about_community_link = query_flag("embedded");
         let mut options = eframe::WebOptions::default();
         if query_has("webgl")
@@ -101,6 +102,9 @@ pub fn start() {
                     };
                     if hide_about_community_link {
                         app.hide_about_community_link();
+                    }
+                    if standalone && app_bridge.is_none() {
+                        app.set_browser_recents(Box::new(crate::recent::Recents::new(cc.egui_ctx.clone())));
                     }
                     // In host mode the parent sends the presentation to edit; no sample meanwhile.
                     if app_bridge.is_some() {
