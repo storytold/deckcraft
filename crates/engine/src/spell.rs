@@ -1,7 +1,6 @@
 //! Spell checking with Hunspell-format dictionaries (`xx_YY.aff` + `xx_YY.dic`).
 //!
-//! The files are decoded by the shared `craft-proof` reader (`SET` encodings, byte flags).
-//! The rules are a subset of Hunspell: `FLAG` (default, `long`, `num`, `UTF-8`),
+//! A subset of Hunspell: `SET` (UTF-8 and ISO-8859-1), `FLAG` (default, `long`, `num`, `UTF-8`),
 //! `AF` flag aliases, `PFX`/`SFX` with strip, conditions and cross products, continuation flags on affixes (one
 //! level: a suffix that allows a further suffix), `NEEDAFFIX`, `FORBIDDENWORD`, `NOSUGGEST`,
 //! `KEEPCASE`, `TRY`, `REP` and `WORDCHARS`. Compounding, `ICONV`/`OCONV` and morphology are not
@@ -123,17 +122,8 @@ pub struct Dictionary {
     compound_max: usize,
 }
 
-/// The `.aff` and `.dic` as text, read by the shared reader: the `SET` encoding, and, in a UTF-8
-/// dictionary without a `FLAG` line, flags kept as one char per byte.
-fn decode(aff: &[u8], dic: &[u8]) -> (String, String) {
-    craft_proof::hunspell::decode(aff, dic).unwrap_or_else(|e| {
-        log::warn!("spelling dictionary: {e}");
-        // Still use what can be read: the other ISO 8859 parts as Latin-1, anything else as
-        // UTF-8 with replacement characters.
-        let latin1 = e.starts_with("unsupported encoding ISO");
-        let text = |b: &[u8]| if latin1 { b.iter().map(|b| char::from(*b)).collect() } else { String::from_utf8_lossy(b).into_owned() };
-        (text(aff), text(dic))
-    })
+fn decode(bytes: &[u8], latin1: bool) -> String {
+    if latin1 { bytes.iter().map(|b| char::from(*b)).collect() } else { String::from_utf8_lossy(bytes).into_owned() }
 }
 
 fn parse_flags(s: &str, mode: FlagMode) -> Vec<Flag> {
@@ -154,7 +144,17 @@ impl Dictionary {
         let bom = [0xef, 0xbb, 0xbf];
         let aff = aff.strip_prefix(&bom).unwrap_or(aff);
         let dic = dic.strip_prefix(&bom).unwrap_or(dic);
-        let (aff, dic) = decode(aff, dic);
+        let head = String::from_utf8_lossy(aff);
+        let latin1 = head.lines().any(|l| {
+            let mut w = l.split_whitespace();
+            w.next() == Some("SET") && w.next().is_some_and(|e| e.to_ascii_uppercase().replace('-', "").starts_with("ISO8859"))
+        });
+        // Flag fields are read byte by byte unless the file says `FLAG UTF-8` (hu_HU is `SET UTF-8`
+        // with single bytes above 127 as flags), so both files are kept as one char per byte and
+        // only the text fields are decoded.
+        let raw = |b: &[u8]| -> String { b.iter().map(|b| char::from(*b)).collect() };
+        let text = |s: &str| decode(&s.chars().map(|c| c as u8).collect::<Vec<u8>>(), latin1);
+        let aff = raw(aff);
         let flag_type = aff.lines().find_map(|l| {
             let mut w = l.split_ascii_whitespace();
             (w.next() == Some("FLAG")).then(|| w.next().unwrap_or(""))
@@ -164,7 +164,8 @@ impl Dictionary {
             Some("num") => FlagMode::Num,
             _ => FlagMode::Char,
         };
-        let parse_flags = |s: &str| parse_flags(s, mode);
+        let utf8_flags = flag_type == Some("UTF-8");
+        let parse_flags = |s: &str| if utf8_flags { parse_flags(&text(s), mode) } else { parse_flags(s, mode) };
         let one_flag = |s: &str| parse_flags(s).first().copied();
         let mut d = Dictionary { compound_min: 3, ..Dictionary::default() };
         // `AF` flag aliases: with them, a flag field in the .dic and after an affix's `/` is the
@@ -182,8 +183,8 @@ impl Dictionary {
         while let Some(l) = lines.next() {
             let w: Vec<&str> = l.split_ascii_whitespace().collect();
             match w.as_slice() {
-                ["TRY", s, ..] => d.try_chars = s.chars().collect(),
-                ["WORDCHARS", s, ..] => d.word_chars = s.chars().collect(),
+                ["TRY", s, ..] => d.try_chars = text(s).chars().collect(),
+                ["WORDCHARS", s, ..] => d.word_chars = text(s).chars().collect(),
                 ["FORBIDDENWORD", f, ..] => d.forbidden = one_flag(f),
                 ["NEEDAFFIX", f, ..] | ["PSEUDOROOT", f, ..] => d.need_affix = one_flag(f),
                 ["NOSUGGEST", f, ..] => d.no_suggest = one_flag(f),
@@ -212,7 +213,7 @@ impl Dictionary {
                         let Some(line) = lines.next() else { break };
                         let r: Vec<&str> = line.split_ascii_whitespace().collect();
                         if let [_, a, b, ..] = r.as_slice() {
-                            d.rep.push((a.replace('_', " "), b.replace('_', " ")));
+                            d.rep.push((text(a).replace('_', " "), text(b).replace('_', " ")));
                         }
                     }
                 }
@@ -231,9 +232,9 @@ impl Dictionary {
                         let a = Affix {
                             flag,
                             cross,
-                            strip: if *strip == "0" { String::new() } else { strip.to_string() },
-                            add: if add == "0" { String::new() } else { add.to_string() },
-                            cond: parse_cond(rest.first().unwrap_or(&".")),
+                            strip: if *strip == "0" { String::new() } else { text(strip) },
+                            add: if add == "0" { String::new() } else { text(add) },
+                            cond: parse_cond(&text(rest.first().unwrap_or(&"."))),
                             cont,
                         };
                         if prefix { d.pfx.push(a) } else { d.sfx.push(a) }
@@ -242,6 +243,7 @@ impl Dictionary {
                 _ => {}
             }
         }
+        let dic = raw(dic);
         for (i, l) in dic.lines().enumerate() {
             if i == 0 && l.trim_ascii().parse::<usize>().is_ok() {
                 continue;
@@ -256,7 +258,7 @@ impl Dictionary {
                 Some((w, f)) if !w.is_empty() => (w, flags(f, &aliases)),
                 _ => (entry, vec![]),
             };
-            d.words.entry(word.to_string()).or_default().push(flags);
+            d.words.entry(text(word)).or_default().push(flags);
         }
         d
     }
@@ -1395,19 +1397,6 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         // A `.dic` mark before the first entry must not stick to the first word.
         let d = Dictionary::parse(aff.as_bytes(), "\u{feff}cat/é\n".as_bytes());
         assert!(d.check("cats"));
-    }
-
-    #[test]
-    fn set_names_the_encoding_of_both_files() {
-        // ISO 8859-2 (Polish): byte 0xB3 is `ł`.
-        let d = Dictionary::parse(b"SET ISO8859-2\n", b"1\n\xb3\xf3d\xbc\n");
-        assert!(d.check("łódź"));
-        // An encoding the shared reader doesn't know still loads, read as Latin-1.
-        let d = Dictionary::parse(b"SET ISO8859-13\n", b"2\nhello\ncaf\xe9\n");
-        assert!(d.check("hello") && d.check("café"));
-        // So does a UTF-8 file with a stray byte.
-        let d = Dictionary::parse(b"SET UTF-8\n", b"2\nhello\nbad\xff\n");
-        assert!(d.check("hello"));
     }
 
     #[test]

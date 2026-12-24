@@ -10,7 +10,6 @@ workspace = true
 
 [dependencies]
 craft-mime = { workspace = true }
-craft-proof = { workspace = true }
 # Tells EMF from WMF when a picture is inserted (#2392).
 craft-metafile = { workspace = true }
 deckcraft-geom = { workspace = true }
