@@ -448,11 +448,39 @@ fn a_command_grant_is_kept_for_provider_startup() {
     let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
     let settings = on(SubtitleSettings::default());
     let mut subs = Subtitles::default();
+    subs.show_instance = Some(7);
     subs.set_model_dir(outside.clone());
-    subs.remember_start_grant_for(Some(roots), None);
+    subs.remember_start_grant_for(Some(roots), Some(7));
     let message = subs.sync(&settings, true).expect("the startup is refused");
     assert!(message.contains("read grant"), "{message}");
     assert!(!subs.is_running(), "a confined command cannot start a provider outside its grant");
+}
+
+/// A grant remembered by a preference command before any show does not confine a later show:
+/// only a grant bound to the show instance survives startup.
+#[test]
+fn a_pre_show_preference_grant_does_not_carry_into_a_later_show() {
+    use deckcraft_engine::file_access::AutomationRoots;
+    let allowed = temp_dir("pre-show-grant");
+    let _ = std::fs::remove_dir_all(&allowed);
+    std::fs::create_dir_all(&allowed).expect("granted folder");
+    let outside = temp_dir("pre-show-outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(&outside).expect("outside folder");
+    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
+        std::fs::write(outside.join(name), b"not the model").expect("write");
+    }
+    let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
+    let settings = on(SubtitleSettings::default());
+    let mut subs = Subtitles::default();
+    subs.show_instance = Some(3);
+    subs.set_model_dir(outside.clone());
+    subs.remember_start_grant_for(Some(roots), None);
+    let message = subs.sync(&settings, true).expect("the desktop start runs the host check");
+    assert!(!subs.has_restricted_start(), "the pre-show grant is discarded at show startup");
+    assert!(!message.contains("read grant"), "{message}");
+    let _ = std::fs::remove_dir_all(&allowed);
+    let _ = std::fs::remove_dir_all(&outside);
 }
 
 /// A confined recheck checks the read grant before the synchronous presence probe, so it cannot

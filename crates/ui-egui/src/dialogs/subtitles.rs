@@ -43,12 +43,21 @@ fn apply(app: &mut SlideApp, settings: &SubtitleSettings) {
 /// Capture the baseline when the dialog opens, and replace persisted tags the `show.subtitles`
 /// command would reject. A hand-edited `pt-br` cannot otherwise block every later dialog edit.
 pub(super) fn open(app: &mut SlideApp) -> String {
-    let mut settings = app.session.prefs.subtitles.clone();
+    let previous = app.session.prefs.subtitles.clone();
+    let mut settings = previous.clone();
     settings.spoken = accepted_spoken(&settings.spoken);
     settings.subtitle = accepted_subtitle(&settings.subtitle);
     let baseline = serde_json::to_string(&settings).unwrap_or_default();
     if settings != app.session.prefs.subtitles {
         apply(app, &settings);
+        // Opening normalizes a rejected persisted tag through the command; a confined caller's
+        // grant must stay in force for the later provider restart, as it does for a direct
+        // command. A cosmetic open leaves any remembered grant alone.
+        if !app.session.prefs.subtitles.provider_equivalent(&previous) {
+            let roots = file_access::current();
+            let show = app.subtitles.show_instance;
+            app.subtitles.remember_start_grant_for(roots, show);
+        }
     }
     // A fresh open re-enumerates the input devices: one connected or removed since the app
     // started must show up without a restart.

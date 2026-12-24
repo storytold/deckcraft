@@ -4,6 +4,7 @@
 //! queue; it never allocates unboundedly, blocks or logs. The provider thread drains the queue.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,36 @@ use deckcraft_asr::{AsrError, AudioBuffer};
 /// on another thread, so the queue absorbs the whole decode; past the cap the oldest audio goes.
 pub const MAX_QUEUED_SAMPLES: usize = 48_000 * 2 * 60;
 
-type ErrorSlot = Arc<Mutex<Option<String>>>;
+/// The first stream error kept for the provider, with a flag so a contended callback cannot
+/// lose a terminal notification (and the reader reports a generic failure instead).
+struct StreamError {
+    text: Mutex<Option<String>>,
+    pending: AtomicBool,
+}
+
+impl StreamError {
+    fn new() -> Self {
+        StreamError { text: Mutex::new(None), pending: AtomicBool::new(false) }
+    }
+
+    fn record(&self, e: &cpal::Error) {
+        self.pending.store(true, Ordering::Release);
+        if let Ok(mut kept) = self.text.try_lock()
+            && kept.is_none()
+        {
+            *kept = Some(e.to_string());
+        }
+    }
+
+    fn take(&self) -> Option<String> {
+        if !self.pending.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        self.text.lock().unwrap_or_else(PoisonError::into_inner).take().or_else(|| Some("audio stream error".to_string()))
+    }
+}
+
+type ErrorSlot = Arc<StreamError>;
 
 /// The audio waiting for the provider, with the sample count maintained on push and pop so the
 /// realtime callback never sums the queue.
@@ -70,16 +100,17 @@ impl Capture {
         let device_name = device.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| "Microphone".to_string());
         let supported = device.default_input_config().map_err(|e| AsrError::new(format!("{device_name}: {e}")))?;
         let format = supported.sample_format();
-        let config: cpal::StreamConfig = supported.clone().into();
+        let config: cpal::StreamConfig = supported.into();
         let (sample_rate, channels) = (config.sample_rate, config.channels);
         let queue: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
-        let error: ErrorSlot = Arc::default();
+        let error: ErrorSlot = Arc::new(StreamError::new());
         let slot = error.clone();
         let err = move |e: cpal::Error| {
-            if let Ok(mut kept) = slot.try_lock()
-                && kept.is_none()
-            {
-                *kept = Some(e.to_string());
+            // ALSA reports an overrun before it prepares and restarts the stream; a recovered
+            // xrun must not end the captions. A stream that stays stuck after one is caught by
+            // the provider's stall check.
+            if e.kind() != cpal::ErrorKind::Xrun {
+                slot.record(&e);
             }
         };
         let stream = build(&device, config, format, queue.clone(), sample_rate, channels, err)?;
@@ -105,7 +136,7 @@ impl Capture {
 
     /// The first stream error since it was last reported.
     pub fn take_error(&self) -> Option<String> {
-        self.error.lock().unwrap_or_else(PoisonError::into_inner).take()
+        self.error.take()
     }
 }
 
@@ -122,7 +153,7 @@ fn build(
         ($ty:ty, $convert:expr) => {{
             let convert = $convert;
             device.build_input_stream(
-                config.clone(),
+                config,
                 move |data: &[$ty], _| {
                     let samples: Vec<f32> = data.iter().map(|s| convert(*s)).collect();
                     offer(&queue, AudioBuffer::new(samples, sample_rate, channels));
@@ -172,6 +203,19 @@ mod tests {
         let names = input_devices();
         assert!(names.windows(2).all(|w| w[0] <= w[1]), "the list is sorted");
         assert!(names.iter().collect::<std::collections::HashSet<_>>().len() == names.len(), "the list has no duplicates");
+    }
+
+    #[test]
+    fn a_stream_error_survives_a_busy_text_slot_and_is_taken_once() {
+        let slot = StreamError::new();
+        let guard = slot.text.lock().unwrap();
+        slot.record(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        drop(guard);
+        assert_eq!(slot.take().as_deref(), Some("audio stream error"));
+        assert_eq!(slot.take(), None);
+        slot.record(&cpal::Error::new(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(slot.take().is_some_and(|message| !message.is_empty()));
+        assert_eq!(slot.take(), None);
     }
 
     #[test]

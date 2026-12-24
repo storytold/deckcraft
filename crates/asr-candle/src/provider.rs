@@ -37,6 +37,8 @@ const MIN_DECODE_INTERVAL: Duration = Duration::from_secs(2);
 const SILENCE_NOTICE: Duration = Duration::from_secs(10);
 /// What the status bar says when the microphone delivers only digital silence.
 const NO_MICROPHONE_AUDIO: &str = "no microphone audio; check the input device and microphone access";
+/// What the status bar says when a stream that was delivering audio stops sending chunks.
+const STREAM_STALLED: &str = "the microphone stopped sending audio; check the input device and microphone access";
 
 /// The accelerators this build can run speech inference on, here. The CPU is always there; an
 /// Intel OpenVINO installation is reported as detected but is not usable until a backend for it
@@ -348,6 +350,7 @@ fn run_stream<E: Decoder, M: Mic>(
     // eligible for the next decode even after the two-second floor and the silence timeout.
     let mut voiced_since_final = false;
     let mut new_samples = 0usize;
+    let mut last_chunk_at = Instant::now();
     let mut last_voice = Instant::now();
     let mut pending: Option<String> = None;
     let mut last_decode: Option<Instant> = None;
@@ -361,12 +364,16 @@ fn run_stream<E: Decoder, M: Mic>(
         loop {
             let wait = if drained { Duration::ZERO } else { TICK };
             let Some(chunk) = capture.recv(wait) else { break };
+            last_chunk_at = Instant::now();
             signal_seen |= has_signal(&chunk);
             voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
             drained = true;
         }
         if no_audio_for(signal_seen, capture_at.elapsed()) {
             return fail(&status, &current, generation, tx, AsrError::new(NO_MICROPHONE_AUDIO));
+        }
+        if stream_stalled(signal_seen, last_chunk_at, Instant::now()) {
+            return fail(&status, &current, generation, tx, AsrError::new(STREAM_STALLED));
         }
         if !drained {
             continue;
@@ -420,6 +427,7 @@ fn run_stream<E: Decoder, M: Mic>(
         // queue. Fold it in before deciding the speaker paused: speech heard during the decode
         // must refresh `last_voice`, or continuous speech would be cut at every decode boundary.
         while let Some(chunk) = capture.recv(Duration::ZERO) {
+            last_chunk_at = Instant::now();
             signal_seen |= has_signal(&chunk);
             voiced_since_final |= absorb(&chunk, &mut ring, &mut new_samples, &mut last_voice);
         }
@@ -462,6 +470,11 @@ fn has_signal(chunk: &AudioBuffer) -> bool {
 /// sample has arrived in the notice delay.
 fn no_audio_for(signal_seen: bool, elapsed: Duration) -> bool {
     !signal_seen && elapsed >= SILENCE_NOTICE
+}
+
+/// Whether a stream that delivered audio has stopped sending chunks for the notice delay.
+fn stream_stalled(signal_seen: bool, last_chunk: Instant, now: Instant) -> bool {
+    signal_seen && now.saturating_duration_since(last_chunk) >= SILENCE_NOTICE
 }
 
 /// Add a captured chunk (converted to 16 kHz mono) to the ring, remembering when speech was last
@@ -568,6 +581,15 @@ mod tests {
         assert!(!no_audio_for(false, SILENCE_NOTICE - Duration::from_millis(1)), "device start-up is not a failure");
         assert!(no_audio_for(false, SILENCE_NOTICE));
         assert!(!no_audio_for(true, SILENCE_NOTICE * 2), "a microphone that delivered signal is never reported silent");
+    }
+
+    #[test]
+    fn a_stream_that_stalls_after_signal_is_reported_after_the_notice_delay() {
+        let now = Instant::now();
+        let old = now.checked_sub(SILENCE_NOTICE).expect("long enough");
+        assert!(!stream_stalled(true, now, now));
+        assert!(stream_stalled(true, old, now));
+        assert!(!stream_stalled(false, old, now), "no signal is the no-audio path");
     }
 
     #[test]
