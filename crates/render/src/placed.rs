@@ -319,7 +319,7 @@ fn place(
             hit_bounds: Rect::new(0.0, 0.0, x.w, x.h),
             table: matches!(s.kind, ShapeKind::Table(_)),
             filled: match &s.kind {
-                ShapeKind::Picture { .. } => true,
+                ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0) > 0.0 || resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
                 ShapeKind::Media(clip) => clip.poster.is_some(),
                 ShapeKind::Chart(_) | ShapeKind::Opaque { preview: Some(_), .. } => false,
                 _ => resolve::fill(rctx, s).0.is_some_and(|f| !f.is_none()),
@@ -425,7 +425,7 @@ fn place_text(
         if hover_rect == tr {
             let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| layout.rotation == 0.0);
             let transform = crate::text_transform(hover_m, hover_rect, layout.rotation);
-            place_text_hits(&mut out.shapes[index].text, &layout, transform, warp.as_ref());
+            place_text_hits(&mut out.shapes[index].text, &placed, &layout, transform, warp.as_ref());
             place_hovers(out, owner, &placed, &layout, transform, warp.as_ref());
         } else {
             // A grouped camera can change the rendered text's point-size box. Keep legacy
@@ -434,7 +434,7 @@ fn place_text(
             let hover_layout = deckcraft_text::layout(rctx, s, body, &Opts { rect: hover_rect, fields, prompt_color: None, no_shrink: false });
             let hover_m = crate::text_transform(hover_m, hover_rect, hover_layout.rotation);
             let warp = crate::text_warp(rctx, s, hover_rect).filter(|_| hover_layout.rotation == 0.0);
-            place_text_hits(&mut out.shapes[index].text, &hover_layout, hover_m, warp.as_ref());
+            place_text_hits(&mut out.shapes[index].text, &placed, &hover_layout, hover_m, warp.as_ref());
             place_hovers(out, owner, &placed, &hover_layout, hover_m, warp.as_ref());
         }
     }
@@ -443,38 +443,59 @@ fn place_text(
 
 /// Character boxes exclude whitespace and transparent runs, but retain paragraph identity so
 /// hidden/moving text cannot activate its owner or cover another target.
-fn place_text_hits(out: &mut Vec<TextHit>, layout: &TextLayout, transform: Affine, warp: Option<&deckcraft_geom::warp::Warp>) {
+fn place_text_hits(out: &mut Vec<TextHit>, body: &TextBody, layout: &TextLayout, transform: Affine, warp: Option<&deckcraft_geom::warp::Warp>) {
     let inverse = inverse(transform);
     let first = out.len();
     let mut regions = Vec::new();
+    // Glyph cells only name cluster heads. Logical characters retain every ligature portion
+    // and let us exclude whitespace without repeatedly scanning the paragraph for each run.
+    let chars: Vec<Vec<char>> = body.paragraphs.iter().map(|p| p.runs.iter().flat_map(|r| r.content().chars()).collect()).collect();
     for run in &layout.runs {
-        if (run.alpha <= 0.0 || run.color.a == 0) && run.outline.is_none() {
+        if (run.alpha <= 0.0 || run.color.a == 0) && run.outline.is_none_or(|(color, width)| color.a == 0 || width <= 0.0) {
             continue;
         }
-        for &(at, ch) in &run.cells {
-            if ch.is_whitespace() {
+        if run.chars.0 == run.chars.1 {
+            // Generated glyph markers have no logical characters or caret boxes. Their ink
+            // bounds, not the paragraph's hanging indent, supply the owner hit.
+            for &(gid, x, y) in &run.glyphs {
+                let Some(index) = crate::warp::line_of_scan(layout, run.para, y) else { continue };
+                let glyph = crate::glyph(&run.face, gid);
+                if glyph.elements().is_empty() {
+                    continue;
+                }
+                let glyph_transform = crate::glyph_place(run, gid, x, y) * Affine::scale(run.size / run.face.upem.max(1.0));
+                let rect = glyph_transform.transform_rect_bbox(glyph.bounding_box());
+                out.push(TextHit { rect, inverse, path: None, para: run.para });
+                if warp.is_some() {
+                    regions.push((index, rect));
+                }
+            }
+            continue;
+        }
+        let Some(&(first_line, count)) = layout.para_lines.get(run.para) else { continue };
+        let lines = &layout.lines[first_line..first_line + count];
+        let local_index = lines.partition_point(|line| line.end <= run.chars.0);
+        let Some(line) = lines.get(local_index) else { continue };
+        let index = first_line + local_index;
+        let Some(chars) = chars.get(run.para) else { continue };
+        for at in run.chars.0..run.chars.1.min(line.end) {
+            if chars.get(at).is_none_or(|ch| ch.is_whitespace()) {
                 continue;
             }
-            for (index, line) in layout.lines.iter().enumerate().filter(|(_, l)| l.para == run.para && l.start <= at && at < l.end) {
-                for (x0, x1) in line.spans(at, at + 1) {
-                    if x1 <= x0 {
-                        continue;
-                    }
-                    if let Some(last) = out[first..]
-                        .last_mut()
-                        .filter(|last| last.para == run.para && last.rect.y0 == line.top && last.rect.y1 == line.bottom && last.rect.x1 == x0)
-                    {
-                        last.rect.x1 = x1;
-                        if let Some((_, rect)) = regions.last_mut() {
-                            *rect = last.rect;
-                        }
-                    } else {
-                        let rect = Rect::new(x0, line.top, x1, line.bottom);
-                        out.push(TextHit { rect, inverse, path: None, para: run.para });
-                        if warp.is_some() {
-                            regions.push((index, rect));
-                        }
-                    }
+            let Some(&(x0, x1)) = line.edges.get(at - line.start).filter(|(x0, x1)| x1 > x0) else { continue };
+            if let Some(last) = out[first..]
+                .last_mut()
+                .filter(|last| last.para == run.para && last.rect.y0 == line.top && last.rect.y1 == line.bottom && last.rect.x1 == x0)
+            {
+                last.rect.x1 = x1;
+                if let Some((_, rect)) = regions.last_mut() {
+                    *rect = last.rect;
+                }
+            } else {
+                let rect = Rect::new(x0, line.top, x1, line.bottom);
+                out.push(TextHit { rect, inverse, path: None, para: run.para });
+                if warp.is_some() {
+                    regions.push((index, rect));
                 }
             }
         }
@@ -482,6 +503,12 @@ fn place_text_hits(out: &mut Vec<TextHit>, layout: &TextLayout, transform: Affin
     if let Some(warp) = warp {
         for (hit, path) in out[first..].iter_mut().zip(crate::warp::hover_paths(layout, warp, &regions)) {
             hit.path = Some(path);
+        }
+    }
+    // Picture markers are drawn separately, without WordArt mapping.
+    for marker in &layout.picture_bullets {
+        if crate::images::decode_visible_marker(&marker.data, marker.bounds.width().max(marker.bounds.height())).is_some() {
+            out.push(TextHit { rect: marker.bounds, inverse, path: None, para: marker.para });
         }
     }
 }

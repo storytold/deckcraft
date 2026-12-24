@@ -241,6 +241,161 @@ fn object_paint_supplies_hover_hits_without_an_ordinary_shape_fill() {
     assert!(!place_slide(&doc, 0).shapes[0].contains(Point::new(200.0, 150.0)), "an absent opaque preview paints no interior");
 }
 
+#[test]
+fn transparent_picture_paint_does_not_hit_but_its_separate_background_does() {
+    use deckcraft_model::style::{PictureFill, PictureMode};
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([200, 20, 20]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut doc = Presentation::default();
+    let media = doc.add_media("transparent-hover.png", "image/png", png.into_inner()).unwrap();
+    for mode in [PictureMode::default(), PictureMode::Tile { sx: 1.0, sy: 1.0, tx: 0.0, ty: 0.0, flip: String::new(), align: String::new() }] {
+        for background in [false, true] {
+            Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+                id: ShapeId(721),
+                xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 200.0, 100.0)),
+                fill: background.then(|| Fill::solid(ColorRef::rgb(Rgba::rgb(20, 120, 200)))),
+                line: Some(Line::none()),
+                kind: ShapeKind::Picture { fill: PictureFill { media, alpha: Some(0.0), mode: mode.clone(), ..Default::default() } },
+                hover: Some(hover()),
+                ..Default::default()
+            }];
+            let placed = place_slide(&doc, 0);
+            let image = render_slide(&doc, 0, &RenderOpts::default());
+            assert_eq!(placed.shapes[0].contains(Point::new(200.0, 150.0)), background);
+            assert_eq!(image.pixel(200, 150) != [255, 255, 255, 255], background, "containment follows the independently painted background");
+        }
+    }
+}
+
+#[test]
+fn generated_glyph_and_picture_markers_hit_only_their_visible_paragraph() {
+    use deckcraft_model::text::Bullet;
+
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([200, 20, 20]))).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let mut doc = Presentation::default();
+    let media = doc.add_media("marker-hover.png", "image/png", png.into_inner()).unwrap();
+    for bullet in [Bullet::Char { char: "•".into() }, Bullet::Picture { media }] {
+        let mut body = TextBody::from_text("First paragraph\nMarked paragraph");
+        let para = &mut body.paragraphs[1];
+        para.props.bullet = Some(bullet);
+        para.props.margin_left = Some(60.0);
+        para.props.indent = Some(-40.0);
+        para.runs[0].props.size = Some(32.0);
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+            id: ShapeId(722),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 220.0)),
+            fill: None,
+            line: Some(Line::none()),
+            text: Some(body),
+            hover: Some(hover()),
+            ..Default::default()
+        }];
+        let placed = place_slide(&doc, 0);
+        let text = &placed.texts[0];
+        let bounds = if let Some(marker) = text.layout.picture_bullets.first() {
+            marker.bounds
+        } else {
+            let run = text.layout.runs.iter().find(|r| r.para == 1 && r.cells.is_empty()).unwrap();
+            let &(gid, x, y) = &run.glyphs[0];
+            let mut path = (*glyph(&run.face, gid)).clone();
+            path.apply_affine(glyph_place(run, gid, x, y) * Affine::scale(run.size / run.face.upem));
+            path.bounding_box()
+        };
+        let at = text.transform * bounds.center();
+        let shape = &placed.shapes[0];
+        assert!(shape.contains(at), "the visible marker belongs to its text owner");
+        assert!(!shape.contains(text.transform * Point::new(bounds.x1 + 5.0, bounds.center().y)), "the hanging-indent gap is not painted");
+        assert!(!shape.contains_with(at, |p| ParaState { visible: p != 1, ..Default::default() }));
+        assert!(!shape.contains_with(at, |p| ParaState { opacity: if p == 1 { 0.0 } else { 1.0 }, ..Default::default() }));
+        let offset = kurbo::Vec2::new(0.0, 90.0);
+        let moved = |p| ParaState { offset: if p == 1 { offset } else { kurbo::Vec2::ZERO }, ..Default::default() };
+        assert!(!shape.contains_with(at, moved), "the marker leaves its original position");
+        assert!(shape.contains_with(at + offset, moved), "the marker follows the paragraph offset");
+    }
+}
+
+#[test]
+fn owner_text_hits_cover_both_ligature_characters_without_covering_spaces() {
+    let mut body = TextBody::from_text("لا لا");
+    body.paragraphs[0].runs[0].props.font = Some("DejaVu Sans".into());
+    body.paragraphs[0].runs[0].props.size = Some(40.0);
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(723),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 150.0)),
+        fill: None,
+        line: Some(Line::none()),
+        text: Some(body),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    let text = &placed.texts[0];
+    assert!(!text.layout.runs.iter().flat_map(|r| &r.cells).any(|&(at, _)| at == 1), "the fixture actually shapes lam-alef as a cluster");
+    let line = &text.layout.lines[0];
+    for at in [0, 1, 3, 4] {
+        let (left, right) = line.spans(at, at + 1)[0];
+        assert!(right > left, "each ligature character owns part of the cluster");
+        let point = text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0);
+        assert!(placed.shapes[0].contains(point), "character {at} belongs to the text owner");
+    }
+    let (left, right) = line.spans(2, 3)[0];
+    assert!(!placed.shapes[0].contains(text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)));
+}
+
+#[test]
+fn owner_text_after_a_soft_break_keeps_its_logical_character_positions() {
+    let mut body = TextBody::from_text("");
+    body.paragraphs[0].runs = vec![Run::new("Before"), Run { kind: deckcraft_model::text::RunKind::Break, ..Run::new("") }, Run::new("After space")];
+    let mut doc = Presentation::default();
+    Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+        id: ShapeId(725),
+        xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 400.0, 150.0)),
+        fill: None,
+        line: Some(Line::none()),
+        text: Some(body),
+        hover: Some(hover()),
+        ..Default::default()
+    }];
+    let placed = place_slide(&doc, 0);
+    let text = &placed.texts[0];
+    let line = &text.layout.lines[1];
+    for (at, painted) in [(7, true), (12, false), (13, true)] {
+        let (left, right) = line.spans(at, at + 1)[0];
+        let point = text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0);
+        assert_eq!(placed.shapes[0].contains(point), painted, "soft breaks must not shift the whitespace mask");
+    }
+}
+
+#[test]
+fn invisible_text_outlines_do_not_supply_owner_hits() {
+    for (alpha, width, painted) in [(0, 2.0, false), (255, 0.0, false), (255, 2.0, true)] {
+        let mut body = TextBody::from_text("Invisible");
+        let props = &mut body.paragraphs[0].runs[0].props;
+        props.fill = Some(Fill::None);
+        props.outline = Some(Line::solid(ColorRef::rgb(Rgba::rgba(0, 0, 0, alpha)), width));
+        let mut doc = Presentation::default();
+        Arc::make_mut(&mut doc.slides[0]).shapes = vec![Shape {
+            id: ShapeId(724),
+            xfrm: Some(deckcraft_geom::Xfrm::new(100.0, 100.0, 300.0, 150.0)),
+            fill: None,
+            line: Some(Line::none()),
+            text: Some(body),
+            hover: Some(hover()),
+            ..Default::default()
+        }];
+        let placed = place_slide(&doc, 0);
+        let text = &placed.texts[0];
+        let line = &text.layout.lines[0];
+        let (left, right) = line.spans(0, 1)[0];
+        assert_eq!(placed.shapes[0].contains(text.transform * Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)), painted);
+        let image = render_slide(&doc, 0, &RenderOpts::default());
+        assert_eq!(image.pixels.chunks_exact(4).any(|pixel| pixel != [255, 255, 255, 255]), painted, "only visible outlines paint ink");
+    }
+}
+
 fn hover() -> Hyperlink {
     Hyperlink { action: Action::NextSlide, tooltip: String::new(), highlight_click: false, sound: None, stop_sound: false, zoom_return: None }
 }

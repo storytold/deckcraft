@@ -153,7 +153,10 @@ impl CanvasTool for ShowTool<'_> {
         let target = self.show.hover_at.and_then(|at| {
             if let Some(under) = &self.under { under.hover } else { shapes_under_pointer(self.show, self.doc, at, now).and_then(|under| under.hover) }
         });
-        let eligible = self.hovering && self.on_slide() && self.show.trans.is_none();
+        // Wheel navigation mutates ShowState before the page installs its incoming transition.
+        // Record occupancy, but never dispatch against that not-yet-presented landing.
+        let navigating = self.out.actions.iter().any(|action| matches!(action, ShowAction::Slide(_) | ShowAction::End | ShowAction::Exit));
+        let eligible = self.hovering && self.on_slide() && self.show.trans.is_none() && !navigating;
         if self.show.hover_entry(target, eligible && cx.pointer_moved())
             && let Some(target) = target
         {

@@ -501,6 +501,7 @@ fn prepare_transition(
     let Some(tr) = &mut show.trans else { return };
     let p = tr.progress(now);
     if p >= 1.0 {
+        show.trans = None;
         return;
     }
     let (slide, size) = (frame.key.slide, frame.key.size);

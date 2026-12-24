@@ -79,7 +79,14 @@ fn ordinary_text_hover_runs_its_owner_or_ancestor_action_but_not_in_blank_space(
 
 #[test]
 fn picture_paint_blocks_lower_hover_actions_and_can_own_an_action() {
-    for actionable in [false, true] {
+    for (actionable, alpha, background) in [
+        (false, None, false),
+        (true, None, false),
+        (false, Some(0.0), false),
+        (true, Some(0.0), false),
+        (false, Some(0.0), true),
+        (true, Some(0.0), true),
+    ] {
         let mut session = deckcraft_engine::Session::with_new();
         session.execute("slide.new", &json!({})).unwrap();
         session
@@ -87,9 +94,11 @@ fn picture_paint_blocks_lower_hover_actions_and_can_own_an_action() {
                 let bytes = br##"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><path fill="#c81414" d="M0 0H2V2H0Z"/></svg>"##;
                 let media = doc.add_media("hover.svg", "image/svg+xml", bytes.to_vec()).unwrap();
                 let mut picture = shape(733, actionable.then_some(Action::NextSlide));
-                picture.fill = None;
+                if !background {
+                    picture.fill = None;
+                }
                 picture.line = Some(deckcraft_model::style::Line::none());
-                picture.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, ..Default::default() } };
+                picture.kind = ShapeKind::Picture { fill: deckcraft_model::style::PictureFill { media, alpha, ..Default::default() } };
                 Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(732, Some(Action::NextSlide)), picture];
                 Ok(())
             })
@@ -101,9 +110,76 @@ fn picture_paint_blocks_lower_hover_actions_and_can_own_an_action() {
         move_to(&mut harness, Point::new(200.0, 150.0));
         assert_eq!(
             harness.state().show.as_ref().unwrap().state.slide,
-            usize::from(actionable),
-            "the top picture owns the hit, even without shape fill"
+            usize::from(actionable || (alpha == Some(0.0) && !background)),
+            "only a painted top picture/background owns the hit; invisible pictures let the lower target receive entry"
         );
+    }
+}
+
+#[test]
+fn generated_markers_and_ligature_tails_own_hover_before_lower_shapes() {
+    use deckcraft_model::text::Bullet;
+
+    for kind in ["glyph", "picture", "ligature"] {
+        for actionable in [false, true] {
+            let mut session = deckcraft_engine::Session::with_new();
+            session.execute("slide.new", &json!({})).unwrap();
+            session
+                .edit(|doc, _| {
+                    let mut text = shape(738, actionable.then_some(Action::NextSlide));
+                    text.fill = None;
+                    text.line = Some(deckcraft_model::style::Line::none());
+                    let mut body = TextBody::from_text(if kind == "ligature" { "لا لا" } else { "Marked paragraph" });
+                    let para = &mut body.paragraphs[0];
+                    para.runs[0].props.size = Some(32.0);
+                    if kind == "ligature" {
+                        para.runs[0].props.font = Some("DejaVu Sans".into());
+                    } else {
+                        para.props.margin_left = Some(60.0);
+                        para.props.indent = Some(-40.0);
+                        para.props.bullet = Some(if kind == "picture" {
+                            let bytes = deckcraft_render::Image { width: 1, height: 1, pixels: vec![200, 20, 20, 255] }.to_png();
+                            let media = doc.add_media("owner-marker.png", "image/png", bytes).unwrap();
+                            Bullet::Picture { media }
+                        } else {
+                            Bullet::Char { char: "•".into() }
+                        });
+                    }
+                    text.text = Some(body);
+                    Arc::make_mut(&mut doc.slides[0]).shapes = vec![shape(739, Some(Action::NextSlide)), text];
+                    Ok(())
+                })
+                .unwrap();
+            let mut harness = harness_with(session, Services::default(), egui_kittest::Harness::builder().with_size(vec2(1000.0, 700.0)), |_| {});
+            harness.state_mut().ui.presenter_view = false;
+            harness.state_mut().start_show(0, false);
+            harness.run_steps(3);
+            let doc = &harness.state().session.active().unwrap().doc;
+            let placed = deckcraft_render::place_slide(doc, 0);
+            let text = &placed.texts[0];
+            let local = if kind == "picture" {
+                text.layout.picture_bullets[0].bounds.center()
+            } else if kind == "glyph" {
+                use craft::behavior::kurbo::Shape as _;
+                let run = text.layout.runs.iter().find(|r| r.cells.is_empty()).unwrap();
+                let &(gid, x, y) = &run.glyphs[0];
+                let center = deckcraft_fonts::FontDb::global().outline(&run.face, gid).bounding_box().center();
+                let k = run.size / run.face.upem;
+                Point::new(x + center.x * k, y + center.y * k)
+            } else {
+                let line = &text.layout.lines[0];
+                let (left, right) = line.spans(1, 2)[0];
+                Point::new((left + right) / 2.0, (line.top + line.bottom) / 2.0)
+            };
+            let at = text.transform * local;
+            assert!(placed.shapes[1].contains(at), "{kind}: the fixture enters visible owner text");
+            move_to(&mut harness, at);
+            assert_eq!(
+                harness.state().show.as_ref().unwrap().state.slide,
+                usize::from(actionable),
+                "{kind}: a non-action owner blocks lower actions too"
+            );
+        }
     }
 }
 
@@ -196,6 +272,45 @@ fn wheel_navigation_with_movement_seeds_the_landing_target_in_the_same_pass() {
 }
 
 #[test]
+fn wheel_and_pointer_entry_cannot_dispatch_before_the_incoming_transition_is_installed() {
+    for unit in [egui::MouseWheelUnit::Line, egui::MouseWheelUnit::Point] {
+        let mut harness = show_with(vec![shape(736, None)], vec![shape(737, Some(Action::PreviousSlide))]);
+        harness
+            .state_mut()
+            .session
+            .edit(|doc, _| {
+                Arc::make_mut(&mut doc.slides[1]).transition =
+                    Some(deckcraft_model::anim::Transition { kind: "fade".into(), duration_ms: 1000, ..Default::default() });
+                Ok(())
+            })
+            .unwrap();
+        move_to(&mut harness, Point::new(500.0, 300.0));
+        let pos = harness.state().show.as_ref().unwrap().view.to_screen(Point::new(200.0, 150.0));
+        harness.event(egui::Event::PointerMoved(pos));
+        harness.event(egui::Event::MouseWheel {
+            unit,
+            delta: vec2(0.0, if unit == egui::MouseWheelUnit::Line { -1.0 } else { -120.0 }),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+        let show = harness.state().show.as_ref().unwrap();
+        assert_eq!(show.state.slide, 1, "{unit:?}: newly entered incoming target cannot navigate before its transition exists");
+        assert!(show.trans.is_some());
+        move_to(&mut harness, Point::new(205.0, 152.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1);
+        harness.run_steps(75);
+        assert!(harness.state().show.as_ref().unwrap().trans.is_none(), "natural visible completion releases the gate");
+        move_to(&mut harness, Point::new(210.0, 155.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 1, "completion preserves occupancy");
+        move_to(&mut harness, Point::new(500.0, 300.0));
+        move_to(&mut harness, Point::new(200.0, 150.0));
+        assert_eq!(harness.state().show.as_ref().unwrap().state.slide, 0, "a later real re-entry navigates normally");
+    }
+}
+
+#[test]
 fn navigation_from_zoom_seeds_the_fit_view_before_same_frame_movement() {
     let mut landing = shape(702, Some(Action::PreviousSlide));
     landing.xfrm = Some(deckcraft_geom::Xfrm::new(175.0, 125.0, 50.0, 50.0));
@@ -235,20 +350,22 @@ fn navigation_from_zoom_seeds_the_fit_view_before_same_frame_movement() {
 #[test]
 fn transition_and_held_gesture_suppress_dispatch_without_forgetting_occupancy() {
     let mut harness = show_with(vec![shape(701, Some(Action::Url { url: "https://example.org/suppressed-hover".into() }))], vec![]);
+    let now = harness.ctx.input(|input| input.time);
     let show = harness.state_mut().show.as_mut().unwrap();
     show.trans = Some(Transition {
         from: None,
-        start: 0.0,
-        clock: None,
-        primed: false,
+        start: now,
+        clock: Some(now),
+        primed: true,
         kind: "wipe".into(),
         option: String::new(),
-        dur: 100.0,
+        dur: 0.05,
         reverse: false,
     });
     move_to(&mut harness, Point::new(200.0, 150.0));
     assert_eq!(url_requests(&harness), 0, "unrevealed incoming geometry cannot dispatch");
-    harness.state_mut().show.as_mut().unwrap().trans = None;
+    harness.run_steps(6);
+    assert!(harness.state().show.as_ref().unwrap().trans.is_none(), "visible completion retires the hover gate without an extra click");
     move_to(&mut harness, Point::new(205.0, 152.0));
     assert_eq!(url_requests(&harness), 0, "revealing a transition is not a new entry");
     move_to(&mut harness, Point::new(500.0, 300.0));
