@@ -806,7 +806,9 @@ mod tests {
         let uid = s.active().unwrap().uid;
         let slide0 = s.active().unwrap().doc.slides[0].clone();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(0, 1, Some((uid, slide0.clone())), small_clip()), (1, 2, Some((uid, slide0)), small_clip())];
+        let mut other = (*slide0).clone();
+        other.instance = deckcraft_model::Slide::fresh_instance();
+        run.clips = vec![(0, 1, Some((uid, slide0)), small_clip()), (1, 2, Some((uid, std::sync::Arc::new(other))), small_clip())];
         let report = run.commit(&mut s, 0).expect("the clip that fits its slide commits");
         assert_eq!(report.committed, vec![0]);
         assert_eq!(report.failed.iter().map(|(sl, _)| *sl).collect::<Vec<_>>(), vec![1], "the rejected slide and its error are reported");
@@ -881,7 +883,9 @@ mod tests {
         let uid = s.active().unwrap().uid;
         let slide0 = s.active().unwrap().doc.slides[0].clone();
         let mut run = CameoRun::without_camera();
-        run.clips = vec![(42, 1, Some((uid, slide0.clone())), small_clip()), (43, 2, Some((uid, slide0)), small_clip())];
+        let mut other = (*slide0).clone();
+        other.instance = deckcraft_model::Slide::fresh_instance();
+        run.clips = vec![(42, 1, Some((uid, slide0)), small_clip()), (43, 2, Some((uid, std::sync::Arc::new(other))), small_clip())];
         assert!(run.commit(&mut s, 0).is_err(), "nothing committed is an error");
         assert_eq!(run.clips().len(), 2, "both clips stay for a retry");
         assert!(s.take_staged_cameo().is_none(), "a refused clip is not left staged in the session");
