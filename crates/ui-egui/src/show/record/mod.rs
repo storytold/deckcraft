@@ -344,7 +344,7 @@ fn views_rect(bottom: Rect) -> Rect {
 pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, doc: &Arc<Presentation>, now: f64, layout: &Layout) -> bool {
     // Take the state out of the show so its sections can borrow both `show` and the shell state.
     let mut rec = std::mem::take(&mut show.record_view);
-    devices::connect(&mut rec, &app.services);
+    devices::connect(&mut rec, &app.services, app.camera_available());
     rec.read_total(doc);
     let was_recording = rec.status == RecordStatus::Recording;
     let mut keep = true;

@@ -464,6 +464,9 @@ fn map_error(error: cameras::Error) -> CameraError {
         {
             CameraError::PermissionDenied
         }
+        cameras::Error::Backend { ref message, .. } if message.contains("EBUSY") || message.to_ascii_lowercase().contains("busy") => {
+            CameraError::InUse
+        }
         cameras::Error::Timeout => CameraError::Backend("timed out waiting for a frame".into()),
         other => CameraError::Backend(other.to_string()),
     }

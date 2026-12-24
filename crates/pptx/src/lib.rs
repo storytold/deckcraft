@@ -645,7 +645,9 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
                                 }
                             }
                             for c in el.elements() {
-                                collect(c, bindings);
+                                if c.is(craft_xml::Local("svgBlip")) || c.find(craft_xml::Local("svgBlip")).is_some() {
+                                    collect(c, bindings);
+                                }
                             }
                         }
                         let mut bindings: std::collections::HashMap<String, String> =
