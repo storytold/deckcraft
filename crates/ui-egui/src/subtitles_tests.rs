@@ -467,9 +467,6 @@ fn a_pre_show_preference_grant_does_not_carry_into_a_later_show() {
     let outside = temp_dir("pre-show-outside");
     let _ = std::fs::remove_dir_all(&outside);
     std::fs::create_dir_all(&outside).expect("outside folder");
-    for name in ["model.safetensors", "config.json", "tokenizer.json"] {
-        std::fs::write(outside.join(name), b"not the model").expect("write");
-    }
     let roots = AutomationRoots::new(std::slice::from_ref(&allowed), &[]).expect("roots").expect("some");
     let settings = on(SubtitleSettings::default());
     let mut subs = Subtitles::default();
@@ -478,6 +475,7 @@ fn a_pre_show_preference_grant_does_not_carry_into_a_later_show() {
     subs.remember_start_grant_for(Some(roots), None);
     let message = subs.sync(&settings, true).expect("the desktop start runs the host check");
     assert!(!subs.has_restricted_start(), "the pre-show grant is discarded at show startup");
+    assert!(!subs.is_running(), "the incomplete folder does not start a provider");
     assert!(!message.contains("read grant"), "{message}");
     let _ = std::fs::remove_dir_all(&allowed);
     let _ = std::fs::remove_dir_all(&outside);

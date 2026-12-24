@@ -84,6 +84,26 @@ fn f(p: &Value, k: &str) -> Option<f32> {
     p.get(k).and_then(Value::as_f64).map(|v| v as f32)
 }
 
+/// Run a command from the control channel, keeping the request's file-access grant when it
+/// changes subtitle settings or the show instance.
+fn run_command(app: &mut SlideApp, id: &str, params: Value) -> Result<Value, String> {
+    let roots = deckcraft_engine::file_access::current();
+    let before_prefs = app.session.prefs.subtitles.clone();
+    let before_show = app.show.as_ref().map(|show| show.instance);
+    let result = app.run(id, params);
+    if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "view.reading") {
+        let after_show = app.show.as_ref().map(|show| show.instance);
+        let changed = match id {
+            "show.subtitles" => !app.session.prefs.subtitles.provider_equivalent(&before_prefs),
+            _ => after_show != before_show,
+        };
+        if changed {
+            app.subtitles.remember_start_grant_for(roots, after_show);
+        }
+    }
+    result
+}
+
 /// Dispatch one decoded control request and return an outcome for its caller to reply with.
 pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> Reply {
     let host = WindowHost::of(ctx);
@@ -100,21 +120,7 @@ pub fn handle(app: &mut SlideApp, ctx: &egui::Context, req: &ControlRequest) -> 
         "engine.execute" | "ui.menu.invoke" | "command" => {
             let Some(id) = s("command").or(s("id")) else { return err("missing `command`") };
             let params = p.get("params").cloned().filter(|v| !v.is_null()).unwrap_or(json!({}));
-            let roots = deckcraft_engine::file_access::current();
-            let before_prefs = app.session.prefs.subtitles.clone();
-            let before_show = app.show.as_ref().map(|show| show.instance);
-            let result = app.run(id, params);
-            if result.is_ok() && matches!(id, "show.subtitles" | "show.start" | "show.fromStart" | "view.reading") {
-                let after_show = app.show.as_ref().map(|show| show.instance);
-                let changed = match id {
-                    "show.subtitles" => !app.session.prefs.subtitles.provider_equivalent(&before_prefs),
-                    _ => after_show != before_show,
-                };
-                if changed {
-                    app.subtitles.remember_start_grant_for(roots, after_show);
-                }
-            }
-            wrap(result)
+            wrap(run_command(app, id, params))
         }
         "engine.commands" => ok(all_commands(app)),
         "document.inspect" => wrap(app.run("document.inspect", json!({}))),
