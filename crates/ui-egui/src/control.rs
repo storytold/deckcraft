@@ -890,11 +890,17 @@ fn command_write_error(
         if params.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false) && format != "png" {
             return Some(format!("a transparent background is for PNG export, not {format}"));
         }
-        if format == "gif"
-            && let Some(text) = params.get("slides").and_then(Value::as_str)
-            && let Err(error) = deckcraft_engine::cmd::file::parse_slide_range(text, slides)
-        {
-            return Some(error.to_string());
+        if format == "gif" {
+            let mut gp = params.clone();
+            if let Some(text) = params.get("slides").and_then(Value::as_str) {
+                match deckcraft_engine::cmd::file::parse_slide_range(text, slides) {
+                    Ok(list) => gp["slides"] = json!(list),
+                    Err(error) => return Some(error.to_string()),
+                }
+            }
+            if let Err(error) = deckcraft_engine::gif_export::GifOptions::from_params(&gp) {
+                return Some(error.to_string());
+            }
         }
         for out in export_write_paths(params, path, slides) {
             if let Err(error) = deckcraft_engine::file_access::check_write(&out) {

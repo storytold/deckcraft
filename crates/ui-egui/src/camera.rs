@@ -860,7 +860,11 @@ fn cameo_shapes(
     }
     let mut backing = Mesh::default();
     backing.indices.clone_from(&mesh.indices);
-    backing.vertices = mesh.vertices.iter().map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::BLACK }).collect();
+    backing.vertices = mesh
+        .vertices
+        .iter()
+        .map(|v| egui::epaint::Vertex { pos: v.pos, uv: Pos2::ZERO, color: Color32::from_rgba_unmultiplied(0, 0, 0, v.color.a()) })
+        .collect();
     vec![egui::Shape::mesh(backing), egui::Shape::mesh(mesh)]
 }
 

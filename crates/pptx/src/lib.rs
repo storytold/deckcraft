@@ -563,17 +563,19 @@ struct CameoMark {
 }
 
 fn cameo_shape_by_name(shapes: &[deckcraft_model::Shape], name: &str) -> Option<deckcraft_model::ShapeId> {
-    for shape in shapes {
-        if shape.name == name {
-            return Some(shape.id);
-        }
-        if let ShapeKind::Group { children, .. } = &shape.kind
-            && let Some(id) = cameo_shape_by_name(children, name)
-        {
-            return Some(id);
+    fn collect(shapes: &[deckcraft_model::Shape], name: &str, out: &mut Vec<deckcraft_model::ShapeId>) {
+        for shape in shapes {
+            if shape.name == name {
+                out.push(shape.id);
+            }
+            if let ShapeKind::Group { children, .. } = &shape.kind {
+                collect(children, name, out);
+            }
         }
     }
-    None
+    let mut found = Vec::new();
+    collect(shapes, name, &mut found);
+    (found.len() == 1).then(|| found[0])
 }
 
 /// The part a relationship points at. [`craft_opc::Rel::target`] is already resolved against the

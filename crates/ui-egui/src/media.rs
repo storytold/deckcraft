@@ -495,11 +495,15 @@ impl MediaHost {
     /// `PictureFill::adjust` settings re-upload the decoded frames on the next texture sync.
     pub fn refresh_video_adjustments(&mut self, session: &Session) {
         for (doc_uid, id) in self.videos.keys().copied().collect::<Vec<_>>() {
+            let slide_id = self.owners.get(&(doc_uid, id)).and_then(|owned| owned.slide);
             let adjust = session
                 .documents()
                 .iter()
                 .find(|d| d.uid == doc_uid)
-                .and_then(|d| d.doc.slides.get(d.selection.slide).and_then(|s| s.shape(id)).or_else(|| d.doc.slides.iter().find_map(|s| s.shape(id))))
+                .and_then(|d| {
+                    let index = slide_id.and_then(|sid| d.doc.slides.iter().position(|slide| slide.id == sid)).unwrap_or(d.selection.slide);
+                    d.doc.slides.get(index).and_then(|s| s.shape(id)).or_else(|| d.doc.slides.iter().find_map(|s| s.shape(id)))
+                })
                 .and_then(|shape| match &shape.kind {
                     ShapeKind::Picture { fill } => Some(fill.adjust.clone()),
                     _ => None,

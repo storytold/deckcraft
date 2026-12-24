@@ -892,7 +892,8 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
                 } else {
                     rects.push(*rect);
                 }
-                let mut clipped = cx.painter.with_clip_rect(slide_rect);
+                let video_clip = if clip.full_screen && media.is_playing_in(doc_uid, *id) { view.rect } else { slide_rect };
+                let mut clipped = cx.painter.with_clip_rect(video_clip);
                 if *opacity < 1.0 {
                     clipped.multiply_opacity(*opacity as f32);
                 }
