@@ -119,9 +119,8 @@ fn date_opts(p: &Value) -> Result<DateOpts> {
 /// The text `format` shows now in `lang`. Errors when that language has no names for the format
 /// (month names are English and German only). An empty string where there is no clock (wasm).
 fn date_sample(format: &str, lang: Option<&str>) -> Result<String> {
-    use deckcraft_text::datetime::{DateTime, field_text};
-    let probe = DateTime::new(2026, 10, 9, 20, 5, 7);
-    if field_text(format, lang, probe).is_none() {
+    use deckcraft_text::datetime::{DateTime, can_write, field_text};
+    if !can_write(format, lang) {
         return Err(bad("insert.dateTime", "this format isn't available in that language"));
     }
     Ok(DateTime::now_local().and_then(|now| field_text(format, lang, now)).unwrap_or_default())
@@ -167,10 +166,10 @@ fn apply_date(s: &mut Session, o: &DateOpts) -> Result<Value> {
     // Not editing: the slide's date placeholder (this slide only). A layout with no date
     // placeholder gets a text box instead, so the chosen format is still inserted.
     s.execute("design.headerFooter", &json!({"date": true, "all": false}))?;
-    if !write_date_placeholder(s, o)? {
-        return insert_date_box(s, o);
+    match write_date_placeholder(s, o)? {
+        Some(text) => Ok(json!({"where": "footer", "format": o.format, "update": o.update, "text": text})),
+        None => insert_date_box(s, o),
     }
-    Ok(json!({"where": "footer", "format": o.format, "update": o.update, "text": o.sample}))
 }
 
 /// Put the date in the date placeholder of the handout or notes master being edited.
@@ -216,12 +215,13 @@ fn write_master_date(s: &mut Session, o: &DateOpts) -> Result<Value> {
     Ok(json!({"where": "master", "format": o.format, "update": o.update, "text": written}))
 }
 
-/// Point the current slide's date placeholder at this format (a field, or the sample as plain text).
-fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<bool> {
+/// Point the current slide's date placeholder at this format (a field, or its text now), in the
+/// placeholder's own language when the caller named none. The text written; `None` without one.
+fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<Option<String>> {
     let format = o.format.clone();
-    let sample = o.sample.clone();
-    let lang = o.lang.clone();
+    let named = o.lang.clone();
     let update = o.update;
+    let mut written = None;
     s.edit(|doc, sel| {
         let Some(sl) = doc.slides.get_mut(sel.slide) else { return Ok(false) };
         let sl = std::sync::Arc::make_mut(sl);
@@ -229,15 +229,16 @@ fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<bool> {
             return Ok(false);
         };
         let mut props = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
-        if let Some(lang) = lang {
-            props.lang = Some(lang);
-        }
+        let (text, lang) = crate::cmd::design::date_now(&format, [named.as_deref().or(props.lang.as_deref())]);
+        props.lang = lang;
+        written = Some(text.clone());
         let kind = if update { RunKind::Field { field: format } } else { RunKind::Text };
-        let para = deckcraft_model::Paragraph { runs: vec![deckcraft_model::Run { text: sample, props, kind }], ..Default::default() };
+        let para = deckcraft_model::Paragraph { runs: vec![deckcraft_model::Run { text, props, kind }], ..Default::default() };
         let body = sh.text.clone().unwrap_or_default();
         sh.text = Some(TextBody { paragraphs: vec![para], ..body });
         Ok(true)
-    })
+    })?;
+    Ok(written)
 }
 
 fn insert_date_box(s: &mut Session, o: &DateOpts) -> Result<Value> {

@@ -30,6 +30,7 @@ use master_view::{
 pub use master_view::{handout_placeholder, notes_placeholder};
 use slide_background::{background, hide_bg_graphics};
 // PLAN: assumed slide_setup::SLIDE_SIZE_RANGE: RangeInclusive<f64> (dialogs-w8)
+pub(crate) use slide_setup::date_now;
 pub use slide_setup::{SLIDE_SIZE_RANGE, civil, date_field_text, today};
 use slide_setup::{ShapeScale, cell_default_sizes, header_footer, scale_shapes, slide_size};
 

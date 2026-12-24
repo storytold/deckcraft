@@ -73,6 +73,31 @@ fn header_footer_apply_keeps_an_existing_date_format() {
     assert_eq!(date_fields(harness.state()), vec!["datetime4".to_string()], "the dialog left the field's format alone");
 }
 
+/// The deck's own date format is the one Header & Footer shows, also where the deck's language has no
+/// names for it (it is listed in English then).
+#[test]
+fn header_footer_shows_the_decks_format_in_a_language_without_month_names() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session
+        .edit(|doc, _| {
+            doc.header_footer.date_format = "datetime2".into();
+            let mut text = deckcraft_model::TextBody::from_text("Titre");
+            text.paragraphs[0].runs[0].props.lang = Some("fr-FR".into());
+            Arc::make_mut(&mut doc.slides[0]).shapes[0].text = Some(text);
+            Ok(())
+        })
+        .unwrap();
+    let mut harness = crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(vec2(1200.0, 900.0)), |_| {});
+    harness.run_steps(2);
+    harness.state_mut().run("app.dialog", json!({"id": "headerFooter"})).unwrap();
+    harness.run_steps(2);
+    dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "date", "value": true})).unwrap();
+    // The form takes only a format it lists.
+    dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "dateFormat", "value": "datetime1"})).unwrap();
+    dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "dateFormat", "value": "datetime2"})).unwrap();
+    assert_eq!(dialog_fields(&harness, "headerFooter")["dateFormat"], "datetime2");
+}
+
 /// A reversed slide range refuses export inline; a repaired range writes a once-playing GIF.
 #[test]
 fn export_dialog_writes_an_animated_gif() {

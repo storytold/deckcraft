@@ -11,12 +11,12 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     let lang = app.session.active().and_then(|st| deckcraft_engine::deck_lang(&st.doc)).unwrap_or_else(|| "en-US".into());
     let mut formats: Vec<(String, craft::ui::runtime::env::Label)> =
         super::date_time::date_rows(&lang).into_iter().map(|(id, label)| (id.to_owned(), label.into())).collect();
-    // The deck's own format stays selectable where it reads the same as an earlier one.
-    if !formats.iter().any(|(id, _)| *id == fmt_now)
-        && let Some(now) = deckcraft_text::datetime::DateTime::now_local()
-        && let Some(sample) = deckcraft_text::datetime::field_text(&fmt_now, Some(&lang), now)
-    {
-        formats.push((fmt_now.clone(), sample.into()));
+    // The deck's own format stays selectable where it reads the same as an earlier one, and where its
+    // language can't write it (it is in English then).
+    if !formats.iter().any(|(id, _)| *id == fmt_now) {
+        use deckcraft_text::datetime::{DateTime, field_text};
+        let sample = DateTime::now_local().and_then(|now| field_text(&fmt_now, Some(&lang), now).or_else(|| field_text(&fmt_now, None, now)));
+        formats.push((fmt_now.clone(), sample.unwrap_or_else(|| fmt_now.clone()).into()));
     }
     // The rows are built on each pass, so their translated labels follow a language switch. #1488's catalog rows
     // for the nested captions keep its two-space indent; the form indents them itself, so the spaces are trimmed.

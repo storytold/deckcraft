@@ -88,6 +88,27 @@ pub const DATE_KINDS: [&str; 13] = [
     "datetime13",
 ];
 
+/// Whether [`field_text`] can write `kind` in `lang`, whatever the date.
+pub fn can_write(kind: &str, lang: Option<&str>) -> bool {
+    field_text(kind, lang, DateTime::new(2026, 10, 9, 20, 5, 7)).is_some()
+}
+
+/// The [`DATE_KINDS`] of `lang`, for a list of choices: without those that always read the same as
+/// an earlier one. Two that only read the same now ("9. Mai 2026", where May has no short form) are
+/// both in it.
+pub fn date_kinds(lang: &str) -> Vec<&'static str> {
+    let year =
+        |kind: &str| -> Vec<Option<String>> { (1..=12).map(|month| field_text(kind, Some(lang), DateTime::new(2026, month, 9, 20, 5, 7))).collect() };
+    let mut kinds: Vec<(&str, Vec<Option<String>>)> = Vec::new();
+    for kind in DATE_KINDS.into_iter().filter(|kind| can_write(kind, Some(lang))) {
+        let texts = year(kind);
+        if !kinds.iter().any(|(_, t)| *t == texts) {
+            kinds.push((kind, texts));
+        }
+    }
+    kinds.into_iter().map(|(kind, _)| kind).collect()
+}
+
 /// The text date/time field `kind` shows at `now` in a run of language `lang` (BCP 47, e.g.
 /// `en-US`). `None` when `kind` isn't a date/time type this knows, `now` isn't a real date, or
 /// the format needs names in a language other than English and German: the field keeps its saved text.
@@ -246,6 +267,16 @@ mod tests {
         let january = DateTime::new(2027, 1, 4, 7, 5, 0);
         assert_eq!(field_text("datetime4", Some("de-AT"), january).as_deref(), Some("4. Jänner 2027"));
         assert_eq!(field_text("datetime4", Some("de-CH"), january).as_deref(), Some("4. Januar 2027"));
+    }
+
+    #[test]
+    fn listed_kinds_differ_on_some_day_of_the_year() {
+        // German has one long date and one time of each length; the short month differs, though not in May.
+        let german =
+            ["datetime1", "datetime2", "datetime3", "datetime5", "datetime6", "datetime7", "datetime8", "datetime9", "datetime10", "datetime11"];
+        assert_eq!(date_kinds("de-DE"), german);
+        assert_eq!(date_kinds("en-US"), DATE_KINDS);
+        assert_eq!(date_kinds("fr-FR"), ["datetime1", "datetime10", "datetime11"]);
     }
 
     /// The long English dates as PowerPoint on Windows shows them on Tuesday 27 October 2026, read
