@@ -1,6 +1,7 @@
 //! The Animation Pane's advanced timeline driven with the mouse: dragging a bar changes the
 //! delay, dragging its right edge changes the duration, each one undoable command.
 
+use craft::automation::control::{ControlChannel, ControlRequest};
 use deckcraft_engine::Session;
 use egui::Pos2;
 use egui_kittest::Harness;
@@ -11,6 +12,11 @@ use crate::{Services, SlideApp};
 
 /// A blank slide with two shapes: Fade on click (1 s), then Zoom after previous (2 s).
 fn harness() -> Harness<'static, SlideApp> {
+    harness_on(None)
+}
+
+/// [`harness`], taking requests from a control channel when given one.
+fn harness_on(control: Option<std::sync::mpsc::Receiver<ControlRequest>>) -> Harness<'static, SlideApp> {
     let mut s = Session::with_new();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     for (i, (effect, start, dur)) in [("fade", "onClick", 1000), ("zoom", "afterPrevious", 2000)].iter().enumerate() {
@@ -23,7 +29,7 @@ fn harness() -> Harness<'static, SlideApp> {
         s,
         Services::default(),
         Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0),
-        |_| {},
+        |app| app.control = control.map(ControlChannel::new),
     );
     // The command opens Pane::Task("animation") through the editor's pane host.
     h.state_mut().run("view.pane", json!({"pane": "animation"})).unwrap();
@@ -447,15 +453,105 @@ fn the_pick_follows_one_of_two_like_effects_through_move_and_undo() {
     press(&mut h, egui::Key::Delete);
     assert_eq!(durations(&h), [1000], "the moved fade, back in its old row");
 
-    // A move from elsewhere, then its redo, then a new time: the pick stays on the same effect.
+    // A move from elsewhere can't be told from new times, so it drops the pick; its undo brings it back.
     undo(&mut h);
     click_row(&mut h, 1, PRIMARY);
-    for (command, params) in [("animation.move", json!({"index": 0, "to": 1})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
-        h.state_mut().session.execute(command, &params).unwrap();
-        h.run_steps(2);
-    }
-    h.state_mut().session.execute("animation.timing", &json!({"index": 1, "duration": 700})).unwrap();
+    h.state_mut().session.execute("animation.move", &json!({"index": 0, "to": 1})).unwrap();
     h.run_steps(2);
     press(&mut h, egui::Key::Delete);
+    assert_eq!(durations(&h), [500, 1000]);
+    undo(&mut h);
+    press(&mut h, egui::Key::Delete);
     assert_eq!(durations(&h), [500]);
+}
+
+/// The harness with its two effects replaced by fades of 1 s and 0.5 s on the first shape.
+fn two_fades(control: Option<std::sync::mpsc::Receiver<ControlRequest>>) -> Harness<'static, SlideApp> {
+    let mut h = harness_on(control);
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().session.execute("animation.remove", &json!({"index": 1})).unwrap();
+    h.state_mut().session.execute("animation.add", &json!({"effect": "fade", "ids": [first], "duration": 500})).unwrap();
+    h.run_steps(2);
+    h
+}
+
+fn durations(h: &Harness<'_, SlideApp>) -> Vec<u32> {
+    h.state().session.active().unwrap().current_slide().unwrap().animations.iter().map(|a| a.duration_ms).collect()
+}
+
+#[test]
+fn two_fades_exchanging_their_times_are_not_taken_for_a_move() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let mut h = two_fades(Some(receiver));
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    // Both requests are drained in the same frame.
+    let replies: Vec<_> = [(0, 500), (1, 1000)]
+        .into_iter()
+        .map(|(index, duration)| {
+            let params = json!({"command": "animation.timing", "params": {"index": index, "duration": duration}});
+            let (request, reply) = ControlRequest::new("engine.execute", params);
+            sender.send(request).unwrap();
+            reply
+        })
+        .collect();
+    h.run_steps(3);
+    for reply in replies {
+        assert_eq!(reply.try_recv().unwrap()["ok"], true);
+    }
+    assert_eq!(durations(&h), [500, 1000]);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(durations(&h), [500, 1000], "neither row is known to be the picked one");
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
+fn a_move_past_an_identical_effect_does_not_hand_the_pick_to_its_twin() {
+    let mut h = harness();
+    let first = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().session.execute("animation.remove", &json!({"index": 1})).unwrap();
+    for effect in ["fade", "pulse"] {
+        let duration = if effect == "fade" { 1000 } else { 500 };
+        h.state_mut().session.execute("animation.add", &json!({"effect": effect, "ids": [first], "duration": duration})).unwrap();
+    }
+    h.run_steps(2);
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    h.state_mut().session.execute("animation.move", &json!({"index": 0, "to": 2})).unwrap();
+    h.run_steps(2);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "pulse", "fade"]);
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
+fn undoing_a_move_made_with_two_objects_selected_keeps_only_the_moved_effect() {
+    let mut h = four_effects();
+    let ids: Vec<u32> = h.state().session.active().unwrap().current_slide().unwrap().animations.iter().take(2).map(|a| a.shape.0).collect();
+    h.state_mut().session.execute("edit.select", &json!({"ids": ids})).unwrap();
+    h.run_steps(2);
+    click_row(&mut h, 3, egui::PointerButton::Secondary);
+    h.get_by_label("Move Down").click();
+    h.run_steps(3);
+    undo(&mut h);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "zoom", "spin"]);
+}
+
+#[test]
+fn a_bar_dragged_in_the_pane_keeps_the_pick_and_so_does_its_undo() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    h.run_steps(60);
+    let bar = h.get_by_role_and_label(egui::accesskit::Role::Slider, "Timing bar 1").rect();
+    let before = timing(&h, 0);
+    drag(&mut h, bar.center(), bar.center() + egui::vec2(bar.width() * 0.5, 0.0));
+    assert_ne!(timing(&h, 0), before);
+    undo(&mut h);
+    assert_eq!(timing(&h, 0), before);
+    // The keyboard stays on the bar after the drag, so Remove comes from the row's menu.
+    click_row(&mut h, 1, egui::PointerButton::Secondary);
+    h.get_by_label("Remove").click();
+    h.run_steps(3);
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
 }

@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource, Mixed, Selection, SelectionModel as _};
 use craft::ui::buttons::Button;
@@ -9,7 +10,7 @@ use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::value_drag::{RangeSlider, RangeSliderForm};
-use deckcraft_model::{AnimClass, AnimStart, Animation, ShapeId};
+use deckcraft_model::{AnimClass, AnimStart, ShapeId, Slide};
 use egui::Ui;
 use serde_json::json;
 
@@ -21,43 +22,59 @@ const NAME: ColumnKey = ColumnKey::new("name");
 const TIMING: ColumnKey = ColumnKey::new("timing");
 const REPEAT: ColumnKey = ColumnKey::new("repeat");
 
+/// Most earlier slide states a pick is remembered for.
+const KNOWN_STATES: usize = 64;
+
 /// The rows selected in the pane.
 #[derive(Default)]
 pub struct AnimPaneState {
     picked: Option<Picked>,
 }
 
-/// A selection made in the pane. It stands while the document, the slide, the set of effects and
-/// the slide's object selection are what they were; otherwise the pane follows the objects. It
-/// goes with its effects when they are reordered.
+/// A selection made in the pane. It stands while the document, the slide and the slide's object
+/// selection are what they were; otherwise the pane follows the objects.
+///
+/// Rows name effects only in the slide state they were picked in, and equal or retimed effects
+/// can't be told apart from moved ones. So a change made elsewhere leaves no row picked, unless it
+/// brings back a state the pick is known in (Undo, Redo).
 struct Picked {
     doc: u64,
     slide: usize,
-    /// The effects as last seen, so that a reorder shows even between two of the same kind.
-    anims: Vec<Animation>,
+    /// The slide as last seen. An edit makes a new `Arc` and history brings back the old one, so
+    /// the same `Arc` is the same state.
+    seen: Arc<Slide>,
     shapes: Vec<ShapeId>,
     rows: Selection<usize>,
+    /// Earlier states of the slide, with the rows picked in each.
+    known: Vec<(Arc<Slide>, Selection<usize>)>,
 }
 
-/// Where each effect of `old` is in `new`, if `new` is `old` reordered or unchanged. Equal effects
-/// keep their order among themselves.
-fn reordered(old: &[Animation], new: &[Animation]) -> Option<Vec<usize>> {
-    if old.len() != new.len() {
-        return None;
+impl Picked {
+    /// Records the rows that stand for the pick in the state `slide`.
+    fn remember(&mut self, slide: Arc<Slide>, rows: Selection<usize>) {
+        self.known.retain(|(s, _)| !Arc::ptr_eq(s, &slide));
+        if self.known.len() >= KNOWN_STATES {
+            self.known.remove(0);
+        }
+        self.known.push((slide, rows));
     }
-    old.iter()
-        .enumerate()
-        .map(|(i, a)| {
-            let earlier = old.iter().take(i).filter(|b| *b == a).count();
-            new.iter().enumerate().filter(|(_, b)| *b == a).nth(earlier).map(|(k, _)| k)
-        })
-        .collect()
+
+    /// Moves to the state `slide`, in which `rows` are picked.
+    fn advance(&mut self, slide: Arc<Slide>, rows: Selection<usize>) {
+        self.remember(self.seen.clone(), self.rows.clone());
+        self.seen = slide;
+        self.rows = rows;
+    }
 }
 
-/// Whether `new` has the same kinds of effect on the same shapes as `old`, row by row. Timing and
-/// options may differ.
-fn same_rows(old: &[Animation], new: &[Animation]) -> bool {
-    old.len() == new.len() && old.iter().zip(new).all(|(a, b)| (a.shape, a.class, &a.effect) == (b.shape, b.class, &b.effect))
+fn no_rows() -> Selection<usize> {
+    Selection::new(Vec::new(), None, None)
+}
+
+/// The current slide of the active document.
+fn shown_slide(app: &SlideApp) -> Option<Arc<Slide>> {
+    let st = app.session.active()?;
+    st.doc.slides.get(st.selection.slide).cloned()
 }
 
 struct Rows {
@@ -82,35 +99,36 @@ impl DisplayOrder<usize> for Rows {
 
 impl ItemSource<usize> for Rows {}
 
-/// Brings the pick up to date with the document: moved rows are followed (Move, Undo, Redo, from
-/// anywhere), and a pick that no longer matches is dropped. It also runs every frame while the pane
-/// is hidden: once outdated a pick is gone, and going back to the same object selection must not
-/// revive it.
+/// Brings the pick up to date with the document (see [`Picked`]). It also runs every frame while
+/// the pane is hidden: once outdated a pick is gone, and going back to the same object selection
+/// must not revive it.
 pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
     let Some(p) = &mut app.anim_pane.picked else { return };
-    let anims = app
+    let now = app
         .session
         .active()
-        .filter(|st| st.uid == p.doc && st.selection.slide == p.slide && st.selection.shapes == p.shapes)
-        .and_then(|st| st.current_slide())
-        .map(|s| &s.animations);
-    match anims {
-        Some(anims) if *anims == p.anims => {}
-        Some(anims) => {
-            if let Some(to) = reordered(&p.anims, anims) {
-                let row = |i: usize| to.get(i).copied();
-                p.rows.items = p.rows.items.iter().filter_map(|&i| row(i)).collect();
-                p.rows.items.sort_unstable();
-                p.rows.lead = p.rows.lead.and_then(row);
-                p.rows.anchor = p.rows.anchor.and_then(row);
-            } else if !same_rows(&p.anims, anims) {
-                app.anim_pane.picked = None;
-                return;
-            }
-            p.anims.clone_from(anims);
+        .filter(|st| st.uid == p.doc && st.selection.slide == p.slide)
+        .and_then(|st| Some((st.doc.slides.get(p.slide)?, &st.selection.shapes)));
+    let Some((slide, shapes)) = now else {
+        app.anim_pane.picked = None;
+        return;
+    };
+    if Arc::ptr_eq(slide, &p.seen) {
+        // Nothing was edited: another object selection is the user's own.
+        if *shapes != p.shapes {
+            app.anim_pane.picked = None;
         }
-        None => app.anim_pane.picked = None,
+        return;
     }
+    // Dropping the pick instead would widen it to every effect of the selected objects, so an
+    // unknown state keeps a pick of no rows.
+    let rows = match p.known.iter().find(|(s, _)| Arc::ptr_eq(s, slide)) {
+        Some((_, rows)) => rows.clone(),
+        None if slide.animations == p.seen.animations && *shapes == p.shapes => p.rows.clone(),
+        None => no_rows(),
+    };
+    p.advance(slide.clone(), rows);
+    p.shapes.clone_from(shapes);
 }
 
 /// Render the animation pane and route its controls through registered commands.
@@ -246,8 +264,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     for (i, pair) in commits.into_inner() {
         let Some(bar) = &bars[i] else { continue };
         match animtimeline::timing_of(bar, &anims[i], pair) {
-            Some(animtimeline::Retime::Delay(delay)) => run(app, "animation.timing", json!({"index": i, "delay": delay})),
-            Some(animtimeline::Retime::Duration(duration)) => run(app, "animation.timing", json!({"index": i, "duration": duration})),
+            Some(animtimeline::Retime::Delay(delay)) => retime(app, json!({"index": i, "delay": delay})),
+            Some(animtimeline::Retime::Duration(duration)) => retime(app, json!({"index": i, "duration": duration})),
             None => {}
         }
     }
@@ -270,7 +288,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     }
     if changed {
         next.items.retain(|&i| i < anims.len());
-        pick(app, uid, slide_index, &anims, next.clone());
+        pick(app, uid, slide_index, next.clone());
     }
     // The selected rows, not the list's cursor: Ctrl+click may have left the cursor on a dropped row.
     if delete {
@@ -282,7 +300,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
             for (label, start) in [("Start On Click", "onClick"), ("Start With Previous", "withPrevious"), ("Start After Previous", "afterPrevious")]
             {
                 if MenuItem::new(label).show(ui).ran {
-                    run(app, "animation.timing", json!({"index": i, "start": start}));
+                    retime(app, json!({"index": i, "start": start}));
                 }
             }
             Divider::horizontal().show(ui);
@@ -299,7 +317,8 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
 }
 
 /// Keeps the pane's rows and selects their objects on the slide.
-fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: Selection<usize>) {
+fn pick(app: &mut SlideApp, doc: u64, slide: usize, rows: Selection<usize>) {
+    let Some(anims) = shown_slide(app).map(|s| s.animations.clone()) else { return };
     let mut ids: Vec<u32> = Vec::new();
     for a in rows.items.iter().filter_map(|&i| anims.get(i)) {
         if !ids.contains(&a.shape.0) {
@@ -314,17 +333,35 @@ fn pick(app: &mut SlideApp, doc: u64, slide: usize, anims: &[Animation], rows: S
     run(app, "edit.select", json!({"ids": ids}));
     let Some(st) = app.session.active() else { return };
     let shapes = st.selection.shapes.clone();
-    app.anim_pane.picked = Some(Picked { doc, slide, anims: anims.to_vec(), shapes, rows });
+    let Some(seen) = shown_slide(app) else { return };
+    app.anim_pane.picked = Some(Picked { doc, slide, seen, shapes, rows, known: Vec::new() });
+}
+
+/// Changes an effect's timing from the pane. That moves no row, so the pick stays.
+fn retime(app: &mut SlideApp, params: serde_json::Value) {
+    run(app, "animation.timing", params);
+    let Some(now) = shown_slide(app) else { return };
+    if let Some(p) = &mut app.anim_pane.picked
+        && !Arc::ptr_eq(&p.seen, &now)
+    {
+        let rows = p.rows.clone();
+        p.advance(now, rows);
+    }
 }
 
 /// Moves the effect in row `from` to row `to` and leaves it, alone, picked.
 fn move_row(app: &mut SlideApp, doc: u64, slide: usize, from: usize, to: usize) {
     app.anim_pane.picked = None;
+    let before = shown_slide(app);
     run(app, "animation.move", json!({"index": from, "to": to}));
-    let Some(anims) = app.session.active().and_then(|st| st.current_slide()).map(|s| s.animations.clone()) else { return };
+    let Some(len) = shown_slide(app).map(|s| s.animations.len()) else { return };
     // The command puts a row moved past the end last.
-    let to = to.min(anims.len().saturating_sub(1));
-    pick(app, doc, slide, &anims, Selection::new(vec![to], Some(to), Some(to)));
+    let to = to.min(len.saturating_sub(1));
+    pick(app, doc, slide, Selection::new(vec![to], Some(to), Some(to)));
+    // Undo brings the old order back, with the effect in its old row.
+    if let (Some(p), Some(before)) = (&mut app.anim_pane.picked, before) {
+        p.remember(before, Selection::new(vec![from], Some(from), Some(from)));
+    }
 }
 
 /// Removes the effects in `rows` as one undo step.
