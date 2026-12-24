@@ -87,6 +87,10 @@ pub struct RenderOpts<'a> {
     pub show_hidden: bool,
     /// Per-shape animation state.
     pub state: Option<&'a dyn Fn(ShapeId) -> ShapeState>,
+    /// Editor view: the placeholder prompts in the interface language. Called with the English
+    /// prompt (`Click to add title`); `None` draws the English. A layout's own prompt text is
+    /// presentation content and is drawn as authored.
+    pub prompt: Option<&'a dyn Fn(&str) -> String>,
     /// Don't draw these shapes (being edited in place, drawn by the UI).
     pub skip: &'a [ShapeId],
     /// Hide the text of this shape (the UI draws it while editing).
@@ -111,8 +115,6 @@ pub struct RenderOpts<'a> {
     /// only what is on the slide is drawn over transparency: PNG export with a transparent
     /// background. Shapes filled with the background (`useBgFill`) still show it.
     pub transparent_background: bool,
-    /// Optional translator for empty placeholder prompts in editor view.
-    pub prompt_translate: Option<&'a dyn Fn(&str) -> String>,
 }
 
 impl Default for RenderOpts<'_> {
@@ -122,6 +124,7 @@ impl Default for RenderOpts<'_> {
             edit: false,
             show_hidden: false,
             state: None,
+            prompt: None,
             skip: &[],
             skip_text: None,
             editing_text: None,
@@ -133,7 +136,6 @@ impl Default for RenderOpts<'_> {
             date_text: None,
             now: None,
             transparent_background: false,
-            prompt_translate: None,
         }
     }
 }

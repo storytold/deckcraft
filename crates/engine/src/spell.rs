@@ -417,6 +417,11 @@ impl Dictionary {
         self.compounded(&w, 0, &mut HashSet::new())
     }
 
+    /// Whether `w` is entered with a `KEEPCASE` flag, so its other case forms do not pass.
+    fn keep_case(&self, w: &str) -> bool {
+        self.words.get(w).is_some_and(|hs| hs.iter().any(|f| self.has(f, self.keep_case)))
+    }
+
     /// Is `word` spelt correctly? Capitalised and upper-case forms of a lower-case word pass.
     /// Words longer than 100 characters are not checked (they pass).
     pub fn check(&self, word: &str) -> bool {
@@ -436,15 +441,13 @@ impl Dictionary {
             return true;
         }
         let lower = word.to_lowercase();
-        let upper_tail = word.chars().skip(1).all(|c| !c.is_lowercase());
-        let cap_only = word.chars().next().is_some_and(char::is_uppercase) && word.chars().skip(1).all(|c| !c.is_uppercase());
-        let keep = |w: &str| self.words.get(w).is_some_and(|hs| hs.iter().any(|f| self.has(f, self.keep_case)));
-        if (cap_only || upper_tail) && !keep(&lower) && self.check_exact(&lower) {
+        let (cap_only, upper_tail) = case_forms(word);
+        if (cap_only || upper_tail) && !self.keep_case(&lower) && self.check_exact(&lower) {
             return true;
         }
         if upper_tail && !cap_only {
             let cap = capitalise(&lower);
-            if !keep(&cap) && self.check_exact(&cap) {
+            if !self.keep_case(&cap) && self.check_exact(&cap) {
                 return true;
             }
         }
@@ -468,8 +471,14 @@ impl Dictionary {
                 && !self.forbidden_word(w)
                 && [self.compound, self.compound_begin].into_iter().flatten().any(|f| self.compound_part(&chars, f, Pos::First))
         };
+        // Case forms pass the same way as in `check`: the lowercase form only for a capitalised
+        // or all-caps word, the capitalised form only for an all-caps one, and neither past a
+        // KEEPCASE entry (#2765).
         let lower = word.to_lowercase();
-        first_part(&word) || (lower != word && (first_part(&lower) || first_part(&capitalise(&lower))))
+        let (cap_only, upper_tail) = case_forms(&word);
+        first_part(&word)
+            || ((cap_only || upper_tail) && !self.keep_case(&lower) && first_part(&lower))
+            || (upper_tail && !cap_only && !self.keep_case(&capitalise(&lower)) && first_part(&capitalise(&lower)))
     }
 
     fn suggestible(&self, w: &str) -> bool {
@@ -553,6 +562,14 @@ impl Dictionary {
 fn capitalise(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The case forms of `word` that [`Dictionary::check`] accepts for a differently-cased entry:
+/// `(capitalised only, no lowercase after the first letter)`.
+fn case_forms(word: &str) -> (bool, bool) {
+    let upper_tail = word.chars().skip(1).all(|c| !c.is_lowercase());
+    let cap_only = word.chars().next().is_some_and(char::is_uppercase) && word.chars().skip(1).all(|c| !c.is_uppercase());
+    (cap_only, upper_tail)
 }
 
 fn strip_end(w: &[char], add: &str, strip: &str) -> Option<Vec<char>> {
@@ -1173,6 +1190,20 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
         assert_eq!(flagged("Arbeits und Platz"), ["Arbeits"]);
         assert_eq!(flagged("Platzs- und Arbeit"), ["Platzs"]);
         assert_eq!(flagged("und- Platz"), Vec::<String>::new(), "a word that is right alone stays right");
+    }
+
+    /// #2765: the compound-first-part fallback uses the same case forms as `check` does, so a
+    /// mixed-case word ("ArBeits") is not saved by its lowercase compound form while the same
+    /// mixed-case word on its own is flagged. Capitalised and all-caps forms still pass.
+    #[test]
+    fn mixed_case_before_a_hyphen_gets_no_lowercase_compound_fallback() {
+        let aff = "COMPOUNDBEGIN B\nCOMPOUNDEND E\nCOMPOUNDPERMITFLAG P\nONLYINCOMPOUND O\nCOMPOUNDMIN 2\n\
+            SFX f Y 1\nSFX f 0 s/BOP .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "4\narbeit/f\nplatz/E\nund\nsozialministerium/E\n".as_bytes());
+        assert!(d.check_before_hyphen("Arbeits"), "capitalised first part");
+        assert!(d.check_before_hyphen("ARBEITS"), "all-caps first part");
+        assert!(!d.check("ArBeits") && !d.check_before_hyphen("ArBeits"), "mixed case gets no lowercase fallback, as in check");
+        assert!(!d.check_before_hyphen("ArbeitS"), "a capital inside the word is mixed case too");
     }
 
     #[test]

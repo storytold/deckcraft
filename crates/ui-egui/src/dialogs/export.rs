@@ -7,6 +7,7 @@ use egui::Context;
 use serde_json::{Value, json};
 
 use crate::SlideApp;
+use crate::app::files::{pdf_resolution, smaller_pdf_label};
 
 fn options<const N: usize>(values: [(&'static str, &'static str); N]) -> Vec<(String, Label)> {
     values.into_iter().map(|(key, label)| (key.into(), label.into())).collect()
@@ -79,6 +80,7 @@ fn rows(n: i64) -> Vec<Param> {
         )
         .visible_when("fmt", "pdf"),
         Param::new("hidden", tl!("Include hidden slides"), ParamKind::bool(false)).visible_when("fmt", "pdf"),
+        Param::new("smallerPdf", smaller_pdf_label(), ParamKind::bool(false)).visible_when("fmt", "pdf"),
         Param::new("pngTransparent", tl!("Transparent background"), ParamKind::bool(false))
             .visible_when_in("fmt", ["png", "pngAll"])
             .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn")),
@@ -116,7 +118,10 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
                 "h9" => ("handouts", 9),
                 _ => ("slides", 0),
             };
-            json!({"layout": layout, "perPage": per_page, "includeHidden": fields.bool("hidden").unwrap_or(false)})
+            pdf_resolution(
+                json!({"layout": layout, "perPage": per_page, "includeHidden": fields.bool("hidden").unwrap_or(false)}),
+                fields.bool("smallerPdf").unwrap_or(false),
+            )
         }
         "png" | "pngAll" => {
             json!({"transparentBackground": fields.bool("pngTransparent").unwrap_or(false)})

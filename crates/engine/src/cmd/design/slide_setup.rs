@@ -3,8 +3,33 @@ use super::{
     json, ok, str_param,
 };
 
-/// Scales geometry by `sx`/`sy`, shape text sizes by `k`, and table cell text and margins by `table_k`.
-pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, table_k: f64, ox: f64, oy: f64) {
+/// The size unsized table-cell text draws at, per outline level 0–8: the master's other-text
+/// style, then the presentation default text style, then 18 pt — the order `resolve::level_style`
+/// resolves a table cell in. A cell with no size of its own is materialised at this size (scaled)
+/// when the slide size changes, so it tracks the slide instead of jumping to a scaled 18 pt in a
+/// deck whose other-text style is smaller (or larger).
+pub(super) fn cell_default_sizes(other: &deckcraft_model::text::ListStyle, default: &deckcraft_model::text::ListStyle) -> [f64; 9] {
+    std::array::from_fn(|i| {
+        let level = i as u8;
+        other.level(level).and_then(|l| l.run.size).or_else(|| default.level(level).and_then(|l| l.run.size)).unwrap_or(18.0)
+    })
+}
+
+/// How far `scale_shapes` stretches things: geometry by `sx`/`sy` (plus the `ox`/`oy` offset),
+/// shape text sizes by `k`, and table cell text and margins by `table_k`. `cell_sizes` is the
+/// unsized-cell-text size per outline level (see `cell_default_sizes`).
+pub(super) struct ShapeScale {
+    pub(super) sx: f64,
+    pub(super) sy: f64,
+    pub(super) k: f64,
+    pub(super) table_k: f64,
+    pub(super) cell_sizes: [f64; 9],
+    pub(super) ox: f64,
+    pub(super) oy: f64,
+}
+
+pub(super) fn scale_shapes(shapes: &mut [Shape], scale: ShapeScale) {
+    let ShapeScale { sx, sy, k, table_k, cell_sizes, ox, oy } = scale;
     for sh in shapes {
         if let Some(x) = sh.xfrm.as_mut() {
             x.x = x.x * sx + ox;
@@ -31,6 +56,17 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, table
                         cell.margins = Some(margins.map(|margin| margin * table_k));
                     }
                     for paragraph in &mut cell.text.paragraphs {
+                        // What unsized text at this level draws at, scaled with the slide: the
+                        // cell's own list-style size for the level if it has one (cells draw
+                        // through a stand-in shape carrying the cell text, whose list style
+                        // `level_style` reads first), else the master's other-text size.
+                        let default_size = cell
+                            .text
+                            .list_style
+                            .level(paragraph.level)
+                            .and_then(|l| l.run.size)
+                            .or_else(|| cell_sizes.get(paragraph.level as usize).copied())
+                            .unwrap_or(18.0);
                         if let Some(size) = paragraph.def_props.size.as_mut() {
                             *size = (*size * table_k).max(1.0);
                         }
@@ -38,14 +74,14 @@ pub(super) fn scale_shapes(shapes: &mut [Shape], sx: f64, sy: f64, k: f64, table
                         if let Some(size) = paragraph.end_props.size.as_mut() {
                             *size = (*size * table_k).max(1.0);
                         } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
-                            paragraph.end_props.size = Some((18.0 * table_k).max(1.0));
+                            paragraph.end_props.size = Some((default_size * table_k).max(1.0));
                         }
                         for run in &mut paragraph.runs {
                             if let Some(size) = run.props.size.as_mut() {
                                 *size = (*size * table_k).max(1.0);
                             } else if paragraph.def_props.size.is_none() && table_k != 1.0 {
-                                // Table cells without explicit sizes use the 18 pt model default.
-                                run.props.size = Some((18.0 * table_k).max(1.0));
+                                // Table cells without explicit sizes use the other-text default.
+                                run.props.size = Some((default_size * table_k).max(1.0));
                             }
                         }
                     }
@@ -94,15 +130,26 @@ pub(super) fn slide_size(s: &mut Session, p: &Value) -> Result<Value> {
         // Masters and layouts stretch to the new size; slides scale by mode.
         let (msx, msy) = (size.width / old.width.max(1.0), size.height / old.height.max(1.0));
         let mk = msx.min(msy);
-        for m in &mut doc.masters {
+        // Each master's own other-text sizes: collected first, while the masters are only read.
+        let master_sizes: Vec<[f64; 9]> = doc.masters.iter().map(|m| cell_default_sizes(&m.other_style, &doc.default_text_style)).collect();
+        for (m, cell_sizes) in doc.masters.iter_mut().zip(master_sizes) {
             let m = Arc::make_mut(m);
-            scale_shapes(&mut m.shapes, msx, msy, 1.0, mk, 0.0, 0.0);
+            scale_shapes(&mut m.shapes, ShapeScale { sx: msx, sy: msy, k: 1.0, table_k: mk, cell_sizes, ox: 0.0, oy: 0.0 });
             for l in &mut m.layouts {
-                scale_shapes(&mut l.shapes, msx, msy, 1.0, mk, 0.0, 0.0);
+                scale_shapes(&mut l.shapes, ShapeScale { sx: msx, sy: msy, k: 1.0, table_k: mk, cell_sizes, ox: 0.0, oy: 0.0 });
             }
         }
-        for sl in &mut doc.slides {
-            scale_shapes(&mut Arc::make_mut(sl).shapes, sx, sy, k, k, ox, oy);
+        // A slide's cells take their sizes from the other-text style of the slide's own master.
+        let slide_sizes: Vec<[f64; 9]> = doc
+            .slides
+            .iter()
+            .map(|sl| match doc.master_for(sl) {
+                Some((master, _)) => cell_default_sizes(&master.other_style, &doc.default_text_style),
+                None => cell_default_sizes(&deckcraft_model::text::ListStyle::default(), &doc.default_text_style),
+            })
+            .collect();
+        for (sl, cell_sizes) in doc.slides.iter_mut().zip(slide_sizes) {
+            scale_shapes(&mut Arc::make_mut(sl).shapes, ShapeScale { sx, sy, k, table_k: k, cell_sizes, ox, oy });
         }
         doc.slide_size = size;
         Ok(())
@@ -568,6 +615,54 @@ mod table_scale_tests {
             _ => None,
         });
         assert!(cell.is_some_and(|size| size < 18.0), "{cell:?}");
+    }
+
+    /// Unsized cell text materialises at the master's other-text size for its outline level
+    /// (times the scale), not at a scaled 18 pt: in a deck whose other style is 12 pt, an
+    /// Ensure Fit at half size takes unsized cells from 12 pt to 6 pt, not up to 9 pt. A level
+    /// the other style leaves unsized takes the presentation default style's size, as drawn,
+    /// and a cell list-style size for the level beats the master's, as drawn.
+    #[test]
+    fn ensure_fit_scales_unsized_cell_text_by_the_other_style_size_at_its_level() {
+        let mut s = session_with_table();
+        s.edit(|doc, _| {
+            let sized = |pt: f64| deckcraft_model::text::LevelStyle {
+                run: deckcraft_model::text::RunProps { size: Some(pt), ..Default::default() },
+                ..Default::default()
+            };
+            doc.default_text_style.set(2, sized(30.0));
+            let master = Arc::make_mut(doc.masters.get_mut(0).ok_or_else(|| super::bad("test", "no master"))?);
+            master.other_style.set(0, sized(12.0));
+            master.other_style.set(1, sized(8.0));
+            master.other_style.set(2, deckcraft_model::text::LevelStyle::default());
+            let slide = doc.slides.get_mut(0).ok_or_else(|| super::bad("test", "no slide"))?;
+            let shape = Arc::make_mut(slide)
+                .shapes
+                .iter_mut()
+                .find(|shape| matches!(shape.kind, ShapeKind::Table(_)))
+                .ok_or_else(|| super::bad("test", "no table"))?;
+            let ShapeKind::Table(table) = &mut shape.kind else { return Err(super::bad("test", "no table")) };
+            let cell = table.cell_mut(1, 0).ok_or_else(|| super::bad("test", "no cell"))?;
+            for (level, text) in [(1u8, "Deep"), (2, "Deeper")] {
+                cell.text.paragraphs.push(deckcraft_model::Paragraph { level, runs: vec![deckcraft_model::Run::new(text)], ..Default::default() });
+            }
+            let styled = table.cell_mut(1, 1).ok_or_else(|| super::bad("test", "no cell"))?;
+            styled.text = deckcraft_model::text::TextBody::from_text("Styled");
+            styled.text.list_style.set(0, sized(48.0));
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.slideSize", &json!({"w": 480, "h": 270, "scale": "ensureFit"})).unwrap();
+
+        let t = table(&s);
+        let cell = t.cell(1, 0).unwrap();
+        let sizes: Vec<(Option<f64>, Option<f64>)> =
+            cell.text.paragraphs.iter().map(|p| (p.runs.first().and_then(|r| r.props.size), p.end_props.size)).collect();
+        assert_eq!(sizes, [(Some(6.0), Some(6.0)), (Some(4.0), Some(4.0)), (Some(15.0), Some(15.0))]);
+        // The styled cell's own list-style 48 pt beats the master's 12 pt, halved to 24 pt.
+        let styled = t.cell(1, 1).unwrap();
+        let para = styled.text.paragraphs.first().unwrap();
+        assert_eq!((para.runs.first().and_then(|r| r.props.size), para.end_props.size), (Some(24.0), Some(24.0)));
     }
 
     #[test]
