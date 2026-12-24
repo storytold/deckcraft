@@ -130,20 +130,86 @@ pub(super) fn groups(d: &Diagram) -> Vec<Vec<usize>> {
     out
 }
 
+/// A child shape and the node text it shows: one node per paragraph, or a job title box.
+pub(super) struct Owned {
+    pub shape: usize,
+    pub nodes: Vec<usize>,
+    pub title: bool,
+}
+
+fn same_place(a: &Xfrm, b: &Xfrm) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.w, b.w), (a.h, b.h)].iter().all(|(a, b)| (a - b).abs() < 0.5)
+}
+
+/// Which of `children` (in a group whose child space is `area`) shows which node, whatever their
+/// stacking order (`arrange.reorder` changes it). Boxes still where the layout puts them go by
+/// place. Once one was moved, they go by the ids the layout gave them, in order; `false` says that
+/// pairing is a guess, because the boxes were restacked as well or their number changed.
+pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>, bool) {
+    // Each layout box with text, and what it shows. A job title box follows its one-node shape.
+    let mut last = None;
+    let items: Vec<(usize, Option<Xfrm>, Option<(Vec<usize>, bool)>)> = layout_items(d, area)
+        .into_iter()
+        .enumerate()
+        .map(|(k, (sh, idx))| {
+            let previous = std::mem::replace(&mut last, if let [i] = idx.as_slice() { Some(*i) } else { None });
+            let shows = if !idx.is_empty() {
+                Some((idx, false))
+            } else if d.kind == "nameTitleOrgChart" && sh.text.is_some() {
+                previous.map(|n| (vec![n], true))
+            } else {
+                None
+            };
+            (k, sh.xfrm, shows)
+        })
+        .collect();
+    let by_place: Option<Vec<usize>> = items
+        .iter()
+        .filter(|(_, _, shows)| shows.is_some())
+        .map(|(_, at, _)| {
+            let mut found = children
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.text.is_some() && c.xfrm.as_ref().zip(at.as_ref()).is_some_and(|(a, b)| same_place(a, b)));
+            found.next().filter(|_| found.next().is_none()).map(|(s, _)| s)
+        })
+        .collect();
+    let mut by_id: Vec<usize> = (0..children.len()).collect();
+    let sure = by_place.is_some() || (children.len() == items.len() && children.windows(2).all(|w| matches!(w, [a, b] if a.id.0 < b.id.0)));
+    by_id.sort_by_key(|&s| children.get(s).map(|c| c.id.0));
+    let mut placed = by_place.map(Vec::into_iter);
+    let out = items
+        .into_iter()
+        .filter_map(|(k, _, shows)| {
+            let (nodes, title) = shows?;
+            let shape = match &mut placed {
+                Some(p) => p.next(),
+                None => by_id.get(k).copied(),
+            }?;
+            Some(Owned { shape, nodes, title })
+        })
+        .collect();
+    (out, sure)
+}
+
 /// Read text typed into the diagram's shapes back into its nodes.
-pub(super) fn sync_text(d: &mut Diagram, children: &[Shape]) {
+pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
     if d.imported {
         return;
     }
-    let map: Vec<Vec<usize>> = layout_items(d, Xfrm::new(0.0, 0.0, 100.0, 100.0)).into_iter().map(|(_, m)| m).collect();
-    for (shape, idx) in children.iter().zip(map) {
-        let Some(body) = &shape.text else { continue };
-        if idx.is_empty() || body.paragraphs.len() != idx.len() {
+    let (owned, sure) = owners(d, area, children);
+    for Owned { shape, nodes, title } in owned {
+        let Some(body) = children.get(shape).and_then(|c| c.text.as_ref()) else { continue };
+        if body.paragraphs.len() != nodes.len() || (title && !sure) {
             continue;
         }
-        for (p, i) in body.paragraphs.iter().zip(idx) {
+        for (p, i) in body.paragraphs.iter().zip(nodes) {
             if let Some(n) = d.nodes.get_mut(i) {
-                n.text = p.text();
+                if title {
+                    n.title = p.text();
+                } else {
+                    n.text = p.text();
+                }
             }
         }
     }

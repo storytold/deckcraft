@@ -520,6 +520,91 @@ mod tests {
         Ok(())
     }
 
+    /// The ids of the job title boxes reading `text`, left to right.
+    fn boxes(s: &Session, gid: ShapeId, text: &str) -> Result<Vec<ShapeId>> {
+        let g = shape_of(s, gid)?;
+        let mut found: Vec<&deckcraft_model::Shape> =
+            g.children().iter().filter(|c| c.text.as_ref().is_some_and(|b| b.paragraphs.iter().any(|p| p.text() == text))).collect();
+        found.sort_by(|a, b| a.xfrm.map(|x| x.x).partial_cmp(&b.xfrm.map(|x| x.x)).unwrap_or(std::cmp::Ordering::Equal));
+        Ok(found.iter().map(|c| c.id).collect())
+    }
+
+    /// Change one box of the graphic, as an edit on the slide would.
+    fn touch(s: &mut Session, gid: ShapeId, id: ShapeId, f: impl Fn(&mut deckcraft_model::Shape)) -> Result<()> {
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            f(children.iter_mut().find(|c| c.id == id).ok_or_else(|| EngineError::Other("no box".into()))?);
+            Ok(())
+        })
+    }
+
+    /// Whether each of the two "Lead" boxes, left to right, carries a link.
+    fn title_links(s: &Session, gid: ShapeId) -> Result<Vec<bool>> {
+        let g = shape_of(s, gid)?;
+        let link = |id| {
+            let body = g.children().iter().find(|c| c.id == id).and_then(|c| c.text.as_ref());
+            body.is_some_and(|b| b.paragraphs.iter().flat_map(|p| &p.runs).any(|r| r.props.link.is_some()))
+        };
+        Ok(boxes(s, gid, "Lead")?.into_iter().map(link).collect())
+    }
+
+    fn two_leads() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = graphic("nameTitleOrgChart", &["Root", "Ann", "Bo"])?;
+        for i in [1, 2] {
+            s.execute("smartArt.demote", &json!({"id": gid.0, "index": i}))?;
+            s.execute("smartArt.setNodes", &json!({"id": gid.0, "index": i, "title": "Lead"}))?;
+        }
+        mark(&mut s, gid, "Lead", 0)?;
+        assert_eq!(title_links(&s, gid)?, [true, false]);
+        Ok((s, gid))
+    }
+
+    #[test]
+    fn restacked_boxes_keep_their_marks_on_their_own_node() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let ids = boxes(&s, gid, "Lead")?;
+        s.execute("arrange.reorder", &json!({"id": ids.first().map(|i| i.0), "index": 99}))?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(title_links(&s, gid)?, [true, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_moved_box_keeps_its_marks_unless_the_boxes_were_restacked_too() -> Result<()> {
+        for (restack, kept) in [(false, [true, false]), (true, [false, false])] {
+            let (mut s, gid) = two_leads()?;
+            let ids = boxes(&s, gid, "Lead")?;
+            let first = ids.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+            touch(&mut s, gid, first, |c| {
+                if let Some(x) = &mut c.xfrm {
+                    x.y += 9.0
+                }
+            })?;
+            if restack {
+                s.execute("arrange.reorder", &json!({"id": first.0, "index": 99}))?;
+            }
+            s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+            assert_eq!(title_links(&s, gid)?, kept, "restacked: {restack}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_title_typed_on_the_slide_survives_regeneration_with_its_link() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(r) = c.text.as_mut().and_then(|b| b.paragraphs.first_mut()).and_then(|p| p.runs.first_mut()) {
+                r.text = "Lead engineer".into();
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert!(marked(&s, gid)?.iter().any(|m| m.0 == "Lead engineer" && !m.1.is_empty()));
+        Ok(())
+    }
+
     /// Every paragraph as (text, linked parts, hover parts, parts with a language).
     fn marked(s: &Session, gid: ShapeId) -> Result<Vec<(String, String, String, String)>> {
         let g = shape_of(s, gid)?;

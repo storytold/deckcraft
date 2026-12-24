@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use deckcraft_model::text::{Hyperlink, Paragraph, Run, RunKind, RunProps};
 use deckcraft_model::{MarkedText, NodeMarks};
 
-use super::paint::layout_items;
+use super::nodes::{Owned, owners};
 use super::{Diagram, DiagramNode, Shape, Xfrm};
 
 /// A paragraph as it was typed: each run's text and marks.
@@ -32,36 +32,29 @@ fn paragraph(shapes: &[Shape], shape: usize, para: usize) -> Option<&Paragraph> 
     shapes.get(shape)?.text.as_ref()?.paragraphs.get(para)
 }
 
-/// The paragraphs of `shapes` showing the nodes of `d`.
-fn slots(d: &Diagram, shapes: &[Shape]) -> Vec<Slot> {
+/// The paragraphs of `shapes` showing the nodes of `d`, and whether that pairing is certain.
+fn slots(d: &Diagram, area: Xfrm, shapes: &[Shape]) -> (Vec<Slot>, bool) {
     if d.imported {
-        return slots_by_text(d, shapes);
+        return (slots_by_text(d, shapes), true);
     }
-    let map = layout_items(d, Xfrm::new(0.0, 0.0, 100.0, 100.0));
+    let (owned, sure) = owners(d, area, shapes);
     let mut out = vec![];
-    // The node of the one-node shape just before, whose job title box may follow.
-    let mut last = None;
-    for (s, (sh, (_, idx))) in shapes.iter().zip(&map).enumerate() {
-        let previous = std::mem::replace(&mut last, if let [i] = idx.as_slice() { Some(*i) } else { None });
-        let Some(body) = &sh.text else { continue };
-        if idx.is_empty() {
-            if d.kind == "nameTitleOrgChart"
-                && let Some(n) = previous
-            {
-                out.push((s, 0, n, true));
-            }
-        } else if body.paragraphs.len() == idx.len() {
-            out.extend(idx.iter().enumerate().map(|(p, n)| (s, p, *n, false)));
+    for Owned { shape, nodes, title } in owned {
+        if shapes.get(shape).and_then(|sh| sh.text.as_ref()).is_some_and(|b| b.paragraphs.len() == nodes.len() || title) {
+            out.extend(nodes.iter().enumerate().map(|(p, n)| (shape, p, *n, title)));
         }
     }
-    out
+    (out, sure)
 }
 
 /// An imported drawing doesn't follow our layout: pair paragraphs with nodes by their text, in
 /// order, and only where as many paragraphs as nodes have it.
 fn slots_by_text(d: &Diagram, shapes: &[Shape]) -> Vec<Slot> {
     let mut shown: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
-    for (s, sh) in shapes.iter().enumerate() {
+    // In the order the shapes were made, so restacking them doesn't swap equal texts.
+    let mut made: Vec<(usize, &Shape)> = shapes.iter().enumerate().collect();
+    made.sort_by_key(|(_, sh)| sh.id.0);
+    for (s, sh) in made {
         for (p, para) in sh.text.iter().flat_map(|b| &b.paragraphs).enumerate() {
             shown.entry(para.text()).or_default().push((s, p));
         }
@@ -98,10 +91,14 @@ fn forget_shown(marks: &mut [NodeMarks], slots: &[Slot]) {
 }
 
 /// The marks on the text of each node of `d`: as `shapes` show it, else as the node kept them.
-pub(super) fn capture(d: &Diagram, shapes: &[Shape]) -> Vec<NodeMarks> {
+pub(super) fn capture(d: &Diagram, area: Xfrm, shapes: &[Shape]) -> Vec<NodeMarks> {
     let mut out: Vec<NodeMarks> = d.nodes.iter().map(|n| n.kept_marks.clone()).collect();
-    let slots = slots(d, shapes);
+    let (slots, sure) = slots(d, area, shapes);
     forget_shown(&mut out, &slots);
+    // Better no link than one on somebody else's box.
+    if !sure {
+        return out;
+    }
     for (s, p, n, title) in slots {
         let (Some(para), Some(node)) = (paragraph(shapes, s, p), out.get_mut(n)) else { continue };
         if para.runs.iter().any(|r| r.kind != RunKind::Text) {
@@ -396,8 +393,8 @@ fn follow(runs: &mut Runs, text: &str) {
 }
 
 /// Keep on the nodes of `d` the marks that its new `shapes` have no place for.
-pub(super) fn keep_hidden(d: &mut Diagram, shapes: &[Shape], mut marks: Vec<NodeMarks>) {
-    forget_shown(&mut marks, &slots(d, shapes));
+pub(super) fn keep_hidden(d: &mut Diagram, area: Xfrm, shapes: &[Shape], mut marks: Vec<NodeMarks>) {
+    forget_shown(&mut marks, &slots(d, area, shapes).0);
     let mut marks = marks.into_iter();
     for node in &mut d.nodes {
         let mut kept = marks.next().unwrap_or_default();
@@ -427,8 +424,8 @@ fn marked_runs(layout: &Run, runs: &Runs) -> Vec<Run> {
 }
 
 /// Put the nodes' marks back on the regenerated `shapes` of `d`.
-pub(super) fn restore(d: &Diagram, shapes: &mut [Shape], marks: &[NodeMarks]) {
-    for (s, p, n, title) in slots(d, shapes) {
+pub(super) fn restore(d: &Diagram, area: Xfrm, shapes: &mut [Shape], marks: &[NodeMarks]) {
+    for (s, p, n, title) in slots(d, area, shapes).0 {
         let Some(node) = marks.get(n) else { continue };
         let runs = if title { &node.title } else { &node.text };
         let Some(para) = shapes.get_mut(s).and_then(|sh| sh.text.as_mut()).and_then(|b| b.paragraphs.get_mut(p)) else { continue };

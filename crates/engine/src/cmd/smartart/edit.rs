@@ -29,8 +29,8 @@ pub fn selected(st: &crate::DocState) -> Option<(ShapeId, Diagram)> {
     let shapes = current_shapes(&st.doc, &st.selection)?;
     let g = st.selection.shapes.iter().find_map(|id| diagram_group(shapes, *id))?;
     let mut d = g.diagram.clone()?;
-    if let ShapeKind::Group { children, .. } = &g.kind {
-        sync_text(&mut d, children);
+    if let ShapeKind::Group { children, child } = &g.kind {
+        sync_text(&mut d, *child, children);
     }
     Some((g.id, d))
 }
@@ -58,14 +58,14 @@ fn edit_diagram<T>(s: &mut Session, p: &Value, cmd: &str, f: impl FnOnce(&mut Di
     s.edit(|doc, sel| {
         let g = current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, gid)).cloned().ok_or_else(|| bad(cmd, "no such shape"))?;
         let (ShapeKind::Group { children, child }, Some(mut d)) = (g.kind, g.diagram) else { return Err(bad(cmd, "not a Diagram graphic")) };
-        sync_text(&mut d, &children);
-        let mut kept = marks::capture(&d, &children);
+        sync_text(&mut d, child, &children);
+        let mut kept = marks::capture(&d, child, &children);
         let out = f(&mut d, &mut kept)?;
         normalize(&mut d.nodes);
         d.imported = false;
         let mut kids = regenerate(cmd, doc, &d, child)?;
-        marks::restore(&d, &mut kids, &kept);
-        marks::keep_hidden(&mut d, &kids, kept);
+        marks::restore(&d, child, &mut kids, &kept);
+        marks::keep_hidden(&mut d, child, &kids, kept);
         let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
         let sh = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| bad(cmd, "no such shape"))?;
         sh.kind = ShapeKind::Group { children: kids, child };
@@ -115,8 +115,8 @@ pub(super) fn nodes(s: &mut Session, p: &Value) -> Result<Value> {
     let gid = target_group(s, p, "smartArt.nodes")?;
     let g = shape_of(s, gid)?;
     let mut d = g.diagram.unwrap_or_default();
-    if let ShapeKind::Group { children, .. } = &g.kind {
-        sync_text(&mut d, children);
+    if let ShapeKind::Group { children, child } = &g.kind {
+        sync_text(&mut d, *child, children);
     }
     for n in &mut d.nodes {
         n.kept_marks = NodeMarks::default();
@@ -333,8 +333,8 @@ fn selected_for(s: &Session, gid: ShapeId) -> Option<(ShapeId, Diagram)> {
     let shapes = current_shapes(&st.doc, &st.selection)?;
     let g = diagram_group(shapes, gid)?;
     let mut d = g.diagram.clone()?;
-    if let ShapeKind::Group { children, .. } = &g.kind {
-        sync_text(&mut d, children);
+    if let ShapeKind::Group { children, child } = &g.kind {
+        sync_text(&mut d, *child, children);
     }
     Some((g.id, d))
 }
