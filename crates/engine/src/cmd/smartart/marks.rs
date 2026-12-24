@@ -193,9 +193,9 @@ fn letters(s: &[char]) -> Vec<char> {
 }
 
 /// The part of `new` that a correction of `old` covers: the run of words that has the most of
-/// `old`'s letters, in order, for its length. `None` when that can't be told: another run of words
-/// is about as close or holds all the old letters, or the text is too long to search. `same` says
-/// both hold the same letters.
+/// `old`'s letters, in order, for its length. `None` when that can't be told: no run of words has
+/// half of them, another one is about as close or holds them all, or the text is too long to search.
+/// `same` says both hold the same letters.
 fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
     let starts: Vec<usize> = (0..new.len()).filter(|&i| word_start(new, i)).collect();
     // Without spaces every character counts as a word, so growth is what tells of added ones.
@@ -250,7 +250,7 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     let (mut score, mut best) = (0, None);
     scan(&mut |from, to, common, distance, length| {
         // A letter of `old` found is worth up to three letters that are not in it.
-        if 4 * common > length + score {
+        if 2 * common >= old.len() && 4 * common > length + score {
             score = 4 * common - length;
             best = Some((from, to, distance));
         }
@@ -510,6 +510,8 @@ mod tests {
             ("guide User", "guidebook gide User", ".............. User"),
             ("report See", "reports rport See", "............. See"),
             ("Home now", "homestead Hme now", "..........Hme now"),
+            // No word holds half of the old letters.
+            ("User guide", "User nice day", "User ........"),
         ];
         for (old, new, kept) in cases {
             assert_eq!(linked(old, new), kept, "{old} -> {new}");
