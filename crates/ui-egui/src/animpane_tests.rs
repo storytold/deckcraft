@@ -572,6 +572,19 @@ fn a_menu_left_open_over_an_edit_made_elsewhere_acts_on_nothing() {
 }
 
 #[test]
+fn delete_after_undoing_a_delete_removes_only_the_picked_effect() {
+    let mut h = four_effects();
+    let shapes = shape_count(&h);
+    click_row(&mut h, 1, PRIMARY);
+    press(&mut h, egui::Key::Delete);
+    undo(&mut h);
+    assert_eq!(effects(&h), ["fade", "zoom", "pulse", "spin"]);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
+    assert_eq!(shape_count(&h), shapes);
+}
+
+#[test]
 fn an_edit_that_leaves_the_effects_alone_keeps_the_pick() {
     let mut h = four_effects();
     click_row(&mut h, 1, PRIMARY);

@@ -376,6 +376,7 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
         return;
     }
     app.anim_pane.picked = None;
+    let before = shown_slide(app);
     // Its own command: an engine without it refuses, where `animation.remove` would ignore the
     // list and remove every effect of the selected objects.
     run(app, "animation.removeEffects", json!({"indices": rows}));
@@ -383,4 +384,15 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
     // (or, with the list gone, the object itself).
     // Not `edit.deselect`: during a text edit that selects the edited shape instead.
     run(app, "edit.select", json!({"ids": []}));
+    // Undo brings the removed effects back with them, and no others, picked.
+    let (Some(st), Some(before), Some(seen)) = (app.session.active(), before, shown_slide(app)) else { return };
+    let removed = Selection::new(rows.to_vec(), rows.first().copied(), rows.first().copied());
+    app.anim_pane.picked = Some(Picked {
+        doc: st.uid,
+        slide: st.selection.slide,
+        seen,
+        shapes: st.selection.shapes.clone(),
+        rows: no_rows(),
+        known: vec![(before, removed)],
+    });
 }
