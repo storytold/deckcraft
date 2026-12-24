@@ -435,3 +435,21 @@ fn stdio_cancel_and_batch_transcript() {
     assert_eq!(replies[2], json!([{"jsonrpc": "2.0", "id": 2, "result": {}}]));
     assert_eq!(replies[3], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }
+
+/// A reply of the right kind but for another master is not the page asked for.
+#[test]
+fn inspect_slide_refuses_another_master() {
+    struct OtherMaster;
+    impl crate::Backend for OtherMaster {
+        fn call(&mut self, _: &str, _: Value) -> Result<Value, String> {
+            Ok(json!({"editing": {"kind": "master"}, "master": 0}))
+        }
+        fn has_ui(&self) -> bool {
+            true
+        }
+        fn describe(&self) -> String {
+            String::new()
+        }
+    }
+    assert!(crate::tools::call_tool(&mut OtherMaster, "inspect_slide", &json!({"master": 1})).is_error);
+}
