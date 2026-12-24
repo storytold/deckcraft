@@ -555,3 +555,29 @@ fn a_bar_dragged_in_the_pane_keeps_the_pick_and_so_does_its_undo() {
     h.run_steps(3);
     assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
 }
+
+#[test]
+fn a_menu_left_open_over_an_edit_made_elsewhere_acts_on_nothing() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, egui::PointerButton::Secondary);
+    h.state_mut().session.execute("animation.move", &json!({"index": 0, "to": 3})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Remove").is_none(), "the menu opened on fade is still up over zoom");
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin", "fade"]);
+    // A new right click opens a menu for the row as it is now.
+    click_row(&mut h, 1, egui::PointerButton::Secondary);
+    h.get_by_label("Remove").click();
+    h.run_steps(2);
+    assert_eq!(effects(&h), ["pulse", "spin", "fade"]);
+}
+
+#[test]
+fn an_edit_that_leaves_the_effects_alone_keeps_the_pick() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    let id = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    h.state_mut().session.execute("shape.rename", &json!({"id": id, "name": "Renamed"})).unwrap();
+    h.run_steps(2);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
+}

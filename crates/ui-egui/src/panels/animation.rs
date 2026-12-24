@@ -29,6 +29,8 @@ const KNOWN_STATES: usize = 64;
 #[derive(Default)]
 pub struct AnimPaneState {
     picked: Option<Picked>,
+    /// The row a context menu was last asked for and the slide it was asked in.
+    menu: Option<(usize, Arc<Slide>)>,
 }
 
 /// A selection made in the pane. It stands while the document, the slide and the slide's object
@@ -134,6 +136,7 @@ pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
 /// Render the animation pane and route its controls through registered commands.
 pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     drop_stale_pick(app);
+    let Some(seen) = shown_slide(app) else { return };
     let Some(st) = app.session.active() else { return };
     let Some(slide) = st.current_slide() else { return };
     let uid = st.uid;
@@ -283,6 +286,7 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
                 changed = true;
             }
             CollectionEvent::Delete(_) => delete = true,
+            CollectionEvent::ContextMenu(request) => app.anim_pane.menu = Some((request.key, seen.clone())),
             _ => {}
         }
     }
@@ -294,7 +298,9 @@ pub(super) fn animation(app: &mut SlideApp, ui: &mut Ui) {
     if delete {
         remove(app, &next.items);
     }
-    if let Some(request) = out.menu.filter(|request| request.key < anims.len()) {
+    // The menu's items name effects by row, so it shows only over the slide it was asked for on.
+    let asked_here = |key: usize| app.anim_pane.menu.as_ref().is_some_and(|(k, s)| *k == key && Arc::ptr_eq(s, &seen));
+    if let Some(request) = out.menu.filter(|request| asked_here(request.key) && request.key < anims.len()) {
         let i = request.key;
         Menu::context("Animation", &out.response).show(ui, |ui, _| {
             for (label, start) in [("Start On Click", "onClick"), ("Start With Previous", "withPrevious"), ("Start After Previous", "afterPrevious")]
