@@ -48,7 +48,9 @@ pub(crate) fn symbol_fallback_char(ch: char, sym: Option<&str>) -> Option<char> 
         return Some(' ');
     }
     if sym.eq_ignore_ascii_case("symbol") {
-        return symbol_unicode(low).or_else(|| (0x21..=0x7E).contains(&low).then_some(low)).and_then(char::from_u32);
+        // 0x60, the radical-extender fragment, is the one CUS fragment code inside the ASCII
+        // range: it has no look-alike, so it stays unmapped instead of drawing as '`'.
+        return symbol_unicode(low).or_else(|| ((0x21..=0x7E).contains(&low) && low != 0x60).then_some(low)).and_then(char::from_u32);
     }
     map_symbol_bullet(&ch.to_string(), Some(sym)).chars().next()
 }

@@ -215,8 +215,18 @@ impl Outline {
     fn run(&mut self, rtf: &str) {
         let mut tokens = craft_rtf::Tokens::new(rtf.as_bytes());
         while let Some(token) = tokens.next() {
-            // Text and escaped literals can supply trail bytes. Structural and semantic tokens end the run.
-            if !matches!(token, craft_rtf::Token::Hex(_) | craft_rtf::Token::Text(_) | craft_rtf::Token::Symbol(b'\\' | b'{' | b'}')) {
+            // Text and escaped literals can supply trail bytes. Character styling that changes
+            // neither the text nor its encoding can sit between a lead and its trail byte.
+            if !matches!(
+                token,
+                craft_rtf::Token::Hex(_)
+                    | craft_rtf::Token::Text(_)
+                    | craft_rtf::Token::Symbol(b'\\' | b'{' | b'}')
+                    | craft_rtf::Token::Word {
+                        name: "b" | "i" | "ul" | "ulnone" | "strike" | "striked" | "super" | "sub" | "nosupersub" | "fs" | "cf" | "highlight",
+                        ..
+                    }
+            ) {
                 self.hex_decoder.finish(&mut self.line);
             }
             match token {
@@ -692,7 +702,19 @@ mod tests {
         assert_eq!(rtf_to_outline(mixed), rtf_to_outline(escaped));
 
         let literals = r"{\rtf1\ansi\ansicpg932 \{\}\\{\*\ignored \'95\\}\uc1\u65\{\'83\b B\par}";
-        assert_eq!(rtf_to_outline(literals), "{}\\A\u{fffd}B\n");
+        assert_eq!(rtf_to_outline(literals), "{}\\Aィ\n");
+    }
+
+    #[test]
+    fn formatting_words_preserve_a_pending_multibyte_character() {
+        let adjacent = r"{\rtf1\ansi\ansicpg932 \'93\'fa\par}";
+        let styled = r"{\rtf1\ansi\ansicpg932 \'93\b\i0\'fa\par}";
+        assert_eq!(rtf_to_outline(adjacent), "日\n");
+        assert_eq!(rtf_to_outline(styled), rtf_to_outline(adjacent));
+
+        // A tab emits text, so the byte on either side cannot complete the other.
+        let separated = r"{\rtf1\ansi\ansicpg932 \'93\tab\'fa\par}";
+        assert_eq!(rtf_to_outline(separated), "\u{fffd} \u{fffd}\n");
     }
 
     #[test]

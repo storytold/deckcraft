@@ -14,8 +14,8 @@ use egui::{Color32, CornerRadius, Rect, pos2, vec2};
 /// Video shapes that get a decoder at once; more play their sound without a picture.
 const MAX_VIDEO_FEEDS: usize = 16;
 
-/// Who started a voice: the editor's control bar stops when you leave the slide, the slide show
-/// manages its own.
+/// Who started a voice: the editor's stops when you leave its slide or deselect it, the slide
+/// show manages its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Editor,
@@ -34,6 +34,8 @@ struct Owned {
     clip: MediaClip,
     /// Address of the source bytes this voice was started with.
     source: usize,
+    /// Which play started this voice (see [`MediaHost::play_count`]).
+    play: u64,
 }
 
 /// A probed duration. `source` keeps that allocation alive so a later buffer cannot reuse the
@@ -55,6 +57,8 @@ pub struct MediaHost {
     durations: HashMap<usize, Probed>,
     /// Animated GIF clocks for `doc`: when each started and, while paused, the time it holds.
     gifs: HashMap<ShapeId, (f64, Option<f64>)>,
+    /// Plays started so far: each voice knows which one started it.
+    plays: u64,
 }
 
 /// An animated GIF picture on a slide: its box, play time, frame and seconds to the next frame.
@@ -107,6 +111,7 @@ impl MediaHost {
             videos: HashMap::new(),
             durations: HashMap::new(),
             gifs: HashMap::new(),
+            plays: 0,
         }
     }
 
@@ -199,8 +204,33 @@ impl MediaHost {
         self.status(id).is_some_and(|s| matches!(s.state, PlayState::Playing | PlayState::Loading))
     }
 
+    /// A finite audio voice on the current slide can hold automatic departure until it ends.
+    pub(crate) fn playing_slide_audio(&self, doc: &Presentation, index: usize) -> bool {
+        self.owners.iter().any(|(&id, voice)| {
+            voice.owner == Owner::Show
+                && !voice.clip.video
+                && !voice.clip.loop_play
+                && !voice.clip.play_across_slides
+                && clip_on(doc, index, id).is_some_and(|clip| clip.media == voice.clip.media)
+                && self.status(id).is_some_and(|status| {
+                    status.state == PlayState::Playing && status.error.is_none() && status.duration.is_finite() && status.duration > 0.0
+                })
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_for_audio(&self, id: ShapeId) -> bool {
+        self.player.wait_loaded(key(id), std::time::Duration::from_secs(5))
+    }
+
     pub fn owner(&self, id: ShapeId) -> Option<Owner> {
         self.owners.get(&id).map(|o| o.owner)
+    }
+
+    /// Which play started the voice of `id`: a different number means it was started (or
+    /// resumed) again since.
+    pub fn play_count(&self, id: ShapeId) -> Option<u64> {
+        self.owners.get(&id).map(|o| o.play)
     }
 
     /// The clip voice `id` was started with.
@@ -240,7 +270,8 @@ impl MediaHost {
             self.videos.remove(&id);
         }
         self.player.play(key(id), media_key as u64, &bytes, spec, from);
-        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key });
+        self.plays += 1;
+        self.owners.insert(id, Owned { owner, clip: clip.clone(), source: media_key, play: self.plays });
     }
 
     /// A decoder for the video of shape `id`, within the cap on live decoders; `None` past it or
@@ -326,10 +357,8 @@ impl MediaHost {
         self.videos.get(&id).and_then(|v| v.tex)
     }
 
-    /// Run the media clocks, apply loop/rewind and report state to the engine. Called from
-    /// `logic` on every call (including hidden logic), with monotonic seconds, so playback does
-    /// not depend on a painted frame. Returns whether anything is playing.
-    pub fn tick_clock(&mut self, now: f64, session: &mut Session) -> bool {
+    /// Run the media clocks and apply loop/rewind with monotonic seconds, even when hidden.
+    pub fn tick_clock(&mut self, now: f64) {
         self.player.tick(now);
         let mut ended = vec![];
         for (id, owned) in &self.owners {
@@ -344,11 +373,17 @@ impl MediaHost {
         for id in ended {
             self.stop(id);
         }
+    }
+
+    /// Report the voices after applying hidden cues and whether a media wake is needed.
+    pub(crate) fn publish_status(&self, session: &mut Session) -> bool {
+        let mut playing = false;
         session.media_status = self
             .owners
             .keys()
             .filter_map(|id| {
                 self.player.status(key(*id)).map(|s| {
+                    playing |= matches!(s.state, PlayState::Playing | PlayState::Loading);
                     (
                         *id,
                         MediaStatus {
@@ -361,7 +396,7 @@ impl MediaHost {
                 })
             })
             .collect();
-        self.owners.keys().any(|id| self.is_playing(*id))
+        playing
     }
 
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
@@ -425,16 +460,30 @@ pub fn carries_over(clip: &MediaClip, doc: &Presentation, id: ShapeId, to: usize
     clip.play_across_slides && clip_on(doc, to, id).is_none_or(|c| c.media == clip.media)
 }
 
-/// Media shapes directly on slide `index`: (id, box in slide points, clip).
-pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, deckcraft_geom::Xfrm, MediaClip)> {
+/// Media shapes on slide `index`, including group descendants: (id, box in slide points, clip).
+pub fn slide_media(doc: &Presentation, index: usize) -> Vec<(ShapeId, Xfrm, MediaClip)> {
     let Some(s) = doc.slides.get(index) else { return vec![] };
-    s.shapes
-        .iter()
-        .filter_map(|sh| match (&sh.kind, sh.xfrm) {
-            (ShapeKind::Media(m), Some(x)) => Some((sh.id, x, m.clone())),
-            _ => None,
-        })
-        .collect()
+    let mut out = Vec::new();
+    collect_media(&s.shapes, None, 0, &mut out);
+    out
+}
+
+fn collect_media(shapes: &[Shape], group: Option<(Xfrm, Xfrm)>, depth: usize, out: &mut Vec<(ShapeId, Xfrm, MediaClip)>) {
+    if depth > 32 {
+        return;
+    }
+    for sh in shapes {
+        let Some(x) = sh.xfrm else { continue };
+        let x = match group {
+            Some((gx, ch)) => deckcraft_engine::cmd::arrange::child_to_parent(&gx, &ch, &x),
+            None => x,
+        };
+        match &sh.kind {
+            ShapeKind::Media(clip) => out.push((sh.id, x, clip.clone())),
+            ShapeKind::Group { children, child } => collect_media(children, Some((x, *child)), depth + 1, out),
+            _ => {}
+        }
+    }
 }
 
 /// The part of a video frame a picture crop (left, top, right, bottom fractions) leaves visible.
@@ -674,7 +723,7 @@ mod tests {
         let peak = buf.iter().fold(0.0f32, |m, s| m.max(s.abs()));
         assert!(peak > 0.04, "the audio track sounds: peak {peak}");
         assert!(host.videos.get(&id).is_some_and(|v| v.feed.is_none()), "VP8 opens no video feed");
-        host.tick_clock(0.1, &mut s);
+        host.tick_clock(0.1);
         host.sync_video_textures(&egui::Context::default());
         assert!(host.texture(id).is_none(), "no VP8 frame exists to show");
     }

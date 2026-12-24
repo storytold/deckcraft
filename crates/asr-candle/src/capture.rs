@@ -63,26 +63,26 @@ impl Capture {
             Some(wanted) => host
                 .input_devices()
                 .map_err(|e| AsrError::new(format!("cannot list microphones: {e}")))?
-                .find(|d| d.name().is_ok_and(|n| n == wanted))
+                .find(|d| d.description().is_ok_and(|desc| desc.name() == wanted))
                 .ok_or_else(|| AsrError::new(format!("microphone `{wanted}` is not available")))?,
             None => host.default_input_device().ok_or_else(|| AsrError::new("no microphone"))?,
         };
-        let device_name = device.name().unwrap_or_else(|_| "Microphone".to_string());
+        let device_name = device.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| "Microphone".to_string());
         let supported = device.default_input_config().map_err(|e| AsrError::new(format!("{device_name}: {e}")))?;
         let format = supported.sample_format();
         let config: cpal::StreamConfig = supported.clone().into();
-        let (sample_rate, channels) = (config.sample_rate.0, config.channels);
+        let (sample_rate, channels) = (config.sample_rate, config.channels);
         let queue: Arc<Mutex<Queue>> = Arc::new(Mutex::new(Queue::new()));
         let error: ErrorSlot = Arc::default();
         let slot = error.clone();
-        let err = move |e: cpal::StreamError| {
+        let err = move |e: cpal::Error| {
             if let Ok(mut kept) = slot.try_lock()
                 && kept.is_none()
             {
                 *kept = Some(e.to_string());
             }
         };
-        let stream = build(&device, &config, format, queue.clone(), sample_rate, channels, err)?;
+        let stream = build(&device, config, format, queue.clone(), sample_rate, channels, err)?;
         stream.play().map_err(|e| AsrError::new(format!("{device_name}: {e}")))?;
         Ok(Capture { _stream: stream, queue, error, device: device_name, sample_rate, channels })
     }
@@ -111,18 +111,18 @@ impl Capture {
 
 fn build(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     format: SampleFormat,
     queue: Arc<Mutex<Queue>>,
     sample_rate: u32,
     channels: u16,
-    err: impl FnMut(cpal::StreamError) + Send + 'static,
+    err: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream, AsrError> {
     macro_rules! stream {
         ($ty:ty, $convert:expr) => {{
             let convert = $convert;
             device.build_input_stream(
-                config,
+                config.clone(),
                 move |data: &[$ty], _| {
                     let samples: Vec<f32> = data.iter().map(|s| convert(*s)).collect();
                     offer(&queue, AudioBuffer::new(samples, sample_rate, channels));
@@ -155,7 +155,7 @@ fn offer(queue: &Mutex<Queue>, chunk: AudioBuffer) {
 /// Every input device the host reports, by name.
 pub fn input_devices() -> Vec<String> {
     let Ok(devices) = cpal::default_host().input_devices() else { return Vec::new() };
-    let mut names: Vec<String> = devices.filter_map(|d| d.name().ok()).collect();
+    let mut names: Vec<String> = devices.filter_map(|d| d.description().ok().map(|desc| desc.name().to_string())).collect();
     names.sort();
     names.dedup();
     names
