@@ -822,8 +822,8 @@ fn cameo_mesh(
         let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h), crop);
         let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
         let uv_at = |p: Point| {
-            let u = ((p.x - dest.x0) / dw).clamp(0.0, 1.0) as f32;
-            let v = ((p.y - dest.y0) / dh).clamp(0.0, 1.0) as f32;
+            let u = ((p.x - dest.x0) / dw) as f32;
+            let v = ((p.y - dest.y0) / dh) as f32;
             pos2(u, v)
         };
         let mesh = cameo_mesh_with_fills(fills, tex, tint, to_screen, &uv_at);

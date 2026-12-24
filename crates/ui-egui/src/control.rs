@@ -637,11 +637,23 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     {
         app.queued_start_error = None;
         match app.run("edit.batch", json!({"commands": &split.prefix})) {
-            Ok(value) => undo_prefix = Some(value),
+            Ok(mut value) => {
+                if let Some(message) = value.get("drainError").and_then(Value::as_str).map(str::to_string) {
+                    if let Some(map) = value.as_object_mut() {
+                        map.remove("drainError");
+                    }
+                    prefix_start_error = Some(message);
+                }
+                undo_prefix = Some(value);
+            }
             Err(error) => return err(error.to_string()),
         }
         apply_show_provenance(app, false, owner_uid, previous_revision);
-        prefix_start_error = app.queued_start_error.take();
+        if prefix_start_error.is_none() {
+            prefix_start_error = app.queued_start_error.take();
+        } else {
+            let _ = app.queued_start_error.take();
+        }
         if let Some((uid, before, selection, before_len, vertex_kind, before_undo)) = split_snapshot {
             let current = app.session.documents().iter().find(|d| d.uid == uid);
             let prefix_changed = current.is_some_and(|d| !Arc::ptr_eq(&before, &d.doc));

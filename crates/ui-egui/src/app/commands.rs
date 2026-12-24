@@ -29,7 +29,7 @@ impl SlideApp {
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);
-        let r = if is_ui_command(id) {
+        let mut r = if is_ui_command(id) {
             self.run_ui(id, &params)
         } else if id == "file.save" && self.host.files().saves_to_page() && params.get("path").is_none_or(Value::is_null) {
             match self.session.active() {
@@ -64,8 +64,10 @@ impl SlideApp {
         }
         self.drain_requests();
         if let Some(message) = self.queued_start_error.take() {
-            if id == "edit.batch" {
-                self.queued_start_error = Some(message);
+            if id == "edit.batch"
+                && let Ok(Value::Object(map)) = &mut r
+            {
+                map.insert("drainError".into(), Value::String(message));
             } else {
                 return Err(message);
             }
