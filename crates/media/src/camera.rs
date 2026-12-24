@@ -574,8 +574,8 @@ pub struct CameoClip {
 pub enum Seal {
     /// The clip still owes samples: seal it again on the returned recorder, on a later pass.
     Pending(CameoRecorder),
-    /// Every sample is written: the clip.
-    Done(CameoClip),
+    /// Every sample is written: the clip and the cap that ended it, if any.
+    Done(CameoClip, Option<CameoCap>),
 }
 
 /// Turns camera frames into one video-only MP4 for a slide.
@@ -867,7 +867,7 @@ impl CameoRecorder {
         if mp4.len() > MAX_CLIP_BYTES {
             return Err(crate::MediaError::Unsupported(format!("a {} MB camera clip", mp4.len() / (1 << 20))));
         }
-        Ok(Seal::Done(CameoClip { mp4, width, height, duration_ms, frames }))
+        Ok(Seal::Done(CameoClip { mp4, width, height, duration_ms, frames }, self.capped))
     }
 
     /// Close the clip at `now_ms` in one call, filling the last period with the last frame. A
@@ -876,7 +876,7 @@ impl CameoRecorder {
     pub fn finish(mut self, now_ms: u64) -> crate::Result<CameoClip> {
         loop {
             match self.seal(now_ms, MAX_SAMPLES_PER_CALL)? {
-                Seal::Done(clip) => return Ok(clip),
+                Seal::Done(clip, _) => return Ok(clip),
                 Seal::Pending(rec) => self = rec,
             }
         }

@@ -418,12 +418,22 @@ impl CameoRun {
     /// Seal one recorder, charging what it encoded against `budget` (the pass's remaining
     /// samples), so a pending close and the active clip share one budget per host pass.
     fn seal(&mut self, slide: Option<usize>, take: u64, origin: Option<SlideOrigin>, rec: CameoRecorder, now_ms: u64, budget: &mut u64) {
-        let cap = (*budget).min(deckcraft_media::MAX_SAMPLES_PER_CALL);
+        let budget_cap = (*budget).min(deckcraft_media::MAX_SAMPLES_PER_CALL);
         let before = rec.frames();
-        match rec.seal(now_ms, cap) {
-            Ok(Seal::Done(clip)) => {
+        match rec.seal(now_ms, budget_cap) {
+            Ok(Seal::Done(clip, cap)) => {
                 *budget = budget.saturating_sub(clip.frames.saturating_sub(before));
                 self.keep(slide, take, origin, clip);
+                if let Some(cap) = cap
+                    && self.recorder.is_none()
+                    && self.status == CameoStatus::Recording
+                {
+                    self.status = CameoStatus::Ready;
+                    self.reason = Some(match cap {
+                        CameoCap::Duration => format!("the clip reached {} minutes", MAX_CLIP_MS / 60_000),
+                        CameoCap::Bytes => format!("the clip reached {} MB", MAX_CLIP_BYTES >> 20),
+                    });
+                }
             }
             Ok(Seal::Pending(rec)) => {
                 *budget = budget.saturating_sub(rec.frames().saturating_sub(before));
