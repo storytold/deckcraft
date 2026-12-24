@@ -15,7 +15,7 @@ English. The placeholder prompts on slides (`Click to add title`) are drawn in t
 language too where the catalog has them: the renderer takes the UI's lookup
 (`RenderOpts::prompt`, #2107); the wiring covers every generated prompt, and a prompt without a row
 in the catalog shows English. Labels built from a number or a name (`Slide {n} of {total}`, `{n} Columns`) are looked up with their
-placeholders before the value goes in, and counts take the language's plural form. The Accessibility Checker shows its fixed issues (`Missing slide title`) in the interface language;
+placeholders before the value goes in, and counts take the language's plural form. The Accessibility Checker shows its fixed issues (`Missing slide title`) in the interface language where the catalog has a row;
 `review.accessibility` still returns them in English, and one with a value filled in (the contrast
 ratio) stays English. The status bar looks its message up as it draws it (#2110): the UI's own messages and the engine's fixed ones follow the interface
 language, and switch with it while they show. A message built from a template (`Saved {name}`, `Inserted {n} slides`,

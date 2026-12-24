@@ -36,13 +36,13 @@ use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, 
 use egui::Context;
 use serde_json::{Value, json};
 
-/// Opens proofing language and scope settings for the current selection.
 /// A language's list entry: the name, marked when a dictionary is installed. The catalog's
 /// `{name}  (dictionary)` row words the whole entry.
 pub(crate) fn row_label(name: &str, dictionary: bool) -> String {
     if dictionary { crate::i18n::fmt(tl!("{name}  (dictionary)"), &[("name", name)]) } else { name.to_owned() }
 }
 
+/// Opens proofing language and scope settings for the current selection.
 pub(crate) fn open(app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     let (language, no_proof) = selected_language(app);
     let has_selection = deckcraft_engine::cmd::has_text_or_shapes(&app.session).is_ok();
