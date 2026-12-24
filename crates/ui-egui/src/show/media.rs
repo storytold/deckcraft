@@ -110,6 +110,10 @@ pub(super) fn cancel_pending_media(show: &mut Show, id: ShapeId, slide_id: Optio
 /// Carry out the media effects the show's steps set off: Play starts from the beginning unless
 /// the clip is already playing, Pause toggles, Stop stops.
 pub(super) fn run_media_cues(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation) {
+    if show.ended {
+        show.media_cues.clear();
+        return;
+    }
     let slide_id = doc.slides.get(show.state.slide).map(|s| s.id);
     for (id, effect, cue_slide) in std::mem::take(&mut show.media_cues) {
         if effect == "stop" {

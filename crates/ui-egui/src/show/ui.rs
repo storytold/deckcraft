@@ -362,6 +362,7 @@ fn wheel_lines(ctx: &egui::Context, show: &mut Show, doc: &Presentation, now: f6
                     // swallowed, as a trackpad flick past the last slide does.
                     show.state.end();
                     show.ended = true;
+                    show.media_cues.clear();
                 }
             }
             _ => {}

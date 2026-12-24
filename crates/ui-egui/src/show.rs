@@ -1054,6 +1054,7 @@ impl Show {
             }
             ShowAction::End => {
                 self.ended = true;
+                self.media_cues.clear();
                 if self.preview_only {
                     return false;
                 }
