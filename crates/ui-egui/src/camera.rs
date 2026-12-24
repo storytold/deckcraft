@@ -429,9 +429,6 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 let parent = crate::canvas::preview::shape_state_at(tl, ancestor, *t);
                 state.visible &= parent.visible;
                 state.opacity *= parent.opacity;
-                if state.clip.is_none() {
-                    state.clip = parent.clip;
-                }
             }
             state
         });
