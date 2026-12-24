@@ -186,26 +186,31 @@ fn chart_data_drops_a_workbook_link_inside_alternate_content() {
     assert!(xml.contains(r#"sz="1800""#), "{xml}");
 }
 
-/// The old points are looked up by index, not searched for each new one (#1046): with this many, a
-/// search per point stalls the test run. Each point keeps its own attributes.
-#[test]
-fn chart_data_patches_a_large_cache_by_point_index() {
-    const N: usize = 100_000;
-    let points = |v: &str| (0..N).map(|i| format!(r#"<c:pt idx="{i}"><c:v>{v}{i}</c:v></c:pt>"#)).collect::<String>();
-    let mut part = chart_part("").replace(r#"<c:ptCount val="3"/>"#, &format!(r#"<c:ptCount val="{N}"/>"#));
+/// The imported chart with `n` points per cache, and the same with its values reversed. The first
+/// and last value points carry a `formatCode` of their own.
+fn large_cache(n: usize) -> (Chart, Chart) {
+    let points = |v: &str| (0..n).map(|i| format!(r#"<c:pt idx="{i}"><c:v>{v}{i}</c:v></c:pt>"#)).collect::<String>();
+    let mut part = chart_part("").replace(r#"<c:ptCount val="3"/>"#, &format!(r#"<c:ptCount val="{n}"/>"#));
     for (from, to) in [("<c:v>Alpha</c:v>", points("c")), ("<c:v>50.5</c:v>", points(""))] {
         let start = part[..part.find(from).expect("cache")].rfind("<c:pt ").expect("point");
         let end = start + part[start..].find("</c:strCache>").into_iter().chain(part[start..].find("</c:numCache>")).min().expect("end");
         part.replace_range(start..end, &to);
     }
-    for idx in [0, N - 1] {
+    for idx in [0, n - 1] {
         part = part.replace(&format!(r#"<c:pt idx="{idx}"><c:v>{idx}</c:v>"#), &format!(r#"<c:pt idx="{idx}" formatCode="f{idx}"><c:v>{idx}</c:v>"#));
     }
     let old = first_chart(&deck(&part));
-    assert_eq!(old.series[0].values.len(), N);
+    assert_eq!(old.series[0].values.len(), n);
     let mut new = old.clone();
     new.series[0].values.reverse();
+    (old, new)
+}
 
+/// A large cache is patched, and each point keeps its own attributes.
+#[test]
+fn chart_data_patches_a_large_cache_by_point_index() {
+    const N: usize = 100_000;
+    let (old, new) = large_cache(N);
     let patched = deckcraft_pptx::replace_chart_data(&old, &new).expect("patched");
     assert_eq!(patched.series[0].values, new.series[0].values);
     let xml = patched.raw.as_deref().unwrap_or_default();
@@ -213,6 +218,26 @@ fn chart_data_patches_a_large_cache_by_point_index() {
         let point = format!(r#"<c:pt idx="{idx}" formatCode="f{idx}"><c:v>{value}</c:v></c:pt>"#);
         assert!(xml.contains(&point), "point {idx} lost its own attributes");
     }
+}
+
+/// The old points are looked up by index, not searched for each new one (#1046): four times the
+/// points take about four times as long, a search per point about sixteen times. Run it with
+/// `cargo test -p deckcraft-pptx --test it -- --ignored large_cache`.
+#[test]
+#[ignore = "benchmark: measures time"]
+fn benchmark_large_cache_patching_scales_linearly() {
+    let fastest = |n: usize| {
+        let (old, new) = large_cache(n);
+        let run = || {
+            let t = std::time::Instant::now();
+            assert!(deckcraft_pptx::replace_chart_data(&old, &new).is_some());
+            t.elapsed()
+        };
+        run().min(run()).min(run())
+    };
+    let (small, large) = (fastest(20_000), fastest(80_000));
+    println!("20000 points: {small:?}, 80000 points: {large:?}");
+    assert!(large < small * 9, "not linear: {small:?} -> {large:?}");
 }
 
 fn linked_chart() -> Chart {
