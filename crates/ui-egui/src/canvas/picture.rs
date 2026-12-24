@@ -131,7 +131,8 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     let state = crate::preview::shape_state_at(timeline, shape.id, time);
                     if state.visible { state.opacity } else { 0.0 }
                 });
-                (alpha < 1.0 || animated < 1.0).then_some(shape.id)
+                let soft_edge = shape.effects.as_ref().and_then(|effects| effects.soft_edge).is_some_and(|radius| radius > 0.0);
+                (alpha < 1.0 || animated < 1.0 || soft_edge).then_some(shape.id)
             }));
         }
         // A translucent recorded Cameo must not blend its decoded frame over the retained poster.
@@ -139,9 +140,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
             if clip.video
                 && crate::media::is_recorded_cameo(&doc, index, id)
                 && app.media.texture_in(uid, id).is_some()
-                && slide
-                    .shape(id)
-                    .is_some_and(|shape| matches!(&shape.kind, deckcraft_model::ShapeKind::Picture { fill } if fill.alpha.unwrap_or(1.0) < 1.0))
+                && slide.shape(id).is_some_and(|shape| {
+                    matches!(&shape.kind, deckcraft_model::ShapeKind::Picture { fill } if fill.alpha.unwrap_or(1.0) < 1.0)
+                        || shape.effects.as_ref().and_then(|effects| effects.soft_edge).is_some_and(|radius| radius > 0.0)
+                })
             {
                 live_skip.push(id);
             }

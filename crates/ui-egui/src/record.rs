@@ -58,8 +58,9 @@ pub(crate) fn encode(rate: u32, samples: &[f32]) -> Result<Vec<u8>, String> {
 /// Minutes, seconds and tenths for the record bar and status messages.
 pub(crate) fn elapsed_text(seconds: f64) -> String {
     let t = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
-    let minutes = (t / 60.0).floor() as u64;
-    let secs = t - minutes as f64 * 60.0;
+    let tenths = (t * 10.0).round() as u64;
+    let minutes = tenths / 600;
+    let secs = (tenths % 600) as f64 / 10.0;
     format!("{minutes}:{secs:04.1}")
 }
 
