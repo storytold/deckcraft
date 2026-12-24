@@ -806,12 +806,14 @@ pub(crate) fn animated_placement(x: deckcraft_geom::Xfrm, state: &ShapeState) ->
     }
     let centre = x.center();
     let offset = deckcraft_geom::Point::new(0.0, 0.0) + state.offset;
-    let w = x.w * state.scale.0;
-    let h = x.h * state.scale.1;
+    let flip_h = x.flip_h ^ (state.scale.0 < 0.0);
+    let flip_v = x.flip_v ^ (state.scale.1 < 0.0);
+    let w = x.w * state.scale.0.abs();
+    let h = x.h * state.scale.1.abs();
     let cx = centre.x + offset.x;
     let cy = centre.y + offset.y;
-    let rotate = if x.flip_h ^ x.flip_v { -state.rotate } else { state.rotate };
-    deckcraft_geom::Xfrm { x: cx - w / 2.0, y: cy - h / 2.0, w, h, rot: x.rot + rotate, flip_h: x.flip_h, flip_v: x.flip_v }
+    let rotate = if flip_h ^ flip_v { -state.rotate } else { state.rotate };
+    deckcraft_geom::Xfrm { x: cx - w / 2.0, y: cy - h / 2.0, w, h, rot: x.rot + rotate, flip_h, flip_v }
 }
 
 /// Paints this pass's frame and media through the document view, followed by transition layers.

@@ -22,6 +22,27 @@ use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions,
 
 use crate::SlideApp;
 
+/// The animation state of a shape with every ancestor's visibility, opacity and reveal clip applied.
+pub(crate) fn effective_shape_state(
+    tl: &deckcraft_anim::Timeline,
+    shapes: &[deckcraft_model::Shape],
+    id: deckcraft_model::ShapeId,
+    time: f64,
+) -> deckcraft_render::ShapeState {
+    let mut state = crate::canvas::preview::shape_state_at(tl, id, time);
+    for ancestor in crate::show::frames::ancestors_of(shapes, id) {
+        let parent = crate::canvas::preview::shape_state_at(tl, ancestor, time);
+        state.visible &= parent.visible;
+        state.opacity *= parent.opacity;
+        state.clip = match (state.clip, parent.clip) {
+            (Some(a), Some(b)) => Some([a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])]),
+            (None, Some(b)) => Some(b),
+            _ => state.clip,
+        };
+    }
+    state
+}
+
 /// While the worker opens the camera or waits for permission, poll its state (no frames yet).
 const STARTING_REPAINT: Duration = Duration::from_millis(100);
 /// Live preview drain/upload cadence. The producer drops stale frames; this is not a frame clock.
@@ -476,15 +497,7 @@ pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &cra
     let frame = app.anim_preview_draw();
     let mut layers = Vec::new();
     for (shape, x) in cameo_boxes(&slide.shapes) {
-        let st = frame.as_ref().map(|(tl, t)| {
-            let mut state = crate::canvas::preview::shape_state_at(tl, shape.id, *t);
-            for ancestor in crate::show::frames::ancestors_of(&slide.shapes, shape.id) {
-                let parent = crate::canvas::preview::shape_state_at(tl, ancestor, *t);
-                state.visible &= parent.visible;
-                state.opacity *= parent.opacity;
-            }
-            state
-        });
+        let st = frame.as_ref().map(|(tl, t)| effective_shape_state(tl, &slide.shapes, shape.id, *t));
         if st.as_ref().is_some_and(|s| !s.visible || s.opacity <= 0.0) {
             continue;
         }

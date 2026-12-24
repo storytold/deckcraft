@@ -1000,7 +1000,7 @@ pub(crate) fn check_document_save_path(app: &SlideApp, uid: u64) -> Result<(), S
         doc.doc.slides.len(),
         Some(uid),
         doc.path.as_deref(),
-        WriteCheck { page_route: false, require_destination: false },
+        WriteCheck { page_route: app.host.files().saves_to_page(), require_destination: false },
     ) {
         return Err(error);
     }

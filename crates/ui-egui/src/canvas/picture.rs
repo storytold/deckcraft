@@ -128,7 +128,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     _ => 1.0,
                 };
                 let animated = anim.map_or(1.0, |(timeline, time)| {
-                    let state = crate::preview::shape_state_at(timeline, shape.id, time);
+                    let state = crate::camera::effective_shape_state(timeline, &slide.shapes, shape.id, time);
                     if state.visible { state.opacity } else { 0.0 }
                 });
                 let soft_edge = shape.effects.as_ref().and_then(|effects| effects.soft_edge).is_some_and(|radius| radius > 0.0);
@@ -142,7 +142,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                 && app.media.texture_in(uid, id).is_some()
                 && slide.shape(id).is_some_and(|shape| {
                     let animated = anim.map_or(1.0, |(timeline, time)| {
-                        let state = crate::preview::shape_state_at(timeline, id, time);
+                        let state = crate::camera::effective_shape_state(timeline, &slide.shapes, id, time);
                         if state.visible { state.opacity } else { 0.0 }
                     });
                     animated < 1.0

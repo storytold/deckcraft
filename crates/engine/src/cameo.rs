@@ -303,17 +303,17 @@ impl CameoRun {
             self.status = CameoStatus::Ready;
         }
         let mut clips = std::mem::take(&mut self.clips);
-        let origin_key = |origin: &Option<SlideOrigin>| origin.as_ref().map_or((0, 0), |(doc_uid, slide)| (*doc_uid, slide.instance));
-        clips.sort_by_key(|(slide, take, origin, _)| (*slide, origin_key(origin), *take));
+        let identity_key = |slide: usize, origin: &Option<SlideOrigin>| match origin {
+            Some((doc_uid, slide_arc)) => (1u8, *doc_uid, slide_arc.instance),
+            None => (0, slide as u64, 0),
+        };
+        clips.sort_by_key(|(slide, take, origin, _)| (identity_key(*slide, origin), *take));
         let mut out: Vec<(usize, u64, Option<SlideOrigin>, CameoClip)> = Vec::new();
         for (slide, take, origin, clip) in clips {
-            let same = out.last().is_some_and(|(last_slide, _, last_origin, _)| {
-                *last_slide == slide
-                    && match (last_origin, &origin) {
-                        (Some((doc_a, slide_a)), Some((doc_b, slide_b))) => doc_a == doc_b && slide_a.instance == slide_b.instance,
-                        (None, None) => true,
-                        _ => false,
-                    }
+            let same = out.last().is_some_and(|(last_slide, _, last_origin, _)| match (last_origin, &origin) {
+                (Some((doc_a, slide_a)), Some((doc_b, slide_b))) => doc_a == doc_b && slide_a.instance == slide_b.instance,
+                (None, None) => *last_slide == slide,
+                _ => false,
             });
             if same {
                 if let Some(last) = out.last_mut() {

@@ -36,7 +36,9 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
         for (id, x, clip) in crate::media::slide_media(&doc, slide) {
             if clip.video && app.media.texture_in(uid, id).is_some() {
                 let recorded = crate::media::is_recorded_cameo(&doc, slide, id);
-                let state = anim.as_ref().and_then(|(timeline, time)| recorded.then(|| crate::preview::shape_state_at(timeline, id, *time)));
+                let state = anim.as_ref().and_then(|(timeline, time)| {
+                    recorded.then(|| crate::camera::effective_shape_state(timeline, &doc.slides[slide].shapes, id, *time))
+                });
                 let opacity = state.as_ref().map_or(1.0, |state| if state.visible { state.opacity } else { 0.0 });
                 if opacity <= 0.0 {
                     continue;

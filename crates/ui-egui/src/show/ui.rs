@@ -165,7 +165,7 @@ fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut S
         commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
         advance(app, show, p.doc_uid, p.doc, p.now, out);
     }
-    let room = bars::slide_room(p.room, show.reading);
+    let room = if show.record && !show.recording_preview { p.room } else { bars::slide_room(p.room, show.reading) };
     prepare(app, show, p.doc, p.doc_uid, &ctx, p.now, room)
 }
 
@@ -173,7 +173,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     let ctx = ui.ctx().clone();
     // A zoomed slide stays over the fitted picture, as production's zoom window stays on the slide.
     let target = ViewTarget::new(p.zoom.size).fit(ViewFit::EdgeToEdge).scroll(ScrollBounds::Fitted);
-    let room = bars::slide_room(p.room, show.reading);
+    let room = if show.record && !show.recording_preview { p.room } else { bars::slide_room(p.room, show.reading) };
     let mut navigation = NavigationOptions::default();
     navigation.wheel = WheelScheme::Document;
     navigation.pinch_zooms = false;

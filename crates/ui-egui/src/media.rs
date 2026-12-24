@@ -895,7 +895,16 @@ pub(crate) fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mes
                 let sp = side(prev.pos);
                 let sc = side(cur.pos);
                 let inside = |s: f32| s >= -1e-4;
-                let lerp = |t: f32| ClipVertex { pos: prev.pos + (cur.pos - prev.pos) * t, uv: prev.uv + (cur.uv - prev.uv) * t, color: prev.color };
+                let lerp = |t: f32| {
+                    let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round().clamp(0.0, 255.0) as u8;
+                    let color = Color32::from_rgba_premultiplied(
+                        mix(prev.color.r(), cur.color.r()),
+                        mix(prev.color.g(), cur.color.g()),
+                        mix(prev.color.b(), cur.color.b()),
+                        mix(prev.color.a(), cur.color.a()),
+                    );
+                    ClipVertex { pos: prev.pos + (cur.pos - prev.pos) * t, uv: prev.uv + (cur.uv - prev.uv) * t, color }
+                };
                 let denom = sp - sc;
                 let t = if denom.abs() < 1e-12 { 0.0 } else { (sp / denom).clamp(0.0, 1.0) };
                 if inside(sc) {

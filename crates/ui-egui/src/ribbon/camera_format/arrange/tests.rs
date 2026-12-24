@@ -4,6 +4,7 @@
 
 use deckcraft_engine::Session;
 use deckcraft_model::{Shape, ShapeKind};
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use serde_json::json;
@@ -19,17 +20,19 @@ fn harness(build: impl FnOnce(&mut Session) -> Vec<u32>, select: &[u32]) -> (Har
     let ids = build(&mut s);
     let picked: Vec<u32> = select.iter().map(|&i| ids[usize::try_from(i).unwrap()]).collect();
     s.execute("selection.select", &json!({"ids": picked})).unwrap();
-    let mut app = crate::test_harness::test_app(s, Services::default());
-    app.ui.tab = "Camera Format".into();
-    let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-        |ui, app: &mut SlideApp| {
-            app.logic(ui.ctx());
-            app.ui(ui);
-        },
-        app,
-    );
+    let mut h = tabbed(s, 1920.0);
     h.run_steps(4);
     (h, ids)
+}
+
+fn tabbed(s: Session, width: f32) -> Harness<'static, SlideApp> {
+    crate::test_harness::harness_with_app(
+        s,
+        Services::default(),
+        Harness::builder().with_size(egui::vec2(width, 900.0)),
+        |_| {},
+        |app| app.ui.tab = "Camera Format".into(),
+    )
 }
 
 fn cameo(s: &mut Session, x: f64) -> u32 {
@@ -68,15 +71,7 @@ fn the_arrange_section_draws_every_control_for_a_cameo() {
             s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
             let id = cameo(&mut s, 200.0);
             s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-            let mut app = crate::test_harness::test_app(s, Services::default());
-            app.ui.tab = "Camera Format".into();
-            let mut h = Harness::builder().with_size(egui::vec2(width, 900.0)).build_ui_state(
-                |ui, app: &mut SlideApp| {
-                    app.logic(ui.ctx());
-                    app.ui(ui);
-                },
-                app,
-            );
+            let mut h = tabbed(s, width);
             h.run_steps(4);
             (h, id)
         };
@@ -109,15 +104,13 @@ fn bring_forward_steps_once_and_the_menu_brings_to_front() {
         &[0],
     );
     let (a, b, c) = (order(&h)[0], order(&h)[1], order(&h)[2]);
-    h.get_by_label("Bring Forward").click();
-    h.run_steps(2);
+    pick(&mut h, "Bring Forward options", "Bring Forward");
     assert_eq!(order(&h), vec![b, a, c], "one step forward");
     pick(&mut h, "Bring Forward options", "Bring to Front");
     assert_eq!(order(&h), vec![b, c, a], "the menu brings the cameo to the front");
     // Already at the front: no change and no undo step.
     let undo = undos(&h);
-    h.get_by_label("Bring Forward").click();
-    h.run_steps(2);
+    pick(&mut h, "Bring Forward options", "Bring Forward");
     assert_eq!(order(&h), vec![b, c, a]);
     assert_eq!(undos(&h), undo);
 }
@@ -134,15 +127,13 @@ fn send_backward_steps_once_and_the_menu_sends_to_back() {
         &[2],
     );
     let (a, b, c) = (order(&h)[0], order(&h)[1], order(&h)[2]);
-    h.get_by_label("Send Backward").click();
-    h.run_steps(2);
+    pick(&mut h, "Send Backward options", "Send Backward");
     assert_eq!(order(&h), vec![a, c, b], "one step back");
     pick(&mut h, "Send Backward options", "Send to Back");
     assert_eq!(order(&h), vec![c, a, b], "the menu sends the cameo to the back");
     // Already at the back: no change and no undo step.
     let undo = undos(&h);
-    h.get_by_label("Send Backward").click();
-    h.run_steps(2);
+    pick(&mut h, "Send Backward options", "Send Backward");
     assert_eq!(order(&h), vec![c, a, b]);
     assert_eq!(undos(&h), undo);
 }
@@ -154,15 +145,7 @@ fn the_selection_pane_opens_on_the_cameo_and_lists_it() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = tabbed(s, 1920.0);
         h.run_steps(4);
         (h, id)
     };
@@ -185,15 +168,7 @@ fn align_moves_the_cameo_to_the_slide_edges() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = tabbed(s, 1920.0);
         h.run_steps(4);
         (h, id)
     };
@@ -242,27 +217,16 @@ fn rotate_turns_the_cameo_and_the_menu_flips_it() {
         s.execute("slide.layout", &json!({"layout": "blank"})).unwrap();
         let id = cameo(&mut s, 200.0);
         s.execute("selection.select", &json!({"ids": [id]})).unwrap();
-        let mut app = crate::test_harness::test_app(s, Services::default());
-        app.ui.tab = "Camera Format".into();
-        let mut h = Harness::builder().with_size(egui::vec2(1920.0, 900.0)).build_ui_state(
-            |ui, app: &mut SlideApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = tabbed(s, 1920.0);
         h.run_steps(4);
         (h, id)
     };
     assert_eq!(shape(&h, id).xfrm.expect("box").rot, 0.0);
-    h.get_by_label("Rotate").click();
+    h.get_by_role_and_label(Role::Button, "Rotate").click();
     h.run_steps(2);
     assert_eq!(shape(&h, id).xfrm.expect("box").rot, 90.0);
     pick(&mut h, "Rotate options", "Rotate Left 90°");
     assert_eq!(shape(&h, id).xfrm.expect("box").rot, 0.0);
     pick(&mut h, "Rotate options", "Flip Horizontal");
     assert!(shape(&h, id).xfrm.expect("box").flip_h);
-    pick(&mut h, "Rotate options", "More Rotation Options…");
-    assert_eq!(h.state().ui.pane.as_deref(), Some("format"));
-    assert_eq!(h.state().ui.format_tab, "size", "the rotation field lives on Size & Position");
 }

@@ -95,6 +95,8 @@ fn push_mono(out: &mut Vec<f32>, interleaved: &[f32], channels: usize, cap: usiz
         }
         if n > 0 {
             out.push((sum / n as f32).clamp(-1.0, 1.0));
+        } else {
+            out.push(0.0);
         }
     }
 }

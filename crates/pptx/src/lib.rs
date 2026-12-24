@@ -632,8 +632,13 @@ fn cameo_marks(se: &craft_xml::El, rels: &craft_opc::Rels) -> Vec<CameoMark> {
                     .and_then(|bf| bf.child(craft_xml::Local("blip")))
                     .and_then(|b| b.child(craft_xml::Local("extLst")))
                     .and_then(|x| x.find(craft_xml::Local("svgBlip")))
-                    .and_then(|bl| bl.attr("r:embed"))
-                    .and_then(|rid| rel_part(rels, Some(rid)));
+                    .and_then(|bl| {
+                        const REL_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+                        let prefix =
+                            outer_ns.iter().find_map(|(k, v)| (v == REL_NS).then(|| k.strip_prefix("xmlns:")).flatten().filter(|p| !p.is_empty()));
+                        let rid = prefix.and_then(|p| bl.attr(&format!("{p}:embed"))).or_else(|| bl.attr("r:embed"));
+                        rid.and_then(|rid| rel_part(rels, Some(rid)))
+                    });
                 let name = nvp.and_then(|n| n.child(craft_xml::Local("cNvPr"))).and_then(|c| c.attr("name")).map(str::to_owned);
                 out.push(CameoMark { spid, name, raw: cameo_feed_xml(&props, &inner_ns, outer_ns), recorded, svg });
             }

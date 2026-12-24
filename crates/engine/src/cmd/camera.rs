@@ -377,6 +377,12 @@ pub(crate) fn commit_recorded(s: &mut Session, clip: Recorded) -> Result<Value> 
             if let Some(recorded) = sh.cameo.as_ref().and_then(|c| c.recorded) {
                 superseded.push(recorded);
             }
+            if let Some(playback) = sh.cameo.as_ref().and_then(|c| c.playback.as_ref()) {
+                superseded.push(playback.media);
+                if let Some(poster) = playback.poster {
+                    superseded.push(poster);
+                }
+            }
         });
         // An id is only the replaced take's when every reference to it is on that Cameo (`media_refs`
         // is the walker paste and reuse trust for exactly this question). Anything another shape,
@@ -619,7 +625,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for id in existing {
                 if let Some(sh) = slide.shape_mut(id) {
-                    copy_format(&source, sh, source_line.clone(), source_effects.clone(), source_style.as_ref());
+                    copy_format(&source, sh, source_line.clone(), source_effects.clone().or_else(|| Some(Effects::default())), source_style.as_ref());
                     styled += 1;
                 }
             }

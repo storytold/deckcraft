@@ -22,6 +22,34 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
     }
 }
 
+fn is_serializing_save(id: &str, params: &Value) -> bool {
+    match id {
+        "file.save" | "file.saveAs" | "file.saveTemplate" => true,
+        "file.export" => {
+            let format = params
+                .get("format")
+                .and_then(Value::as_str)
+                .or_else(|| params.get("path").and_then(Value::as_str).and_then(|path| path.rsplit_once('.').map(|(_, ext)| ext)));
+            !format.is_some_and(|format| matches!(format.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg"))
+        }
+        _ => false,
+    }
+}
+
+fn nested_serializing_save(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.get("id").and_then(Value::as_str).is_some_and(|id| is_serializing_save(id, value)) || map.values().any(nested_serializing_save)
+        }
+        Value::Array(items) => items.iter().any(nested_serializing_save),
+        _ => false,
+    }
+}
+
+fn settles_take(id: &str, params: &Value) -> bool {
+    is_serializing_save(id, params) || nested_serializing_save(params)
+}
+
 impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
@@ -46,13 +74,7 @@ impl SlideApp {
                 None => Err("no presentation is open".into()),
             }
         } else {
-            let image_export = id == "file.export"
-                && params
-                    .get("format")
-                    .and_then(Value::as_str)
-                    .or_else(|| params.get("path").and_then(Value::as_str).and_then(|path| path.rsplit_once('.').map(|(_, ext)| ext)))
-                    .is_some_and(|format| matches!(format.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg"));
-            if id == "file.save" || (id == "file.export" && !image_export) {
+            if settles_take(id, &params) {
                 let uid = self.session.active().map(|doc| doc.uid);
                 self.commit_take_before_save(uid)?;
             }
