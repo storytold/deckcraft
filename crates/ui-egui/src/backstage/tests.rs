@@ -94,15 +94,21 @@ fn close_prompt_open(h: &Harness<'_, SlideApp>) -> bool {
         .with(|host| host.get::<craft::ui::dialog::UnsavedChangesDialog>().is_some())
 }
 
-fn wait_for_open(h: &mut Harness<'_, SlideApp>) {
+/// Wait until `done` — the caller's terminal state — holds. The picker and
+/// the read both run off the UI thread, and a fast open can start and finish
+/// between frames, so `opening` being `Some` may never be observed; only the
+/// outcome the caller expects proves the attempt landed. Fails loudly on
+/// timeout instead of letting the caller's assertions race a slow machine.
+fn wait_for_open(h: &mut Harness<'_, SlideApp>, what: &str, done: impl Fn(&Harness<'_, SlideApp>) -> bool) {
     for _ in 0..500 {
         h.run_steps(1);
-        if h.state().opening.is_none() {
-            break;
+        if done(h) {
+            h.run_steps(3);
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    h.run_steps(3);
+    panic!("timed out waiting for {what}");
 }
 
 #[test]
@@ -194,7 +200,11 @@ fn open_lists_recent_files_and_opens_one() {
     h.run_steps(2);
     assert!(h.query_all_by_label_contains("Other.pptx").next().is_none(), "the search filters by file name");
     page_choice(&h, "Quarterly review.pptx").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the recent file to open", |h| {
+        h.state().session.documents().len() == 2
+            && h.state().session.active().is_some_and(|doc| doc.path.as_deref() == Some(path.as_str()))
+            && h.state().backstage.is_none()
+    });
     assert_eq!(h.state().session.documents().len(), 2);
     assert_eq!(h.state().session.active().unwrap().path.as_deref(), Some(path.as_str()));
     assert!(h.state().backstage.is_none());
@@ -825,7 +835,9 @@ fn a_file_that_cant_be_opened_says_why() {
     h.state_mut().run("app.backstage", json!({"page": "open"})).unwrap();
     h.run_steps(2);
     page_choice(&h, "Browse").click();
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the read-failure notice", |h| {
+        h.state().session.documents().is_empty() && h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node))
+    });
     assert!(h.state().session.documents().is_empty());
     // The page stays, with the reason in the window's notice over it.
     assert!(h.query_by_role_and_label(Role::Group, "File view").is_some(), "the File view stays");
@@ -956,7 +968,9 @@ fn imported_powerpoint_offers_its_own_folder_for_the_first_native_save() {
 
     h.state_mut().run("app.openDialog", json!({})).unwrap();
     h.run_steps(3);
-    wait_for_open(&mut h);
+    wait_for_open(&mut h, "the second import to open", |h| {
+        h.state().session.documents().len() == 2 && h.state().session.active().is_some_and(|doc| doc.uid != first_uid && doc.title() == "Other")
+    });
     let second = h.state().session.active().unwrap();
     assert_eq!(second.title(), "Other");
     assert!(second.path.is_none());

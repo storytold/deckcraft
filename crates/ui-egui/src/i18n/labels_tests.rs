@@ -217,3 +217,42 @@ fn the_animation_start_control_is_translated() {
     let start = h.state().session.active().unwrap().current_slide().unwrap().animations[0].start;
     assert_eq!(format!("{start:?}"), "WithPrevious", "the command got the English value");
 }
+
+/// The panel hands the host finished text: a word handed over after being translated is looked up
+/// a second time, and German "Links" (left) turned into "Verknüpfungen" (the Links of a file).
+#[test]
+fn a_translated_choice_is_not_translated_again_by_the_host() {
+    if Lang::from_code("de").is_none_or(|de| tr(de, "Left") == "Left") {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR)");
+        return;
+    }
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [40, 40, 120, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    // A 1×1 PNG, tiled so that the Alignment list shows.
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhWmjKQAAAABJRU5ErkJggg==";
+    s.execute("shape.fill", &json!({"picture": png, "pictureProps": {"tile": true, "align": "l"}})).unwrap();
+    // As in the app (`main.rs`), the host holds the same catalogs, so it resolves `Word` labels itself.
+    let mut h = crate::test_harness::harness_with(
+        s,
+        Services::default(),
+        egui_kittest::Harness::builder().with_size(egui::vec2(1440.0, 900.0)),
+        |platform| {
+            platform.host = craft::host::Host::builder(craft::host::AppInfo {
+                id: "deckcraft",
+                name: crate::flavor::app_name(),
+                version: crate::flavor::version(),
+            })
+            .files(std::sync::Arc::new(craft::host::ScriptedFiles::new()))
+            .i18n(crate::i18n::host_i18n())
+            .build();
+        },
+    );
+    h.state_mut().ui.pane = Some("format".into());
+    h.state_mut().ui.format_tab = "fill".into();
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_value("Verknüpfungen").is_none() && h.query_by_label("Verknüpfungen").is_none());
+    assert!(h.query_by_value("Links").is_some() || h.query_by_label("Links").is_some(), "the closed list shows the choice");
+}

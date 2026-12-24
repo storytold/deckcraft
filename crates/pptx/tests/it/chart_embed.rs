@@ -1,4 +1,5 @@
-//! An unchanged chart keeps the embedded workbook its `c:externalData` points at (#335).
+//! Unchanged charts keep their related parts (#335, #3137). Fixtures are generated here
+//! from our own chart data and original inline XML; no external documents are used.
 
 use std::io::{Cursor, Read, Write};
 use std::sync::Arc;
@@ -140,6 +141,100 @@ fn an_edited_chart_does_not_write_a_stale_workbook() {
         .map(|(_, d)| String::from_utf8_lossy(d).into_owned())
         .expect("chart xml");
     assert!(!xml.contains("externalData"), "{xml}");
+}
+
+const CHART_STYLE: &[u8] = br#"<cs:chartStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" id="102"/>"#;
+const CHART_COLORS: &[u8] = br#"<cs:colorStyle xmlns:cs="http://schemas.microsoft.com/office/drawing/2012/chartStyle" meth="cycle" id="10"/>"#;
+
+fn chart_with_deleted_series_labels() -> Vec<u8> {
+    rewrite(
+        &with_workbook(&chart_pptx()),
+        |name, data| {
+            if name == "ppt/charts/chart1.xml" {
+                let xml = String::from_utf8(data).expect("chart");
+                assert!(xml.contains("</c:ser>"), "{xml}");
+                xml.replacen("</c:ser>", r#"<c:dLbls><c:delete val="1"/></c:dLbls></c:ser>"#, 1).into_bytes()
+            } else if name == "ppt/charts/_rels/chart1.xml.rels" {
+                String::from_utf8(data)
+                    .expect("relationships")
+                    .replacen(
+                        "</Relationships>",
+                        r#"<Relationship Id="rIdStyle" Type="http://schemas.microsoft.com/office/2011/relationships/chartStyle" Target="style1.xml"/><Relationship Id="rIdColors" Type="http://schemas.microsoft.com/office/2011/relationships/chartColorStyle" Target="colors1.xml"/></Relationships>"#,
+                        1,
+                    )
+                    .into_bytes()
+            } else if name == "[Content_Types].xml" {
+                String::from_utf8(data)
+                    .expect("content types")
+                    .replacen(
+                        "</Types>",
+                        r#"<Override PartName="/ppt/charts/style1.xml" ContentType="application/vnd.ms-office.chartstyle+xml"/><Override PartName="/ppt/charts/colors1.xml" ContentType="application/vnd.ms-office.chartcolorstyle+xml"/></Types>"#,
+                        1,
+                    )
+                    .into_bytes()
+            } else {
+                data
+            }
+        },
+        &[("ppt/charts/style1.xml", CHART_STYLE), ("ppt/charts/colors1.xml", CHART_COLORS)],
+    )
+}
+
+#[test]
+fn an_unchanged_chart_with_deleted_series_labels_keeps_all_related_parts() {
+    let mut src = chart_with_deleted_series_labels();
+    let original = chart_of(&src);
+    assert_eq!(original.series[0].data_labels, Some(false), "series labels are explicitly deleted");
+    assert!(!original.verbatim, "the chart is editable, not an oversized placeholder");
+    for _ in 0..2 {
+        src = deckcraft_pptx::export(&deckcraft_pptx::import(&src).expect("import")).expect("export");
+        let saved = parts(&src);
+        unique_names(&saved);
+        let chart = chart_of(&src);
+        assert_eq!(chart.series, original.series);
+        let xml = text_of(&saved, "ppt/charts/chart1.xml");
+        assert!(xml.contains("externalData") && xml.contains("c:delete"), "{xml}");
+        for (id, rel_type, content_type, bytes) in [
+            ("rId1", "package", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", WORKBOOK),
+            ("rIdStyle", "chartStyle", "application/vnd.ms-office.chartstyle+xml", CHART_STYLE),
+            ("rIdColors", "chartColorStyle", "application/vnd.ms-office.chartcolorstyle+xml", CHART_COLORS),
+        ] {
+            let rel = chart.kept.rels.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("missing {id}"));
+            assert!(rel.rel_type.ends_with(&format!("/{rel_type}")), "{rel:?}");
+            let part = chart.kept.parts.iter().find(|p| p.name == rel.part).expect("relationship target");
+            assert_eq!(part.content_type, content_type);
+            assert_eq!(part.bytes, bytes);
+            assert!(saved.iter().any(|(name, data)| *name == rel.part && data.as_slice() == bytes), "{rel:?}");
+        }
+    }
+}
+
+#[test]
+fn editing_a_chart_with_deleted_series_labels_still_writes_the_changes() {
+    let src = chart_with_deleted_series_labels();
+    for (value, labels) in [(Some(99.0), Some(false)), (None, Some(true)), (None, None)] {
+        let mut p = deckcraft_pptx::import(&src).expect("import");
+        let slide = Arc::make_mut(&mut p.slides[0]);
+        let chart = slide
+            .shapes
+            .iter_mut()
+            .find_map(|s| match &mut s.kind {
+                ShapeKind::Chart(c) => Some(c),
+                _ => None,
+            })
+            .expect("chart");
+        if let Some(value) = value {
+            chart.series[0].values[0] = Some(value);
+        }
+        chart.series[0].data_labels = labels;
+        let expected = chart.series.clone();
+        let saved = deckcraft_pptx::export(&p).expect("export");
+        let chart = chart_of(&saved);
+        assert_eq!(chart.series, expected, "the edit was lost (value={value:?}, labels={labels:?})");
+        let saved = parts(&saved);
+        assert!(!text_of(&saved, "ppt/charts/chart1.xml").contains("externalData"), "the edited chart must not link to a stale workbook");
+        assert!(saved.iter().all(|(name, _)| !name.starts_with("ppt/embeddings/")), "the stale workbook was retained after an edit");
+    }
 }
 
 fn png(rgb: [u8; 3]) -> Vec<u8> {
