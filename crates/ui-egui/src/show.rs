@@ -1657,11 +1657,7 @@ pub(crate) fn save_take(app: &mut SlideApp, show: &mut Show, now: f64) -> TakeSa
                 None
             } else {
                 let slides = cut.max(usize::from(show.narration_cut));
-                Some(format!(
-                    "the narration on {slides} slide{} was cut at the {:.0} MB limit",
-                    if slides == 1 { "" } else { "s" },
-                    MAX_NARRATION_BYTES as f64 / 1_000_000.0
-                ))
+                Some(format!("the narration on {slides} slide{} was cut short", if slides == 1 { "" } else { "s" }))
             };
             let status = match (&show.mic_error, &limit) {
                 (Some(e), Some(l)) => format!("Recording saved, but the microphone stopped: {e}, and {l}"),

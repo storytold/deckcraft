@@ -1301,6 +1301,7 @@ fn cameo_media_part(cp: &mut CameoPkg<'_>, id: deckcraft_model::MediaId) -> Opti
     cp.by_id.insert(id.0, part.clone());
     if !cp.ct.is_empty() && !cp.ct.contains(&format!("Extension=\"{target_ext}\"")) {
         let ctype = if item.content_type.is_empty() { "video/mp4".to_string() } else { item.content_type.clone() };
+        let ctype = ctype.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&apos;");
         if let Some(pos) = cp.ct.rfind("</Types>") {
             cp.ct.insert_str(pos, &format!("<Default Extension=\"{target_ext}\" ContentType=\"{ctype}\"/>"));
             cp.ct_dirty = true;

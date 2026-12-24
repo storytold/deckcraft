@@ -450,7 +450,7 @@ Detail in [localization-parity.md](localization-parity.md).
 | 2026-10-13 | minor | WordArt adjust handles: a selected text warp shows one yellow handle per adjust, and dragging it sets that guide value (gallery and command still open) |
 | 2026-10-14 | minor | Pen pressure scales ink width when the pointer reports it; tilt, pinch-zoom and other trackpad gestures remain |
 | 2026-10-13 | trivial | Chart workbook round-trip (#335) noted under the charts gap; editing chart data is still open |
-| 2026-11-03 | minor | Laser pointer during a show (hold Ctrl, red/green/blue). Clear Timing and Clear Narration on the current slide or all slides |
+| 2026-11-03 | minor | Laser pointer during a show (Cmd/Ctrl+L, red/green/blue). Clear Timing and Clear Narration on the current slide or all slides |
 | 2026-11-03 | minor | Record Slide Show keeps narration audio and a laser trace. Screen capture and camera stay open |
 | 2026-11-03 | minor | Record Slide Show keeps timings and pen ink. Screen capture stays open |
 | 2026-11-03 | minor | Record ▸ Preview plays the recorded timings and narration and saves nothing (#1812); Clear Recording and Reset to Cameo (#1817, #1818); standalone Record ▸ Audio helper exists but is not wired to a UI action, so standalone recording remains open |

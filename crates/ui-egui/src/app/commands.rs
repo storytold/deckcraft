@@ -230,8 +230,14 @@ impl SlideApp {
                         return Err("no presentation open".into());
                     }
                 }
+                let doc = self.session.active().map(|d| d.doc.clone());
                 if let Some(show) = self.show.as_mut() {
                     show.rehearse = p.get("rehearse").and_then(Value::as_bool).unwrap_or(false);
+                    if show.rehearse
+                        && let Some(doc) = doc.as_deref()
+                    {
+                        show.refresh_take_slides(doc);
+                    }
                 }
             }
             "show.presenter" => {

@@ -4,7 +4,7 @@
 
 use super::super::Icon;
 use super::super::SlideApp;
-use super::super::galleries::{effects_menu, mask_gallery, outline_menu};
+use super::super::galleries::{apply_line_answer, effects_menu, mask_gallery, outline_menu};
 use super::{all_selected_cameos, selected_cameo_ids};
 use craft::menu::ribbon::{Gallery, GalleryFace, GalleryItem, RibbonGroup, RibbonRow};
 use craft::ui::buttons::{Arrangement, Button, SplitButton, SplitMenu};
@@ -76,6 +76,7 @@ pub(super) fn styles_section(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
     });
+    apply_line_answer(app, "ribbon.cameraFormat.cameraBorder");
 }
 
 /// A gallery tile: the style's shape, frame and shadow over a camera-blue body.

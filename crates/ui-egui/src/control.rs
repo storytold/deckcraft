@@ -857,6 +857,9 @@ fn command_write_error(
         if !matches!(format.as_str(), "png" | "jpeg" | "jpg" | "pdf" | "gif" | "pptx" | "potx" | "ppsx" | "deckcraft" | "outline" | "txt" | "rtf") {
             return Some(format!("unknown format `{format}`"));
         }
+        if params.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false) && format != "png" {
+            return Some(format!("a transparent background is for PNG export, not {format}"));
+        }
         for out in export_write_paths(params, path, slides) {
             if let Err(error) = deckcraft_engine::file_access::check_write(&out) {
                 return Some(error);

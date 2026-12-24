@@ -236,11 +236,16 @@ impl SlideApp {
     fn export_copies(&mut self, fmt: &str, extra: Value, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the export snapshots the document.
-        crate::panels::flush_alt_text(self);
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
+        if extra.get("transparentBackground").and_then(Value::as_bool).unwrap_or(false)
+            && !matches!(fmt, "png" | "pngAll" | "jpeg" | "jpg" | "jpegAll")
+        {
+            return self.file_failure("a transparent background is for PNG export, not this format".into());
+        }
         let (ext, format, all) = match fmt {
             "pdf" => ("pdf", "pdf", false),
             "png" => ("png", "png", false),
@@ -474,8 +479,8 @@ impl SlideApp {
     fn save_as_outcome(&mut self, format: &str, instance: Option<Arc<()>>) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
-        crate::panels::flush_alt_text(self);
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         let Some(uid) = self.session.active().map(|d| d.uid) else {
             return SaveOutcome::Failed("no presentation is open".into());
         };
@@ -502,8 +507,8 @@ impl SlideApp {
 
     /// Save every dirty document; outstanding tickets are retained without resubmission.
     pub fn save_all(&mut self) -> bool {
-        crate::panels::flush_alt_text(self);
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         let take_doc = self
             .show
             .as_ref()
@@ -1016,8 +1021,8 @@ impl SlideApp {
     pub(crate) fn save_document(&mut self, uid: u64) -> SaveOutcome {
         // The Alt Text pane holds a typed description the document does not have yet: it must be
         // written before the save snapshots the document.
-        crate::panels::flush_alt_text(self);
         crate::show::record::flush_record_notes(self);
+        crate::panels::flush_alt_text(self);
         if self.document_save_pending(uid) {
             return SaveOutcome::Pending;
         }
