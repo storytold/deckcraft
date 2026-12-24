@@ -15,6 +15,7 @@ use deckcraft_geom::{Point, Xfrm};
 use deckcraft_media::camera::{
     CameraDesc, CameraError, CameraEvent, CameraFormat, CameraFrame, CameraId, CameraIn, CameraRequest, CameraSession, CameraState, CameraStatus,
 };
+use deckcraft_model::style::PictureAdjust;
 use deckcraft_model::{Presentation, Shape, ShapeId};
 use deckcraft_render::ShapeState;
 use egui::{Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
@@ -37,6 +38,8 @@ pub struct CameraHost {
     frame: Option<Arc<CameraFrame>>,
     /// The uploaded frame's sequence and its texture.
     texture: Option<(u64, TextureHandle)>,
+    /// Per-Cameo adjusted copies of the current frame, keyed by their correction settings.
+    adjusted: Vec<(PictureAdjust, TextureHandle)>,
     /// The Cameo Preview toggle in the Camera Format tab.
     preview: bool,
     /// The running show contains at least one cameo, so the camera is live on it.
@@ -66,6 +69,7 @@ impl Default for CameraHost {
             request: CameraRequest::default(),
             frame: None,
             texture: None,
+            adjusted: vec![],
             preview: false,
             show_wants: false,
             show_key: None,
@@ -102,6 +106,29 @@ impl CameraHost {
 
     pub fn texture(&self) -> Option<&TextureHandle> {
         self.texture.as_ref().map(|(_, t)| t)
+    }
+
+    /// The current frame with per-Cameo colour corrections applied, cached until the next frame.
+    pub fn texture_for(&mut self, ctx: &egui::Context, adjust: &PictureAdjust) -> Option<TextureHandle> {
+        if *adjust == PictureAdjust::default() {
+            return self.texture.as_ref().map(|(_, texture)| texture.clone());
+        }
+        if let Some((_, texture)) = self.adjusted.iter().find(|(known, _)| known == adjust) {
+            return Some(texture.clone());
+        }
+        let frame = self.frame.clone()?;
+        let width = frame.width as usize;
+        let height = frame.height as usize;
+        let bytes = width.checked_mul(height)?.checked_mul(4)?;
+        if frame.rgba.len() < bytes {
+            return None;
+        }
+        let mut rgba = frame.rgba[..bytes].to_vec();
+        deckcraft_render::adjust_rgba(&mut rgba, frame.width, frame.height, adjust);
+        let image = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+        let texture = ctx.load_texture(format!("cameo-preview-{}", self.adjusted.len()), image, TextureOptions::LINEAR);
+        self.adjusted.push((adjust.clone(), texture.clone()));
+        Some(texture)
     }
 
     /// A sentence for a tooltip or the status bar.
@@ -305,6 +332,7 @@ impl CameraHost {
     fn start(&mut self) {
         self.frame = None;
         self.texture = None;
+        self.adjusted.clear();
         self.status = CameraStatus::Starting;
         let Some(source) = self.source.as_mut() else {
             self.status = CameraStatus::Failed(CameraError::Unsupported);
@@ -336,10 +364,12 @@ impl CameraHost {
         self.status = CameraStatus::Off;
         self.frame = None;
         self.texture = None;
+        self.adjusted.clear();
     }
 
     fn upload(&mut self, ctx: &egui::Context, frame: &CameraFrame) {
         let Some(image) = color_image(frame) else { return };
+        self.adjusted.clear();
         self.texture = Some(match self.texture.take() {
             Some((_, mut texture)) => {
                 texture.set(image, TextureOptions::LINEAR);
@@ -423,11 +453,13 @@ fn group_ancestors(shapes: &[Shape], target: ShapeId, parent: Option<(Xfrm, Xfrm
 /// The live frame of every Cameo on editor slide `slide`, in slide order, in screen space
 /// through `view`; the caller interleaves them with video frames by stack position and appends
 /// the returned overlay last. Empty while the preview is off or the camera has no frame yet.
-pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
+pub(crate) fn preview_layers(app: &mut SlideApp, ctx: &egui::Context, view: &craft::behavior::CanvasView) -> Vec<(ShapeId, Vec<egui::Shape>)> {
     if !app.camera.preview_on() {
         return vec![];
     }
-    let Some(texture) = app.camera.texture().cloned() else { return vec![] };
+    if app.camera.texture().is_none() {
+        return vec![];
+    }
     let (doc, idx, ptr, editing) = match app.session.active() {
         Some(d) if d.selection.target == deckcraft_engine::Target::Slides => {
             let ptr = d.doc.slides.get(d.selection.slide).map(|s| std::sync::Arc::as_ptr(s) as usize);
@@ -482,6 +514,11 @@ pub(crate) fn preview_layers(app: &mut SlideApp, view: &craft::behavior::CanvasV
                 }),
             ),
         };
+        let adjust = match &shape.kind {
+            deckcraft_model::ShapeKind::Picture { fill } => fill.adjust.clone(),
+            _ => PictureAdjust::default(),
+        };
+        let Some(texture) = app.camera.texture_for(ctx, &adjust) else { continue };
         let mut shapes = cameo_shapes(&texture, shape, x, opacity, clip, &to_screen);
         if let Some((tl, time)) = frame.as_ref() {
             let mut ancestors = Vec::new();
