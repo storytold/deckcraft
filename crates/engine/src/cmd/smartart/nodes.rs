@@ -175,7 +175,14 @@ pub(super) fn owners(d: &Diagram, area: Xfrm, children: &[Shape]) -> (Vec<Owned>
         })
         .collect();
     let mut by_id: Vec<usize> = (0..children.len()).collect();
-    let sure = by_place.is_some() || (children.len() == items.len() && children.windows(2).all(|w| matches!(w, [a, b] if a.id.0 < b.id.0)));
+    // Ids are given out in layout order and stay with a box that is moved or restacked. Where they
+    // disagree with the places (two boxes swapped), neither says who owns what.
+    let ascending =
+        |order: &[usize]| order.windows(2).all(|w| matches!(w, [a, b] if children.get(*a).map(|c| c.id.0) < children.get(*b).map(|c| c.id.0)));
+    let sure = match &by_place {
+        Some(order) => ascending(order),
+        None => children.len() == items.len() && ascending(&(0..children.len()).collect::<Vec<_>>()),
+    };
     by_id.sort_by_key(|&s| children.get(s).map(|c| c.id.0));
     let mut placed = by_place.map(Vec::into_iter);
     let out = items

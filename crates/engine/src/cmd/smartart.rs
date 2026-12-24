@@ -562,6 +562,22 @@ mod tests {
     }
 
     #[test]
+    fn swapped_boxes_lose_their_marks_rather_than_trade_them() -> Result<()> {
+        let (mut s, gid) = two_leads()?;
+        let ids = boxes(&s, gid, "Lead")?;
+        let [first, second] = ids.as_slice() else { return Err(EngineError::Other("two boxes expected".into())) };
+        let (first, second) = (*first, *second);
+        let group = shape_of(&s, gid)?;
+        let at = |id| group.children().iter().find(|c| c.id == id).and_then(|c| c.xfrm);
+        let (a, b) = (at(first), at(second));
+        touch(&mut s, gid, first, |c| c.xfrm = b)?;
+        touch(&mut s, gid, second, |c| c.xfrm = a)?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        assert_eq!(title_links(&s, gid)?, [false, false]);
+        Ok(())
+    }
+
+    #[test]
     fn restacked_boxes_keep_their_marks_on_their_own_node() -> Result<()> {
         let (mut s, gid) = two_leads()?;
         let ids = boxes(&s, gid, "Lead")?;
