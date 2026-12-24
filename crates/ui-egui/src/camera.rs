@@ -110,6 +110,9 @@ impl CameraHost {
             CameraStatus::Off if !self.available() => "Camera capture is not available".into(),
             CameraStatus::Off => "Camera preview is off".into(),
             CameraStatus::Starting => "Opening the camera…".into(),
+            CameraStatus::Live(info) if info.fps_requested => {
+                format!("Live camera {}x{} (requested {:.0} fps)", info.width, info.height, info.fps)
+            }
             CameraStatus::Live(info) => format!("Live camera {}x{} at {:.0} fps", info.width, info.height, info.fps),
             CameraStatus::Failed(error) => error_text(error),
         }

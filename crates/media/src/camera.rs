@@ -111,13 +111,17 @@ pub struct CameraInfo {
     pub device: CameraDesc,
     pub width: u32,
     pub height: u32,
+    /// Frame rate reported by the backend; on platforms that echo the request this is the
+    /// requested rate, indicated by `fps_requested`.
     pub fps: f32,
+    /// Whether `fps` is the requested rate rather than a backend read-back.
+    pub fps_requested: bool,
     pub source_format: PixelFormat,
 }
 
 impl Default for CameraInfo {
     fn default() -> Self {
-        CameraInfo { device: CameraDesc::default(), width: 0, height: 0, fps: 0.0, source_format: PixelFormat::Bgra8 }
+        CameraInfo { device: CameraDesc::default(), width: 0, height: 0, fps: 0.0, fps_requested: false, source_format: PixelFormat::Bgra8 }
     }
 }
 
@@ -444,7 +448,7 @@ pub mod testing {
     }
 
     fn info_for(device: &CameraDesc, width: u32, height: u32) -> CameraInfo {
-        CameraInfo { device: device.clone(), width, height, fps: 30.0, source_format: PixelFormat::Bgra8 }
+        CameraInfo { device: device.clone(), width, height, fps: 30.0, fps_requested: false, source_format: PixelFormat::Bgra8 }
     }
 
     /// One deterministic frame: the red channel varies with `seq`, so a test can tell frames apart

@@ -590,6 +590,7 @@ mod tests {
                 width: 640,
                 height: 480,
                 fps: 30.0,
+                fps_requested: false,
                 source_format: deckcraft_media::PixelFormat::default(),
             }),
         );

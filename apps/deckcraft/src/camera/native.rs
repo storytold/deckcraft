@@ -157,6 +157,7 @@ struct Running {
     events: SyncSender<CameraEvent>,
     device: CameraDesc,
     fps: f32,
+    fps_requested: bool,
     seq: u64,
     /// Whether `Opened` has been sent (it waits for the first frame, whose size is authoritative on
     /// macOS even when `Camera::config` echoes the request).
@@ -297,7 +298,8 @@ fn open(request: &CameraRequest, events: SyncSender<CameraEvent>) -> Option<Runn
         }
     };
     let fps = camera.config.framerate as f32;
-    Some(Running { camera, events, device: desc(device), fps, seq: 0, opened: false })
+    let fps_requested = !cfg!(target_os = "windows");
+    Some(Running { camera, events, device: desc(device), fps, fps_requested, seq: 0, opened: false })
 }
 
 /// The largest frame this preview accepts, in bytes (`4 * width * height`): a device report is not
@@ -345,7 +347,8 @@ fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
     }
     if !running.opened {
         running.opened = true;
-        let info = CameraInfo { device: running.device.clone(), width, height, fps: running.fps, source_format };
+        let info =
+            CameraInfo { device: running.device.clone(), width, height, fps: running.fps, fps_requested: running.fps_requested, source_format };
         if !send(&running.events, CameraEvent::Opened(info)) {
             return false;
         }

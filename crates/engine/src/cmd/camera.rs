@@ -146,8 +146,14 @@ pub fn apply(sh: &mut Shape, id: &str) -> bool {
 /// The camera style `sh` currently matches, or `none` when it has no frame or effects. `None` when
 /// a custom frame or effect was applied on top (Camera Border, Camera Effects).
 pub fn style_of(sh: &Shape) -> Option<&'static str> {
-    let no_line = sh.line.as_ref().is_none_or(|l| matches!(l.fill, None | Some(Fill::None)));
-    let no_effects = sh.effects.as_ref().is_none_or(|e| *e == Effects::default());
+    let no_line = match &sh.line {
+        Some(l) => matches!(l.fill, None | Some(Fill::None)),
+        None => sh.style.as_ref().is_none_or(|st| st.line_ref.0 == 0),
+    };
+    let no_effects = match &sh.effects {
+        Some(e) => *e == Effects::default(),
+        None => sh.style.as_ref().is_none_or(|st| st.effect_ref.0 == 0),
+    };
     if no_line && no_effects {
         return Some("none");
     }
@@ -560,10 +566,10 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"style": id}))
 }
 
-fn copy_format(from: &Shape, to: &mut Shape) {
+fn copy_format(from: &Shape, to: &mut Shape, line: deckcraft_model::style::Line, effects: Option<Effects>) {
     to.geom = from.geom.clone();
-    to.line = from.line.clone();
-    to.effects = from.effects.clone();
+    to.line = Some(line);
+    to.effects = effects;
 }
 
 fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -573,12 +579,16 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = s.doc()?;
         ids.retain(|id| doc.shape(*id).is_some_and(Shape::is_cameo));
     }
-    let source = {
-        let doc = s.doc()?;
+    let (source, source_line, source_effects) = {
+        let st = s.doc()?;
         let id = *ids.first().ok_or_else(|| bad("camera.applyToAll", "nothing selected"))?;
         // Resolve the id in the current slide (`targets` came from it): ids repeat across slides,
         // as the PPTX import numbers each slide afresh.
-        doc.shape(id).filter(|sh| sh.is_cameo()).cloned().ok_or_else(|| bad("camera.applyToAll", "select a Cameo"))?
+        let source = st.shape(id).filter(|sh| sh.is_cameo()).cloned().ok_or_else(|| bad("camera.applyToAll", "select a Cameo"))?;
+        let ctx = st.doc.slides.get(st.selection.slide).and_then(|slide| deckcraft_model::resolve::Ctx::for_slide(&st.doc, slide));
+        let line = ctx.as_ref().map(|ctx| deckcraft_model::resolve::line(ctx, &source).0).unwrap_or_default();
+        let effects = ctx.as_ref().and_then(|ctx| deckcraft_model::resolve::effects(ctx, &source).0);
+        (source, line, effects)
     };
     let styled = s.edit(|doc, _| {
         let mut styled = 0usize;
@@ -592,7 +602,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for id in existing {
                 if let Some(sh) = slide.shape_mut(id) {
-                    copy_format(&source, sh);
+                    copy_format(&source, sh, source_line.clone(), source_effects.clone());
                     styled += 1;
                 }
             }
