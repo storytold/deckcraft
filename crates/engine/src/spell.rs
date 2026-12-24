@@ -1400,6 +1400,29 @@ SFX D Y 1\nSFX D 0 ed/S .\n";
     }
 
     #[test]
+    fn a_stray_byte_or_an_indented_line_does_not_change_how_flags_read() {
+        // One byte that isn't UTF-8, in a word or in a morphological field, spoils that text only:
+        // the byte flags of the other entries stay.
+        let aff = b"SET UTF-8\nFORBIDDENWORD \xe1\nSFX \xe9 Y 1\nSFX \xe9 0 s .\n";
+        for stray in [&b"caf\xe9\n"[..], b"dog po:\xe9\n"] {
+            let mut dic = b"3\ncat/\xe9\nbad/\xe1\n".to_vec();
+            dic.extend_from_slice(stray);
+            let d = Dictionary::parse(aff, &dic);
+            assert!(d.check("cat") && d.check("cats"));
+            assert!(!d.check("bad"));
+        }
+        let d = Dictionary::parse(b"NEEDAFFIX \xe1\nSFX \xe9 Y 1\nSFX \xe9 0 s .\n", b"2\ndog/\xe1\xe9\ncaf\xe9\n");
+        assert!(d.check("dogs") && !d.check("dog"));
+        // An indented `SET` line still names the encoding.
+        let d = Dictionary::parse(b"  SET ISO8859-1\n", b"1\ncaf\xe9\n");
+        assert!(d.check("café"));
+        // `FLAG long` pairs bytes: `é` (two bytes in UTF-8) is one flag, `AB` another.
+        let aff = "SET UTF-8\nFLAG long\nSFX AB Y 1\nSFX AB 0 s .\n";
+        let d = Dictionary::parse(aff.as_bytes(), "1\ncat/éAB\n".as_bytes());
+        assert!(d.check("cats"));
+    }
+
+    #[test]
     fn a_flag_field_that_is_no_alias_number_has_no_flags() {
         let d = Dictionary::parse(b"AF 1\nAF S\nSFX S Y 1\nSFX S 0 s .\n", b"2\nhouse/S\ncat/1\n".as_slice());
         assert!(d.check("cats"));
