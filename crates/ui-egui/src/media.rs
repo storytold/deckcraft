@@ -8,6 +8,7 @@ use craft::ui::primitives::{CachedTexture, Revision, Serials, TextureStore, Text
 use deckcraft_engine::{MediaStatus, Session};
 use deckcraft_geom::{Affine, Point, Xfrm};
 use deckcraft_media::{AudioOut, ClipParams, Frame, PlayState, Player, VideoFeed, VoiceSpec, VoiceStatus};
+use deckcraft_model::style::PictureAdjust;
 use deckcraft_model::{MediaClip, Presentation, Shape, ShapeId, ShapeKind, SlideId};
 use egui::{Color32, CornerRadius, Pos2, Rect, pos2, vec2};
 
@@ -26,6 +27,8 @@ struct Video {
     feed: Option<VideoFeed>,
     frame: Option<Arc<Frame>>,
     tex: Option<CachedTexture>,
+    adjust: PictureAdjust,
+    applied: Option<PictureAdjust>,
 }
 
 /// A voice started for one shape in one presentation.
@@ -292,7 +295,7 @@ impl MediaHost {
         let feedless = self.videos.get(&vk).is_some_and(|v| v.feed.is_none());
         if clip.video && (source_changed || feedless || !self.videos.contains_key(&vk)) {
             let feed = self.new_feed(doc_uid, id, &bytes);
-            self.videos.insert(vk, Video { feed, frame: None, tex: None });
+            self.videos.insert(vk, Video { feed, frame: None, tex: None, adjust: PictureAdjust::default(), applied: None });
         } else if !clip.video {
             self.videos.remove(&vk);
         }
@@ -488,6 +491,26 @@ impl MediaHost {
         self.owners.keys().any(|(doc, id)| self.is_playing_in(*doc, *id))
     }
 
+    /// Refresh each video's picture colour adjustments from the open documents so changed
+    /// `PictureFill::adjust` settings re-upload the decoded frames on the next texture sync.
+    pub fn refresh_video_adjustments(&mut self, session: &Session) {
+        for (doc_uid, id) in self.videos.keys().copied().collect::<Vec<_>>() {
+            let adjust = session
+                .documents()
+                .iter()
+                .find(|d| d.uid == doc_uid)
+                .and_then(|d| d.doc.slides.get(d.selection.slide).and_then(|s| s.shape(id)).or_else(|| d.doc.slides.iter().find_map(|s| s.shape(id))))
+                .and_then(|shape| match &shape.kind {
+                    ShapeKind::Picture { fill } => Some(fill.adjust.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            if let Some(v) = self.videos.get_mut(&(doc_uid, id)) {
+                v.adjust = adjust;
+            }
+        }
+    }
+
     /// Upload due video frames for the pass that is about to draw them. Called only from the real
     /// UI phase: a hidden window accumulates no texture uploads and catches up when it appears.
     pub fn sync_video_textures(&mut self, ctx: &egui::Context) {
@@ -495,13 +518,16 @@ impl MediaHost {
         for ((doc, id), v) in &mut self.videos {
             let Some(st) = self.player.status(key(*doc, *id)) else { continue };
             let Some(feed) = v.feed.as_mut() else { continue };
-            let f = feed.frame_at(st.position);
-            if let Some(f) = f
-                && v.frame.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &f))
-            {
-                let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.rgba);
+            let Some(f) = feed.frame_at(st.position) else { continue };
+            let frame_changed = v.frame.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &f));
+            let adjust_changed = v.applied.as_ref() != Some(&v.adjust);
+            if frame_changed || adjust_changed {
+                let mut rgba = f.rgba.clone();
+                deckcraft_render::adjust_rgba(&mut rgba, f.width, f.height, &v.adjust);
+                let img = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &rgba);
                 v.tex = Some(store.put(ctx, key(*doc, *id), Revision::new(self.serials.mint()), img));
                 v.frame = Some(f);
+                v.applied = Some(v.adjust.clone());
             }
         }
         let live: HashSet<u128> = self.videos.keys().map(|(doc, id)| key(*doc, *id)).collect();

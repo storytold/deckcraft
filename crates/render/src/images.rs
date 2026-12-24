@@ -476,7 +476,7 @@ pub(crate) fn gif_pixmap(bytes: &Arc<Vec<u8>>, adj: &PictureAdjust, t: f64) -> O
     a.frames.get(a.at(t).0).cloned()
 }
 
-fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
+pub(crate) fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
     let sat = a.saturation.unwrap_or(1.0);
     if a.brightness == 0.0
         && a.contrast == 0.0

@@ -88,6 +88,13 @@ use text_draw::preview_empty_bullets;
 pub(crate) use text_draw::{draw_glyph, fill_deco, glyph, glyph_place};
 pub use text_draw::{draw_layout, draw_layout_with, draw_text, text_transform, text_warp};
 
+/// Apply the picture adjustments (colour corrections) from `PictureFill::adjust` to packed RGBA pixels.
+pub fn adjust_rgba(rgba: &mut [u8], width: u32, height: u32, adjust: &deckcraft_model::style::PictureAdjust) {
+    let Some(mut img) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else { return };
+    images::apply_adjust(&mut img, adjust);
+    rgba.copy_from_slice(&img);
+}
+
 #[cfg(test)]
 mod tests;
 

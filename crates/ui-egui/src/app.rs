@@ -531,6 +531,7 @@ impl SlideApp {
         // The Alt Text pane commits its draft when it is not drawn: a closed pane, a view that
         // hides it or a pane that took another object must not drop a typed description.
         self.ui.alt_text_shown = false;
+        self.media.refresh_video_adjustments(&self.session);
         self.media.sync_video_textures(&ctx);
         self.sync_backstage();
         self.keyboard(&ctx);
