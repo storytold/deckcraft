@@ -1315,7 +1315,7 @@ fn collect_serializing_targets(
         simulate_slide_duplicate(sim, params);
         return;
     }
-    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.close") && !(in_batch && id == "file.close") {
+    if matches!(id, "file.save" | "file.export" | "file.saveAs" | "file.saveTemplate" | "file.close") && !(in_batch && id == "file.close") {
         let uid = uids.get(*active).copied();
         let slides = uid.and_then(|uid| sims.get(&uid).map(|sim| sim.ids.len())).unwrap_or(1);
         let fallback_path = uid.and_then(|uid| app.session.documents().iter().find(|d| d.uid == uid)).and_then(|d| d.path.as_deref());

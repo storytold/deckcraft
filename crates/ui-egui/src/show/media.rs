@@ -36,8 +36,9 @@ pub(super) fn show_media(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc:
             .collect(),
         None => vec![],
     };
-    if let Some(i) = cur {
-        let slide_id = doc.slides[i].id;
+    if let Some(slide) = cur.and_then(|i| doc.slides.get(i)) {
+        let i = show.state.slide;
+        let slide_id = slide.id;
         for id in &keep {
             if crate::media::clip_on(doc, i, *id).is_some_and(|c| app.media.clip_in(doc_uid, *id).is_some_and(|live| live.media == c.media)) {
                 app.media.mark_voice_slide_in(doc_uid, *id, slide_id);

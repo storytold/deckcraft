@@ -60,7 +60,9 @@ impl SlideApp {
     /// Run a command by id (UI commands here, everything else in the engine). Errors show in the
     /// status bar and are returned.
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
-        crate::panels::flush_alt_text(self);
+        if !is_ui_command(id) {
+            crate::panels::flush_alt_text(self);
+        }
         // The current slide by place and by id: a delete or an undo can put another slide at the same place.
         let current = |d: &deckcraft_engine::DocState| (d.uid, d.selection.slide, d.current_slide().map(|slide| slide.id));
         let before = self.session.active().map(current);

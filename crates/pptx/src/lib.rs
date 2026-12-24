@@ -883,9 +883,11 @@ fn apply_cameo_marks(pkg: &mut craft_opc::LazyPackage, slide_path: &str, se: &cr
                     let conds = cm.and_then(|m| m.path(&[craft_xml::Local("cTn"), craft_xml::Local("stCondLst")]));
                     let own = conds.is_some_and(|conds| {
                         !defers_start(conds)
-                            && conds
-                                .child(craft_xml::Local("cond"))
-                                .is_some_and(|cond| cond.attr("delay") == Some("0") && cond.attr("evt") != Some("onClick"))
+                            && conds.children(craft_xml::Local("cond")).any(|cond| {
+                                cond.attr("delay") == Some("0")
+                                    && cond.attr("evt") != Some("onClick")
+                                    && cond.attr("evt").is_none_or(|evt| evt == "onBegin")
+                            })
                     });
                     c.autoplay = (own && !click) || started.contains(&mark.spid);
                     c.duration_ms = cm.and_then(|m| m.child(craft_xml::Local("cTn"))).and_then(|t| t.attr_u32("dur")).filter(|ms| *ms > 0);

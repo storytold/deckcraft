@@ -388,11 +388,6 @@ impl CameoRun {
                 }
             }
         }
-        if report.committed.is_empty()
-            && let Some(e) = first_err
-        {
-            return Err(e);
-        }
         if report.failed.is_empty() {
             if self.reason.as_deref().is_some_and(|reason| reason.ends_with("camera clips were not committed")) {
                 self.reason = None;
@@ -400,6 +395,11 @@ impl CameoRun {
         } else {
             self.reason =
                 Some(format!("{} of {} camera clips were not committed", report.failed.len(), report.committed.len() + report.failed.len()));
+        }
+        if report.committed.is_empty()
+            && let Some(e) = first_err
+        {
+            return Err(e);
         }
         Ok(report)
     }
@@ -430,10 +430,12 @@ impl CameoRun {
                 *budget = budget.saturating_sub(clip.frames.saturating_sub(before));
                 self.keep(slide, take, origin, clip);
                 if let Some(cap) = cap {
-                    self.reason = Some(match cap {
-                        CameoCap::Duration => format!("the clip reached {} minutes", MAX_CLIP_MS / 60_000),
-                        CameoCap::Bytes => format!("the clip reached {} MB", MAX_CLIP_BYTES >> 20),
-                    });
+                    if self.status != CameoStatus::Capped {
+                        self.reason = Some(match cap {
+                            CameoCap::Duration => format!("the clip reached {} minutes", MAX_CLIP_MS / 60_000),
+                            CameoCap::Bytes => format!("the clip reached {} MB", MAX_CLIP_BYTES >> 20),
+                        });
+                    }
                     if self.recorder.is_none() && self.status == CameoStatus::Recording {
                         self.status = CameoStatus::Ready;
                     }

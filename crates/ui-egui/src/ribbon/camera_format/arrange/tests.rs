@@ -59,7 +59,7 @@ fn undos(h: &Harness<'_, SlideApp>) -> usize {
 fn pick(h: &mut Harness<'_, SlideApp>, opener: &str, item: &str) {
     h.get_by_label(opener).click();
     h.run_steps(2);
-    h.get_by_label(item).click();
+    h.get_by_role_and_label(Role::MenuItem, item).click();
     h.run_steps(2);
 }
 

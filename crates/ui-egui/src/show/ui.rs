@@ -228,7 +228,6 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
                     let modal = show.record && !show.recording_preview && show.record_view.close_confirm;
-                    let paused = show.record && !show.recording_preview && show.record_view.status == super::record::RecordStatus::Paused;
                     if !modal {
                         commands(bcx, show, p.doc, p.now, &p.zoom, out, &mut app.services.mic);
 
@@ -237,9 +236,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                         pass.space = Some(space);
                         pass.view = Some(show.view);
                         run_tool(ui, show, p, out, &pass, &mut app.services.mic);
-                        if !paused {
-                            advance(app, show, p.doc_uid, p.doc, p.now, out);
-                        }
+                        advance(app, show, p.doc_uid, p.doc, p.now, out);
                     }
                     if !show.zoomed {
                         show.view.rect = pass.rect;
@@ -568,6 +565,7 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
 }
 
 fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation, now: f64, out: &mut Out) {
+    let paused = show.record && !show.recording_preview && show.record_view.status == super::record::RecordStatus::Paused;
     // A step started by this click restarts its clock before the clock is read.
     for a in out.actions.drain(..) {
         super::before_slide_change(app, show, &a);
@@ -575,7 +573,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
             out.keep = false;
         }
     }
-    if !show.queue_clock_actions(doc, now, &mut out.actions) {
+    if !paused && !show.queue_clock_actions(doc, now, &mut out.actions) {
         out.keep = false;
     }
     for a in std::mem::take(&mut out.actions) {
@@ -585,7 +583,7 @@ fn advance(app: &mut SlideApp, show: &mut Show, doc_uid: u64, doc: &Presentation
         }
     }
     show.drain_pending_narration(app.services.mic.as_deref_mut());
-    if show.state.playing {
+    if !paused && show.state.playing {
         let step = show.state.step;
         show.cue_media(doc, step, now - show.step_start);
     }
