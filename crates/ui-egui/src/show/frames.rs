@@ -499,6 +499,7 @@ pub(crate) fn prepare(
                     || hidden.contains(id)
                     || !crate::media::is_recorded_cameo(doc, slide, *id)
                     || media.texture_in(show.doc_uid, *id).is_none()
+                    || show.trans.is_some()
                 {
                     return false;
                 }
