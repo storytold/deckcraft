@@ -899,7 +899,12 @@ fn an_external_ruler_write_during_a_dial_drag_is_kept() {
     // bearings are measured about the ruler's current centre.
     h.state_mut().session.execute("draw.ruler", &json!({"x": 290.0})).unwrap();
     h.run_steps(1);
-    assert!((h.state().session.view.ruler.angle - 180.0).abs() < 1e-6, "a placement did not turn the held dial: {:?}", h.state().session.view.ruler);
+    assert!(
+        (h.state().session.view.ruler.angle - after.angle).abs() < 1e-6,
+        "a placement did not turn the held dial: {:?} -> {:?}",
+        after,
+        h.state().session.view.ruler
+    );
 }
 
 /// #1964: a grab held when an animation preview starts is dropped with the overlay, so the
