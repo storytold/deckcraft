@@ -223,14 +223,18 @@ fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<Option<String
     let update = o.update;
     let mut written = None;
     s.edit(|doc, sel| {
+        let shown = doc.slides.get(sel.slide).and_then(|sl| crate::cmd::design::date_lang(doc, sl, None));
         let Some(sl) = doc.slides.get_mut(sel.slide) else { return Ok(false) };
         let sl = std::sync::Arc::make_mut(sl);
         let Some(sh) = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)) else {
             return Ok(false);
         };
         let mut props = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
-        let (text, lang) = crate::cmd::design::date_now(&format, [named.as_deref().or(props.lang.as_deref())]);
-        props.lang = lang;
+        let (text, lang) = crate::cmd::design::date_now(&format, [named.as_deref().or(shown.as_deref())]);
+        // Fixed text doesn't need a language that can write the format, and keeps its own.
+        if update || named.is_some() || shown.is_none() {
+            props.lang = lang;
+        }
         written = Some(text.clone());
         let kind = if update { RunKind::Field { field: format } } else { RunKind::Text };
         let para = deckcraft_model::Paragraph { runs: vec![deckcraft_model::Run { text, props, kind }], ..Default::default() };

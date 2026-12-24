@@ -536,8 +536,8 @@ mod tests {
             s.execute("design.headerFooter", &first).unwrap();
             s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
             let runs = date_runs(&s);
-            // Without a language the field follows the clock in English; in French it would keep today's text.
-            assert_eq!((runs[0].text.clone(), runs[0].props.lang.as_deref()), (now_in("datetime2", None), None));
+            // In French the field would keep today's text.
+            assert_eq!((runs[0].text.clone(), runs[0].props.lang.as_deref()), (now_in("datetime2", None), Some("en-US")));
         }
     }
 
@@ -570,7 +570,7 @@ mod tests {
                 let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
                 let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
                 let runs = &mut date.text.as_mut().unwrap().paragraphs[0].runs;
-                assert_eq!(runs[0].props.lang, None);
+                runs[0].props.lang = None;
                 runs.insert(0, deckcraft_model::Run { text: "Stand: ".into(), props: Default::default(), kind: RunKind::Text });
                 Ok(())
             })
@@ -582,6 +582,102 @@ mod tests {
             assert_eq!(runs[1].kind, RunKind::Field { field: "datetime2".into() });
             assert_eq!((runs[1].text.clone(), runs[1].props.lang.as_deref()), (now_in("datetime2", Some("de-DE")), Some("de-DE")));
         }
+    }
+
+    /// Makes `lang` the language of the first level of the master's Date placeholder.
+    fn master_date_in(s: &mut Session, lang: &'static str) {
+        s.edit(|doc, _| {
+            let master = std::sync::Arc::make_mut(&mut doc.masters[0]);
+            let date = master.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            let run = deckcraft_model::text::RunProps { lang: Some(lang.into()), ..Default::default() };
+            date.text.get_or_insert_default().list_style.set(0, deckcraft_model::text::LevelStyle { run, ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    /// What the slide's date field shows on 9 May 2031.
+    fn shown_later(s: &Session) -> Option<String> {
+        let st = s.doc().unwrap();
+        let slide = st.current_slide().unwrap();
+        let lang = crate::cmd::design::date_lang(&st.doc, slide, None);
+        let RunKind::Field { field } = date_runs(s)[0].kind.clone() else { return None };
+        let later = deckcraft_text::datetime::DateTime::new(2031, 5, 9, 8, 0, 0);
+        deckcraft_text::datetime::field_text(&field, lang.as_deref(), later)
+    }
+
+    #[test]
+    fn an_automatic_date_follows_the_clock_where_the_master_says_french() {
+        for params in [json!({"date": true, "dateFormat": "datetime2"}), json!({"date": true, "dateFormat": "datetime1"})] {
+            let mut s = session();
+            master_date_in(&mut s, "fr-FR");
+            s.execute("design.headerFooter", &params).unwrap();
+            s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
+            assert_eq!(shown_later(&s).as_deref(), Some("Friday, May 9, 2031"), "{params}");
+        }
+        // The same from Insert > Date and Time.
+        let mut s = session();
+        master_date_in(&mut s, "fr-FR");
+        s.execute("insert.dateTime", &json!({"format": "datetime2", "update": true})).unwrap();
+        assert_eq!(shown_later(&s).as_deref(), Some("Friday, May 9, 2031"));
+    }
+
+    #[test]
+    fn a_date_without_a_language_keeps_the_one_the_master_gives_it() {
+        let mut s = session();
+        master_date_in(&mut s, "en-GB");
+        title_in(&mut s, "de-DE");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
+        assert_eq!(date_runs(&s)[0].text, now_in("datetime2", Some("en-GB")));
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            date.text.as_mut().unwrap().paragraphs[0].runs[0].props.lang = None;
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": ""})).unwrap();
+        assert_eq!(date_runs(&s)[0].props.lang, None);
+        assert_eq!(shown_later(&s).as_deref(), Some("Friday, 9 May 2031"));
+    }
+
+    #[test]
+    fn a_date_field_of_an_unknown_type_keeps_its_text() {
+        let mut s = session();
+        title_in(&mut s, "de-DE");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime1"})).unwrap();
+        for (kind, kept) in [("datetime14", true), ("datetimeFigureOut", false)] {
+            s.edit(|doc, sel| {
+                let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+                let run = deckcraft_model::Run { text: "saved".into(), props: Default::default(), kind: RunKind::Field { field: kind.into() } };
+                date.text.as_mut().unwrap().paragraphs[0].runs = vec![run];
+                Ok(())
+            })
+            .unwrap();
+            s.execute("design.headerFooter", &json!({"date": true, "dateText": ""})).unwrap();
+            let run = date_runs(&s)[0].clone();
+            assert_eq!(run.kind, RunKind::Field { field: kind.into() });
+            assert_eq!(run.text, if kept { "saved".to_string() } else { now_in("datetime1", Some("de-DE")) }, "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_date_leaves_the_placeholder_its_language() {
+        let mut s = session();
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime1"})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            date.text.as_mut().unwrap().paragraphs[0].runs[0].props.lang = Some("fr-FR".into());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("insert.dateTime", &json!({"format": "datetime2", "update": false})).unwrap();
+        let run = date_runs(&s)[0].clone();
+        assert_eq!((run.text, run.props.lang.as_deref()), (now_in("datetime2", None), Some("fr-FR")));
+        s.execute("insert.dateTime", &json!({"format": "datetime1", "update": true})).unwrap();
+        assert_eq!(date_runs(&s)[0].text, now_in("datetime1", Some("fr-FR")));
     }
 
     #[test]

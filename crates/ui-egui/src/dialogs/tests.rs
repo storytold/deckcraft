@@ -96,6 +96,9 @@ fn header_footer_shows_the_decks_format_in_a_language_without_month_names() {
     dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "dateFormat", "value": "datetime1"})).unwrap();
     dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "dateFormat", "value": "datetime2"})).unwrap();
     assert_eq!(dialog_fields(&harness, "headerFooter")["dateFormat"], "datetime2");
+    // So is any other format the command would write in English.
+    dialog_method(&mut harness, "ui.dialog.set", json!({"dialog": "top", "field": "dateFormat", "value": "datetime4"})).unwrap();
+    assert_eq!(dialog_fields(&harness, "headerFooter")["dateFormat"], "datetime4");
 }
 
 /// A reversed slide range refuses export inline; a repaired range writes a once-playing GIF.
