@@ -1455,10 +1455,18 @@ fn patch_slide_cameo(xml_bytes: &[u8], cameos: &[CameoOut], rels: &mut String, c
                 let val_start = bl + "<a:blip r:embed=\"".len();
                 if let Some(re) = xml[val_start..].find('"').map(|o| val_start + o) {
                     let rid = xml[val_start..re].to_string();
-                    if let Some(gt) = xml[re..].find('>').map(|o| re + o)
-                        && xml.as_bytes().get(gt - 1) == Some(&b'/')
-                    {
-                        xml.replace_range(bl..gt + 1, &crate::cameo::svg_blip(&rid));
+                    if let Some(gt) = xml[re..].find('>').map(|o| re + o) {
+                        if xml.as_bytes().get(gt - 1) == Some(&b'/') {
+                            xml.replace_range(bl..gt + 1, &crate::cameo::svg_blip(&rid));
+                        } else if let Some(close) = xml[gt..].find("</a:blip>").map(|o| gt + o) {
+                            let extension = format!(
+                                "<a:extLst><a:ext uri=\"{}\"><asvg:svgBlip xmlns:asvg=\"{}\" r:embed=\"{}\"/></a:ext></a:extLst>",
+                                crate::cameo::SVG_BLIP_URI,
+                                crate::cameo::NS_ASVG,
+                                rid
+                            );
+                            xml.insert_str(close, &extension);
+                        }
                     }
                 }
             }

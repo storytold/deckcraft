@@ -571,10 +571,21 @@ fn style(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"style": id}))
 }
 
-fn copy_format(from: &Shape, to: &mut Shape, line: deckcraft_model::style::Line, effects: Option<Effects>) {
+fn copy_format(
+    from: &Shape,
+    to: &mut Shape,
+    line: deckcraft_model::style::Line,
+    effects: Option<Effects>,
+    style: Option<&deckcraft_model::ShapeStyle>,
+) {
     to.geom = from.geom.clone();
     to.line = Some(line);
     to.effects = effects;
+    if let Some(style) = style {
+        let target = to.style.get_or_insert_with(|| style.clone());
+        target.line_ref = style.line_ref.clone();
+        target.effect_ref = style.effect_ref.clone();
+    }
 }
 
 fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -584,7 +595,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         let doc = s.doc()?;
         ids.retain(|id| doc.shape(*id).is_some_and(Shape::is_cameo));
     }
-    let (source, source_line, source_effects) = {
+    let (source, source_line, source_effects, source_style) = {
         let st = s.doc()?;
         let id = *ids.first().ok_or_else(|| bad("camera.applyToAll", "nothing selected"))?;
         // Resolve the id in the current slide (`targets` came from it): ids repeat across slides,
@@ -593,7 +604,8 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
         let ctx = st.doc.slides.get(st.selection.slide).and_then(|slide| deckcraft_model::resolve::Ctx::for_slide(&st.doc, slide));
         let line = ctx.as_ref().map(|ctx| deckcraft_model::resolve::line(ctx, &source).0).unwrap_or_default();
         let effects = ctx.as_ref().and_then(|ctx| deckcraft_model::resolve::effects(ctx, &source).0);
-        (source, line, effects)
+        let style = source.style.clone();
+        (source, line, effects, style)
     };
     let styled = s.edit(|doc, _| {
         let mut styled = 0usize;
@@ -607,7 +619,7 @@ fn apply_to_all(s: &mut Session, p: &Value) -> Result<Value> {
             });
             for id in existing {
                 if let Some(sh) = slide.shape_mut(id) {
-                    copy_format(&source, sh, source_line.clone(), source_effects.clone());
+                    copy_format(&source, sh, source_line.clone(), source_effects.clone(), source_style.as_ref());
                     styled += 1;
                 }
             }
