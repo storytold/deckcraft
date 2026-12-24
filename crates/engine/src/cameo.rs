@@ -430,7 +430,7 @@ impl CameoRun {
                 *budget = budget.saturating_sub(clip.frames.saturating_sub(before));
                 self.keep(slide, take, origin, clip);
                 if let Some(cap) = cap {
-                    if self.status != CameoStatus::Capped {
+                    if self.status != CameoStatus::Capped && self.status != CameoStatus::Lost {
                         self.reason = Some(match cap {
                             CameoCap::Duration => format!("the clip reached {} minutes", MAX_CLIP_MS / 60_000),
                             CameoCap::Bytes => format!("the clip reached {} MB", MAX_CLIP_BYTES >> 20),

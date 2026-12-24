@@ -817,7 +817,7 @@ pub(crate) fn animated_placement(x: deckcraft_geom::Xfrm, state: &ShapeState) ->
     let h = x.h * state.scale.1.abs();
     let cx = centre.x + offset.x;
     let cy = centre.y + offset.y;
-    let rotate = if flip_h ^ flip_v { -state.rotate } else { state.rotate };
+    let rotate = if x.flip_h ^ x.flip_v { -state.rotate } else { state.rotate };
     deckcraft_geom::Xfrm { x: cx - w / 2.0, y: cy - h / 2.0, w, h, rot: x.rot + rotate, flip_h, flip_v }
 }
 

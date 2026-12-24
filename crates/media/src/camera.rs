@@ -842,7 +842,11 @@ impl CameoRecorder {
         let (total, duration_ms) = match self.sealing {
             Some(fixed) => fixed,
             None => {
-                let elapsed = now_ms.saturating_sub(self.start_ms).min(u64::from(MAX_CLIP_MS));
+                let raw_elapsed = now_ms.saturating_sub(self.start_ms);
+                if raw_elapsed > u64::from(MAX_CLIP_MS) && self.capped.is_none() {
+                    self.capped = Some(CameoCap::Duration);
+                }
+                let elapsed = raw_elapsed.min(u64::from(MAX_CLIP_MS));
                 let duration_ms = u32::try_from(elapsed).unwrap_or(MAX_CLIP_MS);
                 let total = (u64::from(duration_ms) * u64::from(self.fps) / 1000).max(1).min(self.max_frames());
                 self.sealing = Some((total, duration_ms));

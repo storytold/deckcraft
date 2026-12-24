@@ -494,15 +494,16 @@ impl Show {
             self.trans = None;
             self.trans_ink = None;
         }
+        let paused = self.record_paused_at.is_some();
         let mut actions = Vec::new();
-        let mut keep = self.queue_clock_actions(doc, now, &mut actions);
+        let mut keep = if paused { true } else { self.queue_clock_actions(doc, now, &mut actions) };
         for action in actions {
             if !self.apply(action, doc, now) {
                 keep = false;
             }
         }
         self.drain_pending_narration(mic);
-        if self.state.playing {
+        if !paused && self.state.playing {
             let step = self.state.step;
             self.cue_media(doc, step, now - self.step_start);
         }

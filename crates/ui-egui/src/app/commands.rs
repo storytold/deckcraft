@@ -24,7 +24,7 @@ fn grid_flag(p: &Value, key: &str) -> Result<Option<bool>, String> {
 
 fn is_serializing_save(id: &str, params: &Value) -> bool {
     match id {
-        "file.save" | "file.saveAs" | "file.saveTemplate" | "file.saveBytes" => true,
+        "file.save" | "file.saveAs" | "file.saveTemplate" => true,
         "file.export" => {
             let format = params
                 .get("format")
@@ -36,24 +36,18 @@ fn is_serializing_save(id: &str, params: &Value) -> bool {
     }
 }
 
-fn nested_serializing_save(value: &Value) -> bool {
-    match value {
-        Value::Object(map) => {
-            if let Some(id) = map.get("id").and_then(Value::as_str) {
-                let params = map.get("params").unwrap_or(value);
-                if is_serializing_save(id, params) {
-                    return true;
-                }
-            }
-            map.values().any(nested_serializing_save)
-        }
-        Value::Array(items) => items.iter().any(nested_serializing_save),
-        _ => false,
-    }
-}
-
 fn settles_take(id: &str, params: &Value) -> bool {
-    is_serializing_save(id, params) || nested_serializing_save(params)
+    if is_serializing_save(id, params) {
+        return true;
+    }
+    id == "edit.batch"
+        && params.get("commands").and_then(Value::as_array).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let cid = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let cparams = command.get("params").unwrap_or(&Value::Null);
+                is_serializing_save(cid, cparams) || (cid == "edit.batch" && settles_take(cid, cparams))
+            })
+        })
 }
 
 impl SlideApp {
