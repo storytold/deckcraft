@@ -23,7 +23,7 @@ use egui::{Align, Color32, CornerRadius, Layout as EguiLayout, Rect, RichText, U
 
 use super::devices;
 use super::{Layout, RecordStatus, RecordView};
-use crate::show::Show;
+use crate::show::{Show, take_narration};
 use crate::{SlideApp, theme};
 use deckcraft_model::Presentation;
 
@@ -100,6 +100,7 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                 })
                 .collect()
         });
+        let mut stopped_this_frame = false;
         for (key, modifiers) in presses {
             let Some(action) = shortcut(key, modifiers, rec.status) else { continue };
             ui.ctx().input_mut(|i| i.consume_key(modifiers, key));
@@ -109,7 +110,16 @@ pub(super) fn ui(app: &mut SlideApp, ui: &mut Ui, show: &mut Show, rec: &mut Rec
                     if was_idle && (!WindowHost::of(ui.ctx()).injected_idle() || show.take_save_failed()) {
                         continue;
                     }
+                    if was_idle && stopped_this_frame && show.mic_ok {
+                        take_narration(app.services.mic.as_deref_mut(), show, show.state.slide);
+                        app.stop_mic();
+                        show.mic_ok = false;
+                        show.clear_mic_start();
+                    }
                     rec.toggle_record(show, now);
+                    if !was_idle {
+                        stopped_this_frame = true;
+                    }
                     if was_idle && rec.status == RecordStatus::Recording {
                         show.refresh_take_slides(doc);
                     }
