@@ -115,6 +115,13 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     }
     let size = ((page_size.width * scale).round().max(1.0) as u32, (page_size.height * scale).round().max(1.0) as u32);
     let visible = visible_region(space.view.visible(), scale);
+    // A live camera frame replaces the Cameo's placeholder in the base picture; the preview
+    // layer paints the frame (with the picture's opacity) over the slide instead.
+    let live_skip: Vec<ShapeId> = if target == Target::Slides && app.camera.preview_on() && app.camera.texture().is_some() {
+        slide.as_deref().map(|slide| crate::camera::cameo_boxes(&slide.shapes).into_iter().map(|(shape, _)| shape.id).collect()).unwrap_or_default()
+    } else {
+        vec![]
+    };
     let picture = &mut app.picture;
     let source = picture.source.get_or_insert(Reach { uid, page, dimensions, slide: None, master: None, estimate: Rect::ZERO, drawn: Rect::ZERO });
     if source.uid != uid || source.page != page || source.dimensions != dimensions || !same(&source.slide, &slide) || !same(&source.master, &master) {
@@ -131,7 +138,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     let revision_of = |region| {
         Revision::of(&(
             (uid, page, dimensions, source.slide.as_ref().map(|s| Arc::as_ptr(s) as usize), source.master.as_ref().map(|m| Arc::as_ptr(m) as usize)),
-            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale),
+            (size, scale.to_bits(), region, editing_text, crate::media::gif_key(&gifs), anim_key(anim), app.ui.grayscale, &live_skip),
         ))
     };
     let store = TextureStore::in_context(ui.ctx(), "slide-canvas", TextureStoreOptions::pages().filter(crate::textures::editor_texture_options()));
@@ -152,6 +159,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     size: Some(region.size()),
                     state,
                     editing_text,
+                    skip: &live_skip,
                     ..Default::default()
                 };
                 match layout {
