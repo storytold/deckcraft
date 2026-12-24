@@ -55,7 +55,9 @@ pub(super) fn open(app: &mut SlideApp) -> String {
         // command. A cosmetic open leaves any remembered grant alone.
         if !app.session.prefs.subtitles.provider_equivalent(&previous) {
             let roots = file_access::current();
-            let show = app.subtitles.show_instance;
+            // Bind to the running show, as synchronization does, not to the cached subtitle
+            // instance from the previous frame.
+            let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
             app.subtitles.remember_start_grant_for(roots, show);
         }
     }
