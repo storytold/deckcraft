@@ -507,6 +507,13 @@ pub(crate) fn prepare(
                     deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
                     _ => 1.0,
                 });
+                let soft_edge = doc
+                    .slides
+                    .get(slide)
+                    .and_then(|s| s.shape(*id))
+                    .and_then(|shape| shape.effects.as_ref())
+                    .and_then(|effects| effects.soft_edge)
+                    .is_some_and(|radius| radius > 0.0);
                 let state = anim(*id);
                 let mut opacity = if state.visible { state.opacity } else { 0.0 };
                 for ancestor in ancestors_of(&doc.slides[slide].shapes, *id) {
@@ -517,7 +524,7 @@ pub(crate) fn prepare(
                     }
                     opacity *= parent.opacity;
                 }
-                alpha < 1.0 || opacity < 1.0
+                alpha < 1.0 || opacity < 1.0 || soft_edge
             })
             .map(|(id, ..)| *id),
     );

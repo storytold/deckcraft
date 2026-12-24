@@ -733,6 +733,21 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo() && crate::media::cameo_clip(shape).is_none()).collect()
 }
 
+/// Apply the shape's configured soft edge to a completed Cameo mesh.
+pub(crate) fn feather_cameo_mesh(mesh: &Mesh, shape: &Shape, w: f64, h: f64, to_screen: &dyn Fn(Point) -> Pos2) -> Mesh {
+    let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) else {
+        return mesh.clone();
+    };
+    let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
+    if !scale.is_finite() || scale <= 0.0 {
+        return mesh.clone();
+    }
+    let fills = cameo_fills(shape, w, h);
+    let contours: Vec<Vec<Pos2>> =
+        fills.iter().flat_map(|fill| fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect::<Vec<_>>())).collect();
+    feather_mesh(mesh, &contours, radius as f32 * scale)
+}
+
 fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
     let distance = |p: Pos2| -> f32 {
         let mut best = f32::INFINITY;

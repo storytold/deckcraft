@@ -830,6 +830,7 @@ fn recorded_clip_mesh(
             to_screen(Point::new(dest.x0, dest.y1)),
         ];
         let mesh = clip_mesh_to_quad(&mesh, quad);
+        let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, placement.w, placement.h, &to_screen);
         return clip_reveal_mesh(mesh, w, h, reveal, &to_screen);
     }
     let crop = crop_uv(crop);
@@ -841,6 +842,7 @@ fn recorded_clip_mesh(
         pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
     };
     let mesh = crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, tint, &to_screen, &uv_at);
+    let mesh = crate::camera::feather_cameo_mesh(&mesh, shape, placement.w, placement.h, &to_screen);
     clip_reveal_mesh(mesh, w, h, reveal, &to_screen)
 }
 
