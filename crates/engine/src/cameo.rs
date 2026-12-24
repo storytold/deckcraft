@@ -222,7 +222,10 @@ impl CameoRun {
                         now_ms.saturating_add(lead)
                     } else {
                         let lag = u64::try_from(now.duration_since(frame.at).as_millis()).unwrap_or(u64::MAX);
-                        now_ms.saturating_sub(lag)
+                        if lag > now_ms {
+                            continue;
+                        }
+                        now_ms - lag
                     };
                     if let Some(rec) = &mut self.recorder
                         && let Err(e) = rec.push(&frame, at_ms)

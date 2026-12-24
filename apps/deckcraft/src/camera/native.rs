@@ -317,6 +317,10 @@ fn frame_pixels(width: u32, height: u32) -> Option<usize> {
 /// Convert and forward one frame. Returns false when the UI dropped the session.
 fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
     let (width, height) = (frame.width, frame.height);
+    let source_format = pixel_format(frame.pixel_format);
+    let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
+    // The device's own numbers: validate them before the conversion allocates a picture from them.
+    let Some(pixels) = frame_pixels(width, height) else { return true };
     let row_bytes = match frame.pixel_format {
         cameras::PixelFormat::Rgb8 => (width as usize).checked_mul(3),
         cameras::PixelFormat::Rgba8 => (width as usize).checked_mul(4),
@@ -324,6 +328,9 @@ fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
     };
     if let Some(row) = row_bytes {
         let stride = if frame.stride == 0 { row } else { frame.stride as usize };
+        if stride < row {
+            return true;
+        }
         if stride != row && frame.plane_primary.len() >= stride.saturating_mul(height as usize) {
             let mut packed = Vec::with_capacity(row.saturating_mul(height as usize));
             for y in 0..height as usize {
@@ -333,10 +340,6 @@ fn deliver(running: &mut Running, mut frame: cameras::Frame) -> bool {
             frame.stride = row as u32;
         }
     }
-    let source_format = pixel_format(frame.pixel_format);
-    let source_t = (!frame.timestamp.is_zero()).then_some(frame.timestamp);
-    // The device's own numbers: validate them before the conversion allocates a picture from them.
-    let Some(pixels) = frame_pixels(width, height) else { return true };
     if frame.pixel_format == cameras::PixelFormat::Mjpeg && jpeg_dimensions(&frame.plane_primary).is_none_or(|(w, h)| frame_pixels(w, h).is_none()) {
         return true;
     }

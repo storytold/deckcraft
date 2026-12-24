@@ -310,7 +310,12 @@ pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::Color
 }
 
 fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
-    let params = match pick {
+    apply_line_pick_to(app, pick, &[]);
+}
+
+/// Apply a line-pick answer, optionally narrowed to the given shape IDs.
+pub(crate) fn apply_line_pick_to(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>, ids: &[u32]) {
+    let mut params = match pick {
         Some(color) => {
             let color = cref_param(&color);
             app.last_outline = color.clone();
@@ -318,6 +323,9 @@ fn apply_line_pick(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) 
         }
         None => json!({"none": true}),
     };
+    if !ids.is_empty() {
+        params["ids"] = json!(ids);
+    }
     let _ = app.run("shape.line", params);
 }
 

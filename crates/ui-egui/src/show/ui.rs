@@ -120,7 +120,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     // A plain Enter or Escape is the window's, never a shortcut: the page reads the ones nothing else took, last in its
     // pass.
-    if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
+    let confirming = show.record && !show.recording_preview && show.record_view.close_confirm;
+    if out.keep && !confirming && with_window_intents(&ctx, false, |intents| intents.take(Intent::Submit)) {
         out.keep &= run_command(&mut show, &mut app.services.mic, &doc, now, ShowCommands::GoToTyped, ShowWindow::Audience, &pass.zoom);
     }
     let record_escape = show.record && !show.recording_preview;
