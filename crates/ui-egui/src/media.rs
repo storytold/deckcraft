@@ -521,8 +521,8 @@ impl MediaHost {
         let store = TextureStore::<u128>::in_context(ctx, "deckcraft.media-frames", TextureStoreOptions::frames());
         for ((doc, id), v) in &mut self.videos {
             let Some(st) = self.player.status(key(*doc, *id)) else { continue };
-            let Some(feed) = v.feed.as_mut() else { continue };
-            let Some(f) = feed.frame_at(st.position) else { continue };
+            let next = v.feed.as_mut().and_then(|feed| feed.frame_at(st.position)).or_else(|| v.frame.clone());
+            let Some(f) = next else { continue };
             let frame_changed = v.frame.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &f));
             let adjust_changed = v.applied.as_ref() != Some(&v.adjust);
             if frame_changed || adjust_changed {

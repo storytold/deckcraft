@@ -584,7 +584,15 @@ pub(crate) fn prepare(
         .filter(|(id, _, clip)| clip.video && !hidden.contains(id) && media.texture_in(media_uid, *id).is_some())
         .map(|clip| clip.0)
         .collect();
-    let full_screen = clips.iter().any(|(id, _, clip)| framed.contains(id) && clip.full_screen && media.is_playing_in(media_uid, *id));
+    let full_screen = clips.iter().any(|(id, _, clip)| {
+        framed.contains(id)
+            && clip.full_screen
+            && media.is_playing_in(media_uid, *id)
+            && (!crate::media::is_recorded_cameo(doc, slide, *id) || {
+                let state = anim(*id);
+                state.visible && state.opacity > 0.0
+            })
+    });
     // Cameos paint their live frame like a playing video: they are live shapes for the overlay
     // skip list, and the editor paints the same frames (see `crate::camera`).
     // Only a painted camera frame is a live layer: without one the slide texture already shows

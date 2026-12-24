@@ -611,7 +611,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     {
         return err("a recording take is open; save or discard it locally before closing the presentation");
     }
-    if matches!(id, "edit.cut" | "edit.delete" | "edit.duplicate" | "shape.move") {
+    if alt_flush_command(id, &params) {
         crate::panels::flush_alt_text(app);
     }
     let owner_uid = app.show.as_ref().map(|show| show.doc_uid).filter(|uid| *uid != 0).or_else(|| app.session.active().map(|d| d.uid));
@@ -1102,6 +1102,20 @@ fn check_pending_take_save(app: &SlideApp, target: Option<u64>) -> Result<(), St
         return Err("A save of this presentation is still waiting".into());
     }
     Ok(())
+}
+
+fn alt_flush_command(id: &str, params: &Value) -> bool {
+    if matches!(id, "edit.cut" | "edit.delete" | "edit.duplicate" | "shape.move") {
+        return true;
+    }
+    id == "edit.batch"
+        && batch_commands(params).is_some_and(|commands| {
+            commands.iter().any(|command| {
+                let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+                let params = command.get("params").cloned().unwrap_or_else(|| json!({}));
+                alt_flush_command(id, &params)
+            })
+        })
 }
 
 fn serializing_command(id: &str, params: &Value) -> bool {

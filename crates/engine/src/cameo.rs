@@ -392,7 +392,11 @@ impl CameoRun {
         {
             return Err(e);
         }
-        if !report.failed.is_empty() {
+        if report.failed.is_empty() {
+            if self.reason.as_deref().is_some_and(|reason| reason.ends_with("camera clips were not committed")) {
+                self.reason = None;
+            }
+        } else {
             self.reason =
                 Some(format!("{} of {} camera clips were not committed", report.failed.len(), report.committed.len() + report.failed.len()));
         }

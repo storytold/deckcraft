@@ -788,8 +788,13 @@ fn feather_triangle(
     if depth == 0 {
         let base = out.vertices.len() as u32;
         for mut v in [a, b, c] {
-            let alpha = (distance(v.pos) / radius).clamp(0.0, 1.0);
-            v.color = Color32::from_rgba_unmultiplied(v.color.r(), v.color.g(), v.color.b(), (v.color.a() as f32 * alpha).round() as u8);
+            let factor = (distance(v.pos) / radius).clamp(0.0, 1.0);
+            v.color = Color32::from_rgba_premultiplied(
+                (v.color.r() as f32 * factor).round() as u8,
+                (v.color.g() as f32 * factor).round() as u8,
+                (v.color.b() as f32 * factor).round() as u8,
+                (v.color.a() as f32 * factor).round() as u8,
+            );
             out.vertices.push(v);
         }
         out.add_triangle(base, base + 1, base + 2);
@@ -798,7 +803,7 @@ fn feather_triangle(
     let mix = |p: egui::epaint::Vertex, q: egui::epaint::Vertex| egui::epaint::Vertex {
         pos: pos2((p.pos.x + q.pos.x) * 0.5, (p.pos.y + q.pos.y) * 0.5),
         uv: pos2((p.uv.x + q.uv.x) * 0.5, (p.uv.y + q.uv.y) * 0.5),
-        color: Color32::from_rgba_unmultiplied(
+        color: Color32::from_rgba_premultiplied(
             ((u16::from(p.color.r()) + u16::from(q.color.r())) / 2) as u8,
             ((u16::from(p.color.g()) + u16::from(q.color.g())) / 2) as u8,
             ((u16::from(p.color.b()) + u16::from(q.color.b())) / 2) as u8,
