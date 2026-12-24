@@ -153,6 +153,9 @@ pub struct SlideApp {
     /// The agent folders kept in force while input an agent queued is still to be handled: the
     /// commands its keys and clicks fire run in later passes ([`SlideApp::agent_scope`]).
     agent_input: Option<app::AgentInput>,
+    /// Hide the Subtitle Settings model-folder path after a confined screenshot request; the
+    /// capture is painted on a later desktop pass, so the request's scope is gone by then.
+    pub(crate) redact_model_path: bool,
     /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<Box<agents::Agents>>,

@@ -143,6 +143,7 @@ impl SlideApp {
             control,
             control_roots: None,
             agent_input: None,
+            redact_model_path: false,
             #[cfg(not(target_arch = "wasm32"))]
             agents: None,
             autosave: None,

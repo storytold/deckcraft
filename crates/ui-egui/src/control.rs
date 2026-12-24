@@ -454,6 +454,11 @@ fn window_input(app: &mut SlideApp, ctx: &egui::Context, host: &WindowHost, meth
         {
             return Some(err(error));
         }
+        if deckcraft_engine::file_access::current().is_some() {
+            // The screenshot is painted later, on an ordinary desktop pass; hide path labels a
+            // confined recipient must not receive from that capture.
+            app.redact_model_path = true;
+        }
         let Ok(token) = CAPTURE_SERIAL.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else {
             return Some(err("screenshot token space exhausted"));
         };

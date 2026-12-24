@@ -295,7 +295,7 @@ fn model_block(app: &mut SlideApp, ui: &mut egui::Ui) {
     let can_pick = app.host.files().can_pick();
     let folder = !app.subtitles.model_dir.as_os_str().is_empty();
     // A confined caller must not read the operator's selected folder from the dialog.
-    let reveal = !folder || file_access::check_read_path(&app.subtitles.model_dir).is_ok();
+    let reveal = !folder || (!app.redact_model_path && file_access::check_read_path(&app.subtitles.model_dir).is_ok());
     if reveal {
         if let Some(adopted) = app.subtitles.adopted_dir() {
             ui.label(format!("Chosen folder (this session only): {}", adopted.display()));
