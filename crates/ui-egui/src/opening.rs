@@ -47,7 +47,7 @@ impl SlideApp {
         }
         if let Some(o) = &self.opening {
             let name = o.name();
-            self.set_status(format!("Still opening {name}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Still opening {name}", vec![("name", name.to_string())]));
             return false;
         }
         #[cfg(target_arch = "wasm32")]
@@ -108,7 +108,7 @@ impl SlideApp {
         self.close_backstage();
         let title = self.session.active().map(|d| d.title()).unwrap_or_default();
         self.note_recent(path);
-        self.set_status(format!("{title} is already open"));
+        self.set_status_message(crate::i18n::Message::Fmt("{title} is already open", vec![("title", title.to_string())]));
     }
 
     /// Stop waiting for the file being opened; the presentation stays as it is.
@@ -116,7 +116,7 @@ impl SlideApp {
         if let Some(o) = self.opening.take() {
             #[cfg(not(target_arch = "wasm32"))]
             self.opening_jobs.queue.reprioritize(|key, priority| (*key != o.key).then_some(priority));
-            self.set_status(format!("Stopped opening {}", o.name()));
+            self.set_status_message(crate::i18n::Message::Fmt("Stopped opening {name}", vec![("name", o.name().to_string())]));
         }
     }
 
@@ -130,7 +130,10 @@ impl SlideApp {
             let Some(o) = self.opening.take() else { continue };
             let FinishedOpen { snapshot, roots, result } = finished.result;
             if roots.as_ref().is_some_and(|roots| !self.opening_scope_is_active(roots)) {
-                self.set_status(format!("Stopped opening {} because its authorized scope ended", o.name()));
+                self.set_status_message(crate::i18n::Message::Fmt(
+                    "Stopped opening {name} because its authorized scope ended",
+                    vec![("name", o.name().to_string())],
+                ));
                 continue;
             }
             if document_snapshot(&self.session) != snapshot {

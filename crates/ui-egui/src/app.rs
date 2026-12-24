@@ -192,6 +192,7 @@ impl SlideApp {
             reuse_target: None,
             media: media::MediaHost::new(audio_out),
             status: None,
+            status_message: None,
             standing_status: None,
             opening: None,
             fonts_noted: Default::default(),
@@ -272,6 +273,14 @@ impl SlideApp {
     /// Displays a transient message in the status bar.
     pub fn set_status(&mut self, msg: impl Into<String>) {
         self.status = Some((msg.into(), self.clock.now() * 1000.0));
+        self.status_message = None;
+    }
+
+    /// A status message built from a template: `status` holds its English text, and the status
+    /// bar shows it in the interface language (#2110).
+    pub fn set_status_message(&mut self, msg: crate::i18n::Message) {
+        self.status = Some((msg.english(), self.clock.now() * 1000.0));
+        self.status_message = Some(msg);
     }
 
     /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).
@@ -282,7 +291,7 @@ impl SlideApp {
     /// What the status bar and the start screen show: the fresh status message, or else the
     /// standing notice.
     pub fn shown_status(&mut self) -> Option<String> {
-        self.fresh_status().map(str::to_owned).or_else(|| self.standing_status.clone())
+        self.shown_fresh_status().or_else(|| self.standing_status.clone())
     }
 
     /// Enables the desktop's automatic release check.
@@ -306,6 +315,17 @@ impl SlideApp {
     pub(crate) fn fresh_status(&self) -> Option<&str> {
         let (msg, at) = self.status.as_ref()?;
         (self.clock.now() * 1000.0 - at < STATUS_LINGER_MS).then_some(msg.as_str())
+    }
+
+    /// [`Self::fresh_status`] in the interface language, for drawing (#2110). A message set from a
+    /// template is filled in now; any other is looked up as it is, so the UI's fixed messages and
+    /// the engine's follow the language too. The control channel reads the English `status`.
+    pub(crate) fn shown_fresh_status(&self) -> Option<String> {
+        let msg = self.fresh_status()?;
+        Some(match &self.status_message {
+            Some(m) if m.english() == msg => m.shown(),
+            _ => crate::i18n::tc("@msg", msg).to_string(),
+        })
     }
 
     /// The document count and active uid distinguish document replacement from index changes.
@@ -549,7 +569,7 @@ impl SlideApp {
             ctx.request_repaint_after(deadline.saturating_duration_since(now));
         }
         if let craft::settings::SaveStatus::Failed(error) = saved.status {
-            self.set_status(format!("Could not save settings: {error}"));
+            self.set_status_message(crate::i18n::Message::Fmt("Could not save settings: {error}", vec![("error", error.to_string())]));
         }
         self.notices.clone().show(ui);
         for url in std::mem::take(&mut self.pending_urls) {
@@ -606,7 +626,8 @@ impl SlideApp {
                 Intake::Quit => {
                     WindowHost::of(ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::Close);
                 }
-                Intake::OpenFor { action, .. } => self.set_status(format!("Unsupported system file action: {action}")),
+                Intake::OpenFor { action, .. } => self
+                    .set_status_message(crate::i18n::Message::Fmt("Unsupported system file action: {action}", vec![("action", action.to_string())])),
             }
         }
     }
