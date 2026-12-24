@@ -1365,6 +1365,30 @@ mod tests {
     }
 
     #[test]
+    fn live_cameo_colour_adjustments_cache_variants_and_refresh_per_frame() {
+        let fake = FakeCamera::default().sized(64, 48);
+        let ctx = egui::Context::default();
+        let mut host = started(&fake);
+        host.tick(&ctx);
+        let base = host.texture().expect("the base frame").id();
+        let darker = PictureAdjust { brightness: -0.25, ..PictureAdjust::default() };
+        let first = host.texture_for(&ctx, &darker).expect("an adjusted frame");
+        assert_ne!(first.id(), base, "a non-default adjustment needs its own texture");
+        assert_eq!(host.texture_for(&ctx, &darker).expect("cached").id(), first.id());
+        assert_eq!(host.adjusted.len(), 1, "the same adjustment reuses one variant");
+        let brighter = PictureAdjust { brightness: 0.25, ..PictureAdjust::default() };
+        let second = host.texture_for(&ctx, &brighter).expect("a second adjustment");
+        assert_ne!(second.id(), first.id());
+        assert_eq!(host.adjusted.len(), 2);
+        let mut next = (**host.frame().expect("the current frame")).clone();
+        next.seq += 1;
+        host.upload(&ctx, &next);
+        let refreshed = host.texture_for(&ctx, &darker).expect("refreshed frame");
+        assert_ne!(refreshed.id(), first.id(), "a new frame invalidates old adjusted copies");
+        assert_eq!(host.adjusted.len(), 1);
+    }
+
+    #[test]
     fn enabling_the_preview_starts_once_and_reports_live() {
         let fake = FakeCamera::default().sized(64, 48);
         let ctx = egui::Context::default();
