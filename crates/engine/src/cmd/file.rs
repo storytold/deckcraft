@@ -648,7 +648,7 @@ pub fn format_for_path(path: &str) -> &'static str {
 /// The active presentation is saved as it is now: no unsaved changes, and `path` (when given)
 /// becomes its file. `file.save` calls it after writing; the web host bridge calls it once the
 /// page has the bytes.
-pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<()> {
+pub fn mark_saved(s: &mut Session, path: Option<String>) -> Result<Option<String>> {
     let st = s.doc()?;
     let (uid, snapshot) = (st.uid, st.doc.clone());
     mark_saved_snapshot(s, uid, snapshot, path)
@@ -674,8 +674,11 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let format = outline_format(&path, format);
     let bytes = save_bytes(&s.doc()?.doc, format)?;
     write_file(&path, &bytes)?;
-    mark_saved(s, Some(path.clone()))?;
-    Ok(json!({"path": path, "bytes": bytes.len()}))
+    let cleanup_warning = mark_saved(s, Some(path.clone()))?;
+    if let Some(warning) = &cleanup_warning {
+        s.ui_requests.push(crate::UiRequest::Message { text: format!("Presentation saved, but recovery cleanup failed: {warning}") });
+    }
+    Ok(json!({"path": path, "bytes": bytes.len(), "cleanupWarning": cleanup_warning}))
 }
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
@@ -959,8 +962,14 @@ fn recovery_discard(s: &mut Session, p: &Value) -> Result<Value> {
     match p.get("uid").and_then(Value::as_u64) {
         Some(uid) => crate::recovery::discard(&dir, uid)?,
         None => {
+            let mut failures = Vec::new();
             for (uid, _) in crate::recovery::list(&dir) {
-                crate::recovery::discard(&dir, uid)?;
+                if let Err(error) = crate::recovery::discard(&dir, uid) {
+                    failures.push(error.to_string());
+                }
+            }
+            if !failures.is_empty() {
+                return Err(EngineError::Other(failures.join("\n")));
             }
         }
     }
@@ -1041,7 +1050,13 @@ where
 
 /// Records the serialized snapshot as the saved state of its originating document.
 /// Leaves later edits dirty and never switches or redirects a closed document.
-pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
+/// Returns a cleanup warning separately: the destination was already successfully saved.
+pub fn mark_saved_snapshot(
+    s: &mut Session,
+    uid: u64,
+    snapshot: std::sync::Arc<deckcraft_model::Presentation>,
+    path: Option<String>,
+) -> Result<Option<String>> {
     let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
     st.saved_doc = snapshot;
     if path.is_some() {
@@ -1053,7 +1068,7 @@ pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<d
     if std::sync::Arc::ptr_eq(&st.doc, &st.saved_doc)
         && let Some(dir) = &s.recovery_dir
     {
-        crate::recovery::discard(dir, uid)?;
+        return Ok(crate::recovery::discard(dir, uid).err().map(|error| error.to_string()));
     }
-    Ok(())
+    Ok(None)
 }

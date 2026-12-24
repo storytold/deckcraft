@@ -32,6 +32,12 @@ PowerPoint opens and saves; Viewer = opens only).
 | MP4 / MOV video of the deck | export | n/a | no | Needs timeline render + H.264 encode | none |
 | Print | yes | n/a | no | PR #66 (browser) open | none |
 
+Recovery retries continue beyond previously attempted failed entries, including after a restart.
+A completed presentation save remains successful if only recovery cleanup fails; automation
+returns `cleanupWarning` and the GUI announces the warning without repeating Save-and-Close.
+If checkpoint replacement is interrupted during a destination change, recovery asks for a
+destination rather than associating an older snapshot with the newly approved saved copy.
+
 ## Pictures and media inside decks
 
 Native files retain a nonempty chart `kept` sidecar: relationships, part names, content types

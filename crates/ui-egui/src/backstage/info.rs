@@ -203,7 +203,7 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
             _ => app.backstage_export_as(format, json!({}), bs.instance.clone()),
         };
         match result {
-            SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
+            SaveOutcome::Saved | SaveOutcome::SavedWithCleanupWarning(_) | SaveOutcome::Downloaded => out.close = true,
             SaveOutcome::Failed(reason) => app.set_status(reason),
             SaveOutcome::Cancelled | SaveOutcome::Pending => {}
         }

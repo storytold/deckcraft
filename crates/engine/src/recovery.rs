@@ -250,10 +250,31 @@ pub fn save(s: &Session, dir: &Path) -> Result<usize> {
             let m = json!({"path": d.path, "title": d.title(), "saved": now_secs(), "owner": instance_id()});
             let metadata = json_bytes(&m, MAX_OWNER_META_BYTES)?;
             let bytes = deckcraft_format::save(&d.doc).map_err(|e| EngineError::Other(e.to_string()))?;
-            write_repair_record(dir, d.uid, &d.recovery_damage)?;
-            // Publish readable ownership before a new checkpoint can become discoverable.
-            write_atomic(&meta, &metadata)?;
-            write_atomic(&doc, &bytes)?;
+            let replacing = doc.try_exists().map_err(|e| EngineError::Other(format!("{}: {e}", doc.display())))?;
+            if !replacing {
+                write_repair_record(dir, d.uid, &d.recovery_damage)?;
+                // Publish readable ownership before a first checkpoint becomes discoverable.
+                write_atomic(&meta, &metadata)?;
+                write_atomic(&doc, &bytes)?;
+            } else {
+                let previous = read_regular(&meta, MAX_META_BYTES).and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if previous.as_ref().and_then(|value| value.get("path")) != Some(&m["path"]) {
+                    // Neither the old nor the new snapshot may borrow the other's Save As
+                    // destination if either publication fails or the process stops between them.
+                    let mut detached = m.clone();
+                    detached["path"] = Value::Null;
+                    write_atomic(&meta, &json_bytes(&detached, MAX_OWNER_META_BYTES)?)?;
+                }
+                if !d.recovery_damage.is_empty() {
+                    write_repair_record(dir, d.uid, &d.recovery_damage)?;
+                }
+                write_atomic(&doc, &bytes)?;
+                // An acknowledged repair report belongs to the old snapshot until replacement.
+                if d.recovery_damage.is_empty() {
+                    write_repair_record(dir, d.uid, &[])?;
+                }
+                write_atomic(&meta, &metadata)?;
+            }
             n += 1;
             Ok(())
         })();
@@ -333,13 +354,21 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
     let _takeover = takeover_lock(dir)?;
     let mut entries = list(dir);
     entries.sort_by_key(|(uid, meta)| std::cmp::Reverse((meta.get("saved").and_then(Value::as_u64).unwrap_or(0), *uid)));
+    let cursor_path = dir.join("reopen-cursor.json");
+    let cursor = read_regular(&cursor_path, 64).and_then(|bytes| serde_json::from_slice::<u64>(&bytes).ok());
+    if let Some(position) = cursor.and_then(|uid| entries.iter().position(|entry| entry.0 == uid)) {
+        entries.drain(..=position);
+    }
+    let mut last_attempted = None;
+    let mut paused = false;
     for (uid, mut meta) in entries {
         if report.opened.len() >= MAX_REOPEN {
             break;
         }
         if report.failed_entries.len() >= MAX_FAILED_REOPEN {
             notices
-                .push("Recovery paused after repeated failures. Check the recovery folder and try again to recover remaining presentations.".into());
+                .push("Recovery paused after repeated failures. Try again to continue with remaining presentations; check the recovery folder for failed entries.".into());
+            paused = true;
             break;
         }
         if s.documents().iter().any(|d| d.uid == uid) {
@@ -351,6 +380,7 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
         {
             continue;
         }
+        last_attempted = Some(uid);
         let (doc, meta_path) = files(dir, uid);
         let title = meta.get("title").and_then(Value::as_str).filter(|t| !t.is_empty()).unwrap_or("Presentation").to_string();
         let loaded = read_regular(&doc, MAX_ENTRY_BYTES)
@@ -410,6 +440,17 @@ pub fn open(s: &mut Session, dir: &Path) -> Result<OpenReport> {
         report.opened.push(document);
         if !damaged.is_empty() {
             report.damaged_documents.push(RecoveredDamage { document, damaged_media: damaged.media });
+        }
+    }
+    if paused {
+        if let Some(uid) = last_attempted {
+            write_atomic(&cursor_path, &json_bytes(&uid, 64)?)?;
+        }
+    } else {
+        match std::fs::remove_file(&cursor_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(EngineError::Other(format!("Could not clear recovery continuation: {error}"))),
         }
     }
     if !notices.is_empty() {
@@ -539,7 +580,7 @@ mod tests {
             }
             assert_eq!(s.execute("file.recovery.save", &json!({})).is_err(), fail_metadata);
             let (_, damage) = deckcraft_format::load_checked(&std::fs::read(&checkpoint).unwrap()).unwrap();
-            assert_eq!(damage.is_empty(), !fail_metadata, "a failed ownership write must not replace the damaged package");
+            assert!(damage.is_empty(), "an existing detached checkpoint retains its owner and loss record if the metadata refresh fails");
             if fail_metadata {
                 std::fs::remove_dir(metadata.with_extension("json.tmp")).unwrap();
             }
@@ -631,6 +672,91 @@ mod tests {
         assert_eq!(report.damaged_documents[0].damaged_media, vec!["Missing generated picture"]);
         discard(&dir, uid).unwrap();
         assert!(!checkpoint.exists() && !metadata.exists() && !repair_path(&dir, uid).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn bulk_discard_attempts_later_entries_after_a_metadata_removal_failure() {
+        let dir = temp("recovery-bulk-discard-failure");
+        std::fs::create_dir_all(&dir).unwrap();
+        for uid in [1, 2] {
+            std::fs::write(files(&dir, uid).0, b"checkpoint").unwrap();
+        }
+        std::fs::create_dir(files(&dir, 1).1).unwrap();
+        std::fs::write(files(&dir, 2).1, b"{}").unwrap();
+        let mut session = Session::new();
+        session.recovery_dir = Some(dir.clone());
+        let error = session.execute("file.recovery.discard", &json!({})).unwrap_err();
+        assert!(error.to_string().contains("Could not remove recovery entry"));
+        assert!(files(&dir, 1).1.is_dir());
+        assert!(!files(&dir, 2).0.exists() && !files(&dir, 2).1.exists(), "an independent later entry must still be discarded");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn successful_save_reports_cleanup_warning_without_claiming_destination_failure() {
+        let dir = temp("recovery-save-cleanup-warning");
+        let mut session = Session::with_new();
+        session.recovery_dir = Some(dir.clone());
+        session.execute("slide.notes", &json!({"text": "saved despite recovery cleanup failure"})).unwrap();
+        let uid = session.doc().unwrap().uid;
+        std::fs::create_dir_all(files(&dir, uid).0).unwrap();
+        let destination = dir.join("approved.deckcraft");
+        let reply = session.execute("file.saveAs", &json!({"path": destination.to_string_lossy()})).unwrap();
+        assert!(reply["cleanupWarning"].as_str().unwrap().contains("Could not remove recovery entry"));
+        assert!(!session.doc().unwrap().is_dirty());
+        assert_eq!(session.doc().unwrap().path.as_deref(), destination.to_str());
+        let saved = deckcraft_format::load(&std::fs::read(&destination).unwrap()).unwrap();
+        assert_eq!(saved.slides[0].notes.text(), "saved despite recovery cleanup failure");
+        assert!(
+            session
+                .ui_requests
+                .iter()
+                .any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Presentation saved, but")))
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_replacement_never_associates_an_old_repair_with_a_new_save_destination() {
+        let dir = temp("recovery-failed-replacement-destination");
+        let (_, _, uid, member) = checkpoint_with_picture(&dir, false);
+        let (checkpoint, metadata) = files(&dir, uid);
+        remove_checkpoint_member(&checkpoint, &member);
+        let mut session = Session::new();
+        session.recovery_dir = Some(dir.clone());
+        open(&mut session, &dir).unwrap();
+        save(&session, &dir).unwrap();
+        let old_checkpoint = std::fs::read(&checkpoint).unwrap();
+        let old_report = std::fs::read(repair_path(&dir, uid)).unwrap();
+        session.execute("slide.notes", &json!({"text": "approved snapshot B"})).unwrap();
+        let approved_snapshot = session.doc().unwrap().doc.clone();
+        let destination = dir.join("approved.deckcraft");
+        let approved_bytes = deckcraft_format::save(&approved_snapshot).unwrap();
+        std::fs::write(&destination, &approved_bytes).unwrap();
+        session.execute("slide.notes", &json!({"text": "later unsaved snapshot C"})).unwrap();
+        crate::cmd::file::mark_saved_snapshot(&mut session, uid, approved_snapshot, Some(destination.to_string_lossy().into_owned())).unwrap();
+        let blocked = checkpoint.with_extension("deckcraft.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(save(&session, &dir).is_err());
+        assert_eq!(std::fs::read(&checkpoint).unwrap(), old_checkpoint);
+        assert_eq!(std::fs::read(repair_path(&dir, uid)).unwrap(), old_report);
+        let persisted: Value = serde_json::from_slice(&std::fs::read(metadata).unwrap()).unwrap();
+        assert!(persisted["path"].is_null());
+        assert_eq!(persisted["owner"], instance_id());
+        let mut resumed = Session::new();
+        resumed.recovery_dir = Some(dir.clone());
+        let report = open(&mut resumed, &dir).unwrap();
+        assert!(!report.damaged_documents.is_empty());
+        assert!(resumed.doc().unwrap().path.is_none());
+        assert_eq!(resumed.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+        assert_eq!(std::fs::read(&destination).unwrap(), approved_bytes);
+        std::fs::remove_dir(blocked).unwrap();
+        save(&session, &dir).unwrap();
+        let mut latest = Session::new();
+        open(&mut latest, &dir).unwrap();
+        assert_eq!(latest.doc().unwrap().path.as_deref(), destination.to_str());
+        assert_eq!(latest.doc().unwrap().doc.slides[0].notes.text(), "later unsaved snapshot C");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1049,6 +1175,29 @@ mod tests {
         assert!(report.opened.is_empty());
         assert!(report.failed_entries.len() < list(&dir).len(), "recovery must stop parsing repeated failures");
         assert!(session.ui_requests.iter().any(|request| matches!(request, crate::UiRequest::Message { text } if text.contains("Recovery paused"))));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn recovery_continues_past_persistent_failures_after_a_restart() {
+        let dir = temp("recovery-failure-continuation");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = Session::with_new();
+        let bytes = deckcraft_format::save(&source.doc().unwrap().doc).unwrap();
+        std::fs::write(files(&dir, 1).0, bytes).unwrap();
+        for uid in 2..=MAX_FAILED_REOPEN as u64 + 1 {
+            std::fs::write(files(&dir, uid).0, b"not a presentation").unwrap();
+        }
+        let first = open(&mut Session::new(), &dir).unwrap();
+        assert!(first.opened.is_empty());
+        assert_eq!(first.failed_entries.len(), MAX_FAILED_REOPEN);
+        let mut restarted = Session::new();
+        let continued = open(&mut restarted, &dir).unwrap();
+        assert_eq!(restarted.documents()[continued.opened[0]].uid, 1, "a fresh session resumes beyond the persistent failures");
+        for uid in 2..=MAX_FAILED_REOPEN as u64 + 1 {
+            assert_eq!(std::fs::read(files(&dir, uid).0).unwrap(), b"not a presentation");
+        }
+        assert!(!dir.join("reopen-cursor.json").exists(), "a completed scan resets continuation");
         let _ = std::fs::remove_dir_all(dir);
     }
 
