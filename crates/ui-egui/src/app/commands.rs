@@ -46,6 +46,16 @@ impl SlideApp {
                 None => Err("no presentation is open".into()),
             }
         } else {
+            let image_export = id == "file.export"
+                && params
+                    .get("format")
+                    .and_then(Value::as_str)
+                    .or_else(|| params.get("path").and_then(Value::as_str).and_then(|path| path.rsplit_once('.').map(|(_, ext)| ext)))
+                    .is_some_and(|format| matches!(format.to_ascii_lowercase().as_str(), "png" | "jpeg" | "jpg"));
+            if id == "file.save" || (id == "file.export" && !image_export) {
+                let uid = self.session.active().map(|doc| doc.uid);
+                self.commit_take_before_save(uid)?;
+            }
             self.session.execute(id, &params).map_err(|e| e.to_string())
         };
         match &r {

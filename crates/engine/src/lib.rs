@@ -1068,18 +1068,26 @@ fn comments_cost(cs: &[deckcraft_model::Comment], depth: usize) -> usize {
 /// A rough size of a slide's own data besides its shapes: notes, comments, tags and kept XML,
 /// all copied with the slide when an edit changes it.
 fn slide_extra_cost(s: &deckcraft_model::Slide) -> usize {
+    let laser = s.laser.as_ref().map_or(0, |trace| 64 + trace.points.len() * std::mem::size_of::<deckcraft_model::LaserSample>());
     text_cost(&s.notes)
         + comments_cost(&s.comments, 0)
         + s.name.len()
         + s.tags.iter().map(|(k, v)| 48 + k.len() + v.len()).sum::<usize>()
         + s.raw_ext.as_ref().map_or(0, String::len)
+        + laser
 }
 
 /// A rough size of a shape in memory: the struct, its text and kept XML, its children.
 fn shape_cost(sh: &deckcraft_model::Shape, depth: usize) -> usize {
     let text: usize = sh.text.as_ref().map_or(0, text_cost);
     let kids: usize = if depth < 64 { sh.children().iter().map(|c| shape_cost(c, depth + 1)).sum() } else { 0 };
-    768 + text + sh.raw_ext.as_ref().map_or(0, String::len) + kids
+    let ink: usize = match &sh.kind {
+        deckcraft_model::ShapeKind::Ink { strokes } => {
+            strokes.iter().map(|stroke| 64 + stroke.points.len() * std::mem::size_of::<(f64, f64, f32)>()).sum()
+        }
+        _ => 0,
+    };
+    768 + text + ink + sh.raw_ext.as_ref().map_or(0, String::len) + kids
 }
 
 fn shapes_cost(shapes: &[deckcraft_model::Shape]) -> usize {
