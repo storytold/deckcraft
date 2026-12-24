@@ -836,8 +836,7 @@ fn a_file_that_cant_be_opened_says_why() {
     h.run_steps(2);
     page_choice(&h, "Browse").click();
     wait_for_open(&mut h, "the read-failure notice", |h| {
-        h.state().session.documents().is_empty()
-            && h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node))
+        h.state().session.documents().is_empty() && h.query_all_by_label_contains(&reason).any(|node| !in_navigation(&node))
     });
     assert!(h.state().session.documents().is_empty());
     // The page stays, with the reason in the window's notice over it.
@@ -970,8 +969,7 @@ fn imported_powerpoint_offers_its_own_folder_for_the_first_native_save() {
     h.state_mut().run("app.openDialog", json!({})).unwrap();
     h.run_steps(3);
     wait_for_open(&mut h, "the second import to open", |h| {
-        h.state().session.documents().len() == 2
-            && h.state().session.active().is_some_and(|doc| doc.uid != first_uid && doc.title() == "Other")
+        h.state().session.documents().len() == 2 && h.state().session.active().is_some_and(|doc| doc.uid != first_uid && doc.title() == "Other")
     });
     let second = h.state().session.active().unwrap();
     assert_eq!(second.title(), "Other");
