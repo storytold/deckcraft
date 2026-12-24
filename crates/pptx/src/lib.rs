@@ -165,16 +165,17 @@ fn collect_timing_offsets(e: &craft_xml::El, offset: u32, out: &mut std::collect
 }
 
 fn defers_start(st: &craft_xml::El) -> bool {
-    let is_auto_begin = |c: &craft_xml::El| {
-        c.attr_local("evt") == Some("onBegin")
+    let is_immediate = |c: &craft_xml::El| {
+        matches!(c.attr_local("evt"), None | Some("onBegin"))
             && c.attr_local("delay").map(str::trim) == Some("0")
             && c.child(craft_xml::Local("tgtEl")).is_none()
             && c.child(craft_xml::Local("tn")).is_none()
             && c.child(craft_xml::Local("rtn")).is_none()
     };
-    let has_on_begin = st.children(craft_xml::Local("cond")).any(is_auto_begin);
-    st.children(craft_xml::Local("cond"))
-        .any(|c| (c.attr_local("evt").is_some() && !is_auto_begin(c)) || (!has_on_begin && c.attr_local("delay").map(str::trim) != Some("0")))
+    let conds: Vec<_> = st.children(craft_xml::Local("cond")).collect();
+    !conds.is_empty()
+        && !conds.iter().any(is_immediate)
+        && conds.iter().any(|c| c.attr_local("evt").is_some() || c.attr_local("delay").map(str::trim) != Some("0"))
 }
 
 fn is_main_seq_auto(st: &craft_xml::El, main_seq_id: Option<u32>) -> bool {

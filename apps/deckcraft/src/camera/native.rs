@@ -18,7 +18,7 @@ const EVENT_CAPACITY: usize = 2;
 const FRAME_WAIT: Duration = Duration::from_millis(100);
 /// A terminal event (`Failed`) may arrive while the UI has both slots full; the worker retries a
 /// bounded number of times so the reason is not lost, without stalling shutdown for long.
-const TERMINAL_TRIES: usize = 20;
+const TERMINAL_TRIES: usize = 240;
 const TERMINAL_WAIT: Duration = Duration::from_millis(50);
 
 /// Told to the worker thread. `Start` always replaces any running camera first.
