@@ -408,6 +408,27 @@ fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
     assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
 }
 
+/// #1753: in the Slide Sorter, Ctrl+= zooms the thumbnails even with a shape still selected from the editing view.
+#[test]
+fn ctrl_equal_in_the_sorter_zooms_and_formats_nothing() {
+    let mut h = crate::test_harness::harness(Session::with_new(), Services::default());
+    h.run_steps(2);
+    let title = h.state().session.active().unwrap().doc.slides[0].shapes[0].id;
+    h.state_mut().session.execute("text.set", &json!({"id": title.0, "text": "Hello"})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [title.0]})).unwrap();
+    let baseline = |h: &egui_kittest::Harness<'_, SlideApp>| {
+        h.state().session.active().unwrap().doc.slides[0].shape(title).unwrap().text.as_ref().unwrap().paragraphs[0].runs[0].props.baseline
+    };
+    let before = baseline(&h);
+    h.state_mut().run("view.sorter", json!({})).unwrap();
+    h.run_steps(2);
+    let zoom = h.state().ui.sorter_zoom;
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(2);
+    assert_eq!(baseline(&h), before, "Ctrl+= in the Slide Sorter formats nothing");
+    assert!(h.state().ui.sorter_zoom > zoom, "Ctrl+= zooms the thumbnails");
+}
+
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
 /// egui key events (Windows keys).
 #[test]
