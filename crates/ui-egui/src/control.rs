@@ -695,7 +695,7 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     app.next_show_from_control = starts_show && !direct_show;
     app.queued_start_error = None;
     let result = app.run(id, params);
-    let result = if let Some(prefix) = undo_prefix {
+    let mut result = if let Some(prefix) = undo_prefix {
         match result {
             Ok(Value::Object(mut map)) => {
                 let mut ran = map.get("ran").and_then(Value::as_u64).unwrap_or(0);
@@ -729,6 +729,21 @@ fn run_control_command(app: &mut SlideApp, p: &Value) -> Reply {
     }
     let created = starts_show && direct_show && app.show_instance != previous_instance;
     apply_show_provenance(app, created, owner_uid, previous_revision);
+    let drain_error = if let Ok(Value::Object(map)) = &mut result {
+        map.remove("drainError").and_then(|value| match value {
+            Value::String(message) => Some(message),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    if let Some(message) = drain_error {
+        let detail = match &result {
+            Ok(value) => value.to_string(),
+            Err(error) => error.clone(),
+        };
+        return err(format!("{message} (command result: {detail})"));
+    }
     if let Some(message) = app.queued_start_error.take() {
         let detail = match &result {
             Ok(value) => value.to_string(),

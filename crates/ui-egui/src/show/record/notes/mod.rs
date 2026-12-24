@@ -178,7 +178,7 @@ pub(super) fn editor_id_for_tests() -> egui::Id {
     edit::editor_id()
 }
 
-pub(super) fn has_focus(ctx: &egui::Context) -> bool {
+pub(crate) fn has_focus(ctx: &egui::Context) -> bool {
     edit::has_focus(ctx)
 }
 

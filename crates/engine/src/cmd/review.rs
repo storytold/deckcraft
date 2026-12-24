@@ -1597,6 +1597,12 @@ fn clear_recording(s: &mut Session, p: &Value) -> Result<Value> {
                         cleared = cleared.saturating_add(1);
                         touched = true;
                     }
+                    if let Some(p) = c.playback.take() {
+                        media.push(p.media);
+                        if let Some(poster) = p.poster {
+                            media.push(poster);
+                        }
+                    }
                 });
             }
             if touched {
@@ -1635,6 +1641,12 @@ fn reset_cameo(s: &mut Session, p: &Value) -> Result<Value> {
                 let Some(c) = &mut sh.cameo else { continue };
                 if let Some(m) = c.recorded.take() {
                     media.push(m);
+                }
+                if let Some(p) = c.playback.take() {
+                    media.push(p.media);
+                    if let Some(poster) = p.poster {
+                        media.push(poster);
+                    }
                 }
                 c.live = true;
                 let xfrm = sh.xfrm.unwrap_or_default();

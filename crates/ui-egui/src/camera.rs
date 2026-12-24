@@ -784,10 +784,10 @@ fn feather_triangle(
         pos: pos2((p.pos.x + q.pos.x) * 0.5, (p.pos.y + q.pos.y) * 0.5),
         uv: pos2((p.uv.x + q.uv.x) * 0.5, (p.uv.y + q.uv.y) * 0.5),
         color: Color32::from_rgba_unmultiplied(
-            (p.color.r() as u16 + q.color.r() as u16) as u8 / 2,
-            (p.color.g() as u16 + q.color.g() as u16) as u8 / 2,
-            (p.color.b() as u16 + q.color.b() as u16) as u8 / 2,
-            (p.color.a() as u16 + q.color.a() as u16) as u8 / 2,
+            ((u16::from(p.color.r()) + u16::from(q.color.r())) / 2) as u8,
+            ((u16::from(p.color.g()) + u16::from(q.color.g())) / 2) as u8,
+            ((u16::from(p.color.b()) + u16::from(q.color.b())) / 2) as u8,
+            ((u16::from(p.color.a()) + u16::from(q.color.a())) / 2) as u8,
         ),
     };
     let ab = mix(a, b);
