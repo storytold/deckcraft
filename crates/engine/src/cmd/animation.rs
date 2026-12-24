@@ -26,7 +26,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Animation",
             ["Animations", "Advanced Animation"],
             None,
-            "{effect, class?, option?, path?: [[x,y],…] or OOXML string, closed?: bool, start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, ids?} → {count, path?}",
+            "{effect, class?, option?, path?: [[x,y],…] or OOXML string, closed?: bool, start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, smoothStart?: number (0–1), smoothEnd?: number (0–1), bounceEnd?: number (0–1), ids?} → {count, path?}",
             has_selection,
             add
         ),
@@ -37,7 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Timing",
             ["Animations", "Timing"],
             None,
-            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id | null}",
+            "{index? (else selected shapes), start?: onClick|withPrevious|afterPrevious, duration?: ms, delay?: ms, repeat?: n, rewind?: bool, trigger?: shape id | null, smoothStart?: number (0–1), smoothEnd?: number (0–1), bounceEnd?: number (0–1)}",
             has_slide,
             timing
         ),
@@ -56,8 +56,8 @@ pub fn specs() -> Vec<CommandSpec> {
             "Animation Painter",
             ["Animations", "Advanced Animation"],
             Some("Alt+Shift+C"),
-            "{sticky?: bool, id?}",
-            has_selection,
+            "{sticky?: bool, on?: bool, id?}",
+            painter_enabled,
             painter_pick
         ),
         cmd!("animation.painterApply", "Apply Animation", [], Some("Alt+Shift+V"), "{ids?}", has_selection, painter_apply),
@@ -314,9 +314,20 @@ fn slide_extent(s: &mut Session) -> Result<(f64, f64)> {
     Ok((size.width, size.height))
 }
 
+fn easing_fraction(p: &Value, key: &str, cmd: &str) -> Result<Option<f64>> {
+    p.get(key)
+        .map(|value| value.as_f64().filter(|v| (0.0..=1.0).contains(v)).ok_or_else(|| bad(cmd, format!("`{key}` must be a number between 0 and 1"))))
+        .transpose()
+}
+
 fn add(s: &mut Session, p: &Value) -> Result<Value> {
     let ids = targets(s, p)?;
-    let a = build(p, slide_extent(s)?)?;
+    let a = Animation {
+        smooth_start: easing_fraction(p, "smoothStart", "animation.add")?.unwrap_or_default(),
+        smooth_end: easing_fraction(p, "smoothEnd", "animation.add")?.unwrap_or_default(),
+        bounce_end: easing_fraction(p, "bounceEnd", "animation.add")?.unwrap_or_default(),
+        ..build(p, slide_extent(s)?)?
+    };
     let path = a.path.clone();
     s.edit(|doc, sel| {
         let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).ok_or_else(|| bad("animation.add", "no slide"))?);
@@ -393,6 +404,9 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
     let repeat = p.get("repeat").and_then(Value::as_u64).map(|v| v.min(u32::MAX as u64) as u32);
     let rewind = bool_param(p, "rewind");
     let trigger = p.get("trigger").map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()).map(deckcraft_model::ShapeId));
+    let smooth_start = easing_fraction(p, "smoothStart", "animation.timing")?;
+    let smooth_end = easing_fraction(p, "smoothEnd", "animation.timing")?;
+    let bounce_end = easing_fraction(p, "bounceEnd", "animation.timing")?;
     each_target(s, p, |a| {
         if let Some(x) = start {
             a.start = x;
@@ -412,17 +426,31 @@ fn timing(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(t) = trigger {
             a.trigger = t;
         }
+        if let Some(x) = smooth_start {
+            a.smooth_start = x;
+        }
+        if let Some(x) = smooth_end {
+            a.smooth_end = x;
+        }
+        if let Some(x) = bounce_end {
+            a.bounce_end = x;
+        }
     })
 }
 
 fn options(s: &mut Session, p: &Value) -> Result<Value> {
     let option = str_param(p, "option").map(String::from);
-    let build_mode = str_param(p, "textBuild").map(|b| match b {
-        "byParagraph" => TextBuild::ByParagraph,
-        "byWord" => TextBuild::ByWord,
-        "byLetter" => TextBuild::ByLetter,
-        _ => TextBuild::AsOne,
-    });
+    let build_mode = p
+        .get("textBuild")
+        .filter(|v| !v.is_null())
+        .map(|v| match v.as_str() {
+            Some("asOne") => Ok(TextBuild::AsOne),
+            Some("byParagraph") => Ok(TextBuild::ByParagraph),
+            Some("byWord") => Ok(TextBuild::ByWord),
+            Some("byLetter") => Ok(TextBuild::ByLetter),
+            _ => Err(bad("animation.options", format!("`textBuild` must be asOne, byParagraph, byWord or byLetter, not {v}"))),
+        })
+        .transpose()?;
     let path = path_param(p, slide_extent(s)?)?;
     each_target(s, p, |a| {
         if let (Some(path), AnimClass::Path) = (&path, a.class) {
@@ -450,6 +478,9 @@ fn clear(s: &mut Session, p: &Value) -> Result<Value> {
         Some(i) => i,
         None => s.doc()?.selection.slide,
     };
+    if i >= s.doc()?.doc.slides.len() {
+        return Err(bad("animation.clear", "no such slide"));
+    }
     s.edit(|doc, _| {
         if let Some(sl) = doc.slides.get_mut(i) {
             Arc::make_mut(sl).animations.clear();
@@ -470,7 +501,15 @@ fn get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(serde_json::to_value(&sl.animations).unwrap_or_default())
 }
 
+fn painter_enabled(s: &Session) -> std::result::Result<(), String> {
+    if s.anim_painter.is_some() { Ok(()) } else { has_selection(s) }
+}
+
 fn painter_pick(s: &mut Session, p: &Value) -> Result<Value> {
+    if p.get("on").and_then(Value::as_bool) == Some(false) {
+        s.anim_painter = None;
+        return Ok(json!({"armed": false}));
+    }
     let st = s.doc()?;
     let id = id_param(p, "id", "animation.painter")?
         .or_else(|| st.selection.shapes.first().copied())
@@ -543,6 +582,53 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn add_and_timing_set_animation_easing_without_resetting_omitted_values() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        s.execute("animation.add", &json!({"effect": "float", "ids": [id], "smoothStart": 0.25, "smoothEnd": 0.5, "bounceEnd": 0.1})).unwrap();
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(anims[0]["smoothStart"], 0.25);
+        assert_eq!(anims[0]["smoothEnd"], 0.5);
+        assert_eq!(anims[0]["bounceEnd"], 0.1);
+
+        s.execute("animation.timing", &json!({"index": 0, "smoothEnd": 0, "bounceEnd": 0.75})).unwrap();
+        assert!(s.execute("animation.timing", &json!({"index": 0, "smoothStart": 0.5, "bounceEnd": 1.1})).is_err());
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(anims[0]["smoothStart"], 0.25);
+        assert_eq!(anims[0]["smoothEnd"], 0.0);
+        assert_eq!(anims[0]["bounceEnd"], 0.75);
+
+        let bytes = deckcraft_pptx::export(&s.doc().unwrap().doc).unwrap();
+        let reopened = deckcraft_pptx::import(&bytes).unwrap();
+        let effect = &reopened.slides[0].animations[0];
+        assert_eq!((effect.smooth_start, effect.smooth_end, effect.bounce_end), (0.25, 0.0, 0.75));
+    }
+
+    #[test]
+    fn an_armed_animation_painter_can_disarm_without_a_source_but_cannot_rearm() -> crate::Result<()> {
+        let mut s = Session::with_new();
+        let source = s.execute("shape.insert", &json!({"preset": "rect"}))?["id"].clone();
+        s.execute("animation.add", &json!({"effect": "fade"}))?;
+        s.execute("animation.painter", &json!({"sticky": true}))?;
+        s.select(|_, sel| {
+            sel.shapes.clear();
+            sel.text = None;
+        })?;
+        assert!(s.execute("animation.painter", &json!({})).is_err());
+        assert!(s.anim_painter.is_some());
+        s.execute("animation.painter", &json!({"on": false, "id": "invalid"}))?;
+        assert!(s.anim_painter.is_none(), "disarming precedes even explicit source validation");
+        assert!(s.execute("animation.painter", &json!({})).is_err());
+        s.execute("animation.painter", &json!({"id": source}))?;
+        assert!(s.anim_painter.is_some(), "an explicit animated source needs no selection");
+        s.execute("animation.painter", &json!({"on": false}))?;
+        s.execute("animation.clear", &json!({}))?;
+        assert!(s.execute("animation.painter", &json!({"id": source})).is_err());
+        assert!(s.anim_painter.is_none());
+        Ok(())
+    }
 
     #[test]
     fn clear_rejects_invalid_index() {
@@ -721,6 +807,22 @@ mod tests {
 
     fn shape(s: &mut Session) -> u64 {
         s.execute("shape.insert", &json!({"preset": "ellipse", "rect": [100.0, 400.0, 20.0, 20.0]})).unwrap().get("id").unwrap().as_u64().unwrap()
+    }
+
+    #[test]
+    fn an_unknown_text_build_is_refused_and_keeps_the_current_one() {
+        let mut s = Session::with_new();
+        let id = shape(&mut s);
+        s.execute("animation.add", &json!({"effect": "fade", "ids": [id]})).unwrap();
+        s.execute("animation.options", &json!({"index": 0, "textBuild": "byParagraph"})).unwrap();
+        for value in [json!("byParagrah"), json!(1)] {
+            assert!(s.execute("animation.options", &json!({"index": 0, "textBuild": value})).is_err());
+            let anims = s.execute("animation.get", &json!({})).unwrap();
+            assert_eq!(anims[0]["textBuild"], "byParagraph");
+        }
+        s.execute("animation.options", &json!({"index": 0, "textBuild": "asOne"})).unwrap();
+        let anims = s.execute("animation.get", &json!({})).unwrap();
+        assert_eq!(anims[0]["textBuild"], "asOne");
     }
 
     /// #1576: points in slide points, as offsets from the shape, become the slide-fraction path.

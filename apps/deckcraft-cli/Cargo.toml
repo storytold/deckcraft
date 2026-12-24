@@ -14,9 +14,15 @@ name = "deckcraft-cli"
 path = "src/main.rs"
 
 [dependencies]
+craft = { workspace = true, features = ["automation", "font-catalog"] }
 deckcraft-engine = { workspace = true }
 deckcraft-mcp = { workspace = true }
 serde_json = { workspace = true }
+
+# Plain `mcp`: the agent settings (the shared `../deckcraft/src/agent_settings.rs`) and the desktop app to start
+# while DeckCraft is closed.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+craft = { workspace = true, features = ["automation", "automation-agents", "font-catalog"] }
 
 [dev-dependencies]
 zip = { workspace = true }

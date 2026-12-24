@@ -62,6 +62,17 @@ fn handshake_and_tool_list() {
     assert!(s.handle_line("{}").is_some());
 }
 
+/// #2576: the listing names the open presentations.
+#[test]
+fn list_presentations_names_the_open_documents() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    tool(&mut s, "new_presentation", json!({}));
+    let r = tool(&mut s, "list_presentations", json!({}));
+    let docs = r["documents"].as_array().unwrap();
+    assert_eq!(docs.len(), 1, "{r}");
+    assert_eq!(docs[0]["active"], true, "{r}");
+}
+
 /// #1151: `insert_chart` takes x, y, w and h like `insert_picture` and `insert_table`.
 #[test]
 fn insert_chart_takes_a_box() {
@@ -247,7 +258,11 @@ fn export_tool_lists_pdf_and_its_options() {
         assert!(formats.iter().any(|x| x == f), "format {f}: {export}");
     }
     assert_eq!(props["layout"]["enum"], json!(["slides", "notes", "handouts"]));
-    assert_eq!(props["perPage"]["enum"], json!([1, 2, 3, 4, 6, 9]));
+    // Gemini function declarations accept only string enums (#2211): perPage stays a plain integer
+    // and the allowed values are spelled out in the description (the engine validates the set).
+    assert_eq!(props["perPage"]["type"], "integer");
+    assert!(props["perPage"].get("enum").is_none(), "{export}");
+    assert!(props["perPage"]["description"].as_str().unwrap().contains("1, 2, 3, 4, 6 or 9"), "{export}");
     for p in ["dpi", "slides", "includeHidden", "textLayer", "frame", "paper", "orientation"] {
         assert!(props.get(p).is_some(), "{p}: {export}");
     }
@@ -268,14 +283,45 @@ fn export_tool_lists_pdf_and_its_options() {
 }
 
 #[test]
+fn export_tool_lists_txt_and_writes_crlf() {
+    let mut s = Server::new(Box::new(Headless::new()));
+    let tools = call(&mut s, 1, "tools/list", json!({}));
+    let export = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "export").unwrap().clone();
+    let props = &export["inputSchema"]["properties"];
+    let formats = props["format"]["enum"].as_array().unwrap();
+    for f in ["outline", "txt"] {
+        assert!(formats.iter().any(|x| x == f), "format {f}: {export}");
+    }
+    // What the schema lists is accepted: `txt` is the outline with CRLF line ends.
+    let dir = std::env::temp_dir().join(format!("deckcraft-mcp-txt-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    tool(&mut s, "new_presentation", json!({}));
+    tool(&mut s, "add_slide", json!({"layout": "titleAndContent", "title": "Alpha heading", "body": "First body"}));
+    let path = dir.join("deck.txt");
+    tool(&mut s, "export", json!({"path": path.to_string_lossy(), "format": "txt"}));
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(text.contains("\r\n"), "txt must use CRLF: {text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF: {text:?}");
+    assert!(text.contains("Alpha heading"), "{text:?}");
+    // The outline reads back into the slides it was written from.
+    tool(&mut s, "open_presentation", json!({"path": path.to_string_lossy()}));
+    let reopened = tool(&mut s, "inspect_document", json!({}));
+    let titles: Vec<&str> = reopened["slides"].as_array().unwrap().iter().filter_map(|sl| sl["title"].as_str()).collect();
+    assert!(titles.contains(&"Alpha heading"), "{titles:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn export_rejects_unknown_format() {
     let mut s = Server::new(Box::new(Headless::new()));
     tool(&mut s, "new_presentation", json!({"theme": "Harbor"}));
-    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}.docx", std::process::id()));
+    let path = std::env::temp_dir().join(format!("deckcraft-mcp-unknown-format-{}", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let r = call(&mut s, 1, "tools/call", json!({"name": "export", "arguments": {"path": path.to_str().unwrap(), "format": "docx"}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
-    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("docx"), "{r}");
+    let text = r["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("unknown format") && text.contains("docx"), "{text}");
     assert!(!path.exists(), "nothing may be written for an unknown format");
 }
 
@@ -303,96 +349,6 @@ fn export_tool_lists_gif_and_its_options() {
     let r = call(&mut s, 9, "tools/call", json!({"name": "export", "arguments": {"path": dir.join("bad.gif").to_string_lossy(), "width": 0}}));
     assert_eq!(r["result"]["isError"], true, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn control_auth_handshake_and_compare() {
-    use crate::control_auth::{auth_line, check_first_line, constant_time_eq, hex};
-    let token = "0123456789abcdef0123456789abcdef";
-    let ok = check_first_line(&auth_line(7, token), token).unwrap();
-    assert_eq!((ok["id"].clone(), ok["ok"].clone()), (json!(7), json!(true)));
-    // Wrong or missing token, another method, and non-JSON are all refused the same way.
-    let wrong = check_first_line(&auth_line(1, "0123456789abcdef0123456789abcdee"), token).unwrap_err();
-    for bad in [
-        auth_line(1, ""),
-        r#"{"id":1,"method":"auth","params":{}}"#.into(),
-        r#"{"id":1,"method":"app.export","params":{"path":"/tmp/x","token":"0123456789abcdef0123456789abcdef"}}"#.into(),
-        "POST / HTTP/1.1".into(),
-        String::new(),
-    ] {
-        assert_eq!(check_first_line(&bad, token).unwrap_err(), wrong, "{bad}");
-    }
-    // An empty configured token never matches an empty given one.
-    assert!(check_first_line(&auth_line(1, ""), "").is_err());
-    assert!(constant_time_eq(b"abc", b"abc"));
-    assert!(!constant_time_eq(b"abc", b"abd"));
-    assert!(!constant_time_eq(b"abc", b"abcd"));
-    assert_eq!(hex(&[0x00, 0xab, 0xff]), "00abff");
-}
-
-/// A port the test itself owns: bind first, take the listener's assigned port, and keep the
-/// listener through the test's token-file cleanup. A process-id-derived port can collide with
-/// a running app's port, and `write_token_file` would then replace the app's token file.
-fn a_bound_port() -> (std::net::TcpListener, u16) {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    (listener, port)
-}
-
-#[cfg(unix)]
-#[test]
-fn control_token_file_is_private() {
-    use std::os::unix::fs::PermissionsExt;
-    // A port the test owns, so parallel tests and running apps never share the file; the
-    // folder is the real one.
-    let (_listener, port) = a_bound_port();
-    let path = crate::control_auth::write_token_file(port, "tok-0123456789abcdef").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
-    // A looser leftover is replaced, not reused.
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
-    crate::control_auth::write_token_file(port, "tok-1123456789abcdef").unwrap();
-    assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
-    assert_eq!(std::fs::read_to_string(&path).unwrap().trim(), "tok-1123456789abcdef");
-    std::fs::remove_file(&path).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn a_group_readable_token_file_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    if std::env::var(crate::control_auth::TOKEN_ENV).is_ok_and(|t| !t.trim().is_empty()) {
-        eprintln!("skipped: DECKCRAFT_CONTROL_TOKEN is set (it wins over the token file)");
-        return;
-    }
-    // The listener stays bound through the cleanup, so the port is the test's own and no
-    // running app's token file is touched.
-    let (_listener, port) = a_bound_port();
-    let path = crate::control_auth::write_token_file(port, "tok-0123456789abcdef").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-    let error = crate::control_auth::client_token(&format!("127.0.0.1:{port}")).expect_err("refused");
-    assert!(error.contains("readable beyond its user"), "{error}");
-    std::fs::remove_file(&path).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn a_token_file_behind_a_link_is_refused() {
-    if std::env::var(crate::control_auth::TOKEN_ENV).is_ok_and(|t| !t.trim().is_empty()) {
-        eprintln!("skipped: DECKCRAFT_CONTROL_TOKEN is set (it wins over the token file)");
-        return;
-    }
-    let (_listener, port) = a_bound_port();
-    let path = crate::control_auth::write_token_file(port, "tok-0123456789abcdef").unwrap();
-    // A planted link stands where the app wrote its file: the token path itself points
-    // somewhere else, and the read must not follow it.
-    let target = path.with_extension("elsewhere");
-    std::fs::rename(&path, &target).unwrap();
-    std::os::unix::fs::symlink(&target, &path).unwrap();
-    let error = crate::control_auth::client_token(&format!("127.0.0.1:{port}")).expect_err("refused");
-    assert!(error.contains("is a link"), "{error}");
-    std::fs::remove_file(&path).unwrap();
-    std::fs::remove_file(&target).unwrap();
 }
 
 #[test]

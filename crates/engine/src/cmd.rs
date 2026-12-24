@@ -297,6 +297,16 @@ pub fn parse_params(doc: &str) -> std::result::Result<Vec<Param<'_>>, String> {
 /// growing would duplicate ids (#407).
 pub(crate) const NO_ID_SPACE: &str = "the presentation has used every object id and can hold no more";
 
+/// A style command whose keys are all optional is refused when it is given none of them, rather
+/// than answering `changed` for a call that sets nothing.
+pub(crate) fn require_any(p: &Value, cmd: &str, keys: &[&str]) -> Result<()> {
+    if keys.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        return Ok(());
+    }
+    let (last, rest) = keys.split_last().map_or(("", &[][..]), |(l, r)| (*l, r));
+    Err(bad(cmd, format!("`{cmd}` was given nothing to set: pass {} or {last}", rest.join(", "))))
+}
+
 pub(crate) fn bad(cmd: &str, msg: impl Into<String>) -> EngineError {
     EngineError::BadParams { cmd: cmd.into(), msg: msg.into() }
 }
@@ -371,17 +381,47 @@ pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
     Ok(s.doc()?.selection.shapes.clone())
 }
 
+/// The shape tree an ID-targeted command edits. An explicit slide is scoped to that slide's
+/// shape tree and never changes the session's visible slide or selection. Only the commands in
+/// [`SLIDE_TARGETED`] read `slide` as the slide to edit; for any other command `slide` means
+/// something else (a link's destination, say) and the active selection is used.
+pub(crate) fn target_selection(s: &Session, p: &Value, cmd: &str) -> Result<crate::Selection> {
+    const SLIDE_TARGETED: [&str; 5] = ["text.set", "shape.move", "shape.setBounds", "shape.fill", "format.painterApply"];
+    let st = s.doc()?;
+    if !SLIDE_TARGETED.contains(&cmd) {
+        return Ok(st.selection.clone());
+    }
+    let Some(slide) = opt_usize_param(p, "slide", cmd)? else { return Ok(st.selection.clone()) };
+    let has_id = id_param(p, "id", cmd)?.is_some();
+    let has_ids = p.get("ids").and_then(Value::as_array).is_some_and(|ids| !ids.is_empty());
+    if !has_id && !has_ids {
+        return Err(bad(cmd, "`slide` requires `id` or non-empty `ids`"));
+    }
+    if slide >= st.doc.slides.len() {
+        return Err(bad(cmd, format!("no slide {slide}")));
+    }
+    let mut selection = st.selection.clone();
+    selection.slide = slide;
+    selection.target = crate::Target::Slides;
+    Ok(selection)
+}
+
 pub(crate) fn ok() -> Result<Value> {
     Ok(Value::Null)
 }
 
 /// Parse a colour param: `"#RRGGBB"`, `"accent1"`…, or `{"scheme":"accent2","lumMod":75000}`.
 /// A preset or system colour keeps its base: `{"preset":"red"}`,
-/// `{"system":"windowText","last":"#000000"}`.
+/// `{"system":"windowText","last":"#000000"}`. `"mods"` lists transforms in order:
+/// `{"preset":"red","mods":[{"op":"inv"},{"op":"inv"}]}`. A list longer than [`MAX_COLOR_MODS`]
+/// makes the color invalid.
 pub(crate) fn color_param(p: &Value, key: &str) -> Option<deckcraft_model::ColorRef> {
     let v = p.get(key)?;
     color_value(v)
 }
+
+/// Most transforms a color param's `"mods"` list may hold.
+pub(crate) const MAX_COLOR_MODS: usize = 256;
 
 pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
     use deckcraft_model::ColorRef;
@@ -413,8 +453,22 @@ pub(crate) fn color_value(v: &Value) -> Option<deckcraft_model::ColorRef> {
                 ColorRef::rgb(deckcraft_color::Rgba::from_hex(o.get("rgb").and_then(Value::as_str)?)?)
             };
             for (k, val) in o {
-                if let Some(t) = deckcraft_color::ColorTransform::from_xml(k, val.as_i64().and_then(|x| i32::try_from(x).ok())) {
-                    c.mods.push(t);
+                let n = val.as_i64().and_then(|x| i32::try_from(x).ok());
+                if let Some(t) = deckcraft_color::ColorTransform::from_xml(k, n) {
+                    // A value-bearing transform without a usable integer is skipped, not zeroed.
+                    if n.is_some() || t.value().is_none() {
+                        c.mods.push(t);
+                    }
+                }
+            }
+            // `mods` lists transforms in order, repeats included: `[{"op":"inv"},{"op":"lumMod","val":50000}]`.
+            if let Some(list) = o.get("mods") {
+                let list = list.as_array()?;
+                if list.len() > MAX_COLOR_MODS {
+                    return None;
+                }
+                for m in list {
+                    c.mods.push(<deckcraft_color::ColorTransform as serde::Deserialize>::deserialize(m).ok()?);
                 }
             }
             Some(c)
@@ -475,6 +529,16 @@ fn ctx_xfrm(doc: &deckcraft_model::Presentation, sel: &crate::Selection, shape: 
 
 /// Run `f` on each target shape (copy-on-write), materialising inherited boxes first.
 pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
+    edit_shapes_inner(s, p, cmd, false, f)
+}
+
+fn edit_shapes_inner(
+    s: &mut Session,
+    p: &Value,
+    cmd: &str,
+    reroute_target: bool,
+    f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>,
+) -> Result<Value> {
     let mut ids = targets(s, p)?;
     if ids.is_empty() {
         return Err(bad(cmd, "no shapes selected"));
@@ -482,14 +546,15 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
     // A shape named twice is edited once.
     let mut seen = std::collections::HashSet::new();
     ids.retain(|id| seen.insert(*id));
-    s.edit(|doc, sel| {
+    let target = target_selection(s, p, cmd)?;
+    s.edit_with_reroute_selection(reroute_target.then_some(&target), |doc, _sel| {
         // The boxes are read from the shapes in place: no copy of a shape (and its text) per id.
         let boxes: std::collections::HashMap<ShapeId, Xfrm> = ids
             .iter()
-            .filter_map(|id| current_shapes(doc, sel).and_then(|v| deckcraft_model::find_shape(v, *id)))
-            .map(|sh| (sh.id, xfrm_of(doc, sel, sh)))
+            .filter_map(|id| current_shapes(doc, &target).and_then(|v| deckcraft_model::find_shape(v, *id)))
+            .map(|sh| (sh.id, xfrm_of(doc, &target, sh)))
             .collect();
-        let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| bad(cmd, "no slide"))?;
+        let shapes = crate::shapes_mut(doc, &target).ok_or_else(|| bad(cmd, "no slide"))?;
         let mut n = 0;
         for id in &ids {
             if let Some(sh) = deckcraft_model::find_shape_mut(shapes, *id) {
@@ -511,12 +576,15 @@ pub(crate) fn edit_shapes(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut
 /// locked targets are left out, and when every target is locked nothing changes.
 pub(crate) fn edit_geometry(s: &mut Session, p: &Value, cmd: &str, f: impl Fn(&mut deckcraft_model::Shape) -> Result<()>) -> Result<Value> {
     let ids = targets(s, p)?;
+    let target = target_selection(s, p, cmd)?;
     let st = s.doc()?;
-    let free: Vec<u32> = ids.iter().filter(|id| !st.shape(**id).is_some_and(|x| x.locked)).map(|id| id.0).collect();
+    let shapes = current_shapes(&st.doc, &target);
+    let free: Vec<u32> =
+        ids.iter().filter(|id| !shapes.and_then(|v| deckcraft_model::find_shape(v, **id)).is_some_and(|x| x.locked)).map(|id| id.0).collect();
     if !ids.is_empty() && free.is_empty() {
         return Err(bad(cmd, "the object is locked"));
     }
-    edit_shapes(s, &with_param(p, "ids", Value::from(free)), cmd, f)
+    edit_shapes_inner(s, &with_param(p, "ids", Value::from(free)), cmd, true, f)
 }
 
 pub(crate) fn current_shapes<'a>(doc: &'a deckcraft_model::Presentation, sel: &crate::Selection) -> Option<&'a Vec<deckcraft_model::Shape>> {
@@ -547,6 +615,10 @@ pub(crate) fn current_names(doc: &deckcraft_model::Presentation, sel: &crate::Se
 /// A name ending in `?` is optional. Text after `→` is the result, not an input.
 pub fn needs_arguments(params: &str) -> bool {
     let input = params.split('→').next().unwrap_or(params);
+    // Every key optional, but the command refuses a call that gives none of them.
+    if input.contains("(at least one key)") {
+        return true;
+    }
     let Some(start) = input.find('{') else { return false };
     let inside = input.get(start + 1..).unwrap_or("");
     let inside = inside.split('}').next().unwrap_or(inside);
@@ -744,6 +816,16 @@ mod tests {
     }
 
     #[test]
+    fn a_non_integer_colour_transform_is_skipped_not_zeroed() {
+        for bad in [serde_json::json!("75000"), serde_json::json!(75000.0), serde_json::json!(0.75), serde_json::json!(3_000_000_000i64)] {
+            let c = color_value(&serde_json::json!({"scheme": "accent1", "lumMod": bad})).unwrap();
+            assert!(c.mods.is_empty(), "{bad}: {:?}", c.mods);
+        }
+        let c = color_value(&serde_json::json!({"scheme": "accent1", "lumMod": 75000})).unwrap();
+        assert_eq!(c.mods, vec![deckcraft_color::ColorTransform::LumMod(75000)]);
+    }
+
+    #[test]
     fn the_palette_skips_a_command_that_needs_a_value() {
         assert!(needs_arguments("{path}"));
         assert!(needs_arguments("{path, format: png|jpeg|pptx, slide?: index}"));
@@ -752,6 +834,7 @@ mod tests {
         assert!(needs_arguments("{axis: horizontal|vertical, ids?}"));
         assert!(needs_arguments("{percent}"));
         assert!(!needs_arguments("{}"));
+        assert!(needs_arguments("{left?: pt, top?: pt} (at least one key)"));
         assert!(!needs_arguments("{on?: bool}"));
         assert!(!needs_arguments("{theme?: name, size?: [w,h] pt, blank?: bool}"));
         assert!(!needs_arguments("{uid?: one entry, else all}"));
@@ -783,5 +866,40 @@ mod tests {
             assert!(color_value(&json!({"preset": name})).is_some(), "{name}");
         }
         assert!(color_value(&json!({"system": "3dDkShadow", "last": "#000000"})).is_some());
+        let listed = color_value(&json!({"preset": "red", "mods": [{"op": "inv"}, {"op": "lumOff", "val": 20_000}, {"op": "inv"}]}));
+        let mods = vec![ColorTransform::Inv, ColorTransform::LumOff(20_000), ColorTransform::Inv];
+        assert_eq!(listed, Some(ColorRef { base: ColorBase::Preset { name: "red".into() }, mods }));
+        assert_eq!(color_value(&json!({"preset": "red", "mods": [{"op": "notATransform"}]})), None);
+    }
+
+    #[test]
+    fn color_mods_lists_follow_keyed_transforms() {
+        use deckcraft_color::{ColorTransform, SchemeSlot};
+        use deckcraft_model::{ColorBase, ColorRef};
+        use serde_json::json;
+        let red = ColorRef { base: ColorBase::Preset { name: "red".into() }, mods: vec![] };
+        assert_eq!(color_value(&json!({"preset": "red", "mods": []})), Some(red.clone()), "an empty list adds no transforms");
+        let two = color_value(&json!({"preset": "red", "mods": [{"op": "lumMod", "val": 75_000}, {"op": "lumOff", "val": 10_000}]}));
+        assert_eq!(two, Some(red.with(ColorTransform::LumMod(75_000)).with(ColorTransform::LumOff(10_000))));
+        // The keyed `lumMod` comes first, then the list in order.
+        let both =
+            color_value(&json!({"scheme": "accent2", "lumMod": 75_000, "mods": [{"op": "lumOff", "val": 10_000}, {"op": "lumMod", "val": 50_000}]}));
+        let want = ColorRef::scheme(SchemeSlot::Accent2)
+            .with(ColorTransform::LumMod(75_000))
+            .with(ColorTransform::LumOff(10_000))
+            .with(ColorTransform::LumMod(50_000));
+        assert_eq!(both, Some(want));
+        // An unknown op anywhere in the list, or a `mods` value that is not a list, makes the color invalid.
+        assert_eq!(color_value(&json!({"scheme": "accent2", "lumMod": 75_000, "mods": [{"op": "lumOff", "val": 10_000}, {"op": "sparkle"}]})), None);
+        assert_eq!(color_value(&json!({"preset": "red", "mods": {"op": "inv"}})), None);
+    }
+
+    #[test]
+    fn color_mods_lists_longer_than_the_cap_are_invalid() {
+        use deckcraft_color::ColorTransform;
+        use serde_json::json;
+        let at_cap = color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS]}));
+        assert_eq!(at_cap.map(|c| c.mods), Some(vec![ColorTransform::Inv; MAX_COLOR_MODS]));
+        assert_eq!(color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS + 1]})), None);
     }
 }
