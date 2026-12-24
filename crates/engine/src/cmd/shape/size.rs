@@ -161,11 +161,30 @@ pub(super) fn size_position(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(Value::Null);
     }
     edit_geometry(s, p, SIZE_POS, |sh| {
+        let framed = holds_table_or_chart(sh);
         if let Some(x) = sh.xfrm.as_mut() {
-            apply_size(x, spec);
+            let mut next = *x;
+            apply_size(&mut next, spec);
+            // The dialog sends the rotation back unchanged, so only a new angle is refused.
+            if framed && next.rot != norm_deg(x.rot) && next.rot != 0.0 {
+                return Err(bad(SIZE_POS, NO_TURN));
+            }
+            *x = next;
         }
         Ok(())
     })
+}
+
+pub(crate) const NO_TURN: &str = "a table or chart cannot be rotated or flipped";
+
+/// A .pptx file keeps no rotation or flip for a table or chart. A group counts too: ungrouping
+/// would hand its rotation or flip to them.
+pub(crate) fn holds_table_or_chart(sh: &deckcraft_model::Shape) -> bool {
+    let mut found = false;
+    deckcraft_model::walk(std::slice::from_ref(sh), &mut |x, _| {
+        found |= matches!(x.kind, deckcraft_model::ShapeKind::Table(_) | deckcraft_model::ShapeKind::Chart(_));
+    });
+    found
 }
 
 pub(super) fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
@@ -175,17 +194,38 @@ pub(super) fn rotate(s: &mut Session, p: &Value) -> Result<Value> {
         s.commit_named("Rotation");
         return Ok(json!({}));
     }
+    let mut started = false;
     if p.get("gesture").and_then(Value::as_str) == Some("move") {
+        let open = s.active().is_some_and(|st| st.interaction.is_some());
         s.begin("Rotation");
+        started = !open && s.active().is_some_and(|st| st.interaction.is_some());
     }
     let (abs, by) = (f64_param(p, "deg"), f64_param(p, "by"));
-    edit_geometry(s, p, "shape.rotate", |sh| {
+    let out = edit_geometry(s, p, "shape.rotate", |sh| {
+        let framed = holds_table_or_chart(sh);
         if let Some(x) = sh.xfrm.as_mut() {
             let r = abs.unwrap_or(x.rot) + by.unwrap_or(0.0);
-            x.rot = ((r % 360.0) + 360.0) % 360.0;
+            let r = norm_turn(r);
+            // The stored angle may be unnormalized (or lose bits in the sum above), so compare normalized.
+            if framed && r != norm_turn(x.rot) && r != 0.0 {
+                return Err(bad("shape.rotate", NO_TURN));
+            }
+            x.rot = r;
         }
         Ok(())
-    })
+    });
+    // A refused gesture step leaves no interaction behind to own a later, unrelated edit's undo.
+    if out.is_err()
+        && started
+        && let Some(st) = s.active_mut()
+    {
+        st.interaction = None;
+    }
+    out
+}
+
+fn norm_turn(r: f64) -> f64 {
+    ((r % 360.0) + 360.0) % 360.0
 }
 
 pub(super) fn flip(s: &mut Session, p: &Value) -> Result<Value> {
@@ -197,6 +237,9 @@ pub(super) fn flip(s: &mut Session, p: &Value) -> Result<Value> {
         deckcraft_model::walk(std::slice::from_ref(&*sh), &mut |x, _| graphic |= x.diagram.is_some());
         if graphic {
             return Err(bad("shape.flip", "Flip is not available for a Diagram graphic; use `smartArt.layout` to change how it is laid out"));
+        }
+        if holds_table_or_chart(sh) {
+            return Err(bad("shape.flip", NO_TURN));
         }
         if let Some(x) = sh.xfrm.as_mut() {
             if v {
@@ -216,6 +259,7 @@ mod size_position_tests {
     use serde_json::json;
 
     use crate::Session;
+    use crate::tools::{Mods, PointerEvent, PointerKind, box_handles};
 
     fn deck() -> (Session, u32) {
         let mut s = Session::with_new();
@@ -232,6 +276,87 @@ mod size_position_tests {
 
     fn undos(s: &Session) -> usize {
         s.doc().unwrap().history.undo.len()
+    }
+
+    #[test]
+    fn tables_and_charts_refuse_rotation_and_flip() {
+        for (cmd, params) in [("insert.table", json!({"rows": 2, "cols": 2})), ("insert.chart", json!({"type": "column"}))] {
+            let (mut s, rect) = deck();
+            let id = s.execute(cmd, &params).unwrap()["id"].as_u64().unwrap() as u32;
+            let refused = |s: &mut Session, target: u32| {
+                let before = geom(s, target);
+                let n = undos(s);
+                for (edit, p) in [
+                    ("shape.rotate", json!({"ids": [target], "deg": 30})),
+                    ("shape.rotate", json!({"ids": [target], "by": 90})),
+                    ("shape.flip", json!({"ids": [target]})),
+                    ("shape.sizePosition", json!({"ids": [target], "rot": 30})),
+                ] {
+                    let err = s.execute(edit, &p).unwrap_err().to_string();
+                    assert!(err.contains("cannot be rotated or flipped"), "{edit}: {err}");
+                    assert_eq!(geom(s, target), before);
+                    assert_eq!(undos(s), n);
+                }
+            };
+            refused(&mut s, id);
+            // The dialog sends the current rotation along with a new position.
+            s.execute("shape.sizePosition", &json!({"ids": [id], "x": 12.0, "rot": 0.0})).unwrap();
+            assert_eq!(geom(&mut s, id).0, 12.0);
+            let group = s.execute("arrange.group", &json!({"ids": [rect, id]})).unwrap()["id"].as_u64().unwrap() as u32;
+            refused(&mut s, group);
+        }
+    }
+
+    #[test]
+    fn refused_rotation_leaves_no_interaction_and_keeps_the_stored_angle_allowed() {
+        for (cmd, params) in [("insert.table", json!({"rows": 2, "cols": 2})), ("insert.chart", json!({"type": "column"}))] {
+            let (mut s, rect) = deck();
+            let id = s.execute(cmd, &params).unwrap()["id"].as_u64().unwrap() as u32;
+            let err = s.execute("shape.rotate", &json!({"ids": [id], "by": 30, "gesture": "move"})).unwrap_err().to_string();
+            assert!(err.contains("cannot be rotated or flipped"), "{cmd}: {err}");
+            assert!(s.doc().unwrap().interaction.is_none(), "{cmd}");
+            // An interaction that was already open stays open.
+            s.begin("Move");
+            s.execute("shape.rotate", &json!({"ids": [id], "by": 30, "gesture": "move"})).unwrap_err();
+            assert_eq!(s.doc().unwrap().interaction.as_ref().unwrap().label, "Move");
+            s.cancel_drag();
+            // A stored angle that a file may hold stays allowed when it is sent back.
+            s.edit(|doc, sel| {
+                let slide = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+                deckcraft_model::find_shape_mut(&mut slide.shapes, deckcraft_model::ShapeId(id)).unwrap().xfrm.as_mut().unwrap().rot = 0.1;
+                Ok(())
+            })
+            .unwrap();
+            s.execute("shape.sizePosition", &json!({"ids": [id], "x": 13.0, "rot": 0.1})).unwrap();
+            s.execute("shape.rotate", &json!({"ids": [id], "deg": 0.1})).unwrap();
+            let _ = rect;
+        }
+    }
+
+    #[test]
+    fn dragging_handles_neither_rotates_nor_flips_tables_and_charts() {
+        for (cmd, params) in [("insert.table", json!({"rows": 2, "cols": 2})), ("insert.chart", json!({"type": "column"}))] {
+            let (mut s, _) = deck();
+            s.prefs.snap_to_grid = false;
+            s.prefs.smart_guides = false;
+            let id = s.execute(cmd, &params).unwrap()["id"].as_u64().unwrap() as u32;
+            s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+            let xfrm = |s: &Session| s.doc().unwrap().shape(deckcraft_model::ShapeId(id)).unwrap().xfrm.unwrap();
+            let ev = |kind, x: f64, y: f64| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+            let before = xfrm(&s);
+            let (sides, turn) = box_handles(&before);
+            let err = s.pointer(ev(PointerKind::Down, turn.x, turn.y)).unwrap_err().to_string();
+            assert!(err.contains("cannot be rotated or flipped"), "{cmd}: {err}");
+            assert!(s.doc().unwrap().interaction.is_none());
+            // The right edge dragged past the left one: the box moves across without a flip.
+            let right = sides[3];
+            s.pointer(ev(PointerKind::Down, right.x, right.y)).unwrap();
+            s.pointer(ev(PointerKind::Drag, before.x - 50.0, right.y)).unwrap();
+            s.pointer(ev(PointerKind::Up, before.x - 50.0, right.y)).unwrap();
+            let after = xfrm(&s);
+            assert!((after.w - 50.0).abs() < 1e-6, "{cmd}: {after:?}");
+            assert!(!after.flip_h && !after.flip_v, "{cmd}: {after:?}");
+        }
     }
 
     #[test]

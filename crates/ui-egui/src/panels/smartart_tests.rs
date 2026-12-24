@@ -135,6 +135,20 @@ fn layout_gallery_shows_cached_pictures_and_previews_on_hover() {
     h.run_steps(60);
     let hovered = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert!(hovered.entries > first.entries, "hovering drew a preview of the graphic's own outline");
+    let tile = h.get_by_role_and_label(egui::accesskit::Role::ListItem, layout.1).rect();
+    let preview = h.get_by_role_and_label(egui::accesskit::Role::Image, layout.1).rect();
+    assert!(preview.width() > tile.width() && preview.height() > tile.height(), "the hover picture is larger than its tile");
+    assert!(preview.width() <= 312.0 && preview.height() <= 187.0, "the hover picture stays within the preview room");
+    assert!(
+        h.query_all_by_role_and_label(egui::accesskit::Role::Label, layout.1).any(|title| {
+            let title = title.rect();
+            title.bottom() <= preview.top() + 2.0
+                && preview.top() - title.bottom() < 40.0
+                && title.center().x >= preview.left()
+                && title.center().x <= preview.right()
+        }),
+        "the preview displays the layout title above its picture"
+    );
     h.run_steps(60);
     let settled = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx).cache().statistics(&h.ctx);
     assert_eq!(settled.entries, hovered.entries, "pictures are cached, not redrawn every frame");
@@ -160,4 +174,53 @@ fn layout_gallery_marks_the_graphics_current_layout() {
     let selected = |label: &str| h.get_by_role_and_label(egui::accesskit::Role::ListItem, label).accesskit_node().is_selected();
     assert_eq!(selected(label("process")), Some(true), "the graphic's layout is the current tile");
     assert_ne!(selected(label("list")), Some(true), "another layout is not marked");
+}
+
+/// The insertion form reuses the pictured layout catalog without editing the slide until confirmed.
+#[test]
+fn diagram_chooser_selects_a_layout_by_key_and_inserts_only_on_confirmation() {
+    use egui::accesskit::Role;
+    use std::sync::Arc;
+
+    let _gpu = crate::gpu_lock::gpu_lock();
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let mut h = harness_with(session, Services::default(), Harness::builder().with_size(egui::vec2(1600.0, 900.0)).with_step_dt(1.0 / 60.0), |_| {});
+    h.state_mut().ui.tab = "Insert".into();
+    h.run_steps(3);
+    let before = h.state().session.active().unwrap().doc.clone();
+
+    for (button, items) in [("Cancel", "Keep outside\nThis is cancelled"), ("Insert", "Survey\n\nBuild")] {
+        h.get_by_role_and_label(Role::Button, "Diagram").click();
+        h.run_steps(4);
+        let thumbs = crate::ribbon::diagram_thumbs::thumbnails(&h.ctx);
+        assert!(thumbs.cache().statistics(&h.ctx).bytes > 0, "the chooser draws actual diagram thumbnails");
+        let default = h.get_by_role_and_label(Role::ListItem, "Basic Process");
+        assert_eq!(default.accesskit_node().is_selected(), Some(true), "a fresh chooser defaults to Basic Process");
+        default.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(3);
+        let chosen = h.get_by_role_and_label(Role::ListItem, "Basic Chevron Process");
+        assert_eq!(chosen.accesskit_node().is_selected(), Some(true), "the arrow key selects a layout beyond the old six");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "choosing a tile edits only the dialog");
+
+        h.get_by_role_and_label(Role::MultilineTextInput, "Diagram items").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(items.into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, button).click();
+        h.run_steps(4);
+        if button == "Cancel" {
+            assert!(Arc::ptr_eq(&before, &h.state().session.active().unwrap().doc), "Cancel leaves the presentation untouched");
+        }
+    }
+
+    let st = h.state().session.active().unwrap();
+    let (_, diagram) = deckcraft_engine::cmd::smartart::selected(st).expect("Insert creates the chosen diagram");
+    assert_eq!(diagram.kind, "chevron");
+    assert_eq!(diagram.nodes.iter().map(|node| node.text.as_str()).collect::<Vec<_>>(), ["Survey", "Build"]);
 }

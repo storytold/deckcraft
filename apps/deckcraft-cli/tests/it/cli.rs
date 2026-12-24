@@ -270,13 +270,17 @@ fn describe_shows_alternative_sets_of_parameters() {
     assert!(remove.ends_with("Run it with: deckcraft-cli run --cmd animation.remove\n") && !remove.contains("Note:"), "{remove}");
     assert!(stdout(&cli(&["describe", "shape.move"])).contains(
         "  either:
-    dx, optional   pt (relative)
-    dy, optional   pt (relative)
-    ids, optional
+    dx, optional      pt (relative)
+    dy, optional      pt (relative)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
   or:
-    x, optional    pt (absolute)
-    y, optional    pt (absolute)
-    ids, optional
+    x, optional       pt (absolute)
+    y, optional       pt (absolute)
+    id, optional
+    or ids, optional
+    slide, optional   zero-based index (requires id or ids; defaults to current slide)
 "
     ));
 }
