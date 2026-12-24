@@ -594,7 +594,21 @@ pub(crate) fn masked_overlay(
 /// The filled screen-space geometry of one Cameo, for masking an overlay to its live frame.
 pub(crate) fn cameo_mask_with_clip(shape: &Shape, x: Xfrm, clip: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> Option<egui::Mesh> {
     let fills = cameo_fills(shape, x.w, x.h);
-    let mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
+    let crop = match &shape.kind {
+        deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
+        _ => [0.0; 4],
+    };
+    let mut mesh = cameo_mesh(&fills, x, [0.0; 4], egui::TextureId::Managed(0), [1, 1], Color32::WHITE, to_screen);
+    if crop.iter().any(|v| v.is_finite() && *v < 0.0) {
+        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h), crop);
+        let quad = [
+            to_screen(Point::new(dest.x0, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y1)),
+            to_screen(Point::new(dest.x0, dest.y1)),
+        ];
+        mesh = crate::media::clip_mesh_to_quad(&mesh, quad);
+    }
     let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
     (!mesh.is_empty()).then_some(mesh)
 }
@@ -804,6 +818,23 @@ fn cameo_mesh(
     tint: Color32,
     to_screen: &dyn Fn(Point) -> Pos2,
 ) -> Mesh {
+    if crop.iter().any(|v| v.is_finite() && *v < 0.0) {
+        let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, x.w, x.h), crop);
+        let (dw, dh) = (dest.width().max(1e-6), dest.height().max(1e-6));
+        let uv_at = |p: Point| {
+            let u = ((p.x - dest.x0) / dw).clamp(0.0, 1.0) as f32;
+            let v = ((p.y - dest.y0) / dh).clamp(0.0, 1.0) as f32;
+            pos2(u, v)
+        };
+        let mesh = cameo_mesh_with_fills(fills, tex, tint, to_screen, &uv_at);
+        let quad = [
+            to_screen(Point::new(dest.x0, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y0)),
+            to_screen(Point::new(dest.x1, dest.y1)),
+            to_screen(Point::new(dest.x0, dest.y1)),
+        ];
+        return crate::media::clip_mesh_to_quad(&mesh, quad);
+    }
     let cover = cover_uv(Rect::from_min_size(Pos2::ZERO, vec2(x.w as f32, x.h as f32)), tex_size);
     let [l, t, r, b] = crop.map(|v| if v.is_finite() { v.clamp(0.0, 0.99) as f32 } else { 0.0 });
     let cropped = crop.iter().any(|v| *v > 0.0);
