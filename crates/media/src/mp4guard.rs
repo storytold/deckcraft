@@ -1,8 +1,10 @@
 //! Checks an MP4's box tree before symphonia reads it. Symphonia's MP4 reader reserves memory
-//! from the entry counts in the sample tables (and reads each sample whole at its `stsz` size)
+//! from the entry counts in the sample tables (and reads each sample whole at its sample size,
+//! from `stsz` or, in a fragmented file, from `trun` entries and the `tfhd` / `trex` defaults)
 //! without checking them against the file, so a damaged count asks for gigabytes and the process
 //! aborts — an allocation failure cannot be caught. A file passes when every box fits inside its
-//! parent, every table's entries fit inside its box and every sample fits inside the file.
+//! parent, every table's and run's entries fit inside its box, every sample fits inside the
+//! file, and the fragment runs together claim no more samples than the file has bytes.
 
 /// Boxes whose payload is a sequence of boxes.
 const CONTAINERS: [&[u8; 4]; 11] = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"dinf", b"udta", b"mvex", b"moof", b"traf"];
@@ -226,7 +228,7 @@ mod tests {
         assert!(tables_fit(&trun(0x200, 1, &[1])));
         assert!(!tables_fit(&trun(0x200 | 0x100, 1, &[0, u32::MAX])), "the size follows the duration");
         assert!(tables_fit(&trun(0x200 | 0x100, 1, &[0, 1])));
-        assert!(!tables_fit(&trun(0x200, u32::MAX, &[1])), "the run's entries do not fit the box");
+        assert!(!tables_fit(&trun(0x200, 10, &[1])), "ten samples claimed, one entry in the box, within the file length");
         assert!(!tables_fit(&trun(0, u32::MAX, &[])), "a run with no per-sample fields claims more samples than the file has bytes");
         assert!(tables_fit(&trun(0, 4, &[])));
 
