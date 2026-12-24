@@ -195,8 +195,9 @@ fn letters(s: &[char]) -> Vec<char> {
 /// The part of `new` that a correction of `old` covers: the run of words that has the most of
 /// `old`'s letters, in order, for its length. `None` when that can't be told: no run of words has
 /// half of them, another one is about as close or holds them all, or the text is too long to search.
-/// Several words count as one run only where most letters of each are `old`'s, not yet found in the
-/// words before it. `same` says both hold the same letters.
+/// Several words count as one run only where at least half of the letters of each (most, for one of
+/// up to two) are `old`'s, not yet found in the words before it; where that leaves out a word the
+/// correction starts with, it can't be told either. `same` says both hold the same letters.
 fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
     let starts: Vec<usize> = (0..new.len()).filter(|&i| word_start(new, i)).collect();
     // Without spaces every character counts as a word, so growth is what tells of added ones.
@@ -228,7 +229,6 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
             let (mut at, mut length) = (from, 0);
             // Whether every word so far is mostly made of letters of `old`.
             let mut solid = true;
-            let mut previous: Vec<char> = vec![];
             for &to in ends.iter().skip(w) {
                 let word = letters(new.get(at..to).unwrap_or_default());
                 let found = common.last().copied().unwrap_or_default();
@@ -264,10 +264,10 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
                 at = to;
                 let total = common.last().copied().unwrap_or_default();
                 // Every character of a script without spaces is a word: one changed is no added word.
-                // "cant" typed out as "can not" adds only one of the three letters of "not".
-                let cannot = previous == ['c', 'a', 'n'] && word == ['n', 'o', 't'] && old.ends_with(&['c', 'a', 'n', 't']);
-                solid &= cannot || word.iter().any(|c| unspaced(*c)) || word.is_empty() || 2 * total.saturating_sub(found) > word.len();
-                previous = word;
+                // Half of a short word can be chance: "be" after "Hom" needs both its letters.
+                let gain = 2 * total.saturating_sub(found);
+                let own = gain > word.len() || (word.len() > 2 && gain == word.len());
+                solid &= own || word.iter().any(|c| unspaced(*c)) || word.is_empty();
                 let distance = if length == 0 { old.len() } else { edits.last().copied().unwrap_or_default() };
                 seen(from, to, total, distance, length, single || solid);
                 if length > 4 * old.len() {
@@ -286,7 +286,10 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     });
     let (first, last, near) = best?;
     let mut rival = false;
-    scan(&mut |from, to, common, distance, length, _| {
+    scan(&mut |from, to, common, distance, length, together| {
+        // A run that starts earlier and is as good, but for a word too far from `old`: what is left
+        // of it would take the action on to another word.
+        rival |= !together && from < first && to > first && 2 * common >= old.len() && 4 * common >= length + score;
         let apart = to <= first || from >= last;
         // All the old letters, or hardly further from them than the best.
         let close = common == old.len() || (distance <= near.max(1) && 2 * distance <= old.len());
@@ -484,7 +487,8 @@ mod tests {
             ("Homepage", "Home page", "Home page"),
             ("Homepage", "Home pages", "Home pages"),
             ("Homepag", "Home page", "Home page"),
-            ("cant", "can not", "can not"),
+            ("cant", "can not", "can...."),
+            ("cant stop", "can not stop", "can not stop"),
             ("Alot", "A lot", "A lot"),
             ("alot", "A lot", "A lot"),
             ("alot", "A lot.", "A lot."),
@@ -550,6 +554,21 @@ mod tests {
     #[test]
     fn a_swapped_letter_word_is_a_rival() {
         for (old, new, kept) in [("see page", "see pgae pages", "see .........."), ("our page", "our pgae and pages", "our ..............")] {
+            assert_eq!(linked(old, new), kept, "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_correction_of_several_words_neither_moves_nor_loses_its_link() {
+        let cases = [
+            // "will" is too far from "wont" and "not" alone would be another word.
+            ("wont", "will not", "........"),
+            ("Ann Rpt", "Annual Report", "Annual Report"),
+            ("Homepg", "Home page", "Home page"),
+            ("cant", "can not", "can...."),
+            ("decant", "de can not", "de can...."),
+        ];
+        for (old, new, kept) in cases {
             assert_eq!(linked(old, new), kept, "{old} -> {new}");
         }
     }
