@@ -93,15 +93,18 @@ pub fn can_write(kind: &str, lang: Option<&str>) -> bool {
     field_text(kind, lang, DateTime::new(2026, 10, 9, 20, 5, 7)).is_some()
 }
 
+/// What `kind` reads in `lang` on one day of each month. Two formats that only read the same now
+/// ("9. Mai 2026", where May has no short form) differ here.
+pub fn year_texts(kind: &str, lang: Option<&str>) -> Vec<Option<String>> {
+    (1..=12).map(|month| field_text(kind, lang, DateTime::new(2026, month, 9, 20, 5, 7))).collect()
+}
+
 /// The [`DATE_KINDS`] of `lang`, for a list of choices: without those that always read the same as
-/// an earlier one. Two that only read the same now ("9. Mai 2026", where May has no short form) are
-/// both in it.
+/// an earlier one ([`year_texts`]).
 pub fn date_kinds(lang: &str) -> Vec<&'static str> {
-    let year =
-        |kind: &str| -> Vec<Option<String>> { (1..=12).map(|month| field_text(kind, Some(lang), DateTime::new(2026, month, 9, 20, 5, 7))).collect() };
     let mut kinds: Vec<(&str, Vec<Option<String>>)> = Vec::new();
     for kind in DATE_KINDS.into_iter().filter(|kind| can_write(kind, Some(lang))) {
-        let texts = year(kind);
+        let texts = year_texts(kind, Some(lang));
         if !kinds.iter().any(|(_, t)| *t == texts) {
             kinds.push((kind, texts));
         }

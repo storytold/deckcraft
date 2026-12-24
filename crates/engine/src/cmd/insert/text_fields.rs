@@ -216,7 +216,8 @@ fn write_master_date(s: &mut Session, o: &DateOpts) -> Result<Value> {
 }
 
 /// Point the current slide's date placeholder at this format (a field, or its text now), in the
-/// placeholder's own language when the caller named none. The text written; `None` without one.
+/// placeholder's own language, else the deck's, when the caller named none. The text written; `None`
+/// without a placeholder.
 fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<Option<String>> {
     let format = o.format.clone();
     let named = o.lang.clone();
@@ -224,17 +225,18 @@ fn write_date_placeholder(s: &mut Session, o: &DateOpts) -> Result<Option<String
     let mut written = None;
     s.edit(|doc, sel| {
         let shown = doc.slides.get(sel.slide).and_then(|sl| crate::cmd::design::date_lang(doc, sl, None));
+        let deck = crate::deck_lang(doc);
         let Some(sl) = doc.slides.get_mut(sel.slide) else { return Ok(false) };
         let sl = std::sync::Arc::make_mut(sl);
         let Some(sh) = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)) else {
             return Ok(false);
         };
         let mut props = sh.text.as_ref().and_then(|t| t.paragraphs.first()).and_then(|p| p.runs.first()).map(|r| r.props.clone()).unwrap_or_default();
-        let (text, lang) = crate::cmd::design::date_now(&format, [named.as_deref().or(shown.as_deref())]);
-        // Fixed text doesn't need a language that can write the format, and keeps its own.
-        if update || named.is_some() || shown.is_none() {
-            props.lang = lang;
-        }
+        let langs = if named.is_some() { [named.as_deref(), None] } else { [shown.as_deref(), deck.as_deref()] };
+        let (text, lang) = crate::cmd::design::date_now(&format, langs);
+        // Fixed text doesn't need a language that can write the format, and keeps the placeholder's:
+        // named on the run, since the paragraph that may have given it is replaced.
+        props.lang = if update || named.is_some() { lang } else { shown.or(lang) };
         written = Some(text.clone());
         let kind = if update { RunKind::Field { field: format } } else { RunKind::Text };
         let para = deckcraft_model::Paragraph { runs: vec![deckcraft_model::Run { text, props, kind }], ..Default::default() };

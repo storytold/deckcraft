@@ -596,14 +596,13 @@ mod tests {
         .unwrap();
     }
 
-    /// What the slide's date field shows on 9 May 2031.
+    /// What the renderer draws for the slide's date field on 9 May 2031.
     fn shown_later(s: &Session) -> Option<String> {
         let st = s.doc().unwrap();
-        let slide = st.current_slide().unwrap();
-        let lang = crate::cmd::design::date_lang(&st.doc, slide, None);
-        let RunKind::Field { field } = date_runs(s)[0].kind.clone() else { return None };
         let later = deckcraft_text::datetime::DateTime::new(2031, 5, 9, 8, 0, 0);
-        deckcraft_text::datetime::field_text(&field, lang.as_deref(), later)
+        let opts = deckcraft_render::RenderOpts { now: Some(later), ..Default::default() };
+        let placed = deckcraft_render::place_slide_with(&st.doc, st.selection.slide, &opts);
+        placed.texts.iter().map(|t| t.body.text()).find(|t| t.contains("2031"))
     }
 
     #[test]
@@ -639,6 +638,97 @@ mod tests {
         s.execute("design.headerFooter", &json!({"date": true, "dateText": ""})).unwrap();
         assert_eq!(date_runs(&s)[0].props.lang, None);
         assert_eq!(shown_later(&s).as_deref(), Some("Friday, 9 May 2031"));
+    }
+
+    #[test]
+    fn a_saved_french_date_stands_still_on_a_later_day() {
+        // What the test above guards against: the field in French has no text for a later day.
+        let mut s = session();
+        master_date_in(&mut s, "fr-FR");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            date.text.as_mut().unwrap().paragraphs[0].runs[0].props.lang = None;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(shown_later(&s), None);
+    }
+
+    #[test]
+    fn an_inserted_date_takes_the_placeholders_language_else_the_decks() {
+        // The language the master gives the date, the deck's, and the one the date gets.
+        for (master, deck, update, format, expected) in [
+            (None, "de-DE", true, "datetime2", "de-DE"),
+            (None, "de-DE", false, "datetime2", "de-DE"),
+            (Some("en-GB"), "de-DE", true, "datetime2", "en-GB"),
+            (Some("en-GB"), "de-DE", false, "datetime2", "en-GB"),
+            (Some("fr-FR"), "de-DE", true, "datetime2", "de-DE"),
+            (Some("fr-FR"), "de-DE", true, "datetime1", "fr-FR"),
+        ] {
+            let mut s = session();
+            if let Some(lang) = master {
+                master_date_in(&mut s, lang);
+            }
+            title_in(&mut s, deck);
+            s.execute("insert.dateTime", &json!({"format": format, "update": update})).unwrap();
+            let run = date_runs(&s)[0].clone();
+            let case = format!("{master:?} {update} {format}");
+            assert_eq!((run.text, run.props.lang.as_deref()), (now_in(format, Some(expected)), Some(expected)), "{case}");
+        }
+        // Fixed text in a language without the names is in the deck's, and the placeholder stays French.
+        let mut s = session();
+        master_date_in(&mut s, "fr-FR");
+        title_in(&mut s, "de-DE");
+        s.execute("insert.dateTime", &json!({"format": "datetime2", "update": false})).unwrap();
+        let run = date_runs(&s)[0].clone();
+        assert_eq!((run.text, run.props.lang.as_deref()), (now_in("datetime2", Some("de-DE")), Some("fr-FR")));
+    }
+
+    #[test]
+    fn a_fixed_date_keeps_the_language_its_paragraph_gave() {
+        let mut s = session();
+        title_in(&mut s, "de-DE");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime1"})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            let para = &mut date.text.as_mut().unwrap().paragraphs[0];
+            para.runs[0].props.lang = None;
+            para.def_props.lang = Some("en-GB".into());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("insert.dateTime", &json!({"format": "datetime2", "update": false})).unwrap();
+        let run = date_runs(&s)[0].clone();
+        assert_eq!((run.text, run.props.lang.as_deref()), (now_in("datetime2", Some("en-GB")), Some("en-GB")));
+    }
+
+    #[test]
+    fn each_date_field_without_a_language_takes_the_decks() {
+        let mut s = session();
+        title_in(&mut s, "de-DE");
+        s.execute("design.headerFooter", &json!({"date": true, "dateFormat": "datetime2"})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = std::sync::Arc::make_mut(&mut doc.slides[sel.slide]);
+            let date = sl.shapes.iter_mut().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+            let paragraphs = &mut date.text.as_mut().unwrap().paragraphs;
+            paragraphs[0].runs[0].props.lang = None;
+            let mut british = paragraphs[0].clone();
+            british.def_props.lang = Some("en-GB".into());
+            // The first says its language, the second takes one from its paragraph, the third has none.
+            paragraphs.insert(1, british);
+            paragraphs.push(paragraphs[0].clone());
+            paragraphs[0].runs[0].props.lang = Some("en-US".into());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("design.headerFooter", &json!({"date": true, "dateText": ""})).unwrap();
+        let slide = s.doc().unwrap().current_slide().unwrap();
+        let date = slide.shapes.iter().find(|x| x.ph_type() == Some(deckcraft_model::PhType::Date)).unwrap();
+        let langs: Vec<_> = date.text.as_ref().unwrap().paragraphs.iter().map(|p| p.runs[0].props.lang.as_deref()).collect();
+        assert_eq!(langs, [Some("en-US"), None, Some("de-DE")]);
     }
 
     #[test]

@@ -213,6 +213,7 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
             }
             // The language a date would take from the layout and master styles when it names none.
             let inherited = doc.slides.get(i).and_then(|sl| date_lang(doc, sl, lay.as_ref()));
+            let field_langs = doc.slides.get(i).map(|sl| date_field_langs(doc, sl)).unwrap_or_default();
             let Some(sl) = doc.slides.get_mut(i) else { continue };
             let sl = Arc::make_mut(sl);
             for (n, k) in [PhType::Date, PhType::Footer, PhType::SlideNum].into_iter().enumerate() {
@@ -271,7 +272,7 @@ pub(super) fn header_footer(s: &mut Session, p: &Value) -> Result<Value> {
                             // The deck's format always travels; whether the caller asked for it
                             // is what decides if it may rewrite a field the slide already has
                             // (see `set_date`).
-                            set_date(sh, &hf.date_text, &hf.date_format, format_given, inherited.as_deref(), lang.as_deref());
+                            set_date(sh, (&hf.date_text, &hf.date_format, format_given), (inherited.as_deref(), &field_langs), lang.as_deref());
                         }
                     }
                     _ => {}
@@ -292,10 +293,27 @@ fn date_kind(format: &str) -> &str {
 /// of `langs` that can write the format, else US English. The field has to name it: one in a language
 /// that can't write its format, its own or one from the master's styles, keeps this day's text for ever.
 pub(crate) fn date_now<'a>(format: &str, langs: impl IntoIterator<Item = Option<&'a str>>) -> (String, Option<String>) {
-    use deckcraft_text::datetime::{DateTime, can_write, field_text};
+    use deckcraft_text::datetime::{DateTime, field_text};
     let kind = date_kind(format);
-    let lang = langs.into_iter().flatten().find(|l| can_write(kind, Some(l))).unwrap_or("en-US");
+    let lang = date_format_lang(kind, langs);
     (DateTime::now_local().and_then(|now| field_text(kind, Some(lang), now)).unwrap_or_else(today), Some(lang.to_owned()))
+}
+
+/// The language a date of `format` is written in: the first of `langs` that can write it, else US English.
+pub fn date_format_lang<'a>(format: &str, langs: impl IntoIterator<Item = Option<&'a str>>) -> &'a str {
+    langs.into_iter().flatten().find(|l| deckcraft_text::datetime::can_write(format, Some(l))).unwrap_or("en-US")
+}
+
+/// The languages the slides show their dates in ([`date_lang`]), each once, that of slide `first` first.
+pub fn date_langs(doc: &Presentation, first: usize) -> Vec<Option<String>> {
+    let mut found = Vec::new();
+    for sl in doc.slides.get(first).into_iter().chain(&doc.slides) {
+        let lang = date_lang(doc, sl, doc.layout(sl.layout).map(|(_, l)| l));
+        if !found.contains(&lang) {
+            found.push(lang);
+        }
+    }
+    found
 }
 
 /// The language `slide` shows its date in: that of the date field, else of the placeholder's first
@@ -316,6 +334,14 @@ pub(crate) fn shape_date_lang(ctx: &resolve::Ctx, sh: &Shape) -> Option<String> 
     let found = runs().find(|(_, r)| date_field(r).is_some()).or_else(|| runs().next());
     let (para, props) = found.map_or((&empty, &empty.end_props), |(p, r)| (p, &r.props));
     resolve::run(ctx, sh, para, props).lang
+}
+
+/// The language each date field in `slide`'s date placeholder shows its date in, in reading order.
+fn date_field_langs(doc: &Presentation, slide: &Slide) -> Vec<Option<String>> {
+    let Some(sh) = slide.shapes.iter().find(|x| x.ph_type() == Some(PhType::Date)) else { return Vec::new() };
+    let Some(ctx) = resolve::Ctx::for_slide(doc, slide) else { return Vec::new() };
+    let runs = sh.text.iter().flat_map(|t| &t.paragraphs).flat_map(|p| p.runs.iter().map(move |r| (p, r)));
+    runs.filter(|(_, r)| date_field(r).is_some()).map(|(p, r)| resolve::run(&ctx, sh, p, &r.props).lang).collect()
 }
 
 /// The field type of a run that shows an automatic date.
@@ -341,9 +367,15 @@ fn date_field(r: &Run) -> Option<&String> {
 /// take (noted in review).
 ///
 /// The date is in the language the placeholder shows, `shown` (see [`date_lang`]), else in the
-/// deck's, `deck`. A field that keeps its format but has no language takes the deck's too, in place:
-/// the text around it stays. One of a type that isn't known keeps its saved text.
-fn set_date(sh: &mut Shape, fixed: &str, format: &str, format_given: bool, shown: Option<&str>, deck: Option<&str>) {
+/// deck's, `deck`. Each field that keeps its format but has no language (`fields`, see
+/// [`date_field_langs`]) takes the deck's too, in place: the text around it stays. One of a type that
+/// isn't known keeps its saved text.
+fn set_date(
+    sh: &mut Shape,
+    (fixed, format, format_given): (&str, &str, bool),
+    (shown, fields): (Option<&str>, &[Option<String>]),
+    deck: Option<&str>,
+) {
     use deckcraft_text::datetime::can_write;
     let runs = || sh.text.iter().flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs);
     let field_run = runs().find(|r| date_field(r).is_some());
@@ -354,13 +386,10 @@ fn set_date(sh: &mut Shape, fixed: &str, format: &str, format_given: bool, shown
         // Automatic: keep the field, but follow a format that has changed, or that was asked for
         // and stands still in the field's language.
         ("", Some(now)) if !format_given || (now == want && can_write(want, shown)) => {
-            if shown.is_none() && deck.is_some_and(|l| can_write(&now, Some(l))) {
-                let (text, lang) = date_now(&now, [deck]);
-                let runs = sh.text.iter_mut().flat_map(|t| &mut t.paragraphs).flat_map(|p| &mut p.runs);
-                for r in runs.filter(|r| r.props.lang.is_none() && date_field(r) == Some(&now)) {
-                    r.text.clone_from(&text);
-                    r.props.lang.clone_from(&lang);
-                }
+            let runs = sh.text.iter_mut().flat_map(|t| &mut t.paragraphs).flat_map(|p| &mut p.runs);
+            for (r, _) in runs.filter(|r| date_field(r).is_some()).zip(fields).filter(|(_, lang)| lang.is_none()) {
+                let Some(kind) = date_field(r).filter(|kind| deck.is_some_and(|l| can_write(kind, Some(l)))) else { continue };
+                (r.text, r.props.lang) = date_now(kind, [deck]);
             }
             return;
         }
