@@ -190,9 +190,9 @@ impl Subtitles {
                 return;
             }
             // A verdict obtained under another grant is not evidence for this caller: drop the
-            // cached diagnosis, but keep the operator's selected folder. Display and startup
-            // mask that folder behind the caller's read grant instead.
-            self.explicit_check = false;
+            // cached diagnosis, but keep the operator's selected folder. Keep `explicit_check`
+            // itself so the old provider's verdict cannot supersede this explicit check until a
+            // newer provider load starts.
             self.checked = false;
             self.model = ModelStatus::default();
         }
@@ -889,6 +889,11 @@ impl Subtitles {
             };
         if self.model_dir.as_os_str().is_empty() || (self.adopted.is_none() && !same_scope) {
             self.locate();
+            // Discovery is presence-only: until the provider hashes the files, a second scope
+            // change or a stopped provider must not leave a presence-only Ready marked available.
+            if self.model.state == ModelState::Ready {
+                self.verify_error = Some("the model files are still being verified".into());
+            }
         }
         // Starting a show reads and hashes the model; both the current pass's grant and the
         // initiating command's grant (when one is remembered for this show) must allow it. A
