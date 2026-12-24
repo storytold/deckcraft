@@ -27,14 +27,23 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
     if target != Target::Slides {
         return;
     }
+    let anim = app.anim_preview_draw();
     let cameos = crate::camera::preview_layers(app, &space.view);
     let cameo_ids: Vec<deckcraft_model::ShapeId> = cameos.iter().map(|(id, _)| *id).collect();
     let mut cameo_layers: Vec<Vec<egui::Shape>> = cameos.into_iter().map(|(_, shapes)| shapes).collect();
-    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect)> = Vec::new();
+    let mut videos: Vec<(deckcraft_model::ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip, Rect, Option<[f64; 4]>, f64)> = Vec::new();
     if app.media.any_active() {
         for (id, x, clip) in crate::media::slide_media(&doc, slide) {
             if clip.video && app.media.texture_in(uid, id).is_some() {
-                videos.push((id, x, clip, screen_rect(space, &x)));
+                let recorded = crate::media::is_recorded_cameo(&doc, slide, id);
+                let state = anim.as_ref().and_then(|(timeline, time)| recorded.then(|| crate::preview::shape_state_at(timeline, id, *time)));
+                let opacity = state.as_ref().map_or(1.0, |state| if state.visible { state.opacity } else { 0.0 });
+                if opacity <= 0.0 {
+                    continue;
+                }
+                let reveal = state.as_ref().and_then(|state| state.clip);
+                let placed = state.as_ref().map_or(x, |state| crate::show::frames::animated_placement(x, state));
+                videos.push((id, placed, clip, screen_rect(space, &placed), reveal, opacity));
             }
         }
     }
@@ -63,13 +72,30 @@ pub(crate) fn show_frames(app: &mut SlideApp, ui: &mut Ui, space: &CanvasSpace) 
             shapes.extend(layer);
             cameo_ids[*i]
         } else {
-            let (id, x, clip, rect) = &videos[*i];
+            let (id, x, clip, rect, reveal, opacity) = &videos[*i];
             let mut frame = Vec::new();
-            if crate::media::paint_clip(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect), clip) {
-                if let Some(mask) = crate::media::cameo_clip_mask(&doc, slide, *id, *x, *rect, clip.crop) {
+            if crate::media::paint_clip_clipped(&mut frame, &app.media, &doc, slide, *id, (uid, *x, *rect), clip, *reveal) {
+                if let Some(mask) = crate::media::cameo_clip_mask_clipped(&doc, slide, *id, *x, *rect, clip.crop, *reveal) {
                     meshes.push(mask);
                 } else {
                     rects.push(*rect);
+                }
+                if *opacity < 1.0 {
+                    for shape in &mut frame {
+                        if let egui::Shape::Mesh(mesh) = shape {
+                            let mut faded = mesh.as_ref().clone();
+                            for vertex in &mut faded.vertices {
+                                let f = *opacity as f32;
+                                vertex.color = egui::Color32::from_rgba_premultiplied(
+                                    (vertex.color.r() as f32 * f).round() as u8,
+                                    (vertex.color.g() as f32 * f).round() as u8,
+                                    (vertex.color.b() as f32 * f).round() as u8,
+                                    (vertex.color.a() as f32 * f).round() as u8,
+                                );
+                            }
+                            *shape = egui::Shape::mesh(faded);
+                        }
+                    }
                 }
                 shapes.extend(frame);
             }

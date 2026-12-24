@@ -795,7 +795,7 @@ fn prepare_transition(
 }
 
 /// Compose a recorded Cameo's animation state onto its static slide-space placement.
-fn animated_placement(x: deckcraft_geom::Xfrm, state: &ShapeState) -> deckcraft_geom::Xfrm {
+pub(crate) fn animated_placement(x: deckcraft_geom::Xfrm, state: &ShapeState) -> deckcraft_geom::Xfrm {
     if state.scale == (1.0, 1.0) && state.rotate == 0.0 && state.offset == deckcraft_geom::Vec2::ZERO {
         return x;
     }

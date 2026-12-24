@@ -141,7 +141,12 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                 && crate::media::is_recorded_cameo(&doc, index, id)
                 && app.media.texture_in(uid, id).is_some()
                 && slide.shape(id).is_some_and(|shape| {
-                    matches!(&shape.kind, deckcraft_model::ShapeKind::Picture { fill } if fill.alpha.unwrap_or(1.0) < 1.0)
+                    let animated = anim.map_or(1.0, |(timeline, time)| {
+                        let state = crate::preview::shape_state_at(timeline, id, time);
+                        if state.visible { state.opacity } else { 0.0 }
+                    });
+                    animated < 1.0
+                        || matches!(&shape.kind, deckcraft_model::ShapeKind::Picture { fill } if fill.alpha.unwrap_or(1.0) < 1.0)
                         || shape.effects.as_ref().and_then(|effects| effects.soft_edge).is_some_and(|radius| radius > 0.0)
                 })
             {
