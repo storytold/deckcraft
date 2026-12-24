@@ -19,6 +19,7 @@ use egui::{Rect, Ui};
 use crate::SlideApp;
 
 pub(crate) mod context_menu;
+mod find;
 pub(crate) mod guides;
 pub(crate) mod handles;
 mod media;
@@ -102,7 +103,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
         let pages = if empty { Vec::new() } else { vec![PageFrame::new(document)] };
         Pasteboard::new(Word::plain("Slide pasteboard"), &pages).border(PageBorder::Line).show_at(ui, body.rect);
         if empty {
-            let mut prompt = Text::new(Word::plain("Click to add first slide")).role(TypeRole::Heading).shade(Shade::Muted);
+            let mut prompt = Text::new(Word::plain(tl!("Click to add first slide"))).role(TypeRole::Heading).shade(Shade::Muted);
             let extent = prompt.measure_in(ui, Proposal::Width(body.rect.width()));
             prompt.show_at(ui, Rect::from_center_size(body.rect.center(), extent));
         }
@@ -117,6 +118,7 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut Ui) {
             guides::show_grid(app, ui, &space);
             app.session.tool.guides_visible = app.ui.guides;
             guides::show_guides(app, ui, &space, canvas_id);
+            find::show(app, ui, &space);
             // Draw ▸ Stencils ▸ Ruler: the wheel over its body turns it instead of scrolling, and a
             // press on it never reaches the slide or the tool. Only a press the canvas's own
             // background keeps starts a ruler grab: a scrollbar or a popup that took it keeps it.

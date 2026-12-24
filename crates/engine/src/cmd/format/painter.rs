@@ -82,11 +82,17 @@ fn covered_paragraphs(s: &Session) -> Vec<usize> {
 }
 
 pub(super) fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
+    let explicit_slide = p.get("slide").is_some_and(|slide| !slide.is_null());
+    if explicit_slide {
+        crate::cmd::target_selection(s, p, "format.painterApply")?;
+        crate::cmd::targets(s, p)?;
+    }
     let Some((painted, sticky)) = s.painter.clone() else { return Err(bad("format.painterApply", "pick formatting with the Format Painter first")) };
     if !sticky {
         s.painter = None;
     }
-    if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && ids_param(p, "ids").is_none() {
+    let names_shapes = ids_param(p, "ids").is_some() || explicit_slide;
+    if s.doc()?.selection.text.as_ref().is_some_and(|t| t.is_range()) && !names_shapes {
         if let Some(r) = painted.run.clone() {
             format_run(s, &move |rp| *rp = r.clone())?;
         }

@@ -71,7 +71,8 @@ Local test: `python3 -m http.server 8765` inside the folder, then open http://lo
   `sandbox="allow-scripts allow-same-origin allow-downloads allow-popups"`. Without `allow-downloads`, Save and Export (browser
   downloads) are blocked. With `?host=parent`, `allow-scripts allow-same-origin` is enough for
   opening and saving (without `allow-same-origin` the frame's origin is `null` and there is no
-  bridge), and `allow-downloads` isn't needed.
+  bridge), and `allow-downloads` isn't needed. Add `&presenter=false` to hide Presenter View and prevent
+  its pop-up when the frame does not grant `allow-popups`. Slide shows and host open/save still work.
 - Don't send `X-Frame-Options: DENY` or a `frame-ancestors` CSP that excludes the embedding page.
 
 ## Opening and saving through the page (`?host=parent`)
@@ -159,7 +160,7 @@ DeckCraft renders with wgpu. It uses **WebGPU** when the browser has it and fall
 | `?webgl` | Force the WebGL2 backend (useful when a WebGPU driver misbehaves) |
 | `?blank` | Start with an empty presentation instead of the sample deck |
 | `?show` | Start the slide show immediately (kiosk/embedded decks) |
-| `?host=parent` | Open and save through the framing page ([above](#opening-and-saving-through-the-page-hostparent)); `&author=` names the user |
+| `?host=parent` | Open and save through the framing page ([above](#opening-and-saving-through-the-page-hostparent)); `&author=` names the user and `&presenter=false` disables Presenter View in this same-origin frame |
 
 For example: `<iframe src="https://example.com/deckcraft/?webgl" ...>`.
 

@@ -51,7 +51,13 @@ impl Session {
         self.edit(|doc, sel| {
             let list = crate::shapes_mut(doc, sel).ok_or_else(|| cmd::bad("tool", "no slide"))?;
             if let Some(sh) = deckcraft_model::find_shape_mut(list, id) {
-                sh.xfrm = Some(x);
+                // A resize past the opposite edge does not flip a table or chart: a .pptx file keeps no flip for them.
+                let (flip_h, flip_v) = if cmd::shape::holds_table_or_chart(sh) {
+                    sh.xfrm.map_or((false, false), |old| (old.flip_h, old.flip_v))
+                } else {
+                    (x.flip_h, x.flip_v)
+                };
+                sh.xfrm = Some(Xfrm { flip_h, flip_v, ..x });
                 if let ShapeKind::Table(t) = &mut sh.kind {
                     // Tables resize their columns and rows proportionally.
                     let heights: Vec<f64> = match &drawn {

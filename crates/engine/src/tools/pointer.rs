@@ -140,7 +140,7 @@ impl Session {
             }
             PointerKind::Down => self.down(p, ev.mods, tol, transform_hit),
             PointerKind::Drag => self.drag(p, ev.mods, tol),
-            PointerKind::Up => self.up(p, ev.mods),
+            PointerKind::Up => self.up(p, tol),
             PointerKind::DoubleClick => {
                 let before = self.text_selection();
                 let r = self.double_click(p, tol)?;
@@ -220,6 +220,18 @@ impl Session {
         true
     }
 
+    /// Cancels an ordinary shape transform on Escape. Other tools keep their own key handling.
+    pub(crate) fn cancel_shape_drag(&mut self) -> bool {
+        if !matches!(
+            self.tool.drag,
+            Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::LineEnd { .. } | Drag::Rotate { .. } | Drag::Adjust { .. } | Drag::Warp { .. })
+        ) {
+            return false;
+        }
+        self.cancel_drag();
+        true
+    }
+
     /// Abandons the pointer drag in progress, as a cancelled press does: ends the drag without committing it, clears
     /// its previews, puts back the document and selection saved at the press, and adds no undo step.
     pub fn cancel_drag(&mut self) {
@@ -229,6 +241,8 @@ impl Session {
         self.tool.preview = None;
         self.tool.marquee = None;
         self.tool.guides.clear();
+        self.tool.sites.clear();
+        self.tool.glue = None;
         self.tool.path_preview.clear();
         self.tool.path_closing = false;
         self.tool.ink_preview.clear();
@@ -262,7 +276,7 @@ impl Session {
                 self.tool.drag = Some(Drag::Freeform { mode, points, pressed: false });
                 return self.finish_freeform(true);
             }
-            self.tool.press_added_vertex = points.len() < self.tool.press_point_cap();
+            self.tool.press_added_vertex = points.len() < super::MAX_GESTURE_POINTS;
             if self.tool.press_added_vertex {
                 points.push(p);
             }
@@ -360,6 +374,9 @@ impl Session {
             }
             Some(Hit::Rotate { id }) => {
                 let ids: Vec<ShapeId> = if st.selection.shapes.contains(&id) { st.selection.shapes.clone() } else { vec![id] };
+                if ids.iter().filter_map(|i| st.shape(*i)).any(cmd::shape::holds_table_or_chart) {
+                    return Err(cmd::bad("shape.rotate", cmd::shape::NO_TURN));
+                }
                 let origs: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|i| st.shape(*i).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
                 let center = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s).center()).unwrap_or(p);
                 let start = (p.y - center.y).atan2(p.x - center.x);
@@ -382,7 +399,8 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
-                self.tool.drag = Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None });
+                self.tool.drag =
+                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None, deselect_on_click: None });
             }
             Some(Hit::Warp { id, index }) => {
                 let orig = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s)).unwrap_or_default();
@@ -414,7 +432,10 @@ impl Session {
             Some(Hit::Shape { id, text }) => {
                 let selected = st.selection.shapes.contains(&id);
                 let toggle = mods.shift || mods.cmd;
-                let ids: Vec<ShapeId> = if toggle {
+                // Shift also constrains a move. Keep a selected movable shape in the drag
+                // until release tells us this was a click.
+                let deselect_on_click = (selected && mods.shift && !mods.cmd && !mods.alt && st.shape(id).is_some_and(|s| !s.locked)).then_some(id);
+                let ids: Vec<ShapeId> = if toggle && deselect_on_click.is_none() {
                     let mut v = st.selection.shapes.clone();
                     if selected {
                         v.retain(|x| *x != id);
@@ -449,7 +470,7 @@ impl Session {
                     sel.cells = None;
                 })?;
                 let duplicate = mods.alt && origs.len() == ids.len();
-                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text });
+                self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
                 // Format Painter applies on click.
                 if self.painter.is_some() && !toggle {
                     let _ = self.execute("format.painterApply", &json!({"ids": [id]}));
@@ -476,13 +497,16 @@ impl Session {
     }
 
     /// Handle a pointer release and finalize the active tool interaction.
-    fn up(&mut self, p: Point, mods: Mods) -> Result<Value> {
+    fn up(&mut self, p: Point, tol: f64) -> Result<Value> {
         let drag = self.tool.drag.take();
         self.tool.guides.clear();
         self.tool.sites.clear();
         self.tool.glue = None;
         let mut out = Value::Null;
         match drag {
+            Some(Drag::Move { moved: false, start, deselect_on_click: Some(id), .. }) if (p - start).hypot() < tol.max(1.0) => {
+                self.select(|_, sel| sel.shapes.retain(|shape| *shape != id))?;
+            }
             Some(Drag::Move { moved: false, enter_text: Some((id, at)), .. })
                 // Plain click on text: caret at the click (in a table, in the clicked cell).
                 if self.edit_text_at(id, at)? => {
@@ -617,7 +641,6 @@ impl Session {
         }
         // Any open interaction (move etc.) ends here.
         self.commit();
-        let _ = mods;
         Ok(out)
     }
 
