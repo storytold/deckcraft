@@ -1665,6 +1665,39 @@ fn mixed_absolute_and_relative_moves_preserve_slide_displacements_in_scaled_grou
 }
 
 #[test]
+fn grouped_relative_moves_preserve_displacements_outside_slide_limits() {
+    use deckcraft_geom::Vec2;
+    for sign in [-1.0, 1.0] {
+        for mixed in [false, true] {
+            let mut s = session();
+            let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [950, 950, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+            let group = s.execute("arrange.group", &json!({"ids": [a, b]})).unwrap()["id"].as_u64().unwrap();
+            s.execute("shape.move", &json!({"ids": [group], "x": sign * 90000.0, "y": -sign * 90000.0})).unwrap();
+            let slide = s.doc().unwrap().selection.slide;
+            for delta in [Vec2::ZERO, Vec2::new(5.0, -5.0), Vec2::new(-5.0, 5.0)] {
+                s.execute("shape.move", &json!({"ids": [a], "x": sign * 100000.0, "y": -sign * 100000.0})).unwrap();
+                let origin = command_space_bounds(&s, a).origin();
+                assert!(origin.x.abs() > 100_000.0 && origin.y.abs() > 100_000.0);
+                let before = command_space_sites(&s, a, slide);
+                let sibling = command_space_sites(&s, b, slide);
+                let mut params = json!({"ids": [a], "dx": delta.x, "dy": delta.y});
+                if mixed {
+                    params["x"] = json!(sign * 100000.0);
+                    params["y"] = json!(-sign * 100000.0);
+                }
+                s.execute("shape.move", &params).unwrap();
+                assert!(
+                    before.iter().zip(command_space_sites(&s, a, slide)).all(|(p, q)| (q - *p - delta).hypot() < 1e-6),
+                    "out-of-range move snapped: {params}"
+                );
+                assert!(sibling.iter().zip(command_space_sites(&s, b, slide)).all(|(p, q)| (q - *p).hypot() < 1e-6));
+            }
+        }
+    }
+}
+
+#[test]
 fn command_space_overlap_ignores_locked_targets() {
     for locked_group in [false, true] {
         for (command, mut params) in [

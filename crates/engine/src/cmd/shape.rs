@@ -223,6 +223,10 @@ fn move_by(s: &mut Session, p: &Value) -> Result<Value> {
         let delta = if relative {
             let origin = sh.slide_position(base);
             let bounded = |pos: f64, delta: f64| {
+                // Existing out-of-range origins must not snap back on a zero or small nudge.
+                if clamp_pos(pos) != pos {
+                    return delta;
+                }
                 let next = pos + delta;
                 let limited = clamp_pos(next);
                 if limited == next { delta } else { limited - pos }
