@@ -30,7 +30,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             _ => None,
         })
     });
-    row.group(RibbonGroup::new("table.options", "Table Style Options", Icon::Borders.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.options", tl!("Table Style Options"), Icon::Borders.id().into()), |ui| {
         let flags = table.as_ref().map(|t| [t.first_row, t.first_col, t.last_row, t.last_col, t.band_row, t.band_col]).unwrap_or_default();
         let options = [
             ("Header Row", "headerRow", flags[0]),
@@ -52,7 +52,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             }
         });
     });
-    row.group(RibbonGroup::new("table.styles", "Table Styles", Icon::QuickStyles.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.styles", tl!("Table Styles"), Icon::QuickStyles.id().into()), |ui| {
         let styles = deckcraft_model::table::table_styles();
         let sc = app.color_scheme();
         let current = table.as_ref().map(|t| t.style.clone()).unwrap_or_default();
@@ -95,7 +95,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(pick) = take_color_answer(app, shading_key) {
         apply_shading(app, pick);
     }
-    row.group(RibbonGroup::new("table.shading", "Shading", Icon::Shading.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.shading", tl!("Shading"), Icon::Shading.id().into()), |ui| {
         let accent = app.color_scheme().get(deckcraft_color::SchemeSlot::Accent1);
         let accent = Color32::from_rgb(accent.r, accent.g, accent.b);
         // A small swatch split on the group's top row, as the font colour's.
@@ -118,7 +118,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
     if let Some(Some(color)) = take_color_answer(app, pen_key) {
         app.table_pen["color"] = cref_param(&color);
     }
-    row.group(RibbonGroup::new("table.borders", "Borders", Icon::Borders.id().into()), |ui| {
+    row.group(RibbonGroup::new("table.borders", tl!("Borders"), Icon::Borders.id().into()), |ui| {
         let opener = Button::new(tl!("Borders"))
             .icon(Icon::Borders.id())
             .arrangement(Arrangement::Stacked)
@@ -148,7 +148,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                 }
             }
             Divider::horizontal().show(ui);
-            Menu::submenu_row(ui, "Pen Weight", |ui, _| {
+            Menu::submenu_row(ui, tl!("Pen Weight"), |ui, _| {
                 let entries: Vec<_> = [0.25, 0.5, 0.75, 1.0, 1.5, 2.25, 3.0, 4.5, 6.0]
                     .into_iter()
                     .map(|width| Entry::new(width, format!("{width} pt")).checked(pen.get("width").and_then(Value::as_f64) == Some(width)))
@@ -157,7 +157,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     app.table_pen["width"] = json!(width);
                 }
             });
-            Menu::submenu_row(ui, "Pen Style", |ui, _| {
+            Menu::submenu_row(ui, tl!("Pen Style"), |ui, _| {
                 let entries: Vec<_> = [("Solid", "solid"), ("Dash", "dash"), ("Dot", "sysDot"), ("Dash Dot", "dashDot"), ("Long Dash", "lgDash")]
                     .into_iter()
                     .map(|(label, dash)| {
@@ -168,7 +168,7 @@ pub(crate) fn table_design(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                     app.table_pen["dash"] = json!(dash);
                 }
             });
-            Menu::submenu_row(ui, "Pen Color", |ui, cx| {
+            Menu::submenu_row(ui, tl!("Pen Color"), |ui, cx| {
                 if let Some(Some(color)) = color_menu(app, ui, cx, pen_key, None) {
                     app.table_pen["color"] = cref_param(&color);
                 }
@@ -294,8 +294,8 @@ pub(crate) fn table_layout(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
                         .tooltip(format!("Align text to the {position} of the cell"))
                         .show(ui);
                 }
-                let opener = Button::new("Cell Margins").trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
-                Menu::new("Cell Margins").opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
+                let opener = Button::new(tl!("Cell Margins")).trailing_icon(DisclosureGlyph::menu_button()).popup(PopupKind::Menu).show(ui);
+                Menu::new(tl!("Cell Margins")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, cx| {
                     for (label, preset) in [("Normal", "normal"), ("None", "none"), ("Narrow", "narrow"), ("Wide", "wide")] {
                         if MenuItem::command(CommandRef::with_params("table.cellMargins", json!({"preset": preset}))).label(label).show(ui).ran {
                             cx.request_close();
