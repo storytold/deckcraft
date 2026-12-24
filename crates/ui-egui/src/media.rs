@@ -731,11 +731,29 @@ pub fn paint_clip(
     placed: (u64, Xfrm, Rect),
     clip: &MediaClip,
 ) -> bool {
+    paint_clip_clipped(shapes, host, doc, slide, id, placed, clip, None)
+}
+
+/// [`paint_clip`] with an animation reveal clip applied to a recorded Cameo's frame shape.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_clip_clipped(
+    shapes: &mut Vec<egui::Shape>,
+    host: &MediaHost,
+    doc: &Presentation,
+    slide: usize,
+    id: ShapeId,
+    placed: (u64, Xfrm, Rect),
+    clip: &MediaClip,
+    reveal: Option<[f64; 4]>,
+) -> bool {
     let (doc_uid, placement, rect) = placed;
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some_and(|c| c.media == clip.media));
     let Some(shape) = shape else { return paint_frame(shapes, host, doc_uid, id, rect, clip.crop) };
     let Some(tex) = host.texture_in(doc_uid, id) else { return false };
-    let mesh = recorded_clip_mesh(shape, placement, rect, tex.id, tex.uv(), clip.crop);
+    let mesh = recorded_clip_mesh(shape, placement, rect, tex.id, tex.uv(), clip.crop, reveal);
+    if mesh.is_empty() {
+        return false;
+    }
     shapes.push(egui::Shape::mesh(mesh));
     true
 }
@@ -743,7 +761,15 @@ pub fn paint_clip(
 /// The screen-space mesh of a recorded Cameo's playing frame: the Camera Shape's filled geometry
 /// (including concave outlines and holes) mapped through the composed placement and the picture's
 /// crop, with the atlas region applied to the local UVs.
-fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::TextureId, region: Rect, crop: [f64; 4]) -> egui::Mesh {
+fn recorded_clip_mesh(
+    shape: &Shape,
+    placement: Xfrm,
+    rect: Rect,
+    tex: egui::TextureId,
+    region: Rect,
+    crop: [f64; 4],
+    reveal: Option<[f64; 4]>,
+) -> egui::Mesh {
     let alpha = match &shape.kind {
         ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
         _ => 1.0,
@@ -773,7 +799,8 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
             to_screen(Point::new(dest.x1, dest.y1)),
             to_screen(Point::new(dest.x0, dest.y1)),
         ];
-        return clip_mesh_to_quad(&mesh, quad);
+        let mesh = clip_mesh_to_quad(&mesh, quad);
+        return clip_reveal_mesh(mesh, w, h, reveal, &to_screen);
     }
     let crop = crop_uv(crop);
     let uv_at = |p: Point| {
@@ -783,7 +810,22 @@ fn recorded_clip_mesh(shape: &Shape, placement: Xfrm, rect: Rect, tex: egui::Tex
         let cv = crop.min.y + v * crop.height();
         pos2(region.min.x + cu * region.width(), region.min.y + cv * region.height())
     };
-    crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, tint, &to_screen, &uv_at)
+    let mesh = crate::camera::cameo_mesh_with(shape, placement.w, placement.h, tex, tint, &to_screen, &uv_at);
+    clip_reveal_mesh(mesh, w, h, reveal, &to_screen)
+}
+
+fn clip_reveal_mesh(mesh: egui::Mesh, w: f64, h: f64, reveal: Option<[f64; 4]>, to_screen: &dyn Fn(Point) -> Pos2) -> egui::Mesh {
+    let Some([l, t, r, b]) = reveal else { return mesh };
+    if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite() && l < r && t < b) {
+        return egui::Mesh::default();
+    }
+    let quad = [
+        to_screen(Point::new(l * w, t * h)),
+        to_screen(Point::new(r * w, t * h)),
+        to_screen(Point::new(r * w, b * h)),
+        to_screen(Point::new(l * w, b * h)),
+    ];
+    clip_mesh_to_quad(&mesh, quad)
 }
 
 #[derive(Clone, Copy)]
@@ -854,9 +896,22 @@ pub(crate) fn clip_mesh_to_quad(mesh: &egui::Mesh, quad: [Pos2; 4]) -> egui::Mes
 /// The screen-space mesh of a recorded Cameo's playing frame, for masking an overlay to the frame
 /// it actually painted: its Camera Shape outline under the same composed placement.
 pub fn cameo_clip_mask(doc: &Presentation, slide: usize, id: ShapeId, placement: Xfrm, rect: Rect, crop: [f64; 4]) -> Option<egui::Mesh> {
+    cameo_clip_mask_clipped(doc, slide, id, placement, rect, crop, None)
+}
+
+/// [`cameo_clip_mask`] with an animation reveal clip applied to the mask.
+pub fn cameo_clip_mask_clipped(
+    doc: &Presentation,
+    slide: usize,
+    id: ShapeId,
+    placement: Xfrm,
+    rect: Rect,
+    crop: [f64; 4],
+    reveal: Option<[f64; 4]>,
+) -> Option<egui::Mesh> {
     let shape = doc.slides.get(slide).and_then(|s| s.shape(id)).filter(|sh| cameo_clip(sh).is_some())?;
     let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    Some(recorded_clip_mesh(shape, placement, rect, egui::TextureId::Managed(0), full, crop))
+    Some(recorded_clip_mesh(shape, placement, rect, egui::TextureId::Managed(0), full, crop, reveal))
 }
 
 /// A point in 0–1 of a picture's box after the picture's own turn: mirror the flips, then rotate
@@ -981,7 +1036,7 @@ mod tests {
         let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 100.0));
         let crop = [-0.2, -0.1, -0.2, -0.1];
         let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        let mesh = recorded_clip_mesh(&shape, placement, rect, egui::TextureId::Managed(0), full, crop);
+        let mesh = recorded_clip_mesh(&shape, placement, rect, egui::TextureId::Managed(0), full, crop, None);
         let dest = deckcraft_render::crop_dest(deckcraft_geom::Rect::new(0.0, 0.0, 100.0, 100.0), crop);
         assert!(!mesh.vertices.is_empty(), "padded playback still paints the inner picture");
         let min_x = mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);

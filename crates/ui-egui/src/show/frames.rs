@@ -757,6 +757,20 @@ fn prepare_transition(
     ctx.request_repaint();
 }
 
+/// Compose a recorded Cameo's animation state onto its static slide-space placement.
+fn animated_placement(x: deckcraft_geom::Xfrm, state: &ShapeState) -> deckcraft_geom::Xfrm {
+    if state.scale == (1.0, 1.0) && state.rotate == 0.0 && state.offset == deckcraft_geom::Vec2::ZERO {
+        return x;
+    }
+    let centre = x.center();
+    let offset = deckcraft_geom::Point::new(0.0, 0.0) + state.offset;
+    let w = x.w * state.scale.0;
+    let h = x.h * state.scale.1;
+    let cx = centre.x + offset.x;
+    let cy = centre.y + offset.y;
+    deckcraft_geom::Xfrm { x: cx - w / 2.0, y: cy - h / 2.0, w, h, rot: x.rot + state.rotate, flip_h: x.flip_h, flip_v: x.flip_v }
+}
+
 /// Paints this pass's frame and media through the document view, followed by transition layers.
 pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &Presentation, cx: &ContentPainterCx<'_>, view: CanvasView) {
     let (Some(store), Some(frame)) = (&frames.store, &frames.prepared) else { return };
@@ -777,19 +791,32 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
         }
     }
     let order = |id: ShapeId| paint.iter().position(|&x| x == id).unwrap_or(usize::MAX);
-    let mut videos: Vec<(usize, ShapeId, deckcraft_geom::Xfrm, Rect, deckcraft_model::MediaClip, f64)> = Vec::new();
+    let mut videos: Vec<(usize, ShapeId, deckcraft_geom::Xfrm, Rect, deckcraft_model::MediaClip, f64, Option<ShapeState>)> = Vec::new();
     for (id, x, clip) in crate::media::slide_media(doc, frame.key.slide) {
-        let opacity =
-            frame.clip_states.iter().find(|(state_id, _)| *state_id == id).map_or(1.0, |(_, state)| if state.visible { state.opacity } else { 0.0 });
+        let state = frame.clip_states.iter().find(|(state_id, _)| *state_id == id).map(|(_, state)| state.clone());
+        let opacity = state.as_ref().map_or(1.0, |state| if state.visible { state.opacity } else { 0.0 });
         if !clip.video || frame.hidden.contains(&id) || media.texture_in(doc_uid, id).is_none() || opacity <= 0.0 {
             continue;
         }
-        let rect = if clip.full_screen && media.is_playing_in(doc_uid, id) {
-            view.rect
+        let (x, rect) = if crate::media::is_recorded_cameo(doc, frame.key.slide, id)
+            && let Some(state) = &state
+        {
+            let placed = animated_placement(x, state);
+            let rect = if clip.full_screen && media.is_playing_in(doc_uid, id) {
+                view.rect
+            } else {
+                Rect::from_points(&view.quad(kurbo::Rect::new(placed.x, placed.y, placed.x + placed.w, placed.y + placed.h)))
+            };
+            (placed, rect)
         } else {
-            Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
+            let rect = if clip.full_screen && media.is_playing_in(doc_uid, id) {
+                view.rect
+            } else {
+                Rect::from_points(&view.quad(kurbo::Rect::new(x.x, x.y, x.x + x.w, x.y + x.h)))
+            };
+            (x, rect)
         };
-        videos.push((order(id), id, x, rect, clip, opacity));
+        videos.push((order(id), id, x, rect, clip, opacity, state));
     }
     let mut layers: Vec<(usize, bool, usize)> = (0..videos.len())
         .map(|i| (videos[i].0, false, i))
@@ -832,11 +859,12 @@ pub(crate) fn paint(frames: &ShowFrames, media: &MediaHost, doc_uid: u64, doc: &
         } else {
             // A video stacked below a later Cameo must reach the painter before it, so each live
             // frame is added at its own position in the merged order.
-            let (_, id, x, rect, clip, opacity) = &videos[*i];
+            let (_, id, x, rect, clip, opacity, state) = &videos[*i];
             layer_id = *id;
+            let reveal = state.as_ref().and_then(|state| state.clip);
             let mut video_shapes = Vec::new();
-            if crate::media::paint_clip(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect), clip) {
-                if let Some(mask) = crate::media::cameo_clip_mask(doc, frame.key.slide, *id, *x, *rect, clip.crop) {
+            if crate::media::paint_clip_clipped(&mut video_shapes, media, doc, frame.key.slide, *id, (doc_uid, *x, *rect), clip, reveal) {
+                if let Some(mask) = crate::media::cameo_clip_mask_clipped(doc, frame.key.slide, *id, *x, *rect, clip.crop, reveal) {
                     meshes.push(mask);
                 } else {
                     rects.push(*rect);
