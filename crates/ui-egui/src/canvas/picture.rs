@@ -118,7 +118,25 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
     // A live camera frame replaces the Cameo's placeholder in the base picture; the preview
     // layer paints the frame (with the picture's opacity) over the slide instead.
     let live_skip: Vec<ShapeId> = if target == Target::Slides && app.camera.preview_on() && app.camera.texture().is_some() {
-        slide.as_deref().map(|slide| crate::camera::cameo_boxes(&slide.shapes).into_iter().map(|(shape, _)| shape.id).collect()).unwrap_or_default()
+        slide
+            .as_deref()
+            .map(|slide| {
+                crate::camera::cameo_boxes(&slide.shapes)
+                    .into_iter()
+                    .filter_map(|(shape, _)| {
+                        let alpha = match &shape.kind {
+                            deckcraft_model::ShapeKind::Picture { fill } => fill.alpha.unwrap_or(1.0),
+                            _ => 1.0,
+                        };
+                        let animated = anim.map_or(1.0, |(timeline, time)| {
+                            let state = crate::preview::shape_state_at(timeline, shape.id, time);
+                            if state.visible { state.opacity } else { 0.0 }
+                        });
+                        (alpha < 1.0 || animated < 1.0).then_some(shape.id)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
         vec![]
     };
