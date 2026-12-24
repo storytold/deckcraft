@@ -733,6 +733,72 @@ pub(crate) fn cameo_boxes(shapes: &[deckcraft_model::Shape]) -> Vec<(&deckcraft_
     pictures.into_iter().filter(|(shape, _)| shape.is_cameo() && crate::media::cameo_clip(shape).is_none()).collect()
 }
 
+fn feather_mesh(mesh: &Mesh, contours: &[Vec<Pos2>], radius: f32) -> Mesh {
+    let distance = |p: Pos2| -> f32 {
+        let mut best = f32::INFINITY;
+        for contour in contours {
+            let n = contour.len();
+            if n < 2 {
+                continue;
+            }
+            for i in 0..n {
+                let (a, b) = (contour[i], contour[(i + 1) % n]);
+                let ab = b - a;
+                let len2 = ab.length_sq();
+                let t = if len2 > 1e-8 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                best = best.min((p - (a + ab * t)).length());
+            }
+        }
+        best
+    };
+    let mut out = Mesh::with_texture(mesh.texture_id);
+    for tri in mesh.indices.as_chunks::<3>().0 {
+        let Some(v0) = mesh.vertices.get(tri[0] as usize).copied() else { continue };
+        let Some(v1) = mesh.vertices.get(tri[1] as usize).copied() else { continue };
+        let Some(v2) = mesh.vertices.get(tri[2] as usize).copied() else { continue };
+        feather_triangle(&mut out, v0, v1, v2, 3, &distance, radius);
+    }
+    out
+}
+
+fn feather_triangle(
+    out: &mut Mesh,
+    a: egui::epaint::Vertex,
+    b: egui::epaint::Vertex,
+    c: egui::epaint::Vertex,
+    depth: u8,
+    distance: &dyn Fn(Pos2) -> f32,
+    radius: f32,
+) {
+    if depth == 0 {
+        let base = out.vertices.len() as u32;
+        for mut v in [a, b, c] {
+            let alpha = (distance(v.pos) / radius).clamp(0.0, 1.0);
+            v.color = Color32::from_rgba_unmultiplied(v.color.r(), v.color.g(), v.color.b(), (v.color.a() as f32 * alpha).round() as u8);
+            out.vertices.push(v);
+        }
+        out.add_triangle(base, base + 1, base + 2);
+        return;
+    }
+    let mix = |p: egui::epaint::Vertex, q: egui::epaint::Vertex| egui::epaint::Vertex {
+        pos: pos2((p.pos.x + q.pos.x) * 0.5, (p.pos.y + q.pos.y) * 0.5),
+        uv: pos2((p.uv.x + q.uv.x) * 0.5, (p.uv.y + q.uv.y) * 0.5),
+        color: Color32::from_rgba_unmultiplied(
+            (p.color.r() as u16 + q.color.r() as u16) as u8 / 2,
+            (p.color.g() as u16 + q.color.g() as u16) as u8 / 2,
+            (p.color.b() as u16 + q.color.b() as u16) as u8 / 2,
+            (p.color.a() as u16 + q.color.a() as u16) as u8 / 2,
+        ),
+    };
+    let ab = mix(a, b);
+    let bc = mix(b, c);
+    let ca = mix(c, a);
+    feather_triangle(out, a, ab, ca, depth - 1, distance, radius);
+    feather_triangle(out, ab, b, bc, depth - 1, distance, radius);
+    feather_triangle(out, ca, bc, c, depth - 1, distance, radius);
+    feather_triangle(out, ab, bc, ca, depth - 1, distance, radius);
+}
+
 /// Paint `texture` in one Cameo: masked to its Camera Shape, turned with the shape and crop-filled
 /// so a camera fills its frame instead of stretching. `opacity` is the show's animation fade.
 fn paint_cameo(
@@ -772,7 +838,15 @@ fn cameo_shapes(
         deckcraft_model::ShapeKind::Picture { fill } => fill.crop,
         _ => [0.0; 4],
     };
-    let mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    let mut mesh = cameo_mesh(&fills, x, crop, texture.id(), texture.size(), tint, to_screen);
+    if let Some(radius) = shape.effects.as_ref().and_then(|effects| effects.soft_edge).filter(|radius| *radius > 0.0) {
+        let scale = (to_screen(Point::new(1.0, 0.0)) - to_screen(Point::new(0.0, 0.0))).length();
+        if scale.is_finite() && scale > 0.0 {
+            let contours: Vec<Vec<Pos2>> =
+                fills.iter().flat_map(|fill| fill.contours.iter().map(|contour| contour.iter().map(|p| to_screen(*p)).collect::<Vec<_>>())).collect();
+            mesh = feather_mesh(&mesh, &contours, radius as f32 * scale);
+        }
+    }
     let mesh = clip_live_mesh(&mesh, x, clip, to_screen);
     if mesh.is_empty() {
         return vec![];
