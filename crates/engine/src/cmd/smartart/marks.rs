@@ -195,7 +195,8 @@ fn letters(s: &[char]) -> Vec<char> {
 /// The part of `new` that a correction of `old` covers: the run of words that has the most of
 /// `old`'s letters, in order, for its length. `None` when that can't be told: no run of words has
 /// half of them, another one is about as close or holds them all, or the text is too long to search.
-/// `same` says both hold the same letters.
+/// Several words count as one run only where most letters of each are `old`'s, not yet found in the
+/// words before it. `same` says both hold the same letters.
 fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usize)> {
     let starts: Vec<usize> = (0..new.len()).filter(|&i| word_start(new, i)).collect();
     // Without spaces every character counts as a word, so growth is what tells of added ones.
@@ -213,8 +214,9 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
     let ends: Vec<usize> = (1..=new.len())
         .filter(|&i| new.get(i - 1).is_some_and(|c| !separator(*c)) && new.get(i).is_none_or(|c| separator(*c) || word_start(new, i)))
         .collect();
-    // Each run of words as (from, to, common letters, edit distance, letters), up to 4 times as long. Swapping two neighbouring letters is one edit.
-    let scan = |seen: &mut dyn FnMut(usize, usize, usize, usize, usize)| {
+    // Each run of words as (from, to, common letters, edit distance, letters, whether its words
+    // belong together), up to 4 times as long. Swapping two neighbouring letters is one edit.
+    let scan = |seen: &mut dyn FnMut(usize, usize, usize, usize, usize, bool)| {
         for (w, &from) in starts.iter().enumerate() {
             // common[k]: the longest common subsequence of old[..k] and the words from `from` on;
             // edits[k]: their edit distance.
@@ -224,8 +226,13 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
             let (mut earlier, mut next) = (edits.clone(), edits.clone());
             let mut last = None;
             let (mut at, mut length) = (from, 0);
+            // Whether every word so far is mostly made of letters of `old`.
+            let mut solid = true;
+            let mut previous: Vec<char> = vec![];
             for &to in ends.iter().skip(w) {
-                for c in letters(new.get(at..to).unwrap_or_default()) {
+                let word = letters(new.get(at..to).unwrap_or_default());
+                let found = common.last().copied().unwrap_or_default();
+                for &c in &word {
                     let mut diagonal = 0;
                     let mut left = 0;
                     for (k, cell) in old.iter().zip(common.iter_mut().skip(1)) {
@@ -253,10 +260,16 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
                     std::mem::swap(&mut edits, &mut next);
                     last = Some(c);
                 }
+                let single = at == from;
                 at = to;
                 let total = common.last().copied().unwrap_or_default();
+                // Every character of a script without spaces is a word: one changed is no added word.
+                // "cant" typed out as "can not" adds only one of the three letters of "not".
+                let cannot = previous == ['c', 'a', 'n'] && word == ['n', 'o', 't'] && old.ends_with(&['c', 'a', 'n', 't']);
+                solid &= cannot || word.iter().any(|c| unspaced(*c)) || word.is_empty() || 2 * total.saturating_sub(found) > word.len();
+                previous = word;
                 let distance = if length == 0 { old.len() } else { edits.last().copied().unwrap_or_default() };
-                seen(from, to, total, distance, length);
+                seen(from, to, total, distance, length, single || solid);
                 if length > 4 * old.len() {
                     break;
                 }
@@ -264,16 +277,16 @@ fn corrected_words(old: &[char], new: &[char], same: bool) -> Option<(usize, usi
         }
     };
     let (mut score, mut best) = (0, None);
-    scan(&mut |from, to, common, distance, length| {
+    scan(&mut |from, to, common, distance, length, together| {
         // A letter of `old` found is worth up to three letters that are not in it.
-        if 2 * common >= old.len() && 4 * common > length + score {
+        if together && 2 * common >= old.len() && 4 * common > length + score {
             score = 4 * common - length;
             best = Some((from, to, distance));
         }
     });
     let (first, last, near) = best?;
     let mut rival = false;
-    scan(&mut |from, to, common, distance, length| {
+    scan(&mut |from, to, common, distance, length, _| {
         let apart = to <= first || from >= last;
         // All the old letters, or hardly further from them than the best.
         let close = common == old.len() || (distance <= near.max(1) && 2 * distance <= old.len());
@@ -538,6 +551,14 @@ mod tests {
     fn a_swapped_letter_word_is_a_rival() {
         for (old, new, kept) in [("see page", "see pgae pages", "see .........."), ("our page", "our pgae and pages", "our ..............")] {
             assert_eq!(linked(old, new), kept, "{old} -> {new}");
+        }
+    }
+
+    #[test]
+    fn a_stray_letter_does_not_pull_an_added_word_into_the_link() {
+        for new in ["Hom etc", "Hom the", "Hom be"] {
+            let kept = format!("Hom{}", ".".repeat(new.len() - 3));
+            assert_eq!(linked("Home", new), kept, "Home -> {new}");
         }
     }
 
