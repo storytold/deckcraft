@@ -174,7 +174,7 @@ fn defers_start(st: &craft_xml::El) -> bool {
     };
     let conds: Vec<_> = st.children(craft_xml::Local("cond")).collect();
     !conds.is_empty()
-        && !conds.iter().any(is_immediate)
+        && !conds.iter().any(|c| is_immediate(c))
         && conds.iter().any(|c| c.attr_local("evt").is_some() || c.attr_local("delay").map(str::trim) != Some("0"))
 }
 
