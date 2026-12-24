@@ -353,7 +353,9 @@ pub(crate) fn control(app: &mut SlideApp, ctx: &Context, method: &str, params: &
             // Only Cancel restores provider settings; Close must leave a pending grant alone.
             if method == "ui.dialog.cancel" {
                 let roots = deckcraft_engine::file_access::current();
-                let show = app.subtitles.show_instance;
+                // Bind to the running show, as synchronization does, not to the cached subtitle
+                // instance from a previous frame.
+                let show = app.show.as_ref().filter(|show| !show.preview_only).map(|show| show.instance);
                 app.subtitles.remember_start_grant_for(roots, show);
             }
             subtitles::close(app, method == "ui.dialog.cancel");
