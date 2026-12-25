@@ -68,9 +68,11 @@ fn picture_with_svg_blip(png: &[u8]) -> Vec<u8> {
             saw_rels = true;
         } else if name == "[Content_Types].xml" {
             let xml = String::from_utf8(d).expect("utf8");
-            if !xml.contains("Extension=\"svg\"") {
-                d = xml.replacen("</Types>", "<Default Extension=\"svg\" ContentType=\"image/svg+xml\"/></Types>", 1).into_bytes();
-            }
+            d = if xml.contains("Extension=\"svg\"") {
+                xml.into_bytes()
+            } else {
+                xml.replacen("</Types>", "<Default Extension=\"svg\" ContentType=\"image/svg+xml\"/></Types>", 1).into_bytes()
+            };
             saw_types = true;
         }
         out.start_file(name, o).expect("start");
