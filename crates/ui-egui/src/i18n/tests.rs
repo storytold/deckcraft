@@ -121,10 +121,11 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French, Spanish and Georgian are offered when their catalogs are embedded (a build with
+    // `CRAFT_I18N_DIR`), Georgian only with its face as well.
     let mut expected = vec!["en", "de"];
-    for code in ["fr", "es"] {
-        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
+    for code in ["fr", "es", "ka"] {
+        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) && (code != "ka" || georgian_face()) {
             expected.push(code);
         }
     }
@@ -340,6 +341,31 @@ fn an_embedded_spanish_catalog_is_offered_and_used() {
     }
     for tag in ["es-ES", "es-MX", "es-419", "es_AR.UTF-8"] {
         assert_eq!(lang_from_tag(tag), Some(spanish), "{tag}");
+    }
+}
+
+/// A catalog-backed build must embed Georgian, offer it exactly when it also embeds the face that
+/// draws it, and use its rows (not their wording). Skipped without `CRAFT_I18N_DIR`.
+#[test]
+fn an_embedded_georgian_catalog_is_offered_only_with_its_face() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "ka"), "craft-i18n has no ka/deckcraft.tsv: Georgian would be dropped");
+    let georgian = Lang::from_code("ka");
+    assert_eq!(georgian.is_some(), georgian_face(), "offered exactly when the face is embedded");
+    for tag in ["ka-GE", "ka_GE.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), georgian, "{tag}");
+    }
+    let Some(georgian) = georgian else {
+        assert_eq!(normalize_pref("ka"), None);
+        return;
+    };
+    assert_eq!(georgian.name(), "ქართული");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(georgian, key), "the Georgian catalog has no row for {key:?}");
+        assert_ne!(tr(georgian, key), key, "{key:?} is not translated");
     }
 }
 
