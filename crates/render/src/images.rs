@@ -37,6 +37,10 @@ struct Cache {
     bad: HashMap<usize, Arc<Vec<u8>>>,
     bad_order: VecDeque<usize>,
     bad_bytes: usize,
+    /// Size-dependent SVG refusals, keyed by source address and render-size bucket.
+    bad_sizes: HashMap<(usize, u32), Arc<Vec<u8>>>,
+    bad_sizes_order: VecDeque<(usize, u32)>,
+    bad_sizes_bytes: usize,
     /// GIFs by bytes address and adjustments (`None`: not animated); the bytes stay alive with them.
     /// Decoded animations by (bytes, adjustments), each with the clock of its last use.
     anims: HashMap<(usize, u64), (Arc<Vec<u8>>, Option<Arc<Anim>>, u64)>,
@@ -133,8 +137,8 @@ fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if crate::metafile::is_metafile(bytes) {
         return crate::metafile::rasterize(bytes, side);
     }
-    if let Some(img) = crate::svg::rasterize(bytes, side) {
-        return Some(img);
+    if crate::svg::is_readable(bytes) {
+        return crate::svg::rasterize(bytes, side);
     }
     decode_raster(bytes, MAX_RGBA)
 }
@@ -158,6 +162,27 @@ impl Cache {
 
     fn is_bad(&self, addr: usize, bytes: &Arc<Vec<u8>>) -> bool {
         self.bad.get(&addr).is_some_and(|b| Arc::ptr_eq(b, bytes))
+    }
+
+    /// Remember a refusal at one render size only, so a smaller size can still draw.
+    fn mark_bad_size(&mut self, addr: usize, bucket: u32, bytes: &Arc<Vec<u8>>) {
+        let key = (addr, bucket);
+        if bytes.len() > BAD_BUDGET || self.bad_sizes.contains_key(&key) {
+            return;
+        }
+        while self.bad_sizes.len() >= BAD_MAX || self.bad_sizes_bytes + bytes.len() > BAD_BUDGET {
+            let Some(old) = self.bad_sizes_order.pop_front() else { break };
+            if let Some(b) = self.bad_sizes.remove(&old) {
+                self.bad_sizes_bytes = self.bad_sizes_bytes.saturating_sub(b.len());
+            }
+        }
+        self.bad_sizes.insert(key, bytes.clone());
+        self.bad_sizes_order.push_back(key);
+        self.bad_sizes_bytes += bytes.len();
+    }
+
+    fn is_bad_size(&self, addr: usize, bucket: u32, bytes: &Arc<Vec<u8>>) -> bool {
+        self.bad_sizes.get(&(addr, bucket)).is_some_and(|b| Arc::ptr_eq(b, bytes))
     }
 }
 
@@ -343,6 +368,9 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
     }
     // Power-of-two size buckets so zooming doesn't re-decode every frame.
     let bucket = (want.max(16.0).log2().ceil() as u32).min(15);
+    if with(|c| c.is_bad_size(addr, bucket, bytes)) {
+        return None;
+    }
     let key = (addr, bucket, adjust_key(adj));
     if let Some(decoded) = with(|c| {
         c.clock += 1;
@@ -356,7 +384,14 @@ fn decode_cached(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Option
     }
     let target = 1u32 << bucket;
     let Some(mut img) = decode_at(bytes, target) else {
-        with(|c| c.mark_bad(addr, bytes));
+        let readable_svg = crate::svg::is_readable(bytes);
+        with(|c| {
+            if readable_svg {
+                c.mark_bad_size(addr, bucket, bytes);
+            } else {
+                c.mark_bad(addr, bytes);
+            }
+        });
         return None;
     };
     let (w, h) = img.dimensions();
@@ -673,6 +708,16 @@ mod tests {
         let huge = Arc::new(vec![0u8; BAD_BUDGET + 1]);
         c.mark_bad(Arc::as_ptr(&huge) as usize, &huge);
         assert_eq!(Arc::strong_count(&huge), 1);
+    }
+
+    #[test]
+    fn an_output_size_refusal_stays_out_of_the_source_bad_cache() {
+        let svg = Arc::new(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>".to_vec(),
+        );
+        assert!(decode_for(&svg, 2048.0, &PictureAdjust::default()).is_none(), "the large size refuses");
+        assert!(decode_for(&svg, 256.0, &PictureAdjust::default()).is_some(), "a smaller size still decodes");
+        assert!(decode_for(&svg, 2048.0, &PictureAdjust::default()).is_none(), "the large size stays refused");
     }
 
     #[test]

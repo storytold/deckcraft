@@ -25,17 +25,31 @@ pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     deckcraft_svg::parse(bytes).map(|s| (s.size.0, s.size.1))
 }
 
-pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+/// A rendered SVG bitmap and whether it is the complete drawing (false when only the mapped
+/// vectors drew after the shared rasterizer refused).
+#[derive(Debug)]
+pub struct Rasterized {
+    pub image: image::RgbaImage,
+    pub complete: bool,
+}
+
+/// Whether the parser admits these bytes as an SVG; the same rule import, insertion, display and
+/// pixel effects use.
+pub fn is_readable(bytes: &[u8]) -> bool {
+    deckcraft_svg::parse(bytes).is_some()
+}
+
+/// Draw the picture, reporting whether mapped geometry is a degraded fallback.
+pub fn rasterize_checked(bytes: &[u8], side: u32) -> Option<Rasterized> {
     let svg = deckcraft_svg::parse(bytes)?;
     let (w, h, m) = layout(&svg, side);
+    let degraded = svg.skipped.any();
     // A picture that uses a filter, mask, clip path, pattern or embedded image needs SVG's own
     // compositing, which the vector mapping does not model. The shared rasterizer draws all of it
     // within a memory budget; when that is refused, the mapped vectors are still better than
-    // nothing.
-    if svg.skipped.any()
-        && let Some(img) = deckcraft_svg::rasterize(bytes, u32::from(w), u32::from(h))
-    {
-        return Some(img);
+    // nothing for display, but the result is reported as incomplete.
+    if degraded && let Some(img) = deckcraft_svg::rasterize(bytes, u32::from(w), u32::from(h)) {
+        return Some(Rasterized { image: img, complete: true });
     }
     let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
     let r = Rect::new(0.0, 0.0, w as f64, h as f64);
@@ -86,7 +100,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if overflow {
         // Output-space overflow: prefer the complete shared draw; if that is refused too, report
         // the picture as unavailable instead of returning a bitmap that silently lacks content.
-        return deckcraft_svg::rasterize(bytes, u32::from(w), u32::from(h));
+        return deckcraft_svg::rasterize(bytes, u32::from(w), u32::from(h)).map(|image| Rasterized { image, complete: true });
     }
     ctx.pop_layer();
     ctx.flush();
@@ -103,7 +117,11 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             }
         }
     }
-    image::RgbaImage::from_raw(w as u32, h as u32, px)
+    image::RgbaImage::from_raw(w as u32, h as u32, px).map(|image| Rasterized { image, complete: !degraded })
+}
+
+pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
+    rasterize_checked(bytes, side).map(|r| r.image)
 }
 
 /// The picture drawn into a PNG whose longer side is `side` pixels, for the raster fallback an
@@ -115,10 +133,15 @@ pub fn rasterize_png(bytes: &[u8], side: u32) -> Option<Vec<u8>> {
 /// A picture rendered as a PNG that says it is `dpi` dense. A picture written as a raster copy of
 /// a vector is drawn at the vector's own size, which is what the density tells a reader.
 pub fn rasterize_png_at(bytes: &[u8], side: u32, dpi: f64) -> Option<Vec<u8>> {
-    let img = rasterize(bytes, side)?;
+    rasterize_png_checked(bytes, side, dpi).map(|(png, _)| png)
+}
+
+/// Like [`rasterize_png_at`], with whether the bitmap is the complete drawing.
+pub fn rasterize_png_checked(bytes: &[u8], side: u32, dpi: f64) -> Option<(Vec<u8>, bool)> {
+    let r = rasterize_checked(bytes, side)?;
     let mut buf = Vec::new();
-    img.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).ok()?;
-    Some(crate::images::stamp_png_dpi(&buf, dpi))
+    r.image.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png).ok()?;
+    Some((crate::images::stamp_png_dpi(&buf, dpi), r.complete))
 }
 
 /// The bitmap size and the user-units → pixels transform for a target `side`.
@@ -431,6 +454,19 @@ mod tests {
             let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/></svg>";
             let img = rasterize(svg, 100).expect("complete draw or refusal");
             assert!(img.pixels().any(|p| p[3] > 0), "the oversized-after-scale path is not dropped");
+        }
+
+        #[test]
+        fn a_degraded_mapping_is_reported_as_incomplete() {
+            let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+            let r = rasterize_checked(svg, 256).expect("the mapped vectors draw");
+            assert!(!r.complete, "the refused shared draw leaves an incomplete bitmap");
+            let complete = rasterize_checked(
+                b"<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>",
+                32,
+            )
+            .expect("simple");
+            assert!(complete.complete);
         }
     }
 }
