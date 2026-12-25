@@ -467,7 +467,9 @@ fn svg_fallback(m: &deckcraft_model::MediaItem) -> Option<Vec<u8>> {
     let side = (max * 2.0).clamp(512.0, 2048.0).round() as u32;
     // The fallback stands for the same physical size as the vector: user units are 96-dpi pixels.
     let dpi = f64::from(side) * 96.0 / max;
-    deckcraft_render::svg_png_at(&m.data, side, dpi)
+    // A degraded preview is not written as a complete fallback for older readers.
+    let (png, complete) = deckcraft_render::svg_png_at_checked(&m.data, side, dpi)?;
+    complete.then_some(png)
 }
 
 /// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
@@ -1016,6 +1018,20 @@ mod tests {
         let ppm = u32::from_be_bytes([png[at + 4], png[at + 5], png[at + 6], png[at + 7]]);
         // 512 px over 24 user units at 96 dpi is 2048 dpi = 80630 dots per metre.
         assert!((80630..=80631).contains(&ppm), "{ppm}");
+    }
+
+    #[test]
+    fn an_svg_fallback_declines_a_degraded_preview() {
+        use std::sync::Arc;
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        let m = deckcraft_model::MediaItem {
+            id: deckcraft_model::MediaId(1),
+            name: "a.svg".into(),
+            content_type: "image/svg+xml".into(),
+            data: Arc::new(svg.to_vec()),
+            link: None,
+        };
+        assert!(svg_fallback(&m).is_none(), "a degraded preview is not written as a complete fallback");
     }
 
     #[test]

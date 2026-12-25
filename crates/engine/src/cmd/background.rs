@@ -143,7 +143,7 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
             let ShapeKind::Picture { fill } = &sh.kind else { continue };
             let Some(item) = st.doc.media(fill.media) else { continue };
             // Reject a raster picture from its header, before decoding allocates its pixels.
-            if !deckcraft_render::is_svg(&item.data)
+            if deckcraft_render::svg_natural_size(&item.data).is_none()
                 && let Some((w, h)) = crate::cmd::raster_size(&item.data)
                 && u64::from(w) * u64::from(h) > MAX_PIXELS
             {

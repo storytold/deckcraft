@@ -694,12 +694,11 @@ pub(crate) fn raster_size(data: &[u8]) -> Option<(u32, u32)> {
 /// The picture's pixels: a raster format decoded as it is, or an SVG drawn by the renderer, so
 /// effects that work on pixels also work on vector pictures. `None` for a format neither reads.
 pub(crate) fn picture_pixels(data: &[u8]) -> Option<image::DynamicImage> {
-    if deckcraft_render::is_svg(data) {
+    if let Some((w, h)) = deckcraft_render::svg_natural_size(data) {
         // Twice the picture's own size, so an effect that spreads pixels has room without
         // drawing a 24 px icon at 2048 px.
         const MIN_SIDE: f64 = 256.0;
         const MAX_SIDE: f64 = 2048.0;
-        let (w, h) = deckcraft_render::svg_natural_size(data).unwrap_or((MIN_SIDE, MIN_SIDE));
         let side = (w.max(h) * 2.0).clamp(MIN_SIDE, MAX_SIDE) as u32;
         return deckcraft_render::rasterize_svg(data, side).map(image::DynamicImage::ImageRgba8);
     }
@@ -921,5 +920,17 @@ mod tests {
         let at_cap = color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS]}));
         assert_eq!(at_cap.map(|c| c.mods), Some(vec![ColorTransform::Inv; MAX_COLOR_MODS]));
         assert_eq!(color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS + 1]})), None);
+    }
+
+    #[test]
+    fn picture_pixels_admits_a_long_xml_prologue_svg() {
+        let mut doc = String::from("<?xml version='1.0'?>\n");
+        for _ in 0..400 {
+            doc.push_str("<!-- padding padding padding padding -->\n");
+        }
+        doc.push_str("<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12'><rect width='12' height='12' fill='red'/></svg>");
+        assert!(doc.len() > 4096);
+        let img = picture_pixels(doc.as_bytes()).expect("pixel effects admit the same SVG as display");
+        assert!(img.width() > 0 && img.height() > 0);
     }
 }
