@@ -121,10 +121,12 @@ fn app_language_reports_and_changes_the_setting() {
     let v = app.run("app.language", json!({})).unwrap();
     assert_eq!((v["language"].as_str(), v["current"].as_str()), (Some(AUTO), Some("en")));
     let codes: Vec<&str> = v["available"].as_array().unwrap().iter().filter_map(|l| l["code"].as_str()).collect();
-    // French is offered when its catalogs are embedded (a build with `CRAFT_I18N_DIR`).
+    // French and Spanish are offered when their catalogs are embedded (a build with `CRAFT_I18N_DIR`).
     let mut expected = vec!["en", "de"];
-    if CRAFT_I18N.iter().any(|(code, ..)| *code == "fr") {
-        expected.push("fr");
+    for code in ["fr", "es"] {
+        if CRAFT_I18N.iter().any(|(embedded, ..)| *embedded == code) {
+            expected.push(code);
+        }
     }
     assert_eq!(codes, expected);
     let v = app.run("app.language", json!({"language": "DE"})).unwrap();
@@ -212,6 +214,59 @@ fn embedded_catalogs_parse_cleanly() {
     }
 }
 
+/// The status bar looks its message up as it draws it (#2110): the UI's own messages, a plain or
+/// an `@msg` row, and a language switch applies to a message already showing.
+#[test]
+fn status_messages_follow_the_interface_language() {
+    use_fixture(
+        "de",
+        "@id\tlanguage.name\tDeutsch\n\tCopied the path\tPfad kopiert\n@msg\tSaved\tGespeichert\n@plural\tInserted {n} slide|Inserted {n} slides\t{n} Folie eingefügt|{n} Folien eingefügt\n",
+    );
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().set_status("Copied the path");
+    h.run_steps(2);
+    h.get_by_value("Copied the path");
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.run_steps(2);
+    h.get_by_value("Pfad kopiert");
+    h.state_mut().set_status("Saved");
+    h.run_steps(2);
+    h.get_by_value("Gespeichert");
+    assert_eq!(tn(3, "Inserted {n} slide", "Inserted {n} slides"), "3 Folien eingefügt");
+    // A message without a row shows as the engine or the UI wrote it.
+    h.state_mut().set_status("Nothing to undo");
+    h.run_steps(2);
+    h.get_by_value("Nothing to undo");
+    set_current(Lang::EN);
+}
+
+/// A status message built from a template keeps its English text for the control channel and
+/// scripts, and the status bar fills the template in the interface language as it draws it, also
+/// after a language switch (#2110 review).
+#[test]
+fn template_status_messages_stay_english_for_scripts() {
+    use_fixture(
+        "de",
+        "@id\tlanguage.name\tDeutsch\n\tSaved {name}\t{name} gespeichert\n@plural\tInserted {n} slide|Inserted {n} slides\t{n} Folie eingefügt|{n} Folien eingefügt\n",
+    );
+    let mut h = harness(Session::with_new(), Services::default());
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().set_status_message(Message::Fmt("Saved {name}", vec![("name", "talk.pptx".into())]));
+    h.run_steps(2);
+    h.get_by_value("talk.pptx gespeichert");
+    let ctx = h.ctx.clone();
+    assert_eq!(crate::control::inspect(h.state(), &ctx)["status"], json!("Saved talk.pptx"), "scripts read English");
+    h.state_mut().run("app.language", json!({"language": "en"})).unwrap();
+    h.run_steps(2);
+    h.get_by_value("Saved talk.pptx");
+    h.state_mut().run("app.language", json!({"language": "de"})).unwrap();
+    h.state_mut().set_status_message(Message::Count(3, "Inserted {n} slide", "Inserted {n} slides"));
+    h.run_steps(2);
+    h.get_by_value("3 Folien eingefügt");
+    assert_eq!(crate::control::inspect(h.state(), &ctx)["status"], json!("Inserted 3 slides"));
+    set_current(Lang::EN);
+}
+
 /// A French catalog for the tests, in craft-i18n's format. Exact wording and plural forms are
 /// checked here, so a wording change in craft-i18n never fails a pin bump.
 const FR: &str = "@id\tlanguage.name\tFrançais
@@ -257,6 +312,50 @@ fn french_catalog_lookups_and_plurals() {
     assert_eq!(count(0), "0 élément");
     assert_eq!(count(1), "1 élément");
     assert_eq!(count(2), "2 éléments");
+}
+
+/// A Spanish catalog for the tests, in craft-i18n's format; exact wording and plurals are checked
+/// against it, not against the real catalog.
+const ES: &str = "@id\tlanguage.name\tEspañol
+\tInsert\tInsertar
+\tCancel\tCancelar
+\tNew\\nSlide\tNueva\\ndiapositiva
+\tSlide {n} of {total}\tDiapositiva {n} de {total}
+@plural\t{n} item|{n} items\t{n} elemento|{n} elementos
+";
+
+/// A catalog-backed build must embed and offer Spanish, and use its rows (not their wording).
+/// Skipped without `CRAFT_I18N_DIR`, which is English only.
+#[test]
+fn an_embedded_spanish_catalog_is_offered_and_used() {
+    if CRAFT_I18N.is_empty() {
+        eprintln!("skipped: built without craft-i18n (CRAFT_I18N_DIR); the interface is English only");
+        return;
+    }
+    assert!(CRAFT_I18N.iter().any(|(code, ..)| *code == "es"), "craft-i18n has no es/deckcraft.tsv: Spanish would be dropped");
+    let spanish = Lang::from_code("es").expect("es is embedded, so it is offered");
+    for key in ["Insert", "Cancel", "New\nSlide"] {
+        assert!(has(spanish, key), "the Spanish catalog has no row for {key:?}");
+        assert_ne!(tr(spanish, key), key, "{key:?} is not translated");
+    }
+    for tag in ["es-ES", "es-MX", "es-419", "es_AR.UTF-8"] {
+        assert_eq!(lang_from_tag(tag), Some(spanish), "{tag}");
+    }
+}
+
+/// Spanish wording, a two-line ribbon label, a placeholder line and the plural rule that, like
+/// English and unlike French, puts 0 in the plural, from a fixture.
+#[test]
+fn spanish_catalog_lookups_and_plurals() {
+    let spanish = fixture_lang("es", ES);
+    assert_eq!(spanish.name(), "Español");
+    assert_eq!(tr(spanish, "Insert"), "Insertar");
+    assert_eq!(tr(spanish, "New\nSlide"), "Nueva\ndiapositiva");
+    assert_eq!(fmt(tr(spanish, "Slide {n} of {total}"), &[("n", "1"), ("total", "8")]), "Diapositiva 1 de 8");
+    let count = |n| spanish.i18n().trn(spanish.lang, n, "{n} item", "{n} items");
+    assert_eq!(count(0), "0 elementos");
+    assert_eq!(count(1), "1 elemento");
+    assert_eq!(count(2), "2 elementos");
 }
 
 /// The renderer draws the placeholder prompts below the UI (#2107): the editor hands it the

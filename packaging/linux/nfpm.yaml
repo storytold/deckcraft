@@ -23,9 +23,9 @@ description: |-
   with presenter view; GPU rendering (wgpu).
   Includes deckcraft-cli, a headless renderer and command runner.
 
-# The binaries link only glibc and libgcc_s directly. Windowing (X11/Wayland, xkbcommon) and the
-# GPU (Vulkan, EGL/GL) are loaded at runtime, so they are dependencies/recommendations here
-# rather than ELF NEEDED entries.
+# The GUI and CLI directly link glibc (including libm) and libgcc_s. The GUI also links ALSA.
+# Windowing (X11/Wayland, xkbcommon) and the GPU (Vulkan, EGL/GL) are loaded at runtime,
+# so their dependencies/recommendations here are separate from direct ELF NEEDED entries.
 overrides:
   deb:
     depends:

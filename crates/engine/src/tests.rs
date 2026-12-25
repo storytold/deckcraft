@@ -528,6 +528,45 @@ fn resolved_look(s: &Session, id: ShapeId) -> String {
     out
 }
 
+fn check_grouped_text(s: &mut Session, id: ShapeId) {
+    let before = resolved_look(s, id);
+    let rect = s.execute("shape.insert", &json!({"preset": "rect"})).unwrap();
+    s.execute("edit.select", &json!({"ids": [id.0, rect["id"]]})).unwrap();
+    s.execute("arrange.group", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let group = st.shape(st.selection.shapes[0]).unwrap();
+    let member = group.children().iter().find(|sh| sh.id == id).unwrap();
+    assert!(member.ph.is_none());
+    assert_eq!(resolved_look(s, id), before, "grouped");
+    s.execute("arrange.ungroup", &json!({})).unwrap();
+    assert!(s.doc().unwrap().shapes().iter().any(|sh| sh.id == id));
+    assert_eq!(resolved_look(s, id), before, "ungrouped");
+}
+
+#[test]
+fn grouping_preserves_inherited_placeholder_text() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    let ids: Vec<_> = s.doc().unwrap().shapes().iter().filter(|sh| sh.ph.is_some()).map(|sh| sh.id).collect();
+    assert!(ids.len() >= 2, "a title and a body placeholder");
+    for id in ids {
+        s.execute("text.set", &json!({"id": id.0, "text": "First line\nSecond line"})).unwrap();
+        check_grouped_text(&mut s, id);
+    }
+}
+
+#[test]
+fn grouping_preserves_explicit_text_box_formatting() {
+    let mut s = session();
+    s.execute("insert.textBox", &json!({"text": "Caption"})).unwrap();
+    let id = s.doc().unwrap().selection.shapes[0];
+    let plain = resolved_look(&s, id);
+    s.execute("format.fontDialog", &json!({"family": "Liberation Serif", "size": 28, "bold": true, "color": "#112233"})).unwrap();
+    s.execute("format.alignRight", &json!({})).unwrap();
+    assert_ne!(resolved_look(&s, id), plain);
+    check_grouped_text(&mut s, id);
+}
+
 /// A placeholder pasted or duplicated on a slide becomes a regular shape, and keeps the look its
 /// layout and master gave it: the title's size and font, the body's bullets and indents. Before,
 /// the copy fell back to the master's other-text style (18 pt, no bullets).
@@ -1203,6 +1242,30 @@ fn group_ungroup_roundtrip_positions() {
     assert!((v["box"]["x"].as_f64().unwrap() - 310.0).abs() < 1e-6, "{v}");
 }
 
+/// A group's own animations go with it when it is ungrouped, as when it is deleted, and effects it
+/// triggered join the main sequence. Before, they stayed on the slide for a shape that no longer
+/// existed: the slide show still waited for clicks that played nothing.
+#[test]
+fn ungrouping_drops_the_groups_animations() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [300, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [500, 200, 50, 50]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    let g = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    s.execute("animation.add", &json!({"effect": "spin", "ids": [g]})).unwrap();
+    s.execute("animation.add", &json!({"effect": "fade", "ids": [c]})).unwrap();
+    s.execute("animation.timing", &json!({"index": 1, "trigger": g})).unwrap();
+    let before = s.execute("animation.get", &json!({})).unwrap();
+    s.execute("arrange.ungroup", &json!({"ids": [g]})).unwrap();
+    let after = s.execute("animation.get", &json!({})).unwrap();
+    let after = after.as_array().unwrap();
+    assert!(after.iter().all(|x| x["shape"] != json!(g)), "{after:?}");
+    assert!(after.iter().any(|x| x["shape"] == json!(c) && x["trigger"].is_null()), "{after:?}");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.execute("animation.get", &json!({})).unwrap(), before);
+}
+
 /// Ungrouping a group inside another group frees its shapes into the outer group, in its place
 /// in the outer group's order, drawn where they were, and selects them. Before, arrange.ungroup
 /// looked only at the slide's top level: it answered `{ids: []}` and changed nothing.
@@ -1355,6 +1418,16 @@ fn ungrouping_a_top_level_group_with_a_group_inside_it_frees_both() {
 /// .deckcraft file no longer opens, and past 64 commands such as format.languageAll miss the text.
 #[test]
 fn groups_nest_only_as_deep_as_a_saved_file_reopens() {
+    std::thread::Builder::new()
+        .name("groups_nest_only_as_deep_as_a_saved_file_reopens".into())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack)
+        .expect("spawn the deep nesting regression with enough stack")
+        .join()
+        .expect("the deep nesting regression passes");
+}
+
+fn groups_nest_only_as_deep_as_a_saved_file_reopens_on_large_stack() {
     let mut s = session();
     s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
     // A table (deeper in the file than a text box) at the bottom of the nesting.
@@ -1548,6 +1621,115 @@ fn a_cancelled_drag_inserts_nothing_and_puts_a_resize_back() {
     assert_eq!(s.doc().unwrap().history.undo.len(), undo, "and adds no undo step");
 }
 
+/// Escape cancels a live shape move, even if more pointer events arrive before the next press.
+#[test]
+fn escape_cancels_shape_move_without_committing_or_deselecting() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the move is live");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert!(!s.tool.dragging());
+    s.pointer(ev(PointerKind::Drag, 200.0, 165.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 200.0, 165.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, 150.0, 140.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 180.0, 155.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 180.0, 155.0)).unwrap();
+    assert_ne!(bounds(&mut s), before, "the next move commits normally");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(bounds(&mut s), before);
+}
+
+/// Cancelling a connector endpoint also clears its live connection-site previews.
+#[test]
+fn escape_clears_line_end_sites_without_changing_attachments() {
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let c = s.execute("shape.insert", &json!({"preset": "rect", "rect": [700, 100, 100, 100]})).unwrap()["id"].as_u64().unwrap();
+    let line = s.execute("shape.connect", &json!({"from": a, "to": b, "preset": "straightConnector1"})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.execute("edit.select", &json!({"ids": [line]})).unwrap();
+    let (_, end) = line_ends(&s, line);
+    let (doc, selection, undo) = (s.doc().unwrap().doc.clone(), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 4.0, pressure: None };
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty(), "the target's sites are visible");
+    assert!(s.tool.glue.is_some(), "the endpoint snaps to the target");
+    assert!(!std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "the endpoint moved");
+    assert_eq!(s.key("Escape", Mods::default()).unwrap()["handled"], true);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none(), "previews disappear immediately");
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "geometry and attachments are restored");
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    s.pointer(ev(PointerKind::Drag, 720.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 720.0, 150.0)).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "late release does not commit");
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+
+    s.pointer(ev(PointerKind::Down, end.x, end.y)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 700.0, 150.0)).unwrap();
+    s.pointer(ev(PointerKind::Up, 700.0, 150.0)).unwrap();
+    let sh = s.doc().unwrap().shape(ShapeId(line as u32)).unwrap();
+    assert!(
+        matches!(sh.kind, deckcraft_model::ShapeKind::Connector { start: Some((id, _)), end: Some((to, _)) } if id.0 as u64 == a && to.0 as u64 == c)
+    );
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo + 1);
+    assert!(s.tool.sites.is_empty() && s.tool.glue.is_none());
+
+    s.set_tool(ToolKind::Shape { preset: "straightConnector1".into() });
+    s.pointer(ev(PointerKind::Move, 700.0, 150.0)).unwrap();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "ordinary hover still shows sites");
+    s.cancel_drag();
+    assert!(!s.tool.sites.is_empty() && s.tool.glue.is_some(), "idle cancellation preserves hover");
+}
+
+/// Resize uses the same rollback, while Escape without a drag still leaves the selection.
+#[test]
+fn escape_cancels_resize_but_keeps_ordinary_escape_behavior() {
+    let mut s = session();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].as_u64().unwrap();
+    s.set_tool(ToolKind::Select);
+    s.prefs.snap_to_grid = false;
+    s.prefs.smart_guides = false;
+    s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+    let ev = |kind, x, y| PointerEvent { kind, x, y, mods: Mods::default(), tol: 3.0, pressure: None };
+    let bounds = |s: &mut Session| s.execute("shape.inspect", &json!({"id": id})).unwrap()["box"].clone();
+    let (before, selection, undo) = (bounds(&mut s), s.doc().unwrap().selection.shapes.clone(), s.doc().unwrap().history.undo.len());
+    s.pointer(ev(PointerKind::Down, 200.0, 180.0)).unwrap();
+    s.pointer(ev(PointerKind::Drag, 250.0, 200.0)).unwrap();
+    assert_ne!(bounds(&mut s), before);
+    assert_eq!(s.key("Esc", Mods::default()).unwrap()["handled"], true);
+    s.pointer(ev(PointerKind::Up, 250.0, 200.0)).unwrap();
+    assert_eq!(bounds(&mut s), before);
+    assert_eq!(s.doc().unwrap().selection.shapes, selection);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.shapes.is_empty());
+
+    s.execute("text.edit", &json!({"id": id})).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_some());
+    s.key("Escape", Mods::default()).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_none(), "Escape still exits text editing");
+}
+
 /// A cancelled move takes its smart guides with it: none is left on the slide for the next tool's gesture.
 #[test]
 fn a_cancelled_move_leaves_no_smart_guide() {
@@ -1686,14 +1868,14 @@ fn txt_export_replaces_a_lone_cr_with_a_space() {
 }
 
 #[test]
-fn save_as_txt_uses_crlf() {
-    let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-{}", std::process::id()));
+fn txt_export_with_inferred_format_uses_crlf() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-txt-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("outline.txt").to_string_lossy().to_string();
-    s.execute("file.saveAs", &json!({"path": path})).unwrap();
+    s.execute("file.export", &json!({"path": path})).unwrap();
     let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
     assert!(text.contains("\r\n"), "TXT must use CRLF");
     assert!(!text.replace("\r\n", "").contains('\n'), "no bare LF");
@@ -2337,6 +2519,169 @@ fn editing_a_cell_ends_the_selected_cell_range() {
 }
 
 #[test]
+fn table_cell_range_ends_when_its_table_is_no_longer_selected() {
+    let mut s = session();
+    let first = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let second = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("edit.select", &json!({"ids": [second]})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    assert_eq!(table_of(&s, second).style, "grid");
+    assert_ne!(table_of(&s, first).style, "grid");
+
+    s.execute("table.selectCells", &json!({"id": first, "from": [1, 1]})).unwrap();
+    s.execute("slide.new", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.cells, None);
+    let inserted = s.execute("insert.table", &json!({"rows": 1, "cols": 1})).unwrap();
+    s.execute("table.style", &json!({"style": "grid"})).unwrap();
+    let id = deckcraft_model::ShapeId(inserted["id"].as_u64().unwrap() as u32);
+    assert_eq!(table_of(&s, id).style, "grid");
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_ne!(table_of(&s, id).style, "grid");
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, id).style, "grid");
+}
+
+#[test]
+fn named_table_cell_formatting_ignores_another_tables_range_or_caret() {
+    use deckcraft_model::text::{Align, Anchor};
+    for caret in [false, true] {
+        let mut s = session();
+        // A real soft wrap gives Line End an upstream affinity; a short final line does not.
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source ".repeat(80)]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+            s.execute("text.move", &json!({"to": "lineEnd"})).unwrap();
+            assert!(text_sel(&s).unwrap().at_line_end());
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let original = serde_json::to_value(table_of(&s, source)).unwrap();
+        for (cmd, params) in [
+            ("table.cellFill", json!({"id": target, "none": true})),
+            ("table.cellMargins", json!({"id": target, "left": 21})),
+            ("table.cellAlign", json!({"id": target, "anchor": "bottom", "align": "center"})),
+            ("table.borders", json!({"id": target, "which": "all"})),
+        ] {
+            s.execute(cmd, &params).unwrap();
+        }
+        let t = table_of(&s, target);
+        for row in &t.rows {
+            for cell in &row.cells {
+                assert!(matches!(cell.fill, Some(deckcraft_model::Fill::None)));
+                assert_eq!(cell.margins.unwrap()[0], 21.0);
+                assert_eq!(cell.anchor, Some(Anchor::Bottom));
+                assert!(cell.text.paragraphs.iter().all(|p| p.props.align == Some(Align::Center)));
+                assert!(cell.borders.iter().all(Option::is_some));
+            }
+        }
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), original);
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn named_table_indices_ignore_another_tables_range_or_caret() {
+    for caret in [false, true] {
+        let mut s = session();
+        let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+        let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+        if caret {
+            s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+        } else {
+            s.execute("table.selectCells", &json!({"id": source, "from": [1, 1]})).unwrap();
+        }
+        let selection = s.doc().unwrap().selection.clone();
+        let source_before = serde_json::to_value(table_of(&s, source)).unwrap();
+        s.execute("table.rowHeight", &json!({"id": target, "height": 55})).unwrap();
+        s.execute("table.columnWidth", &json!({"id": target, "width": 77})).unwrap();
+        let t = table_of(&s, target);
+        assert_eq!((t.rows[0].height, t.rows[1].height), (55.0, 40.0));
+        assert_eq!(t.cols, vec![77.0, 100.0]);
+        s.execute("table.deleteRow", &json!({"id": target})).unwrap();
+        s.execute("table.deleteColumn", &json!({"id": target})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection, "editing the smaller named table must not clamp the source caret");
+        assert_eq!(serde_json::to_value(table_of(&s, source)).unwrap(), source_before);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).n_cols(), 2);
+        assert_eq!(s.doc().unwrap().selection, selection);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(table_of(&s, target).cell(0, 0).unwrap().text.text(), "h");
+        assert_eq!(s.doc().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn table_dimension_edits_still_clamp_their_own_caret() {
+    let mut s = session();
+    let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("text.edit", &json!({"id": id, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    s.execute("table.deleteRow", &json!({"id": id, "row": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 1)), (0, 0), (0, 0)));
+    s.execute("table.deleteColumn", &json!({"id": id, "col": 1})).unwrap();
+    let caret = text_sel(&s).unwrap();
+    assert_eq!((caret.cell, caret.anchor, caret.caret), (Some((0, 0)), (0, 0), (0, 0)));
+}
+
+#[test]
+fn table_merge_and_split_only_use_the_target_tables_selection() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    let target = table_at(&mut s, &[100.0, 100.0], json!([["e", "f"], ["g", "h"]]));
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    assert!(s.execute("table.merge", &json!({"id": target})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &before));
+    assert_eq!(s.doc().unwrap().selection, selection);
+    assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history);
+    s.execute("table.merge", &json!({"id": target, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1]})).unwrap();
+    s.execute("table.split", &json!({"id": target})).unwrap();
+    assert_eq!(table_of(&s, target).cell(0, 0).unwrap().grid_span, 1);
+    assert_eq!(text_sel(&s).unwrap().cell, Some((1, 1)));
+    // A range still formats and merges its own table.
+    s.execute("table.selectCells", &json!({"id": source, "from": [0, 0], "to": [0, 1]})).unwrap();
+    s.execute("table.cellFill", &json!({"none": true})).unwrap();
+    let t = table_of(&s, source);
+    assert!(t.cell(0, 0).unwrap().fill.is_some() && t.cell(0, 1).unwrap().fill.is_some());
+    assert!(t.cell(1, 0).unwrap().fill.is_none() && t.cell(1, 1).unwrap().fill.is_none());
+    s.execute("table.merge", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).cell(0, 0).unwrap().grid_span, 2);
+}
+
+#[test]
+fn invalid_named_table_edits_keep_other_tables_selection_data_and_history() {
+    let mut s = session();
+    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "source"]]));
+    s.execute("table.rowHeight", &json!({"id": source, "row": 0, "height": 55})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    s.execute("text.edit", &json!({"id": source, "cell": [1, 1], "at": [0, 3]})).unwrap();
+    let doc = s.doc().unwrap().doc.clone();
+    let selection = s.doc().unwrap().selection.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    for (cmd, params) in [
+        ("table.cellFill", json!({"id": u32::MAX, "none": true})),
+        ("table.deleteRow", json!({"id": u32::MAX})),
+        ("table.rowHeight", json!({"id": u32::MAX, "height": 70})),
+        ("table.merge", json!({"id": u32::MAX, "from": [0, 0], "to": [0, 1]})),
+    ] {
+        assert!(s.execute(cmd, &params).is_err(), "{cmd}");
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc), "{cmd}");
+        assert_eq!(s.doc().unwrap().selection, selection, "{cmd}");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "{cmd}");
+    }
+    s.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(table_of(&s, source).rows[0].height, 55.0);
+}
+
+#[test]
 fn dragging_across_cells_selects_a_range_of_cells() {
     let mut s = session();
     let id = table_at(&mut s, &[100.0, 100.0, 100.0], json!([["a", "b", "c"], ["d", "e", "f"], ["g", "h", "i"]]));
@@ -2598,7 +2943,13 @@ fn column_width_can_keep_the_table_width() {
 fn rotated_tables_hit_the_cell_under_the_pointer() {
     let mut s = session();
     let id = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
-    s.execute("shape.rotate", &json!({"ids": [id], "deg": 90})).unwrap();
+    // `shape.rotate` refuses a table; a .deckcraft file saved earlier may still hold a rotated one.
+    s.edit(|doc, _| {
+        let slide = std::sync::Arc::make_mut(&mut doc.slides[0]);
+        deckcraft_model::find_shape_mut(&mut slide.shapes, id).unwrap().xfrm.as_mut().unwrap().rot = 90.0;
+        Ok(())
+    })
+    .unwrap();
     let st = s.doc().unwrap();
     let f = cmd::table::table_frame(st, st.shape(id).unwrap()).unwrap();
     let p = f.affine * deckcraft_geom::Point::new(150.0, 60.0);
@@ -6440,6 +6791,85 @@ fn find_and_replace_across_shapes_and_notes() {
 }
 
 #[test]
+fn replace_rejects_malformed_explicit_locations_without_content_or_history_changes() {
+    let mut s = session();
+    let id = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap()["id"].clone();
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let target = found.as_array().unwrap().iter().find(|at| at["shape"] == id).unwrap().clone();
+    // Retain a redo entry too: rejecting a malformed edit must not discard it.
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 100, 100, 100]})).unwrap();
+    s.execute("edit.undo", &json!({})).unwrap();
+    let before = s.doc().unwrap().doc.clone();
+    let history = (s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len());
+    let mut malformed = vec![json!("target"), json!(true), json!(42), json!([])];
+    for key in ["slide", "shape", "para", "start"] {
+        let mut missing = target.clone();
+        missing.as_object_mut().unwrap().remove(key);
+        malformed.push(missing);
+    }
+    for key in ["slide", "shape", "para", "start", "end"] {
+        for value in [json!("0"), json!(-1), json!(0.5), json!(true), json!([])] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    for cell in [json!([]), json!([0]), json!([0, 0, 0]), json!([0, "0"]), json!([-1, 0]), json!({}), json!(false)] {
+        let mut at = target.clone();
+        at["cell"] = cell;
+        malformed.push(at);
+    }
+    let mut oversized_shape = target.clone();
+    oversized_shape["shape"] = json!(u64::MAX);
+    malformed.push(oversized_shape);
+    let mut notes_cell = target.clone();
+    notes_cell["shape"] = Value::Null;
+    notes_cell["cell"] = json!([0, 0]);
+    malformed.push(notes_cell);
+    for key in ["slide", "para", "start", "end"] {
+        for value in [Value::Null, json!(u64::MAX)] {
+            let mut at = target.clone();
+            at[key] = value;
+            malformed.push(at);
+        }
+    }
+    let mut backwards_range = target.clone();
+    backwards_range["start"] = json!(1);
+    backwards_range["end"] = json!(0);
+    malformed.push(backwards_range);
+    for at in malformed {
+        let err = s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap_err();
+        assert!(err.to_string().contains("text.replace"), "{err}");
+        assert_eq!(s.doc().unwrap().doc, before, "malformed target {at} changed content");
+        assert_eq!((s.doc().unwrap().history.undo.len(), s.doc().unwrap().history.redo.len()), history, "malformed target {at} changed history");
+    }
+}
+
+#[test]
+fn replace_accepts_find_locations_and_intentional_null_defaults() {
+    let mut s = session();
+    s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 200, 100], "text": "OLD OLD"})).unwrap();
+    table_at(&mut s, &[100.0, 100.0], json!([["OLD", "OLD"]]));
+    s.execute("slide.notes", &json!({"text": "OLD"})).unwrap();
+    let found = s.execute("text.find", &json!({"text": "OLD"})).unwrap();
+    let matches = found.as_array().unwrap();
+    assert!(matches.iter().any(|at| at["cell"].is_array()));
+    assert!(matches.iter().any(|at| at["shape"].is_null()));
+    for at in matches {
+        let count = s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len();
+        assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW", "at": at})).unwrap()["replaced"], 1);
+        assert_eq!(s.execute("text.find", &json!({"text": "OLD"})).unwrap().as_array().unwrap().len(), count - 1);
+    }
+    let all = s.execute("text.replace", &json!({"text": "NEW", "with": "OLD", "at": null})).unwrap();
+    assert_eq!(all["replaced"].as_u64(), Some(matches.len() as u64));
+    let notes = matches.iter().find(|at| at["shape"].is_null()).unwrap();
+    let at = json!({"slide": notes["slide"], "shape": null, "para": notes["para"], "start": notes["start"]});
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NOTE", "at": at})).unwrap()["replaced"], 1);
+    assert_eq!(s.execute("text.replace", &json!({"text": "OLD", "with": "NEW"})).unwrap()["replaced"].as_u64(), Some(matches.len() as u64 - 1));
+}
+
+#[test]
 fn find_and_replace_whole_words_respects_unicode_combining_marks() {
     let mut s = session();
     s.execute("insert.textBox", &json!({"rect": [10, 10, 300, 80], "text": "cafe\u{301}ine cafe!"})).unwrap();
@@ -6880,7 +7310,7 @@ fn table_resize_rejects_a_row_or_column_past_the_table() {
 #[test]
 fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
     let mut s = session();
-    let source = table_at(&mut s, &[100.0, 100.0], json!([["a", "b"], ["c", "d"]]));
+    // Out-of-range implicit indices are diagnosed only for the table that owns the range.
     let target = table_at(&mut s, &[100.0], json!([["e"]]));
     let check = |s: &mut Session, row_error: &str, column_error: &str| {
         let before = s.doc().unwrap();
@@ -6898,7 +7328,7 @@ fn table_resize_names_the_source_of_an_out_of_range_implicit_index() {
         }
     };
 
-    s.execute("table.selectCells", &json!({"id": source.0, "from": [1, 1]})).unwrap();
+    s.execute("table.selectCells", &json!({"id": target.0, "from": [1, 1]})).unwrap();
     check(&mut s, "the selected cell's row 1 is out of range", "the selected cell's column 1 is out of range");
 
     s.execute("edit.deselect", &json!({})).unwrap();
@@ -8572,8 +9002,8 @@ fn table_insert_column_beside_a_two_row_merge_copies_the_anchor_format() {
 }
 
 /// A table near the slide's right edge, with no room for another column: by default an inserted
-/// column widens it past the edge, as PowerPoint's Insert Right does (the frame keeps its left and
-/// grows), and `keepWidth: true` keeps it on the slide.
+/// column widens it past the edge (the frame keeps its left and grows), and `keepWidth: true`
+/// keeps it on the slide.
 #[test]
 fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_width() {
     let mut s = session();
@@ -8595,7 +9025,7 @@ fn table_insert_column_near_the_slide_edge_grows_past_it_unless_it_keeps_its_wid
     assert!(kept.x + kept.w <= slide_w, "still on the slide");
 }
 
-/// PowerPoint inserts a column as wide as its neighbour and widens the table by that amount; the
+/// An inserted column is as wide as its neighbour and widens the table by that amount; the
 /// other widths stay. Deleting a column narrows the table by its width, the others untouched.
 #[test]
 fn table_insert_and_delete_column_leave_other_widths_alone() {
@@ -8736,6 +9166,159 @@ fn slide_master_view_rejects_invalid_indices() {
     }
     assert!(s.execute("view.slideMaster", &json!({})).is_ok());
     assert!(s.execute("view.slideMaster", &json!({"master": 0})).is_ok());
+}
+
+#[test]
+fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::with_new();
+    s.recovery_dir = Some(dir.join("recovery"));
+    let original = dir.join("original.deckcraft").to_string_lossy().into_owned();
+    s.execute("file.saveAs", &json!({"path": original})).unwrap();
+    s.execute("slide.notes", &json!({"text": "Only the editable copy keeps these notes"})).unwrap();
+    s.execute("file.recovery.save", &json!({})).unwrap();
+    let st = s.doc().unwrap();
+    let (doc, baseline, path, undo, redo) =
+        (st.doc.clone(), serde_json::to_value(&st.saved_doc).unwrap(), st.path.clone(), st.history.undo.len(), st.history.redo.len());
+    let checkpoint = s.recovery_dir.as_ref().unwrap().join(format!("{}.deckcraft", st.uid));
+    let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        for extension in ["txt", "md", "rtf", "pdf", "gif", "png", "jpg", "jpeg"] {
+            let destination = dir.join(format!("copy.{extension}"));
+            std::fs::write(&destination, b"existing destination").unwrap();
+            for explicit_format in [false, true] {
+                let mut params = json!({"path": destination.to_string_lossy()});
+                if explicit_format {
+                    params["format"] = json!(crate::cmd::file::format_for_path(&destination.to_string_lossy()));
+                }
+                let error = s.execute(command, &params).unwrap_err();
+                assert!(error.to_string().contains("Export"), "{command} {extension}: {error}");
+                assert_eq!(std::fs::read(&destination).unwrap(), b"existing destination");
+                let st = s.doc().unwrap();
+                assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
+                assert_eq!(serde_json::to_value(&st.saved_doc).unwrap(), baseline);
+                assert_eq!(st.path, path);
+                assert!(st.is_dirty());
+                assert_eq!((st.history.undo.len(), st.history.redo.len()), (undo, redo));
+                assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
+            }
+        }
+    }
+    // Export and Save Bytes remain serialization/copy operations, not presentation saves.
+    let destination = dir.join("export.txt");
+    s.execute("file.export", &json!({"path": destination.to_string_lossy()})).unwrap();
+    assert!(!std::fs::read(destination).unwrap().is_empty());
+    let bytes = s.execute("file.saveBytes", &json!({"format": "txt"})).unwrap();
+    assert!(bytes["bytes"].as_u64().unwrap() > 0);
+    assert!(s.doc().unwrap().is_dirty());
+    assert_eq!(s.doc().unwrap().path, path);
+    assert_eq!(serde_json::to_value(&s.doc().unwrap().saved_doc).unwrap(), baseline);
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), checkpoint_bytes);
+    // A real presentation save establishes the baseline and removes its checkpoint.
+    s.execute("file.save", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().is_dirty());
+    assert!(!checkpoint.exists());
+    let reopened = crate::cmd::file::open_presentation(&original, &std::fs::read(&original).unwrap()).unwrap();
+    assert_eq!(reopened.slides[0].notes.text(), doc.slides[0].notes.text());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn refused_presentation_saves_preserve_ime_until_an_accepted_save() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-save-ime-policy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        let mut s = session();
+        let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
+        s.execute("text.edit", &json!({"id": title})).unwrap();
+        s.compose_text("한글", None).unwrap();
+        let st = s.doc().unwrap();
+        let (doc, baseline, undo, redo, revision) = (st.doc.clone(), st.saved_doc.clone(), st.history.undo.len(), st.history.redo.len(), st.revision);
+        let settles = s.composition_settles();
+        for params in [
+            json!({"path": dir.join("copy.txt").to_string_lossy()}),
+            json!({"format": "txt"}),
+            json!({"path": dir.join("copy.pptx").to_string_lossy(), "format": "potx"}),
+        ] {
+            assert!(s.execute(command, &params).is_err(), "{command}: {params}");
+            let st = s.doc().unwrap();
+            assert!(std::sync::Arc::ptr_eq(&st.doc, &doc));
+            assert!(std::sync::Arc::ptr_eq(&st.saved_doc, &baseline));
+            assert_eq!((st.history.undo.len(), st.history.redo.len(), st.revision), (undo, redo, revision));
+            assert!(st.composition.is_some(), "{command} must leave the preedit active");
+            assert_eq!(s.composition_settles(), settles);
+        }
+        if command == "file.save" {
+            s.doc_mut().unwrap().path = Some(dir.join("legacy.txt").to_string_lossy().into_owned());
+            assert!(s.execute(command, &json!({})).is_err());
+            assert!(s.doc().unwrap().composition.is_some());
+            assert_eq!(s.doc().unwrap().history.undo.len(), undo);
+            assert_eq!(s.composition_settles(), settles);
+        }
+        let path = dir.join(format!("{}.deckcraft", command.replace('.', "-")));
+        s.execute(command, &json!({"path": path.to_string_lossy()})).unwrap();
+        let st = s.doc().unwrap();
+        assert!(st.composition.is_none());
+        assert_eq!(st.history.undo.len(), undo + 1);
+        assert!(s.composition_settles() > settles);
+        assert!(!st.is_dirty());
+        let saved = deckcraft_format::load(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.slides[0].shapes[0].text.as_ref().unwrap().text(), "한글");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(title_text(&s), "");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn saving_an_imported_outline_does_not_overwrite_it_or_clear_changes() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-import-save-policy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for extension in ["txt", "md", "rtf"] {
+        let path = dir.join(format!("imported.{extension}"));
+        let original = if extension == "rtf" { b"{\\rtf1 Original title\\par}".as_slice() } else { b"Original title\n\tOriginal body\n" };
+        std::fs::write(&path, original).unwrap();
+        let mut s = Session::new();
+        s.execute("file.open", &json!({"path": path.to_string_lossy()})).unwrap();
+        assert!(s.doc().unwrap().path.is_none(), "an ordinary outline import has no presentation association");
+        assert_eq!(s.execute("file.save", &json!({})).unwrap()["needsPath"], true);
+        // Also protect sessions carrying an outline association from an earlier Save,
+        // a host or recovery: implicit Save must validate that destination too.
+        s.doc_mut().unwrap().path = Some(path.to_string_lossy().into_owned());
+        s.execute("slide.notes", &json!({"text": "Unsaved notes"})).unwrap();
+        let doc = s.doc().unwrap().doc.clone();
+        let association = s.doc().unwrap().path.clone();
+        let error = s.execute("file.save", &json!({})).unwrap_err();
+        assert!(error.to_string().contains("Export"), "{extension}: {error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(std::sync::Arc::ptr_eq(&s.doc().unwrap().doc, &doc));
+        assert_eq!(s.doc().unwrap().path, association);
+        assert!(s.doc().unwrap().is_dirty());
+        let saved = dir.join(format!("converted-{extension}.pptx"));
+        s.execute("file.saveAs", &json!({"path": saved.to_string_lossy(), "format": "pptx"})).unwrap();
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(s.doc().unwrap().path.as_deref(), Some(saved.to_str().unwrap()));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pathless_save_rejects_export_formats_before_requesting_a_destination() {
+    for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
+        let mut s = Session::with_new();
+        s.execute("slide.notes", &json!({"text": "Unsaved notes"})).unwrap();
+        s.ui_requests.clear();
+        let error = s.execute(command, &json!({"format": "txt"})).unwrap_err();
+        assert!(error.to_string().contains("Export"), "{command}: {error}");
+        assert!(s.ui_requests.is_empty(), "a refused export must not request a presentation save");
+        assert!(s.doc().unwrap().is_dirty());
+        let result = s.execute(command, &json!({})).unwrap();
+        assert_eq!(result["needsPath"], true);
+        assert!(s.doc().unwrap().is_dirty());
+    }
 }
 
 #[test]
@@ -8922,16 +9505,16 @@ fn supported_paths_still_save() {
     let dir = std::env::temp_dir().join(format!("deckcraft-save-ok-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, magic) in [("a.pptx", b"PK".as_slice()), ("a.deckcraft", b"PK".as_slice()), ("a.txt", b"")] {
+    for name in ["a.pptx", "a.potx", "a.ppsx", "a.deckcraft"] {
         let mut s = Session::new();
         sample::open_sample(&mut s).unwrap();
         let path = dir.join(name).to_string_lossy().to_string();
         s.execute("file.saveAs", &json!({"path": path})).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(!bytes.is_empty(), "{name}");
-        if !magic.is_empty() {
-            assert!(bytes.starts_with(magic), "{name}: not a ZIP");
-        }
+        assert!(bytes.starts_with(b"PK"), "{name}: not a ZIP");
+        assert!(!s.doc().unwrap().is_dirty());
+        assert_eq!(s.doc().unwrap().path.as_deref(), Some(path.as_str()));
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -8971,14 +9554,14 @@ fn existing_unsupported_destination_is_untouched() {
 }
 
 #[test]
-fn explicit_txt_format_is_allowed_for_a_txt_path() {
-    let dir = std::env::temp_dir().join(format!("deckcraft-save-txt-alias-{}", std::process::id()));
+fn explicit_txt_format_is_allowed_for_a_txt_export_path() {
+    let dir = std::env::temp_dir().join(format!("deckcraft-export-txt-alias-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = Session::new();
     sample::open_sample(&mut s).unwrap();
     let path = dir.join("outline.txt").to_string_lossy().to_string();
-    s.execute("file.saveAs", &json!({"path": path, "format": "txt"})).unwrap();
+    s.execute("file.export", &json!({"path": path, "format": "txt"})).unwrap();
     assert!(!std::fs::read(&path).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

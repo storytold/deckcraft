@@ -65,6 +65,9 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
     ] {
         checked(states, id.into(), on);
     }
+    if app.presenter_disabled {
+        states.set("show.presenter", CommandState::new().enabled(false));
+    }
     for n in [1, 2, 3, 4, 6, 9] {
         checked(states, CommandRef::with_params("view.handoutPerPage", json!({"n": n})), app.ui.handout_per_page == n);
     }

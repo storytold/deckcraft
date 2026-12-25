@@ -58,8 +58,9 @@ pub(crate) fn open(_app: &SlideApp, ctx: &egui::Context, params: &Value) -> Host
         .ok_label(tl!("Save").into())
         .footer_note(tl!("Heading and body fonts for this presentation."))
         .below(|ui, fields| {
-            Text::new(format!("Heading sample  {}", fields.text("major").unwrap_or_default())).role(TypeRole::Heading).show(ui);
-            Text::new(format!("Body sample  {}", fields.text("minor").unwrap_or_default())).role(TypeRole::Body).show(ui);
+            let sample = |template: &str, key: &str| crate::i18n::fmt(template, &[("font", fields.text(key).unwrap_or_default())]);
+            Text::new(sample(tl!("Heading sample  {font}"), "major")).role(TypeRole::Heading).show(ui);
+            Text::new(sample(tl!("Body sample  {font}"), "minor")).role(TypeRole::Body).show(ui);
         })
         .values(Bind::bound(fields))
     })

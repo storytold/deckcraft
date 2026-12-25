@@ -181,7 +181,8 @@ class, so it never reads or writes stable DeckCraft's settings, recovery autosav
 dictionary or single window state. The Nightly app is started only by ArtCraft Launcher
 (`--launch-profile nightly-v1 --profile-root <dir> -- <files>`); the profile root is validated and
 fenced against every stable data and install folder, so a Nightly window cannot fall back to
-stable state. Nightly is managed by the Launcher and does not self-update.
+stable state. Native Nightly is managed by the Launcher and does not self-update; Flatpak
+installations use the external software manager as described below.
 
 On Linux, the plain nightly `.tar.gz` starts through the canonical shared launcher template
 (`packaging/linux/nightly-launch.sh`, rendered from `craft-common-actions`'s
@@ -234,22 +235,32 @@ DirectX 12 shaders are compiled with FXC, which is part of Windows, so no `dxcom
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `deckcraft-<ver>-macos-universal.dmg` | Signed and notarized; `DeckCraft.app/Contents/MacOS/deckcraft-cli` is the command-line tool |
-| Command-line tool, universal | `deckcraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
+| App, Apple silicon or Intel | `deckcraft-<ver>-macos-<arch>.dmg` | Signed and notarized; `DeckCraft.app/Contents/MacOS/deckcraft-cli` is the command-line tool |
+| Command-line tool, Apple silicon or Intel | `deckcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
 ### Linux
 
 | Format | x86_64 | aarch64 (ARM64) | Notes |
 |---|---|---|---|
 | AppImage | `deckcraft-<ver>-linux-x86_64.AppImage` | `deckcraft-<ver>-linux-aarch64.AppImage` | Runs anywhere; updates itself with [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) (`.zsync` files) |
-| Flatpak | `deckcraft-<ver>-linux-x86_64.flatpak` | `deckcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>` |
+| Flatpak | `deckcraft-<ver>-linux-x86_64.flatpak` | `deckcraft-<ver>-linux-aarch64.flatpak` | Sandboxed; `flatpak install --user <file>`; update remote-backed installs through your software manager or `flatpak update`; reinstall a newer standalone bundle |
 | Debian/Ubuntu | `deckcraft-<ver>-linux-x86_64.deb` | `deckcraft-<ver>-linux-aarch64.deb` | |
 | Fedora/RHEL/openSUSE | `deckcraft-<ver>-linux-x86_64.rpm` | `deckcraft-<ver>-linux-aarch64.rpm` | |
 | Tarball | `deckcraft-<ver>-linux-x86_64.tar.gz` | `deckcraft-<ver>-linux-aarch64.tar.gz` | Unpack anywhere |
 
 RISC-V 64 (riscv64): `deckcraft-<ver>-linux-riscv64.tar.gz`, a tarball only (cross-compiled; needs glibc 2.39+, e.g. Ubuntu 24.04+).
+
+**Flatpak updates.** Stable and Nightly Flatpaks do not self-update or start host update helpers.
+Use your software manager or run `flatpak update` outside the sandbox. For a standalone bundle
+without an update remote, install the newer bundle externally with
+`flatpak install --user --reinstall <new-file.flatpak>`. Help › Check for Updates explains the
+external update policy instead of starting an update check. Neither Flatpak manifest grants
+access to the host-command D-Bus service; document portals, shared fonts, graphics, audio and
+network access remain available.
 
 **Runtime libraries.** The window-system, GPU and file-dialog libraries DeckCraft needs are opened
 when the app starts (`dlopen` through `x11-dl`, `xkbcommon-dl`, `ash`, `glutin` and `rfd`) instead
