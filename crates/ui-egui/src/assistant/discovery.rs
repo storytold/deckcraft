@@ -1254,6 +1254,16 @@ fn query_opencode_models(exe: &Path, cancel: Option<&std::sync::atomic::AtomicBo
         .collect())
 }
 
+/// Formats a clear timeout error message showing the configured limit.
+#[cfg(not(target_arch = "wasm32"))]
+fn format_timeout_error(timeout: Duration) -> String {
+    if timeout.as_secs() >= 1 && timeout.subsec_nanos() == 0 {
+        format!("Timed out after {}s waiting for child process.", timeout.as_secs())
+    } else {
+        format!("Timed out after {:.2}s waiting for child process.", timeout.as_secs_f64())
+    }
+}
+
 /// Runs a child process bounded by `timeout` and optional `cancel` signal, terminating and reaping it on expiry/stop.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn run_command_bounded(
@@ -1350,7 +1360,7 @@ pub(crate) fn run_command_bounded(
                 let _ = child.kill();
                 let _ = child.wait();
             }
-            return Err("Timed out waiting for child process.".to_owned());
+            return Err(format_timeout_error(timeout));
         }
 
         let wait_step = (timeout - elapsed).min(Duration::from_millis(25));

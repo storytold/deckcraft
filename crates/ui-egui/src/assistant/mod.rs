@@ -1,7 +1,9 @@
 //! Built-in AI Assistant: multi-API profiles, auto-failover, file/image attachments, and presentation command loop.
 
+pub mod capabilities;
 pub mod client;
 pub mod context;
+pub mod coordinator;
 pub mod discovery;
 pub mod policy;
 
@@ -36,8 +38,10 @@ use discovery::{
 #[cfg(not(target_arch = "wasm32"))]
 use discovery::{ModelListResult, fetch_live_models_cancellable, scan_device};
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+use context::system_prompt;
 #[cfg(not(target_arch = "wasm32"))]
-use context::{PlannedCommand, PlannerTurn, build_snapshot, parse_planner_turn, system_prompt};
+use context::{PlannedCommand, PlannerTurn, build_snapshot, parse_planner_turn};
 #[cfg(not(target_arch = "wasm32"))]
 use policy::{CommandPolicy, classify_and_validate_command};
 
@@ -338,6 +342,8 @@ struct ActiveRun {
     agent_scope: Option<Arc<AutomationRoots>>,
     prior_history: Vec<ScopedHistoryEntry>,
     turn_messages: Vec<PromptMessage>,
+    system_prompt: String,
+    checkpoint: coordinator::TaskCheckpoint,
     attachments: Vec<AttachmentPayload>,
     actions: Vec<ActionLog>,
     undo_turn: Option<UndoTurnState>,
@@ -1074,6 +1080,12 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         });
 
         let snapshot = build_snapshot(&mut app.session, app.assistant.focus_on_selection, &attachments);
+        let has_images = attachments.iter().any(|a| a.is_image);
+        let has_selection = !target_snapshot.selected_shapes.is_empty() || target_snapshot.selected_text.is_some();
+        let domains = coordinator::select_relevant_domains(&prompt, has_images, has_selection);
+        let scoped_prompt = coordinator::build_scoped_system_prompt(&domains);
+        let selected_ids: Vec<u32> = target_snapshot.selected_shapes.iter().map(|id| id.0).collect();
+        let checkpoint = coordinator::TaskCheckpoint::new(&prompt, &snapshot, target_snapshot.slide_index, selected_ids);
         let turn_messages = vec![PromptMessage {
             role: "user",
             content: format!("USER REQUEST:\n{prompt}\n\nPRESENTATION STATE (JSON):\n{snapshot}"),
@@ -1100,6 +1112,8 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
             agent_scope,
             prior_history: prior_history.clone(),
             turn_messages: turn_messages.clone(),
+            system_prompt: scoped_prompt.clone(),
+            checkpoint,
             attachments,
             actions: Vec::new(),
             undo_turn: None,
@@ -1109,7 +1123,17 @@ pub(crate) fn submit_prompt(app: &mut SlideApp, ctx: &egui::Context, prompt_text
         if let Err(err) = dispatch_llm_step(
             &app.assistant.tx,
             ctx,
-            LlmDispatchArgs { run_id, step: 0, candidates, model_cache, prior_history, turn_messages, cancel, in_flight_scope },
+            LlmDispatchArgs {
+                run_id,
+                step: 0,
+                candidates,
+                model_cache,
+                system_prompt: scoped_prompt,
+                prior_history,
+                turn_messages,
+                cancel,
+                in_flight_scope,
+            },
         ) {
             app.assistant.busy = false;
             app.assistant.active_run = None;
@@ -1420,6 +1444,7 @@ fn handle_llm_reply(
                 let mut list = Vec::new();
                 for slide_idx in &turn.inspect_slides {
                     if let Ok(detail) = app.session.execute("slide.inspect", &json!({"index": slide_idx})) {
+                        active.checkpoint.record_inspected(*slide_idx);
                         list.push(json!({"slide": slide_idx, "detail": detail}));
                     }
                 }
@@ -1430,18 +1455,29 @@ fn handle_llm_reply(
             if needs_followup {
                 let next_step = step + 1;
                 active.step = next_step;
-                let summary_json = serde_json::to_string_pretty(&json!({
-                    "executed_commands": exec_report.results,
-                    "inspected_slides": inspected,
-                    "current_slide": app.session.active().map(|d| d.selection.slide).unwrap_or(0),
-                }))
-                .unwrap_or_default();
-                active.turn_messages.push(PromptMessage { role: "assistant", content: turn.message.clone(), attachments: Vec::new() });
-                active.turn_messages.push(PromptMessage {
-                    role: "user",
-                    content: format!("EXECUTION RESULTS:\n{summary_json}\n\nFinish or issue follow-up commands."),
-                    attachments: Vec::new(),
-                });
+                let current_slide = app.session.active().map(|d| d.selection.slide).unwrap_or(0);
+                let current_sel: Vec<u32> = app.session.active().map(|d| d.selection.shapes.iter().map(|id| id.0).collect()).unwrap_or_default();
+                let current_snapshot = build_snapshot(&mut app.session, active.target.focus_on_selection, &active.attachments);
+                let followup_text = coordinator::build_followup_prompt(
+                    &mut active.checkpoint,
+                    &exec_report.results,
+                    &inspected,
+                    current_slide,
+                    &current_sel,
+                    Some(&current_snapshot),
+                );
+                // Replace prior turn follow-ups with the compact checkpointed prompt so history never balloons.
+                if active.turn_messages.len() > 2 {
+                    active.turn_messages.truncate(1);
+                }
+                if !turn.message.trim().is_empty() {
+                    active.turn_messages.push(PromptMessage {
+                        role: "assistant",
+                        content: truncate_chars(&turn.message, 240),
+                        attachments: Vec::new(),
+                    });
+                }
+                active.turn_messages.push(PromptMessage { role: "user", content: followup_text, attachments: Vec::new() });
                 let candidates = build_authorized_followup_candidates(
                     last_ok_connection_id,
                     &resolved_target,
@@ -1468,6 +1504,7 @@ fn handle_llm_reply(
                 let next_badge = candidates[0].target.badge();
                 let prior_history = active.prior_history.clone();
                 let turn_messages = active.turn_messages.clone();
+                let system_prompt = active.system_prompt.clone();
                 let cache = app.assistant.model_cache.clone();
                 let cancel = active.cancel.clone();
                 let in_flight_scope = active.in_flight_scope.clone();
@@ -1482,6 +1519,7 @@ fn handle_llm_reply(
                         step: next_step,
                         candidates,
                         model_cache: cache,
+                        system_prompt,
                         prior_history,
                         turn_messages,
                         cancel,
@@ -1660,12 +1698,20 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
     let attachments = active.attachments.clone();
     let scope = active.agent_scope.clone();
 
-    for cmd in &turn.commands {
+    let (commands_to_run, skipped_dups) = coordinator::filter_repeated_commands(&active.checkpoint, &turn.commands);
+    for skipped_id in skipped_dups {
+        let note = tl!("Skipped duplicate command already completed earlier in this turn.").to_owned();
+        active.actions.push(ActionLog { id: skipped_id.clone(), params_summary: "{}".to_owned(), ok: true, detail: note.clone() });
+        results.push(json!({"id": skipped_id, "ok": true, "skipped_duplicate": true, "detail": note}));
+    }
+
+    for cmd in &commands_to_run {
         let validated = classify_and_validate_command(&cmd.id, &cmd.params, &attachments);
         match validated {
             Err(err) => {
                 had_error = true;
                 let summary = summarize_params(&cmd.params);
+                active.checkpoint.record_failure(&cmd.id, summary.clone(), err.clone());
                 active.actions.push(ActionLog { id: cmd.id.clone(), params_summary: summary, ok: false, detail: err.clone() });
                 results.push(json!({"id": cmd.id, "ok": false, "error": err}));
             }
@@ -1684,6 +1730,7 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                     agent_scope: scope.clone(),
                 });
                 let detail = tl!("Requires explicit user approval before running.").to_owned();
+                active.checkpoint.record_pending_approval(&cmd.id);
                 active.actions.push(ActionLog { id: cmd.id.clone(), params_summary: summary, ok: false, detail: detail.clone() });
                 results.push(json!({"id": cmd.id, "ok": false, "error": detail}));
             }
@@ -1693,6 +1740,7 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                 {
                     obj.remove("coalesce");
                 }
+                let raw_params_for_fp = params.clone();
                 let summary = summarize_params(&params);
                 let before_undo = undo_snapshot(&app.session);
                 let run_res = file_access::confine(scope.as_ref(), || app.run(&cmd.id, params));
@@ -1722,11 +1770,13 @@ fn execute_turn_commands(app: &mut SlideApp, turn: &PlannerTurn, active: &mut Ac
                             state.post_turn_doc_ptr = post_ptr;
                         }
                         let detail = summarize_value(&val);
+                        active.checkpoint.record_success(&cmd.id, &raw_params_for_fp, summary.clone(), detail.clone());
                         active.actions.push(ActionLog { id: cmd.id.clone(), params_summary: summary, ok: true, detail });
                         results.push(json!({"id": cmd.id, "ok": true, "result": val}));
                     }
                     Err(err) => {
                         had_error = true;
+                        active.checkpoint.record_failure(&cmd.id, summary.clone(), err.clone());
                         active.actions.push(ActionLog { id: cmd.id.clone(), params_summary: summary, ok: false, detail: err.clone() });
                         results.push(json!({"id": cmd.id, "ok": false, "error": err}));
                     }
@@ -1836,6 +1886,7 @@ struct LlmDispatchArgs {
     step: usize,
     candidates: Vec<CandidateTarget>,
     model_cache: Vec<(String, Vec<ModelEntry>)>,
+    system_prompt: String,
     prior_history: Vec<ScopedHistoryEntry>,
     turn_messages: Vec<PromptMessage>,
     cancel: Arc<AtomicBool>,
@@ -1858,7 +1909,8 @@ fn run_llm_dispatch(
     args: LlmDispatchArgs,
     mut complete_fn: impl FnMut(&ResolvedTarget, &str, &[PromptMessage], Option<&AtomicBool>) -> Result<String, client::ClientError>,
 ) {
-    let LlmDispatchArgs { run_id, step, candidates, model_cache, prior_history, turn_messages, cancel, in_flight_scope } = args;
+    let LlmDispatchArgs { run_id, step, candidates, model_cache, system_prompt: sys_prompt, prior_history, turn_messages, cancel, in_flight_scope } =
+        args;
     let mut failovers = Vec::new();
     let mut last_err = tl!("No available AI providers.").to_owned();
     let mut chosen_conn_id = None;
@@ -1901,7 +1953,7 @@ fn run_llm_dispatch(
         let mut attempt_conv = build_history_from_entries(&prior_history, &effective.cache_key());
         attempt_conv.extend(turn_messages.iter().cloned());
 
-        match complete_fn(&effective, system_prompt(), &attempt_conv, Some(&cancel)) {
+        match complete_fn(&effective, &sys_prompt, &attempt_conv, Some(&cancel)) {
             Ok(raw) => match parse_planner_turn(&raw) {
                 Ok(turn) => {
                     let _ = tx.send(WorkerEvent::LlmReply {
@@ -2459,6 +2511,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2483,6 +2537,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2545,6 +2601,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -2671,6 +2729,8 @@ mod tests {
             agent_scope: Some(roots),
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -3142,6 +3202,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -3191,6 +3253,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -3295,6 +3359,7 @@ mod tests {
                 step: 0,
                 candidates,
                 model_cache,
+                system_prompt: system_prompt().to_owned(),
                 prior_history,
                 turn_messages,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -3494,6 +3559,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,
@@ -3528,6 +3595,8 @@ mod tests {
             agent_scope: None,
             prior_history: Vec::new(),
             turn_messages: Vec::new(),
+            system_prompt: system_prompt().to_owned(),
+            checkpoint: coordinator::TaskCheckpoint::default(),
             attachments: Vec::new(),
             actions: Vec::new(),
             undo_turn: None,

@@ -131,8 +131,25 @@ fn sanitize_ext(name: &str) -> String {
     if clean.is_empty() { "png".to_owned() } else { clean }
 }
 
+/// Maximum wall-clock duration allowed for a single OpenCode CLI completion request.
+/// OpenCode can take ~3 minutes on slower models; 5 minutes keeps genuine hangs recoverable.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const OPENCODE_CLI_TIMEOUT: Duration = Duration::from_secs(300);
+
 #[cfg(not(target_arch = "wasm32"))]
 fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMessage], cancel: Option<&AtomicBool>) -> Result<String, ClientError> {
+    call_opencode_cli_with_timeout(exe, model, system, messages, cancel, OPENCODE_CLI_TIMEOUT)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn call_opencode_cli_with_timeout(
+    exe: &Path,
+    model: &str,
+    system: &str,
+    messages: &[PromptMessage],
+    cancel: Option<&AtomicBool>,
+    timeout: Duration,
+) -> Result<String, ClientError> {
     let combined = format_opencode_prompt(system, messages);
     let temp_dir = create_private_temp_dir().map_err(ClientError::failover)?;
     let mut cmd = std::process::Command::new(exe);
@@ -163,7 +180,7 @@ fn call_opencode_cli(exe: &Path, model: &str, system: &str, messages: &[PromptMe
 
     cmd.stdin(std::process::Stdio::null());
     hide_console_window(&mut cmd);
-    let output = match run_command_bounded(cmd, Duration::from_secs(90), cancel) {
+    let output = match run_command_bounded(cmd, timeout, cancel) {
         Ok(out) => out,
         Err(msg) if msg == "Cancelled." => return Err(ClientError::fatal(msg)),
         Err(msg) => return Err(ClientError::failover(format!("{} {msg}", exe.display()))),
@@ -428,4 +445,69 @@ fn call_anthropic(base_url: &str, api_key: &str, model: &str, system: &str, mess
         return Err(ClientError::failover("Anthropic returned an empty response."));
     }
     Ok(content)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    fn fast_echo_cmd(json_line: &str) -> std::process::Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", &format!("Write-Output '{json_line}'")]);
+            cmd
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", &format!("printf '%s\\n' '{json_line}'")]);
+            cmd
+        }
+    }
+
+    fn slow_cmd(secs: u64) -> std::process::Command {
+        #[cfg(windows)]
+        {
+            let mut cmd = std::process::Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", &format!("Start-Sleep -Seconds {secs}")]);
+            cmd
+        }
+        #[cfg(not(windows))]
+        {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.args(["-c", &format!("sleep {secs}")]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn opencode_timeout_is_at_least_five_minutes() {
+        assert!(OPENCODE_CLI_TIMEOUT >= Duration::from_secs(300));
+    }
+
+    #[test]
+    fn process_runner_normal_completion_timeout_and_cancel_work_with_short_limits() {
+        // 1. Normal completion before timeout.
+        let out = run_command_bounded(fast_echo_cmd("ok"), Duration::from_secs(5), None).expect("expected fast echo to complete");
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).contains("ok"));
+
+        // 2. Timeout kills child and includes duration in diagnostic error.
+        let err = run_command_bounded(slow_cmd(10), Duration::from_millis(250), None).unwrap_err();
+        assert!(err.contains("Timed out after"), "unexpected timeout msg: {err}");
+        assert!(err.contains("0.25s"), "expected timeout duration in msg: {err}");
+
+        // 3. Cancellation terminates promptly before timeout.
+        let cancel = AtomicBool::new(false);
+        let cancel_flag = std::sync::Arc::new(cancel);
+        let flag_clone = cancel_flag.clone();
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            flag_clone.store(true, Ordering::Release);
+        });
+        let cancel_err = run_command_bounded(slow_cmd(10), Duration::from_secs(10), Some(&cancel_flag)).unwrap_err();
+        trigger.join().unwrap();
+        assert_eq!(cancel_err, "Cancelled.");
+    }
 }
