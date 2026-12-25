@@ -48,8 +48,11 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
             fill.adjust = Default::default();
             fill.crop = [0.0; 4];
             fill.alpha = None;
-            if let Some(a) = fill.artistic.take() {
+            if let Some(a) = fill.artistic.take()
+                && fill.media != a.original
+            {
                 fill.media = a.original;
+                fill.svg = None;
             }
         }
         sh.effects = None;
@@ -65,6 +68,7 @@ pub(super) fn picture_change(s: &mut Session, p: &Value) -> Result<Value> {
     edit_shapes(s, p, "picture.change", |sh| {
         if let deckcraft_model::ShapeKind::Picture { fill } = &mut sh.kind {
             fill.media = media;
+            fill.svg = None;
             fill.crop = [0.0; 4];
             fill.artistic = None;
         }
@@ -113,4 +117,87 @@ pub(super) fn media_options(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    use deckcraft_model::style::{Artistic, PictureFill};
+    use deckcraft_model::{MediaId, ShapeId, ShapeKind};
+
+    use super::*;
+    use crate::cmd::base64_encode;
+
+    fn tiny_png() -> Vec<u8> {
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([20, 120, 220, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        png
+    }
+
+    fn fill_of(s: &Session, id: ShapeId) -> PictureFill {
+        match &s.doc().unwrap().shape(id).unwrap().kind {
+            ShapeKind::Picture { fill } => fill.clone(),
+            _ => panic!("not a picture"),
+        }
+    }
+
+    fn attach_svg(s: &mut Session, id: ShapeId) -> MediaId {
+        s.edit(|doc, sel| {
+            let svg = doc.add_media("icon.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+            let shapes = crate::shapes_mut(doc, sel).unwrap();
+            if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
+                && let ShapeKind::Picture { fill } = &mut sh.kind
+            {
+                fill.svg = Some(svg);
+            }
+            Ok(svg)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn picture_change_clears_svg_reference() {
+        let mut s = Session::with_new();
+        let data = base64_encode(&tiny_png());
+        let r = s.execute("insert.picture", &json!({"name": "a.png", "data": data})).unwrap();
+        let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        let before = fill_of(&s, id).media;
+        let svg = attach_svg(&mut s, id);
+        assert_eq!(fill_of(&s, id).svg, Some(svg));
+        s.execute("picture.change", &json!({"ids": [id.0], "name": "b.png", "data": data})).unwrap();
+        let after = fill_of(&s, id);
+        assert_ne!(after.media, before);
+        assert_eq!(after.svg, None);
+    }
+
+    #[test]
+    fn picture_reset_preserves_svg_unless_restoring_artistic_original() {
+        let mut s = Session::with_new();
+        let data = base64_encode(&tiny_png());
+        let r = s.execute("insert.picture", &json!({"name": "a.png", "data": data})).unwrap();
+        let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        let media = fill_of(&s, id).media;
+        let svg = attach_svg(&mut s, id);
+        s.execute("picture.crop", &json!({"ids": [id.0], "left": 0.25})).unwrap();
+        s.execute("picture.reset", &json!({"ids": [id.0]})).unwrap();
+        let after = fill_of(&s, id);
+        assert_eq!((after.media, after.svg, after.crop), (media, Some(svg), [0.0; 4]));
+
+        let original = s
+            .edit(|doc, sel| {
+                let original = doc.add_media("orig.png", "image/png", tiny_png()).unwrap();
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
+                    && let ShapeKind::Picture { fill } = &mut sh.kind
+                {
+                    fill.artistic = Some(Artistic { effect: "artisticBlur".into(), original });
+                }
+                Ok(original)
+            })
+            .unwrap();
+        s.execute("picture.reset", &json!({"ids": [id.0]})).unwrap();
+        let reset = fill_of(&s, id);
+        assert_eq!((reset.media, reset.artistic, reset.svg), (original, None, None));
+    }
 }

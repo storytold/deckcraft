@@ -163,8 +163,8 @@ fn compress(s: &mut Session, p: &Value) -> Result<Value> {
         let mut after = 0usize;
         let mut count = 0usize;
         let mut changed: Vec<MediaId> = vec![];
-        // The same picture at the same size and crop compresses once.
-        let mut cache: HashMap<(u32, [u64; 4], u64, u64), Option<(MediaId, [f64; 4], usize)>> = HashMap::new();
+        // The same picture at the same size, crop, and crop-deletion mode compresses once.
+        let mut cache: HashMap<(u32, [u64; 4], u64, u64, bool), Option<(MediaId, [f64; 4], usize)>> = HashMap::new();
         let range: Vec<usize> = if all { (0..doc.slides.len()).collect() } else { vec![current] };
         for i in range {
             let Some(slide) = doc.slides.get(i).cloned() else { continue };
@@ -174,14 +174,16 @@ fn compress(s: &mut Session, p: &Value) -> Result<Value> {
             let mut touched = false;
             for (sh, w, h) in pics {
                 let ShapeKind::Picture { fill } = &mut sh.kind else { continue };
-                let PictureFill { media, crop, .. } = fill.clone();
-                let key = (media.0, crop.map(f64::to_bits), w.to_bits(), h.to_bits());
+                let PictureFill { media, crop, svg, .. } = fill.clone();
+                // Destructive crop deletion would rebase `crop` while leaving the full vector SVG unchanged.
+                let cut_crop = delete_cropped && svg.is_none();
+                let key = (media.0, crop.map(f64::to_bits), w.to_bits(), h.to_bits(), cut_crop);
                 let hit = match cache.get(&key) {
                     Some(v) => *v,
                     None => {
                         let packed = doc.media(media).filter(|m| !m.data.is_empty()).and_then(|m| {
                             let old = m.data.len();
-                            pack(&m.data, crop, w, h, ppi, delete_cropped).map(|pk| (pk, old, m.name.clone()))
+                            pack(&m.data, crop, w, h, ppi, cut_crop).map(|pk| (pk, old, m.name.clone()))
                         });
                         let v = match packed {
                             Some((pk, old, name)) => {
@@ -443,5 +445,57 @@ mod tests {
         }
         assert!(doc.media.iter().any(|m| m.data.as_slice() == big.as_slice()), "the artistic original was deleted");
         assert!(!doc.media.iter().any(|m| m.data.as_slice() == processed.as_slice()), "the replaced processed picture is dropped");
+    }
+
+    #[test]
+    fn svg_backed_picture_skips_destructive_crop_but_still_resamples() {
+        let mut s = Session::with_new();
+        let original = png(800, 800);
+        let svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
+        let svg_id = s
+            .edit(|doc, _| {
+                let media = doc.add_media("shared.png", "image/png", original).ok_or_else(|| bad("test", "media"))?;
+                let svg = doc.add_media("shared.svg", "image/svg+xml", svg_bytes).ok_or_else(|| bad("test", "svg"))?;
+                let slide = Arc::make_mut(doc.slides.first_mut().ok_or_else(|| bad("test", "slide"))?);
+                let xfrm = Some(deckcraft_geom::Xfrm::new(0.0, 0.0, 72.0, 72.0));
+                slide.shapes.push(Shape {
+                    id: ShapeId(70_120),
+                    xfrm,
+                    kind: ShapeKind::Picture { fill: PictureFill { media, svg: Some(svg), crop: [0.5, 0.0, 0.0, 0.0], ..Default::default() } },
+                    ..Default::default()
+                });
+                slide.shapes.push(Shape {
+                    id: ShapeId(70_121),
+                    xfrm,
+                    kind: ShapeKind::Picture { fill: PictureFill { media, crop: [0.5, 0.0, 0.0, 0.0], ..Default::default() } },
+                    ..Default::default()
+                });
+                Ok(svg)
+            })
+            .unwrap();
+
+        let result = s.execute("picture.compress", &json!({"all": true, "ppi": 96, "deleteCropped": true})).unwrap();
+        assert_eq!(result["pictures"], 2);
+        let doc = &s.doc().unwrap().doc;
+        let slide = doc.slides.first().unwrap();
+
+        // SVG-backed picture keeps its crop and SVG, while its bitmap resamples to fit the visible half.
+        let ShapeKind::Picture { fill: svg_fill } = &slide.shapes.iter().find(|sh| sh.id == ShapeId(70_120)).unwrap().kind else {
+            panic!("picture expected");
+        };
+        assert_eq!(svg_fill.crop, [0.5, 0.0, 0.0, 0.0]);
+        assert_eq!(svg_fill.svg, Some(svg_id));
+        assert!(doc.media(svg_id).is_some());
+        let svg_img = image::load_from_memory(&doc.media(svg_fill.media).unwrap().data).unwrap();
+        assert_eq!((svg_img.width(), svg_img.height()), (192, 192));
+
+        // Non-SVG sibling sharing the same media still has its cropped area deleted (and isn't shadowed by cache).
+        let ShapeKind::Picture { fill: raster_fill } = &slide.shapes.iter().find(|sh| sh.id == ShapeId(70_121)).unwrap().kind else {
+            panic!("picture expected");
+        };
+        assert_eq!(raster_fill.crop, [0.0; 4]);
+        assert_eq!(raster_fill.svg, None);
+        let raster_img = image::load_from_memory(&doc.media(raster_fill.media).unwrap().data).unwrap();
+        assert_eq!((raster_img.width(), raster_img.height()), (96, 192));
     }
 }
