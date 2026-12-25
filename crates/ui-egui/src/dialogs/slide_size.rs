@@ -64,18 +64,18 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
         let mut options: Vec<_> = SLIDE_SIZES.iter().map(|(label, _, _)| ((*label).to_owned(), Word::plain(label).into())).collect();
         options.push(("custom".into(), Word::plain("Custom").into()));
         let rows = vec![
-            Param::new("preset", Word::plain(tl!("Slides sized for:")), ParamKind::choice(options, Some("custom".into()))).on_change(apply_preset),
-            Param::number("w", Word::plain(crate::i18n::t(width)), size.width, 0.01, 2)
+            Param::new("preset", tl!("Slides sized for:"), ParamKind::choice(options, Some("custom".into()))).on_change(apply_preset),
+            Param::number("w", crate::i18n::t(width), size.width, 0.01, 2)
                 .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
                 .bounds(Some(*SLIDE_SIZE_RANGE.start()), Some(*SLIDE_SIZE_RANGE.end()))
                 .on_change(follow_size),
-            Param::number("h", Word::plain(crate::i18n::t(height)), size.height, 0.01, 2)
+            Param::number("h", crate::i18n::t(height), size.height, 0.01, 2)
                 .length(LengthUnits::new(UnitKind::Points, shown, 72.0))
                 .bounds(Some(*SLIDE_SIZE_RANGE.start()), Some(*SLIDE_SIZE_RANGE.end()))
                 .on_change(follow_size),
             Param::new(
                 "orient",
-                Word::plain(tl!("Orientation:")),
+                tl!("Orientation:"),
                 ParamKind::radio(
                     vec![("portrait".into(), Word::plain("Portrait").into()), ("landscape".into(), Word::plain("Landscape").into())],
                     None,
@@ -83,12 +83,9 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
             )
             .options_in_row()
             .on_change(swap),
-            Param::new("max", Word::plain(tl!("Maximize content (else ensure fit)")), ParamKind::bool(false)),
+            Param::new("max", tl!("Maximize content (else ensure fit)"), ParamKind::bool(false)),
         ];
-        ParamDialog::new("slideSize", Word::plain(tl!("Slide Size")), rows)
-            .layout(ParamLayout::Document)
-            .caption_column(true)
-            .values(Bind::bound(fields))
+        ParamDialog::new("slideSize", tl!("Slide Size"), rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })
 }
 
