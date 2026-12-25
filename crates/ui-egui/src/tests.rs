@@ -87,10 +87,10 @@ fn web_export_all_slides_gives_one_file_per_slide() {
         doc.slides.push(first);
     }
     assert_eq!(doc.slides.len(), 3);
-    let all = web_image_files(&doc, 1, true, "Deck", "png", false);
+    let all = web_image_files(&doc, 1, true, "Deck", "png", false).unwrap();
     let names: Vec<&str> = all.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["Deck1.png", "Deck2.png", "Deck3.png"]);
-    let one = web_image_files(&doc, 1, false, "Deck", "png", false);
+    let one = web_image_files(&doc, 1, false, "Deck", "png", false).unwrap();
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].0, "Deck.png");
 }
@@ -183,7 +183,14 @@ fn every_listed_save_type_exports() {
     }
     let title = h.state().session.active().unwrap().title();
     let names = downloaded(&files);
-    for name in [format!("{title}1.jpg"), format!("{title}2.jpg"), format!("{title}1.png"), format!("{title}2.png")] {
+    for name in [
+        format!("{title}1.jpg"),
+        format!("{title}2.jpg"),
+        format!("{title}1.png"),
+        format!("{title}2.png"),
+        format!("{title}1.jxl"),
+        format!("{title}2.jxl"),
+    ] {
         assert!(names.iter().any(|p| p.file_name().is_some_and(|n| n == name.as_str())), "{name}: {names:?}");
     }
 }

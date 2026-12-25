@@ -20,9 +20,9 @@ The shapes of one slide, with their ids, boxes and text, come from the slide.ins
     Subcommand {
         name: "render",
         usage: "render (FILE | --sample) [--slide N | --all] [--scale S] [--edit] [--transparent] OUT",
-        summary: "draw slides as PNG images",
+        summary: "draw slides as PNG or JPEG XL images",
         details: "Draws slides of FILE, or of the sample presentation with --sample, as PNG images. FILE comes first;
-OUT is the image to write. With --all, OUT is a folder that gets one slide-01.png, slide-02.png… per
+OUT is the image to write, as lossless JPEG XL when its name ends in .jxl. With --all, OUT is a folder that gets one slide-01.png, slide-02.png… per
 slide. Prints each image's path and size.
 
   --slide N        the slide at index N; indices start at 0, and 0 is the default
@@ -51,7 +51,7 @@ OUT-t0.250.png and so on. Prints each image's path, size, transition and time.
         usage: "convert IN OUT",
         summary: "save a presentation in the format OUT's extension names",
         details: "Opens IN (.deckcraft or .pptx) and writes it to OUT, in the format OUT's extension names:
-.deckcraft, .pptx, .pdf, .txt or .md for the outline, .png or .jpg for the first slide, .gif for an
+.deckcraft, .pptx, .pdf, .txt or .md for the outline, .png, .jpg or .jxl for the first slide, .gif for an
 animated GIF with one frame per slide. Other extensions are refused. Prints OUT.
 
   deckcraft-cli convert deck.deckcraft deck.pptx",
@@ -63,7 +63,7 @@ animated GIF with one frame per slide. Other extensions are refused. Prints OUT.
         details: "Runs commands, in order, on one presentation: FILE with --in, the sample presentation with --sample,
 else a new one with an empty title slide. Then --save writes an editable presentation as
 .deckcraft, .pptx, .potx or .ppsx. Use --export for copies such as .pdf, .txt, .md (outline), .rtf,
-.png or .jpg, or an animated .gif (one frame per slide); presentation formats work there too.
+.png, .jpg or .jxl, or an animated .gif (one frame per slide); presentation formats work there too.
 --export-params passes file.export options as one JSON object, such as
 '{\"width\": \"large\", \"secondsPerSlide\": 3, \"loop\": false, \"slides\": [0, 1, 2]}' for a GIF
 (`deckcraft-cli describe file.export` lists them).

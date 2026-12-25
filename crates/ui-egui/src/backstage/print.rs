@@ -372,8 +372,8 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                 let types: Vec<_> =
                     SAVE_TYPES.iter().copied().filter(|entry| entry.0 != "pdf").map(|(id, label, detail)| (id, label, detail, None)).collect();
                 bs.file_type = choose(ui, "File type", &types, bs.file_type);
-                let png = matches!(bs.file_type, "png" | "pngAll");
-                if png {
+                let transparency = matches!(bs.file_type, "png" | "pngAll" | "jxl" | "jxlAll");
+                if transparency {
                     Checkbox::new(Bind::bound(&mut bs.png_transparent))
                         .label(tl!("Transparent background"))
                         .tooltip(tl!("Leave the slide background out: only what is on the slide is drawn"))
@@ -386,7 +386,7 @@ pub(super) fn export(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: 
                     .show(ui)
                     .clicked()
                 {
-                    let extra = if png && bs.png_transparent { json!({"transparentBackground": true}) } else { json!({}) };
+                    let extra = if transparency && bs.png_transparent { json!({"transparentBackground": true}) } else { json!({}) };
                     app.export_as(bs.file_type, extra);
                 }
             }
