@@ -708,9 +708,43 @@ pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentat
     Ok(pres)
 }
 
+/// A `.thmx` package may point its `officeDocument` relationship at
+/// `theme/theme/themeManager.xml` (`<a:themeManager>`), which itself relates to the `<a:theme>`
+/// part (`theme1.xml`). Rewrite `_rels/.rels` to target the theme part directly until
+/// `craft_pptx::import_theme` follows that relationship itself.
+fn theme_manager_target(bytes: &[u8]) -> Option<String> {
+    let mut lazy = craft_opc::LazyPackage::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let main_target = lazy.rels("").ok()?.first("officeDocument").filter(|r| !r.external)?.target.clone();
+    let main_bytes = lazy.read(&main_target).ok()??;
+    if !craft_drawingml::xmlx::parse(&main_bytes).ok()?.is(craft_xml::Local("themeManager")) {
+        return None;
+    }
+    let theme_target = lazy.rels(&main_target).ok()?.first("theme").filter(|r| !r.external)?.target.clone();
+    let theme_bytes = lazy.read(&theme_target).ok()??;
+    craft_drawingml::xmlx::parse(&theme_bytes).ok()?.is(craft_xml::Local("theme")).then_some(theme_target)
+}
+
+fn retarget_theme_manager(bytes: &[u8]) -> Option<Vec<u8>> {
+    let theme_target = theme_manager_target(bytes)?;
+    let pkg = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).ok()?;
+    let rels_name = pkg.canonical("_rels/.rels")?;
+    let mut rels = craft_opc::RelsOut::default();
+    rels.add("officeDocument", &theme_target, false);
+    let rels_xml = rels.to_xml();
+    let entries: Vec<(String, Vec<u8>)> = pkg
+        .names()
+        .filter_map(|name| {
+            let data = if name == rels_name { rels_xml.clone() } else { pkg.get(name)?.to_vec() };
+            Some((name.to_string(), data))
+        })
+        .collect();
+    craft_opc::zip_entries(&entries).ok()
+}
+
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
 pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<deckcraft_model::MediaItem>), PptxError> {
-    let (theme, media) = craft_pptx::import_theme(bytes)?;
+    let retargeted = retarget_theme_manager(bytes);
+    let (theme, media) = craft_pptx::import_theme(retargeted.as_deref().unwrap_or(bytes))?;
     Ok((convert::theme_from_craft(theme), media.into_iter().map(convert::media_item_from_craft).collect()))
 }
 
@@ -1101,10 +1135,31 @@ mod import_theme_tests {
         out.finish().unwrap().into_inner()
     }
 
+    /// A `.thmx` saved by PowerPoint: `officeDocument` points at `theme/theme/themeManager.xml`
+    /// (`<a:themeManager>`), which relates to `theme/theme/theme1.xml` (`<a:theme>`).
+    fn thmx_with_theme_manager(pptx: &[u8]) -> Vec<u8> {
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(pptx)).unwrap();
+        let mut theme = String::new();
+        z.by_name("ppt/theme/theme1.xml").unwrap().read_to_string(&mut theme).unwrap();
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        out.start_file("[Content_Types].xml", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/theme/theme/themeManager.xml" ContentType="application/vnd.openxmlformats-officedocument.themeManager+xml"/><Override PartName="/theme/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/></Types>"#).unwrap();
+        out.start_file("_rels/.rels", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="theme/theme/themeManager.xml"/></Relationships>"#).unwrap();
+        out.start_file("theme/theme/themeManager.xml", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#).unwrap();
+        out.start_file("theme/theme/_rels/themeManager.xml.rels", o).unwrap();
+        out.write_all(br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme1.xml"/></Relationships>"#).unwrap();
+        out.start_file("theme/theme/theme1.xml", o).unwrap();
+        out.write_all(theme.as_bytes()).unwrap();
+        out.finish().unwrap().into_inner()
+    }
+
     #[test]
     fn reads_the_theme_of_a_pptx_and_of_a_thmx() {
         let pptx = crate::export(&custom()).unwrap();
-        for bytes in [pptx.clone(), thmx(&pptx)] {
+        for bytes in [pptx.clone(), thmx(&pptx), thmx_with_theme_manager(&pptx)] {
             let (t, _) = crate::import_theme(&bytes).unwrap();
             assert_eq!(t.name, "Harbour");
             assert_eq!(t.fonts.major.latin, "Lato");
@@ -1119,6 +1174,16 @@ mod import_theme_tests {
         let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         out.start_file("[Content_Types].xml", zip::write::SimpleFileOptions::default()).unwrap();
         out.write_all(b"<Types/>").unwrap();
+        assert!(crate::import_theme(&out.finish().unwrap().into_inner()).is_err());
+        // A themeManager package whose theme relationship is missing still fails.
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        out.start_file("[Content_Types].xml", o).unwrap();
+        out.write_all(br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
+        out.start_file("_rels/.rels", o).unwrap();
+        out.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="theme/theme/themeManager.xml"/></Relationships>"#).unwrap();
+        out.start_file("theme/theme/themeManager.xml", o).unwrap();
+        out.write_all(br#"<a:themeManager xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/>"#).unwrap();
         assert!(crate::import_theme(&out.finish().unwrap().into_inner()).is_err());
     }
 }
