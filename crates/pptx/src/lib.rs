@@ -1127,6 +1127,8 @@ mod import_theme_tests {
 
     use deckcraft_model::Presentation;
 
+    use crate::encode_rel_target;
+
     fn custom() -> Presentation {
         let mut p = Presentation::default();
         let m = std::sync::Arc::make_mut(&mut p.masters[0]);
