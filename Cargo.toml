@@ -61,10 +61,10 @@ unicode-linebreak = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 # text / rendering / formats
-skrifa = "0.47"
-harfrust = "0.13"
-vello_cpu = "0.2"
-vello_common = { version = "0.2", default-features = false }
+skrifa = "0.48"
+harfrust = "0.16"
+vello_cpu = "0.5"
+vello_common = { version = "0.5", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 # Base64 for command payloads (engine); base64_compat keeps the legacy lenient decoder. Same rev as craft-deckcraft-format.
 craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30aba60683533097983e3a3a18eace6348", version = "=0.1.0" }
@@ -89,8 +89,8 @@ craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "c7f3ca30a
 # The system's preferred interface languages (#15). Native: OS APIs; wasm: the browser's (`js`).
 sys-locale = { version = "0.3", features = ["js"] }
 i_overlay = "9"
-quick-xml = "0.41"
-zip = { version = "3", default-features = false, features = ["deflate"] }
+quick-xml = "0.42"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 # ui
@@ -98,7 +98,7 @@ egui = { version = "0.37", default-features = false }
 eframe = { version = "0.37", default-features = false }
 egui_kittest = "0.37"
 web-time = "1.1"
-rfd = "0.17"
+rfd = "0.18"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
