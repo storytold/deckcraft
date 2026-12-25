@@ -39,8 +39,8 @@ pub(super) fn date_rows(lang: &str) -> Vec<(&'static str, String)> {
 pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedParamDialog {
     HostedParamDialog::new(ctx, "dateTime", DialogFields::new(), |fields| {
         let params = vec![
-            // Already translated: passing it as a plain string keeps the host from looking the translation up again.
-            Param::custom("format", tl!("Available formats:"), |ui, fields, _| {
+            // Keep the colon for the list's heading ("Available formats:") without a second catalog lookup (#3246).
+            Param::custom("format", crate::i18n::kept_colon(tl!("Available formats:")), |ui, fields, _| {
                 let language = fields.text("language").unwrap_or("en-US");
                 let rows = date_rows(language);
                 if !rows.iter().any(|(kind, _)| Some(*kind) == fields.text("format"))

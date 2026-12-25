@@ -14,8 +14,8 @@ pub(crate) fn open(_app: &crate::SlideApp, ctx: &egui::Context, params: &Value) 
     // The rows are built on each pass, so their translated labels follow a language switch.
     HostedParamDialog::new(ctx, "columns", DialogFields::new(), move |fields| {
         let rows = vec![
-            Param::new("count", tl!("Number:"), count_kind.clone()),
-            Param::number("spacing", tl!("Spacing (in):"), spacing, 0.01, 2)
+            Param::new("count", crate::i18n::kept_colon(tl!("Number:")), count_kind.clone()),
+            Param::number("spacing", crate::i18n::kept_colon(tl!("Spacing (in):")), spacing, 0.01, 2)
                 .length(LengthUnits::new(UnitKind::Points, UnitKind::Inches, 72.0))
                 .bounds(Some(*PARAGRAPH_PT_RANGE.start()), Some(*PARAGRAPH_PT_RANGE.end())),
             Param::new("shownCount", "", count_kind.clone()).shown(false),

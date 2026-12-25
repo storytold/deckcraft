@@ -72,10 +72,10 @@ pub(crate) mod paste_special {
     };
     /// Opens paste choices with reasons for formats requiring copied shapes.
     pub(crate) fn open(app: &SlideApp, ctx: &Context, _: &Value) -> HostedParamDialog {
-        // Already translated: passing it as a plain string keeps the host from looking the translation up again.
+        // Keep the colon for the heading over the options ("As:") without a second catalog lookup (#3246).
         let mut paste = Param::new(
             "as",
-            crate::i18n::t("As:"),
+            crate::i18n::kept_colon(crate::i18n::t("As:")),
             ParamKind::radio(
                 vec![
                     ("destinationTheme".into(), tl!("Use Destination Theme").into()),

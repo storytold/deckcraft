@@ -23,7 +23,9 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
         let rows = [("start", "Start time (s):"), ("end", "End trim (s):"), ("fin", "Fade in (s):"), ("fout", "Fade out (s):")]
             .into_iter()
             .zip(seed)
-            .map(|((key, label), value)| Param::new(key, crate::i18n::t(label), ParamKind::number(Some(0.0), None, value, 0.1, 3)))
+            .map(|((key, label), value)| {
+                Param::new(key, crate::i18n::kept_colon(crate::i18n::t(label)), ParamKind::number(Some(0.0), None, value, 0.1, 3))
+            })
             .collect::<Vec<_>>();
         ParamDialog::new("trim", tl!("Trim Media"), rows).layout(ParamLayout::Document).caption_column(true).values(Bind::bound(fields))
     })

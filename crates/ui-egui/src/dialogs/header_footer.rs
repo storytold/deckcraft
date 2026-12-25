@@ -14,15 +14,20 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
     HostedParamDialog::new(ctx, "headerFooter", DialogFields::new(), move |fields| {
         let rows = vec![
             Param::new("date", tl!("Date and time"), ParamKind::bool(hf.date)),
-            Param::new("dateText", tl!("  Fixed date (empty = update automatically):").trim_start(), ParamKind::text(hf.date_text.clone()))
-                .under_row("date"),
-            Param::new("dateFormat", tl!("Format:"), ParamKind::choice(formats.clone(), Some(fmt_now.clone())))
+            Param::new(
+                "dateText",
+                crate::i18n::kept_colon(tl!("  Fixed date (empty = update automatically):").trim_start()),
+                ParamKind::text(hf.date_text.clone()),
+            )
+            .under_row("date"),
+            Param::new("dateFormat", crate::i18n::kept_colon(tl!("Format:")), ParamKind::choice(formats.clone(), Some(fmt_now.clone())))
                 .under_row("date")
                 .enabled_when("date", true)
                 .enabled_when("dateText", ""),
             Param::new("num", tl!("Slide number"), ParamKind::bool(hf.slide_number)),
             Param::new("footer", tl!("Footer"), ParamKind::bool(hf.footer)),
-            Param::new("footerText", tl!("  Footer text:").trim_start(), ParamKind::text(hf.footer_text.clone())).under_row("footer"),
+            Param::new("footerText", crate::i18n::kept_colon(tl!("  Footer text:").trim_start()), ParamKind::text(hf.footer_text.clone()))
+                .under_row("footer"),
             Param::new("hide", tl!("Don't show on title slide"), ParamKind::bool(hf.hide_on_title)),
             Param::new("shownFormat", "", ParamKind::text(fmt_now.clone())).shown(false),
         ];

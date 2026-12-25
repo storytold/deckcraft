@@ -17,7 +17,7 @@ pub(crate) fn open(app: &crate::SlideApp, ctx: &egui::Context, _params: &serde_j
             Param::section(tl!("Snap")),
             Param::new("snap", tl!("Snap objects to grid"), ParamKind::bool(snap)),
             Param::new("smart", tl!("Snap objects to other objects"), ParamKind::bool(smart)),
-            Param::number("spacing", tl!("Spacing (pt):"), spacing, 1.0, 2)
+            Param::number("spacing", crate::i18n::kept_colon(tl!("Spacing (pt):")), spacing, 1.0, 2)
                 .unit(UnitKind::Points)
                 .bounds(Some(*GRID_SPACING_RANGE.start()), Some(*GRID_SPACING_RANGE.end())),
             Param::section(tl!("Display")),

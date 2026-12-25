@@ -79,6 +79,8 @@ fn translated_labels_are_not_looked_up_again_by_the_host() {
     assert_eq!(shown.as_ref(), "Links");
     assert_eq!(Label::from(Word::plain("Links")).resolved(&words).as_str(), "Verknüpfungen");
     assert_eq!(Label::from("Links").resolved(&words).as_str(), "Links");
+    assert_eq!(Label::from(kept_colon("Links")).resolved(&words).as_str(), "Links");
+    assert_eq!(Label::from(kept_colon("Width (cm):")).resolved(&words).as_str(), "Width (cm):");
 
     // With the real embedded catalogs installed on the host, the same guarantee holds and ribbon
     // buttons passed as finished strings render in German through that host.
@@ -109,6 +111,7 @@ fn translated_labels_are_not_looked_up_again_by_the_host() {
             if twice != once {
                 assert_eq!(Label::from(Word::plain(once)).resolved(&host_words).as_str(), twice);
                 assert_eq!(Label::from(once).resolved(&host_words).as_str(), once);
+                assert_eq!(Label::from(kept_colon(once)).resolved(&host_words).as_str(), once);
             }
         }
         h.get_by_role_and_label(Role::Button, tr(de, "New Slide"));
