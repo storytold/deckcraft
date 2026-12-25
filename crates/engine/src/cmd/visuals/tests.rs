@@ -337,6 +337,10 @@ fn space_toggles_a_selected_checkbox() {
     // A key sent as the character itself (the control channel, MCP) toggles too.
     assert_eq!(s.key(" ", crate::Mods::default()).unwrap()["command"], "checkbox.toggle");
     assert_eq!(state(&s), CheckState::Checked);
+    // With Ctrl or Alt held it is another shortcut or none, not a toggle.
+    assert_eq!(s.key("Space", crate::Mods { cmd: true, ..Default::default() }).unwrap()["command"], "format.clear");
+    assert_eq!(s.key("Space", crate::Mods { alt: true, ..Default::default() }).unwrap()["handled"], false);
+    assert_eq!(state(&s), CheckState::Checked);
     // Elsewhere Space is what it was.
     let r = id(&s.execute("shape.insert", &json!({"preset": "rect", "rect": [10, 10, 50, 50]})).unwrap());
     s.execute("edit.select", &json!({"ids": [r]})).unwrap();
@@ -666,4 +670,12 @@ fn a_part_a_redraw_removes_leaves_its_element_selected() {
     s.execute("harveyBall.set", &json!({"value": 0})).unwrap();
     assert_eq!(ball(&s, b).value, 0);
     assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(b), ShapeId(other)]);
+    // Text editing in a wedge ends when the redraw removes it.
+    s.execute("harveyBall.set", &json!({"id": b, "value": 2})).unwrap();
+    let wedge = kids(&s, b)[1].id;
+    s.execute("text.edit", &json!({"id": wedge.0})).unwrap();
+    assert_eq!(s.doc().unwrap().selection.text.as_ref().map(|t| t.shape), Some(wedge));
+    s.execute("harveyBall.set", &json!({"id": b, "value": 0})).unwrap();
+    assert!(s.doc().unwrap().selection.text.is_none());
+    assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(b)]);
 }
