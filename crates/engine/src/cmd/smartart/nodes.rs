@@ -205,6 +205,7 @@ pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
         return;
     }
     let (owned, sure) = owners(d, area, children);
+    let before: Vec<String> = d.nodes.iter().map(|n| n.text.clone()).collect();
     for Owned { shape, nodes, title } in owned {
         let Some(body) = children.get(shape).and_then(|c| c.text.as_ref()) else { continue };
         if body.paragraphs.len() != nodes.len() || (title && !sure) {
@@ -215,7 +216,13 @@ pub(super) fn sync_text(d: &mut Diagram, area: Xfrm, children: &[Shape]) {
                 if title {
                     n.title = p.text();
                 } else {
-                    n.text = p.text();
+                    let text = p.text();
+                    // Where the pairing is a guess, another node's text in this box means the box
+                    // was mistaken for that node's, not that the user typed it here.
+                    if !sure && text != n.text && before.contains(&text) {
+                        continue;
+                    }
+                    n.text = text;
                 }
             }
         }

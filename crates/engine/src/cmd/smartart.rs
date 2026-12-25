@@ -607,6 +607,105 @@ mod tests {
         Ok(())
     }
 
+    /// Restack a box, duplicate the slide and return the graphic on the copy.
+    fn restacked_copy() -> Result<(Session, ShapeId)> {
+        let (mut s, gid) = two_leads()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        s.execute("arrange.reorder", &json!({"id": first.0, "index": 99}))?;
+        s.execute("slide.duplicate", &json!({}))?;
+        let slide = s.doc()?.current_slide().ok_or_else(|| EngineError::Other("no slide".into()))?;
+        let copy = slide.shapes.iter().find(|x| x.diagram.is_some()).ok_or_else(|| EngineError::Other("no graphic".into()))?.id;
+        assert_ne!(copy, gid);
+        Ok((s, copy))
+    }
+
+    #[test]
+    fn a_moved_box_on_a_duplicate_of_restacked_boxes_takes_no_other_marks() -> Result<()> {
+        let (mut s, gid) = restacked_copy()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        // Restacked and moved: nobody can tell whose link is whose, so there is none.
+        assert_eq!(title_links(&s, gid)?, [false, false]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_title_typed_on_a_duplicate_of_restacked_boxes_stays_with_its_node() -> Result<()> {
+        let (mut s, gid) = restacked_copy()?;
+        let first = boxes(&s, gid, "Lead")?.first().copied().ok_or_else(|| EngineError::Other("no box".into()))?;
+        touch(&mut s, gid, first, |c| {
+            if let Some(r) = c.text.as_mut().and_then(|b| b.paragraphs.first_mut()).and_then(|p| p.runs.first_mut()) {
+                r.text = "Lead engineer".into();
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        assert_eq!(nodes["nodes"][1]["title"], "Lead engineer", "{nodes}");
+        assert!(marked(&s, gid)?.iter().any(|m| m.0 == "Lead engineer" && !m.1.is_empty()));
+        Ok(())
+    }
+
+    #[test]
+    fn a_deleted_box_does_not_shift_the_names_of_the_other_nodes() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+        let (ann, bo) = (first(&s, "Ann")?, first(&s, "Bo")?);
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            children.retain(|c| c.id != ann);
+            Ok(())
+        })?;
+        touch(&mut s, gid, bo, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        let texts: Vec<&str> = nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect();
+        assert_eq!(texts, ["Ann", "Bo", "Cy"]);
+        Ok(())
+    }
+
+    #[test]
+    fn boxes_with_swapped_ids_do_not_trade_names_once_one_is_moved() -> Result<()> {
+        let (mut s, gid) = graphic("process", &["Ann", "Bo", "Cy"])?;
+        let first = |s: &Session, text| boxes(s, gid, text)?.first().copied().ok_or_else(|| EngineError::Other("no box".into()));
+        let (ann, cy) = (first(&s, "Ann")?, first(&s, "Cy")?);
+        // As in a file whose copy was numbered in stacking order: ids and places disagree.
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).ok_or_else(|| EngineError::Other("no slide".into()))?;
+            let g = deckcraft_model::find_shape_mut(shapes, gid).ok_or_else(|| EngineError::Other("no graphic".into()))?;
+            let ShapeKind::Group { children, .. } = &mut g.kind else { return Err(EngineError::Other("not a group".into())) };
+            for c in children {
+                if c.id == ann {
+                    c.id = cy;
+                } else if c.id == cy {
+                    c.id = ann;
+                }
+            }
+            Ok(())
+        })?;
+        let moved = first(&s, "Bo")?;
+        touch(&mut s, gid, moved, |c| {
+            if let Some(x) = &mut c.xfrm {
+                x.y += 9.0
+            }
+        })?;
+        s.execute("smartArt.colors", &json!({"id": gid.0, "colors": "colorful"}))?;
+        let nodes = s.execute("smartArt.nodes", &json!({"id": gid.0}))?;
+        let texts: Vec<&str> = nodes["nodes"].as_array().into_iter().flatten().filter_map(|n| n["text"].as_str()).collect();
+        assert_eq!(texts, ["Ann", "Bo", "Cy"]);
+        Ok(())
+    }
+
     #[test]
     fn a_job_title_typed_on_the_slide_survives_regeneration_with_its_link() -> Result<()> {
         let (mut s, gid) = two_leads()?;
