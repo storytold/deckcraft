@@ -658,6 +658,7 @@ impl Build {
             return false;
         }
         if self.items.len().saturating_add(items.len().saturating_mul(cells)) > MAX_ITEMS {
+            self.skipped.limits = true;
             return false;
         }
         // Every clone carries its path, its clips, the shape clip and the cell's tile clip.
@@ -681,6 +682,7 @@ impl Build {
         let per_cell = per_item.iter().fold(0usize, |a, b| a.saturating_add(*b));
         let total_segments = per_cell.saturating_mul(cells);
         if self.segments.saturating_add(total_segments) > MAX_SEGMENTS_TOTAL {
+            self.skipped.limits = true;
             return false;
         }
         // One reference per outer clip, the shape clip and the cell's tile clip.
@@ -693,11 +695,13 @@ impl Build {
         let item_stops: Vec<usize> = items.iter().map(paint_stops_of_item).collect();
         let stops_total = item_stops.iter().fold(0usize, |a, b| a.saturating_add(*b)).saturating_mul(cells);
         if self.paint_stops.saturating_add(stops_total) > MAX_PAINT_STOPS {
+            self.skipped.limits = true;
             return false;
         }
         let item_dashes: Vec<usize> = items.iter().map(|i| i.stroke.as_ref().map_or(0, |(_, pen)| pen.dash_pattern.len())).collect();
         let dashes_total = item_dashes.iter().fold(0usize, |a, b| a.saturating_add(*b)).saturating_mul(cells);
         if self.dash_entries.saturating_add(dashes_total) > MAX_DASH_ENTRIES {
+            self.skipped.limits = true;
             return false;
         }
         let mut outer = self.clips.clone();
@@ -1285,5 +1289,17 @@ mod tests {
         let s = parse(doc.as_bytes()).expect("reads");
         assert!(s.skipped.limits, "dash entries beyond the budget are reported");
         assert!(s.items.len() < 2100, "later shapes are left to the rasterizer: {}", s.items.len());
+    }
+
+    #[test]
+    fn pattern_copy_dashes_are_bounded() {
+        let dash = "1 ".repeat(500);
+        let doc = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='63' height='63'><defs><pattern id='p' width='1' height='1' patternUnits='userSpaceOnUse'><path d='M0 0 L1 0' stroke='black' stroke-width='0.1' stroke-dasharray='{}'/></pattern></defs><rect width='63' height='63' fill='url(#p)'/></svg>",
+            dash.trim()
+        );
+        let s = parse(doc.as_bytes()).expect("reads");
+        assert!(s.skipped.limits, "pattern dash copies beyond the budget are reported");
+        assert!(s.items.len() < 3969, "the pattern copies are not all emitted: {}", s.items.len());
     }
 }

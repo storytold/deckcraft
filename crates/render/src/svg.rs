@@ -41,26 +41,24 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     let r = Rect::new(0.0, 0.0, w as f64, h as f64);
     ctx.push_clip_layer(&r.to_path(0.1));
     let k = m.determinant().abs().sqrt();
-    for it in &svg.items {
+    let mut overflow = false;
+    'items: for it in &svg.items {
         let path: BezPath = m * it.path.clone();
         let bb = path.bounding_box();
         if !(bb.x0.is_finite() && bb.y0.is_finite() && bb.x1.is_finite() && bb.y1.is_finite()) || bb.width() > 1e6 || bb.height() > 1e6 {
-            continue;
+            overflow = true;
+            break 'items;
         }
         // A clipped shape is drawn inside its clip paths, intersected.
         let mut mapped_clips = Vec::with_capacity(it.clips.len());
-        let mut clips_ok = true;
         for clip in &it.clips {
             let c: BezPath = m * clip.path.as_ref().clone();
             let cb = c.bounding_box();
             if !(cb.x0.is_finite() && cb.y0.is_finite() && cb.x1.is_finite() && cb.y1.is_finite()) || cb.width() > 1e6 || cb.height() > 1e6 {
-                clips_ok = false;
-                break;
+                overflow = true;
+                break 'items;
             }
             mapped_clips.push((c, clip.even_odd));
-        }
-        if !clips_ok {
-            continue;
         }
         for (c, even_odd) in &mapped_clips {
             ctx.set_fill_rule(if *even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
@@ -84,6 +82,11 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             ctx.pop_layer();
         }
         ctx.set_fill_rule(peniko::Fill::NonZero);
+    }
+    if overflow {
+        // Output-space overflow: prefer the complete shared draw; if that is refused too, report
+        // the picture as unavailable instead of returning a bitmap that silently lacks content.
+        return deckcraft_svg::rasterize(bytes, u32::from(w), u32::from(h));
     }
     ctx.pop_layer();
     ctx.flush();
@@ -405,5 +408,29 @@ mod tests {
         .expect("draws");
         assert!(img.get_pixel(2, 10)[1] > 180, "{:?}", img.get_pixel(2, 10));
         assert!(img.get_pixel(80, 10)[1] < 20, "{:?}", img.get_pixel(80, 10));
+    }
+
+    #[cfg(test)]
+    mod admission_tests {
+        use super::*;
+
+        #[test]
+        fn a_long_xml_prologue_still_decodes_as_svg() {
+            let mut doc = String::from("<?xml version='1.0'?>\n");
+            for _ in 0..400 {
+                doc.push_str("<!-- padding padding padding padding -->\n");
+            }
+            doc.push_str("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='red'/></svg>");
+            assert!(doc.len() > 4096);
+            assert!(crate::images::natural_size(doc.as_bytes()).is_some(), "display admits the SVG like import does");
+            assert!(crate::images::decode(doc.as_bytes()).is_some(), "display decodes the SVG");
+        }
+
+        #[test]
+        fn an_output_space_oversize_path_is_not_silently_dropped() {
+            let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/></svg>";
+            let img = rasterize(svg, 100).expect("complete draw or refusal");
+            assert!(img.pixels().any(|p| p[3] > 0), "the oversized-after-scale path is not dropped");
+        }
     }
 }

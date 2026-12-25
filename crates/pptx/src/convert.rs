@@ -196,84 +196,103 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 /// only what a reader without SVG support draws. A linked vector (no bytes) and one that does not
 /// parse keep the raster.
 pub(crate) fn prefer_vectors(p: &mut craft_pptx::Presentation) {
-    let vectors = vectors_of(&p.media);
-    if vectors.is_empty() {
-        return;
-    }
+    let mut vectors = Vectors::new(&p.media);
     for slide in &mut p.slides {
         let s = std::sync::Arc::make_mut(slide);
-        shapes_prefer_vectors(&mut s.shapes, &vectors);
-        background_prefer_vectors(&mut s.background, &vectors);
-        text_body_prefer_vectors(&mut s.notes, &vectors);
+        shapes_prefer_vectors(&mut s.shapes, &mut vectors);
+        background_prefer_vectors(&mut s.background, &mut vectors);
+        text_body_prefer_vectors(&mut s.notes, &mut vectors);
     }
     for master in &mut p.masters {
         let m = std::sync::Arc::make_mut(master);
-        master_prefer_vectors(m, &vectors);
+        master_prefer_vectors(m, &mut vectors);
     }
     for master in [p.notes_master.as_mut(), p.handout_master.as_mut()].into_iter().flatten() {
         let m = std::sync::Arc::make_mut(master);
-        master_prefer_vectors(m, &vectors);
+        master_prefer_vectors(m, &mut vectors);
     }
-    list_style_prefer_vectors(&mut p.default_text_style, &vectors);
+    list_style_prefer_vectors(&mut p.default_text_style, &mut vectors);
     for style in &mut p.table_styles {
-        table_style_prefer_vectors(style, &vectors);
+        table_style_prefer_vectors(style, &mut vectors);
     }
 }
 
 /// Prefer the vector original in the theme of a `.thmx` file or of a presentation's first master.
 pub(crate) fn prefer_vectors_in_theme(theme: &mut craft_pptx::Theme, media: &[craft_pptx::MediaItem]) {
-    let vectors = vectors_of(media);
-    if !vectors.is_empty() {
-        theme_prefer_vectors(theme, &vectors);
+    let mut vectors = Vectors::new(media);
+    theme_prefer_vectors(theme, &mut vectors);
+}
+
+/// SVG check budget over all alternates referenced by one import.
+const MAX_SVG_CHECK_BYTES: usize = 32 << 20;
+
+/// Vector alternates validated on demand, so an unreferenced or over-budget alternate is never
+/// parsed. The budget bounds the total SVG bytes mapped during one import.
+struct Vectors<'a> {
+    media: &'a [craft_pptx::MediaItem],
+    checked: std::collections::HashMap<u32, bool>,
+    bytes: usize,
+}
+
+impl<'a> Vectors<'a> {
+    fn new(media: &'a [craft_pptx::MediaItem]) -> Self {
+        Vectors { media, checked: std::collections::HashMap::new(), bytes: 0 }
+    }
+
+    fn accepts(&mut self, id: u32) -> bool {
+        if let Some(ok) = self.checked.get(&id) {
+            return *ok;
+        }
+        let mut ok = false;
+        if let Some(m) = self.media.iter().find(|m| m.id.0 == id)
+            && m.content_type == "image/svg+xml"
+            && !m.data.is_empty()
+            && self.bytes.saturating_add(m.data.len()) <= MAX_SVG_CHECK_BYTES
+        {
+            self.bytes += m.data.len();
+            ok = deckcraft_svg::parse(&m.data).is_some();
+        }
+        self.checked.insert(id, ok);
+        ok
     }
 }
 
-fn vectors_of(media: &[craft_pptx::MediaItem]) -> Vectors {
-    media
-        .iter()
-        .filter(|m| m.content_type == "image/svg+xml" && !m.data.is_empty() && deckcraft_svg::parse(&m.data).is_some())
-        .map(|m| m.id.0)
-        .collect()
-}
-
-type Vectors = std::collections::HashSet<u32>;
-
-fn picture_prefer_vector(fill: &mut cd_style::PictureFill, vectors: &Vectors) {
+fn picture_prefer_vector(fill: &mut cd_style::PictureFill, vectors: &mut Vectors) {
     if let Some(svg) = fill.svg
-        && vectors.contains(&svg.0)
+        && vectors.accepts(svg.0)
     {
         fill.media = svg;
     }
 }
 
-fn fill_prefer_vector(fill: &mut cd_style::Fill, vectors: &Vectors) {
+fn fill_prefer_vector(fill: &mut cd_style::Fill, vectors: &mut Vectors) {
     if let cd_style::Fill::Picture(p) = fill {
         picture_prefer_vector(p, vectors);
     }
 }
 
-fn optional_fill_prefer_vector(fill: &mut Option<cd_style::Fill>, vectors: &Vectors) {
+fn optional_fill_prefer_vector(fill: &mut Option<cd_style::Fill>, vectors: &mut Vectors) {
     if let Some(fill) = fill {
         fill_prefer_vector(fill, vectors);
     }
 }
 
-fn line_fill_prefer_vectors(line: &mut craft_pptx::Line, vectors: &Vectors) {
+fn line_fill_prefer_vectors(line: &mut craft_pptx::Line, vectors: &mut Vectors) {
     optional_fill_prefer_vector(&mut line.fill, vectors);
 }
 
-fn line_prefer_vectors(line: &mut Option<craft_pptx::Line>, vectors: &Vectors) {
+fn line_prefer_vectors(line: &mut Option<craft_pptx::Line>, vectors: &mut Vectors) {
     if let Some(line) = line {
         line_fill_prefer_vectors(line, vectors);
     }
 }
 
-fn run_props_prefer_vectors(props: &mut craft_pptx::RunProps, vectors: &Vectors) {
+fn run_props_prefer_vectors(props: &mut craft_pptx::RunProps, vectors: &mut Vectors) {
     optional_fill_prefer_vector(&mut props.fill, vectors);
     line_prefer_vectors(&mut props.outline, vectors);
 }
 
-fn list_style_prefer_vectors(style: &mut craft_pptx::text::ListStyle, vectors: &Vectors) {
+fn list_style_prefer_vectors(style: &mut craft_pptx::text::ListStyle, vectors: &mut Vectors) {
     for level in style.levels.iter_mut().flatten() {
         run_props_prefer_vectors(&mut level.run, vectors);
     }
@@ -282,7 +301,7 @@ fn list_style_prefer_vectors(style: &mut craft_pptx::text::ListStyle, vectors: &
     }
 }
 
-fn text_body_prefer_vectors(text: &mut craft_pptx::TextBody, vectors: &Vectors) {
+fn text_body_prefer_vectors(text: &mut craft_pptx::TextBody, vectors: &mut Vectors) {
     list_style_prefer_vectors(&mut text.list_style, vectors);
     for paragraph in &mut text.paragraphs {
         run_props_prefer_vectors(&mut paragraph.def_props, vectors);
@@ -293,13 +312,13 @@ fn text_body_prefer_vectors(text: &mut craft_pptx::TextBody, vectors: &Vectors) 
     }
 }
 
-fn text_prefer_vectors(text: &mut Option<craft_pptx::TextBody>, vectors: &Vectors) {
+fn text_prefer_vectors(text: &mut Option<craft_pptx::TextBody>, vectors: &mut Vectors) {
     if let Some(text) = text {
         text_body_prefer_vectors(text, vectors);
     }
 }
 
-fn table_prefer_vectors(table: &mut craft_pptx::table::Table, vectors: &Vectors) {
+fn table_prefer_vectors(table: &mut craft_pptx::table::Table, vectors: &mut Vectors) {
     optional_fill_prefer_vector(&mut table.background, vectors);
     for row in &mut table.rows {
         for cell in &mut row.cells {
@@ -314,7 +333,7 @@ fn table_prefer_vectors(table: &mut craft_pptx::table::Table, vectors: &Vectors)
     }
 }
 
-fn table_part_style_prefer_vectors(part: &mut craft_pptx::table::TablePartStyle, vectors: &Vectors) {
+fn table_part_style_prefer_vectors(part: &mut craft_pptx::table::TablePartStyle, vectors: &mut Vectors) {
     optional_fill_prefer_vector(&mut part.fill, vectors);
     for border in &mut part.borders {
         if let Some(craft_pptx::table::TableBorder::Line { line }) = border {
@@ -323,7 +342,7 @@ fn table_part_style_prefer_vectors(part: &mut craft_pptx::table::TablePartStyle,
     }
 }
 
-fn table_style_prefer_vectors(style: &mut craft_pptx::table::TableStyleDef, vectors: &Vectors) {
+fn table_style_prefer_vectors(style: &mut craft_pptx::table::TableStyleDef, vectors: &mut Vectors) {
     for (_, part) in &mut style.parts {
         table_part_style_prefer_vectors(part, vectors);
     }
@@ -332,7 +351,7 @@ fn table_style_prefer_vectors(style: &mut craft_pptx::table::TableStyleDef, vect
     }
 }
 
-fn chart_prefer_vectors(chart: &mut craft_pptx::Chart, vectors: &Vectors) {
+fn chart_prefer_vectors(chart: &mut craft_pptx::Chart, vectors: &mut Vectors) {
     optional_fill_prefer_vector(&mut chart.plot_fill, vectors);
     optional_fill_prefer_vector(&mut chart.chart_fill, vectors);
     for series in &mut chart.series {
@@ -344,7 +363,7 @@ fn chart_prefer_vectors(chart: &mut craft_pptx::Chart, vectors: &Vectors) {
     }
 }
 
-fn theme_prefer_vectors(theme: &mut craft_pptx::Theme, vectors: &Vectors) {
+fn theme_prefer_vectors(theme: &mut craft_pptx::Theme, vectors: &mut Vectors) {
     for fill in &mut theme.format.fills {
         fill_prefer_vector(fill, vectors);
     }
@@ -356,7 +375,7 @@ fn theme_prefer_vectors(theme: &mut craft_pptx::Theme, vectors: &Vectors) {
     }
 }
 
-fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
+fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &mut Vectors) {
     for shape in shapes {
         optional_fill_prefer_vector(&mut shape.fill, vectors);
         line_prefer_vectors(&mut shape.line, vectors);
@@ -374,13 +393,13 @@ fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
     }
 }
 
-fn background_prefer_vectors(background: &mut Option<craft_pptx::Background>, vectors: &Vectors) {
+fn background_prefer_vectors(background: &mut Option<craft_pptx::Background>, vectors: &mut Vectors) {
     if let Some(craft_pptx::Background::Fill { fill }) = background {
         fill_prefer_vector(fill, vectors);
     }
 }
 
-fn master_prefer_vectors(master: &mut craft_pptx::Master, vectors: &Vectors) {
+fn master_prefer_vectors(master: &mut craft_pptx::Master, vectors: &mut Vectors) {
     shapes_prefer_vectors(&mut master.shapes, vectors);
     background_prefer_vectors(&mut master.background, vectors);
     theme_prefer_vectors(&mut master.theme, vectors);
