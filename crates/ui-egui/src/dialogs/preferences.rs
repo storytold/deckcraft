@@ -320,7 +320,7 @@ impl PreferencesModel for PreferencesDialog {
         #[cfg(not(target_arch = "wasm32"))]
         if self.agents.is_some() {
             let keywords = "agents AI MCP ArtCraft Launcher control port folders";
-            pages.push(PageSpec::custom(crate::agents::PAGE, crate::agents::PAGE_TITLE).keywords(keywords).resettable(false));
+            pages.push(PageSpec::custom(crate::agents::PAGE, tl!(crate::agents::PAGE_TITLE)).keywords(keywords).resettable(false));
         }
         pages
     }

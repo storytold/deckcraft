@@ -20,11 +20,14 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .arrangement(Arrangement::Stacked)
             .show(ui);
         if !app.presenter_disabled {
-            ToggleButton::command("show.presenter")
-                .icon(Icon::PresenterView.id())
-                .label(tl!("Presenter View"))
-                .arrangement(Arrangement::Stacked)
-                .show(ui);
+            let button =
+                ToggleButton::command("show.presenter").icon(Icon::PresenterView.id()).label(tl!("Presenter View")).arrangement(Arrangement::Stacked);
+            let button = if crate::app::second_display(ui.ctx()) {
+                button
+            } else {
+                button.tooltip(tl!("Presenter View needs a second display to open beside the slide show."))
+            };
+            button.show(ui);
         }
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "customShow"})))
             .icon(Icon::CustomShow.id())

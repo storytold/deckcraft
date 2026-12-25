@@ -203,6 +203,7 @@ impl SlideApp {
             inset_titlebar: matches!(frame, craft::window::policy::Frame::Inset(_)),
             backstage: None,
             pending_urls: Vec::new(),
+            pending_fullscreen: false,
             media_seen: HashMap::new(),
             #[cfg(not(target_arch = "wasm32"))]
             print_previews: Default::default(),
@@ -574,6 +575,9 @@ impl SlideApp {
         self.notices.clone().show(ui);
         for url in std::mem::take(&mut self.pending_urls) {
             ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
+        if std::mem::take(&mut self.pending_fullscreen) {
+            WindowHost::of(&ctx).act(egui::ViewportId::ROOT, craft::ui::runtime::windows::WindowAction::ToggleFullscreen);
         }
     }
 

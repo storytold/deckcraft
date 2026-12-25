@@ -42,6 +42,7 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.collapseRibbon", label: "Collapse the Ribbon", params: "{}" },
     UiCommand { id: "view.dark", label: "Dark Mode", params: "{on?: bool}" },
     UiCommand { id: "view.grayscale", label: "Grayscale", params: "{on?: bool}" },
+    UiCommand { id: "view.fullscreen", label: "Full Screen", params: "{}" },
     UiCommand { id: "view.newWindow", label: "New Window", params: "{on?: bool, slide?: index, delta?: int}" },
     UiCommand { id: "show.start", label: "Slide Show", params: "{from?: index, custom?: name, rehearse?: bool}" },
     UiCommand {
@@ -126,6 +127,9 @@ pub(crate) static DEFAULT_CHORDS: &[DefaultChord] = &[
     DefaultChord { keys: &["Cmd+F"], id: "app.find", params: "", label: "Find…" },
     DefaultChord { keys: &["Cmd+H"], id: "app.replace", params: "", label: "Replace…" },
     DefaultChord { keys: &["Shift+F7"], id: "review.thesaurusPane", params: "", label: "Thesaurus" },
+    // Only on macOS: off macOS Ctrl folds into Cmd and would collide with Cmd+F (Find…).
+    #[cfg(target_os = "macos")]
+    DefaultChord { keys: &["Ctrl+Cmd+F"], id: "view.fullscreen", params: "", label: "Full Screen" },
 ];
 
 /// Chords that mean something else while slide text is edited, in the canvas editor's scope: Ctrl+] and Ctrl+[ grow
@@ -171,6 +175,10 @@ fn merge(defs: &mut BTreeMap<String, CommandDef>, def: CommandDef) {
 pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, String> {
     let mut defs = BTreeMap::new();
     for row in UI_COMMANDS {
+        // `ShowCommands::End` already owns `show.end` in the `show` scope.
+        if row.id == "show.end" {
+            continue;
+        }
         merge(&mut defs, CommandDef::new(CommandRef::new(row.id), row.label, Scope::app()));
     }
     let mut taken = Vec::new();
@@ -200,9 +208,10 @@ pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, St
         }
         if EDIT_IDS.iter().any(|(framework, _)| *framework == id) {
             replacements.push((id.to_string(), def.defaults.clone()));
-            if id != row.id {
-                def.defaults.clear();
+            if id == row.id {
+                continue;
             }
+            def.defaults.clear();
         }
         merge(&mut defs, def);
     }
@@ -210,8 +219,17 @@ pub(crate) fn build(session: &Session, generation: u64) -> Result<AppCatalog, St
     for (id, bindings) in replacements {
         catalog = catalog.replace_defaults(id, bindings);
     }
+    use craft::ui::runtime::commands::CommandSet as _;
     // The document editor opens the app's Font dialog; there is no Character pane.
-    Ok(catalog.replace_defaults("textEditor.character_panel", Vec::new()))
+    catalog = catalog.replace_defaults("textEditor.character_panel", Vec::new());
+    // Clear framework bindings DeckCraft doesn't handle (Shift+F3 belongs to format.case).
+    for def in craft::ui::canvas::OpacityDigit::defs().map_err(|e| e.to_string())? {
+        catalog = catalog.replace_defaults(def.command.id, Vec::new());
+    }
+    for def in craft::text::ui::find::FindStep::defs().map_err(|e| e.to_string())? {
+        catalog = catalog.replace_defaults(def.command.id, Vec::new());
+    }
+    Ok(catalog)
 }
 
 /// Whether an id belongs to an app UI command.
@@ -279,7 +297,57 @@ fn translate_labels(app: &SlideApp, states: &mut CommandStates) {
         let state = states.get(&def.command).cloned().unwrap_or_else(CommandState::new);
         states.set(def.command.clone(), state.title(shown));
     }
+    let commands = app.session.commands();
+    for &(framework, engine) in EDIT_IDS {
+        if framework != engine {
+            continue;
+        }
+        if let Some(row) = commands.iter().find(|r| r.id == engine) {
+            let shown = crate::i18n::t_flat(row.label);
+            if shown != row.label {
+                let cmd = CommandRef::new(framework);
+                let state = states.get(&cmd).cloned().unwrap_or_else(CommandState::new);
+                states.set(cmd, state.title(shown));
+            }
+        }
+    }
 }
 
 /// Commands admitted while no document is open.
-pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new"];
+pub(crate) const START_SCREEN: &[&str] = &["app.openDialog", "app.palette", "app.preferences", "app.backstage", "file.new", "view.fullscreen"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft::ui::runtime::commands::CommandSet as _;
+
+    #[test]
+    fn no_shadowed_edit_or_show_end_defs() {
+        let session = Session::with_new();
+        let catalog = build(&session, 1).expect("catalogue builds");
+        for id in ["edit.copy", "edit.cut", "edit.delete", "edit.paste", "edit.redo", "edit.undo", "show.end"] {
+            assert!(!catalog.defs().iter().any(|def| def.command.id == id), "{id} should not shadow framework def");
+        }
+        assert!(is_ui_command("show.end"));
+        let select_all = catalog.defs().iter().find(|def| def.command.id == "edit.selectAll").expect("edit.selectAll kept");
+        assert!(select_all.defaults.is_empty());
+    }
+
+    #[test]
+    fn clears_opacity_digit_and_find_step_via_framework_keymap() {
+        let session = Session::with_new();
+        let catalog = build(&session, 1).expect("catalogue builds");
+        let opacity = craft::ui::canvas::OpacityDigit::defs().expect("OpacityDigit defs");
+        let find_step = craft::text::ui::find::FindStep::defs().expect("FindStep defs");
+        assert_eq!(opacity.len(), 20);
+        assert_eq!(find_step.len(), 2);
+        let mut h = crate::test_harness::harness(session, crate::Services::default());
+        h.state_mut().catalog = catalog;
+        h.run_steps(2);
+        for def in opacity.into_iter().chain(find_step) {
+            let id = def.command.id.clone();
+            let resolved = craft::ui::runtime::commands::resolve(&h.ctx, def.command);
+            assert!(resolved.chord.is_none(), "{id} still has chord {:?}", resolved.chord);
+        }
+    }
+}

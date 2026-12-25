@@ -258,6 +258,7 @@ pub struct SlideApp {
     /// File view, or the start page when no presentation is open.
     pub backstage: Option<backstage::Backstage>,
     pending_urls: Vec<String>,
+    pending_fullscreen: bool,
     /// For each clip playing in the editor: the play that started it, the editor's slide when it
     /// started, and its selected shapes (those it started with, then advanced each tick it plays
     /// on). Leaving that slide, or a selection change that leaves the clip out, stops it.
