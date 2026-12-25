@@ -6,6 +6,8 @@
 >
 > **Previously (2026-11-14):** SVG pictures are saved with a PNG fallback beside the vector, so readers without SVG support draw them; text, real gradient ramps and markers already draw. Filters, masks and clip paths are not read, so the row stays Partial. Pictures 64%, weighted breadth unchanged.
 >
+> **Previously (2026-11-09):** Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
+>
 > **Previously (2026-11-04):** Slide-size scaling now includes default-size table text and table content on masters/layouts; slide-size row remains D. Summary scores unchanged.
 >
 > **Previously (2026-11-03):** Community PR wave 10: reflection transforms survive resaves (row stays P, rendering partial); Reuse Slides fits the destination size and brings referenced custom table styles (row stays P, picker has no thumbnails); Compress Pictures measures grouped pictures at displayed size (stays D). Scores unchanged.
@@ -20,13 +22,13 @@ The summary between `<!-- SUMMARY -->
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
-| P1 | 65 | 45 | 17 | 3 | 82% |
-| P2 | 54 | 18 | 24 | 12 | 56% |
+| P1 | 65 | 45 | 16 | 4 | 82% |
+| P2 | 54 | 18 | 25 | 11 | 56% |
 
 | Area | Parity |
 |---|---|
 | Application shell | 81% |
-| Files | 76% |
+| Files | 78% |
 | Slides | 92% |
 | Views | 98% |
 | Masters & themes | 92% |
@@ -72,7 +74,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | Files | Open PowerPoint .pptx | P0 | D |
 | Files | Save as PowerPoint .pptx | P0 | D |
 | Files | Open/save .potx/.ppsx/.pptm variants (.potx/.ppsx open and save with their own content types; no .pptm) | P2 | P |
-| Files | Legacy .ppt (binary) import | P2 | M |
+| Files | Legacy .ppt (binary) import (`crates/ppt`, .ppt/.pot/.pps, import only; no transitions, animations, hyperlinks or actions, sounds or video; tables as grouped shapes, OLE objects and charts as preview pictures, WordArt as plain text, no PICT pictures or text emboss) | P2 | P |
 | Files | Save as template | P1 | D |
 | Files | Autosave and crash recovery | P0 | D |
 | Files | Document properties | P2 | D |
