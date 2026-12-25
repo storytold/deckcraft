@@ -48,10 +48,23 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             continue;
         }
         // A clipped shape is drawn inside its clip paths, intersected.
+        let mut mapped_clips = Vec::with_capacity(it.clips.len());
+        let mut clips_ok = true;
         for clip in &it.clips {
-            let c: BezPath = m * clip.path.clone();
-            ctx.set_fill_rule(if clip.even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
-            ctx.push_clip_layer(&c);
+            let c: BezPath = m * clip.path.as_ref().clone();
+            let cb = c.bounding_box();
+            if !(cb.x0.is_finite() && cb.y0.is_finite() && cb.x1.is_finite() && cb.y1.is_finite()) || cb.width() > 1e6 || cb.height() > 1e6 {
+                clips_ok = false;
+                break;
+            }
+            mapped_clips.push((c, clip.even_odd));
+        }
+        if !clips_ok {
+            continue;
+        }
+        for (c, even_odd) in &mapped_clips {
+            ctx.set_fill_rule(if *even_odd { peniko::Fill::EvenOdd } else { peniko::Fill::NonZero });
+            ctx.push_clip_layer(c);
         }
         if let Some(f) = &it.fill
             && set_paint(&mut ctx, f, m)
@@ -67,7 +80,7 @@ pub fn rasterize(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
             ctx.stroke_path(&path);
             ctx.reset_paint_transform();
         }
-        for _ in 0..it.clips.len() {
+        for _ in 0..mapped_clips.len() {
             ctx.pop_layer();
         }
         ctx.set_fill_rule(peniko::Fill::NonZero);
