@@ -150,7 +150,13 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("picture.removeBackground", format!("{w}×{h} pixels is too large; compress the picture first")));
             }
             // An SVG is drawn to pixels first, so the fill works on vector pictures too.
-            let Some(dynimg) = crate::cmd::picture_pixels(&item.data) else { continue };
+            let Some((dynimg, complete)) = crate::cmd::picture_pixels_checked(&item.data) else { continue };
+            if !complete {
+                return Err(bad(
+                    "picture.removeBackground",
+                    "the picture's SVG preview is incomplete; background removal would drop its filters, masks or dashes",
+                ));
+            }
             let (iw, ih) = (dynimg.width(), dynimg.height());
             if u64::from(iw) * u64::from(ih) > MAX_PIXELS {
                 return Err(bad("picture.removeBackground", format!("{iw}×{ih} pixels is too large; compress the picture first")));
@@ -271,5 +277,16 @@ mod tests {
         // Not a picture: refused.
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap();
         assert!(s.execute("picture.removeBackground", &json!({})).is_err());
+    }
+
+    #[test]
+    fn remove_background_refuses_an_incomplete_svg_preview() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        let mut s = Session::with_new();
+        let r = s.execute("insert.picture", &json!({"name": "degraded.svg", "data": crate::cmd::base64_encode(svg)})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let err = s.execute("picture.removeBackground", &json!({"ids": [r["id"]]})).unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
     }
 }

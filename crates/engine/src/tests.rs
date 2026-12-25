@@ -3874,6 +3874,9 @@ mod copy_remap {
         assert_eq!(img.get_pixel(img.width() / 2, img.height() / 2).0, [255, 0, 0, 255]);
         // An unreadable SVG is refused instead of inserted blank.
         assert!(s.execute("insert.picture", &json!({"data": cmd::base64_encode(b"<svg><oops"), "name": "bad.svg"})).is_err());
+        // A readable SVG whose default-size draw refuses is still stored; a smaller view can draw it.
+        let degraded = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        assert!(s.execute("insert.picture", &json!({"data": cmd::base64_encode(degraded), "name": "degraded.svg"})).is_ok());
     }
 
     #[test]

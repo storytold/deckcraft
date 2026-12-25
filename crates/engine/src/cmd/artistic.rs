@@ -129,7 +129,11 @@ pub fn apply(effect: &str, img: &RgbaImage) -> Option<RgbaImage> {
 
 /// Decodes `data`, applies `effect` and encodes a PNG.
 fn process(effect: &str, data: &[u8]) -> Result<Vec<u8>> {
-    let img = crate::cmd::picture_pixels(data).ok_or_else(|| bad("picture.artisticEffect", "this picture's format can't be processed"))?;
+    let (img, complete) =
+        crate::cmd::picture_pixels_checked(data).ok_or_else(|| bad("picture.artisticEffect", "this picture's format can't be processed"))?;
+    if !complete {
+        return Err(bad("picture.artisticEffect", "the picture's SVG preview is incomplete; the effect would drop its filters, masks or dashes"));
+    }
     let img = if img.width().max(img.height()) > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
     let out = apply(effect, &img.to_rgba8()).ok_or_else(|| bad("picture.artisticEffect", "unknown effect"))?;
     let mut png = Vec::new();
@@ -199,4 +203,23 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"effect": effect}))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use crate::{Session, cmd::base64_encode};
+
+    const DEGRADED_SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+
+    #[test]
+    fn an_artistic_effect_refuses_an_incomplete_svg_preview() {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.picture", &json!({"name": "degraded.svg", "data": base64_encode(DEGRADED_SVG)})).unwrap();
+        let before = s.active().unwrap().doc.clone();
+        let err = s.execute("picture.artisticEffect", &json!({"effect": "artisticBlur", "ids": [r["id"]]})).unwrap_err();
+        assert!(err.to_string().contains("incomplete"), "{err}");
+        assert!(std::sync::Arc::ptr_eq(&s.active().unwrap().doc, &before));
+    }
 }

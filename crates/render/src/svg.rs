@@ -43,7 +43,7 @@ pub fn is_readable(bytes: &[u8]) -> bool {
 pub fn rasterize_checked(bytes: &[u8], side: u32) -> Option<Rasterized> {
     let svg = deckcraft_svg::parse(bytes)?;
     let (w, h, m) = layout(&svg, side);
-    let degraded = svg.skipped.any();
+    let mut degraded = svg.skipped.any();
     // A picture that uses a filter, mask, clip path, pattern or embedded image needs SVG's own
     // compositing, which the vector mapping does not model. The shared rasterizer draws all of it
     // within a memory budget; when that is refused, the mapped vectors are still better than
@@ -88,7 +88,9 @@ pub fn rasterize_checked(bytes: &[u8], side: u32) -> Option<Rasterized> {
         if let Some((c, pen)) = &it.stroke
             && set_paint(&mut ctx, c, m)
         {
-            ctx.set_stroke(pen_at(pen, k, &path));
+            let (pen, coarsened) = pen_at(pen, k, &path);
+            degraded |= coarsened;
+            ctx.set_stroke(pen);
             ctx.stroke_path(&path);
             ctx.reset_paint_transform();
         }
@@ -209,14 +211,17 @@ fn peniko_gradient(g: &Gradient) -> Option<peniko::Gradient> {
 }
 
 /// The pen at the layout scale (the picture scatters its own transforms into the geometry).
-fn pen_at(p: &kurbo::Stroke, k: f64, path: &BezPath) -> kurbo::Stroke {
+fn pen_at(p: &kurbo::Stroke, k: f64, path: &BezPath) -> (kurbo::Stroke, bool) {
     let mut s = kurbo::Stroke::new((p.width * k).max(1e-4)).with_caps(p.start_cap).with_join(p.join).with_miter_limit(p.miter_limit);
+    let mut coarsened = false;
     if !p.dash_pattern.is_empty() {
         // A dash shorter than a pixel would ask for unbounded dashes, as on any line.
         let pattern: Vec<f64> = p.dash_pattern.iter().map(|d| d * k).collect();
-        s = s.with_dashes(p.dash_offset * k, crate::stroke::limit_dash_count(path, pattern));
+        let (limited, scaled) = crate::stroke::limit_dash_count(path, pattern);
+        coarsened = scaled;
+        s = s.with_dashes(p.dash_offset * k, limited);
     }
-    s
+    (s, coarsened)
 }
 
 #[cfg(test)]
@@ -454,6 +459,13 @@ mod tests {
             let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/></svg>";
             let img = rasterize(svg, 100).expect("complete draw or refusal");
             assert!(img.pixels().any(|p| p[3] > 0), "the oversized-after-scale path is not dropped");
+        }
+
+        #[test]
+        fn coarsened_dashes_are_reported_as_incomplete() {
+            let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100000' height='10' viewBox='0 0 100000 10'><path d='M0 5 L100000 5' fill='none' stroke='#000000' stroke-width='2' stroke-dasharray='1 1'/></svg>";
+            let r = rasterize_checked(svg, 256).expect("draws");
+            assert!(!r.complete, "a coarsened dash pattern leaves an incomplete bitmap");
         }
 
         #[test]
