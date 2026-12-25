@@ -39,6 +39,8 @@ const MAX_PATTERN_CELLS: usize = 4096;
 const MAX_CLIP_REFS: usize = 2_000_000;
 /// Most gradient stops retained across the shapes of one picture.
 const MAX_PAINT_STOPS: usize = 1_000_000;
+/// Most stroke dash entries retained across the shapes of one picture.
+const MAX_DASH_ENTRIES: usize = 1_000_000;
 
 /// An SVG document as the renderer draws it.
 #[derive(Clone, Debug, Default)]
@@ -238,8 +240,16 @@ pub fn parse(bytes: &[u8]) -> Option<Svg> {
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && w <= MAX_COORD * 100.0 && h <= MAX_COORD * 100.0) {
         return None;
     }
-    let mut build =
-        Build { items: Vec::new(), segments: 0, skipped: Skipped::default(), clips: Vec::new(), clip_refs: 0, paint_stops: 0, pattern_depth: 0 };
+    let mut build = Build {
+        items: Vec::new(),
+        segments: 0,
+        skipped: Skipped::default(),
+        clips: Vec::new(),
+        clip_refs: 0,
+        paint_stops: 0,
+        dash_entries: 0,
+        pattern_depth: 0,
+    };
     build.group(parsed.root(), 1.0);
     Some(Svg { size: (w, h), skipped: build.skipped, items: build.items })
 }
@@ -337,6 +347,8 @@ struct Build {
     clip_refs: usize,
     /// Gradient stops held by emitted shapes.
     paint_stops: usize,
+    /// Dash entries held by emitted shapes.
+    dash_entries: usize,
     /// How deep inside a pattern tile the walk is; a pattern within a pattern is not tiled.
     pattern_depth: u32,
 }
@@ -565,6 +577,11 @@ impl Build {
             .with_join(join(s.linejoin()))
             .with_miter_limit(f64::from(s.miterlimit().get()));
         if let Some(dash) = s.dasharray().filter(|d| d.len() >= 2 && d.iter().all(|v| *v > 0.0)) {
+            if self.dash_entries.saturating_add(dash.len()) > MAX_DASH_ENTRIES {
+                self.skipped.limits = true;
+                return None;
+            }
+            self.dash_entries += dash.len();
             let pattern: Vec<f64> = dash.iter().map(|v| f64::from(*v) * scale).collect();
             // The offset is a length in the same units as the dashes, so it scales with them.
             pen = pen.with_dashes(f64::from(s.dashoffset()) * scale, pattern);
@@ -610,11 +627,12 @@ impl Build {
         }
         let cells = cells as usize;
         // The tile's contents, mapped once in the pattern's own space.
-        let (items, saved_paint_stops) = {
+        let (items, saved_paint_stops, saved_dash_entries) = {
             let saved_items = std::mem::take(&mut self.items);
             let saved_clips = std::mem::take(&mut self.clips);
             let saved_segments = self.segments;
             let saved_paint_stops = self.paint_stops;
+            let saved_dash_entries = self.dash_entries;
             self.pattern_depth += 1;
             for node in pattern.root().children() {
                 match node {
@@ -628,9 +646,10 @@ impl Build {
             let items = std::mem::replace(&mut self.items, saved_items);
             self.clips = saved_clips;
             self.segments = saved_segments;
-            (items, saved_paint_stops)
+            (items, saved_paint_stops, saved_dash_entries)
         };
         self.paint_stops = saved_paint_stops;
+        self.dash_entries = saved_dash_entries;
         if items.is_empty() {
             return false;
         }
@@ -664,14 +683,21 @@ impl Build {
         if self.segments.saturating_add(total_segments) > MAX_SEGMENTS_TOTAL {
             return false;
         }
-        let outer_refs = self.clips.len().saturating_add(1);
+        // One reference per outer clip, the shape clip and the cell's tile clip.
+        let outer_refs = self.clips.len().saturating_add(2);
         let refs_per_item = items.iter().map(|i| i.clips.len().saturating_add(outer_refs)).fold(0usize, |a, b| a.saturating_add(b));
         if self.clip_refs.saturating_add(refs_per_item.saturating_mul(cells)) > MAX_CLIP_REFS {
+            self.skipped.clips = true;
             return false;
         }
         let item_stops: Vec<usize> = items.iter().map(paint_stops_of_item).collect();
         let stops_total = item_stops.iter().fold(0usize, |a, b| a.saturating_add(*b)).saturating_mul(cells);
         if self.paint_stops.saturating_add(stops_total) > MAX_PAINT_STOPS {
+            return false;
+        }
+        let item_dashes: Vec<usize> = items.iter().map(|i| i.stroke.as_ref().map_or(0, |(_, pen)| pen.dash_pattern.len())).collect();
+        let dashes_total = item_dashes.iter().fold(0usize, |a, b| a.saturating_add(*b)).saturating_mul(cells);
+        if self.dash_entries.saturating_add(dashes_total) > MAX_DASH_ENTRIES {
             return false;
         }
         let mut outer = self.clips.clone();
@@ -687,7 +713,7 @@ impl Build {
                 let tile = to_user * rect_path(cell_x, cell_y, rw, rh);
                 let mut cell_clips = outer.clone();
                 cell_clips.push(Clip { path: Arc::new(tile), even_odd: false });
-                for ((item, &segments), &stops) in items.iter().zip(per_item.iter()).zip(item_stops.iter()) {
+                for (((item, &segments), &stops), &dashes) in items.iter().zip(per_item.iter()).zip(item_stops.iter()).zip(item_dashes.iter()) {
                     if self.items.len() >= MAX_ITEMS || self.segments.saturating_add(segments) > MAX_SEGMENTS_TOTAL {
                         self.skipped.limits = true;
                         return true;
@@ -705,10 +731,15 @@ impl Build {
                         path.apply_affine(placement);
                         c
                     }));
+                    if self.clip_refs.saturating_add(clips.len()) > MAX_CLIP_REFS || self.dash_entries.saturating_add(dashes) > MAX_DASH_ENTRIES {
+                        self.skipped.limits = true;
+                        return true;
+                    }
                     clone.clips = clips;
                     self.segments += segments;
                     self.clip_refs += clone.clips.len();
                     self.paint_stops += stops;
+                    self.dash_entries += dashes;
                     self.items.push(clone);
                 }
             }
@@ -1241,5 +1272,18 @@ mod tests {
         let s = parse(doc.as_bytes()).expect("reads");
         assert!(s.skipped.limits, "clip work across shapes is bounded");
         assert!(s.items.len() < 120, "later shapes are left to the rasterizer: {}", s.items.len());
+    }
+
+    #[test]
+    fn dash_entries_are_bounded_across_shapes() {
+        let dash = "1 ".repeat(500);
+        let mut doc = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'>");
+        for _ in 0..2100 {
+            doc.push_str(&format!("<rect width='1' height='1' fill='none' stroke='black' stroke-dasharray='{}'/>", dash.trim()));
+        }
+        doc.push_str("</svg>");
+        let s = parse(doc.as_bytes()).expect("reads");
+        assert!(s.skipped.limits, "dash entries beyond the budget are reported");
+        assert!(s.items.len() < 2100, "later shapes are left to the rasterizer: {}", s.items.len());
     }
 }
