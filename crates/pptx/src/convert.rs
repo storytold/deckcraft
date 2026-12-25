@@ -196,12 +196,7 @@ fn picture_fill_to(p: &dm_style::PictureFill) -> cd_style::PictureFill {
 /// only what a reader without SVG support draws. A linked vector (no bytes) and one that does not
 /// parse keep the raster.
 pub(crate) fn prefer_vectors(p: &mut craft_pptx::Presentation) {
-    let vectors: Vectors = p
-        .media
-        .iter()
-        .filter(|m| m.content_type == "image/svg+xml" && !m.data.is_empty() && deckcraft_svg::parse(&m.data).is_some())
-        .map(|m| m.id.0)
-        .collect();
+    let vectors = vectors_of(&p.media);
     if vectors.is_empty() {
         return;
     }
@@ -209,26 +204,36 @@ pub(crate) fn prefer_vectors(p: &mut craft_pptx::Presentation) {
         let s = std::sync::Arc::make_mut(slide);
         shapes_prefer_vectors(&mut s.shapes, &vectors);
         background_prefer_vectors(&mut s.background, &vectors);
+        text_body_prefer_vectors(&mut s.notes, &vectors);
     }
     for master in &mut p.masters {
         let m = std::sync::Arc::make_mut(master);
-        shapes_prefer_vectors(&mut m.shapes, &vectors);
-        background_prefer_vectors(&mut m.background, &vectors);
-        for layout in &mut m.layouts {
-            shapes_prefer_vectors(&mut layout.shapes, &vectors);
-            background_prefer_vectors(&mut layout.background, &vectors);
-        }
+        master_prefer_vectors(m, &vectors);
     }
-    if let Some(master) = p.notes_master.as_mut() {
+    for master in [p.notes_master.as_mut(), p.handout_master.as_mut()].into_iter().flatten() {
         let m = std::sync::Arc::make_mut(master);
-        shapes_prefer_vectors(&mut m.shapes, &vectors);
-        background_prefer_vectors(&mut m.background, &vectors);
+        master_prefer_vectors(m, &vectors);
     }
-    if let Some(master) = p.handout_master.as_mut() {
-        let m = std::sync::Arc::make_mut(master);
-        shapes_prefer_vectors(&mut m.shapes, &vectors);
-        background_prefer_vectors(&mut m.background, &vectors);
+    list_style_prefer_vectors(&mut p.default_text_style, &vectors);
+    for style in &mut p.table_styles {
+        table_style_prefer_vectors(style, &vectors);
     }
+}
+
+/// Prefer the vector original in the theme of a `.thmx` file or of a presentation's first master.
+pub(crate) fn prefer_vectors_in_theme(theme: &mut craft_pptx::Theme, media: &[craft_pptx::MediaItem]) {
+    let vectors = vectors_of(media);
+    if !vectors.is_empty() {
+        theme_prefer_vectors(theme, &vectors);
+    }
+}
+
+fn vectors_of(media: &[craft_pptx::MediaItem]) -> Vectors {
+    media
+        .iter()
+        .filter(|m| m.content_type == "image/svg+xml" && !m.data.is_empty() && deckcraft_svg::parse(&m.data).is_some())
+        .map(|m| m.id.0)
+        .collect()
 }
 
 type Vectors = std::collections::HashSet<u32>;
@@ -253,10 +258,37 @@ fn optional_fill_prefer_vector(fill: &mut Option<cd_style::Fill>, vectors: &Vect
     }
 }
 
+fn line_fill_prefer_vectors(line: &mut craft_pptx::Line, vectors: &Vectors) {
+    optional_fill_prefer_vector(&mut line.fill, vectors);
+}
+
+fn line_prefer_vectors(line: &mut Option<craft_pptx::Line>, vectors: &Vectors) {
+    if let Some(line) = line {
+        line_fill_prefer_vectors(line, vectors);
+    }
+}
+
+fn run_props_prefer_vectors(props: &mut craft_pptx::RunProps, vectors: &Vectors) {
+    optional_fill_prefer_vector(&mut props.fill, vectors);
+    line_prefer_vectors(&mut props.outline, vectors);
+}
+
+fn list_style_prefer_vectors(style: &mut craft_pptx::text::ListStyle, vectors: &Vectors) {
+    for level in style.levels.iter_mut().flatten() {
+        run_props_prefer_vectors(&mut level.run, vectors);
+    }
+    if let Some(level) = style.default_level.as_deref_mut() {
+        run_props_prefer_vectors(&mut level.run, vectors);
+    }
+}
+
 fn text_body_prefer_vectors(text: &mut craft_pptx::TextBody, vectors: &Vectors) {
+    list_style_prefer_vectors(&mut text.list_style, vectors);
     for paragraph in &mut text.paragraphs {
+        run_props_prefer_vectors(&mut paragraph.def_props, vectors);
+        run_props_prefer_vectors(&mut paragraph.end_props, vectors);
         for run in &mut paragraph.runs {
-            optional_fill_prefer_vector(&mut run.props.fill, vectors);
+            run_props_prefer_vectors(&mut run.props, vectors);
         }
     }
 }
@@ -268,20 +300,66 @@ fn text_prefer_vectors(text: &mut Option<craft_pptx::TextBody>, vectors: &Vector
 }
 
 fn table_prefer_vectors(table: &mut craft_pptx::table::Table, vectors: &Vectors) {
+    optional_fill_prefer_vector(&mut table.background, vectors);
     for row in &mut table.rows {
         for cell in &mut row.cells {
             optional_fill_prefer_vector(&mut cell.fill, vectors);
+            for border in &mut cell.borders {
+                line_prefer_vectors(border, vectors);
+            }
+            line_prefer_vectors(&mut cell.diag_down, vectors);
+            line_prefer_vectors(&mut cell.diag_up, vectors);
             text_body_prefer_vectors(&mut cell.text, vectors);
         }
+    }
+}
+
+fn table_part_style_prefer_vectors(part: &mut craft_pptx::table::TablePartStyle, vectors: &Vectors) {
+    optional_fill_prefer_vector(&mut part.fill, vectors);
+    for border in &mut part.borders {
+        if let Some(craft_pptx::table::TableBorder::Line { line }) = border {
+            line_fill_prefer_vectors(line, vectors);
+        }
+    }
+}
+
+fn table_style_prefer_vectors(style: &mut craft_pptx::table::TableStyleDef, vectors: &Vectors) {
+    for (_, part) in &mut style.parts {
+        table_part_style_prefer_vectors(part, vectors);
+    }
+    if let Some(background) = &mut style.background {
+        table_part_style_prefer_vectors(background, vectors);
+    }
+}
+
+fn chart_prefer_vectors(chart: &mut craft_pptx::Chart, vectors: &Vectors) {
+    optional_fill_prefer_vector(&mut chart.plot_fill, vectors);
+    optional_fill_prefer_vector(&mut chart.chart_fill, vectors);
+    for series in &mut chart.series {
+        optional_fill_prefer_vector(&mut series.fill, vectors);
+        line_prefer_vectors(&mut series.line, vectors);
+        for (_, fill) in &mut series.point_fills {
+            fill_prefer_vector(fill, vectors);
+        }
+    }
+}
+
+fn theme_prefer_vectors(theme: &mut craft_pptx::Theme, vectors: &Vectors) {
+    for fill in &mut theme.format.fills {
+        fill_prefer_vector(fill, vectors);
+    }
+    for fill in &mut theme.format.bg_fills {
+        fill_prefer_vector(fill, vectors);
+    }
+    for line in &mut theme.format.lines {
+        line_fill_prefer_vectors(line, vectors);
     }
 }
 
 fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
     for shape in shapes {
         optional_fill_prefer_vector(&mut shape.fill, vectors);
-        if let Some(line) = &mut shape.line {
-            optional_fill_prefer_vector(&mut line.fill, vectors);
-        }
+        line_prefer_vectors(&mut shape.line, vectors);
         if let Some(overlay) = shape.effects.as_mut().and_then(|e| e.fill_overlay.as_mut()) {
             fill_prefer_vector(&mut overlay.fill, vectors);
         }
@@ -290,6 +368,7 @@ fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
             craft_pptx::ShapeKind::Picture { fill } => picture_prefer_vector(fill, vectors),
             craft_pptx::ShapeKind::Group { children, .. } => shapes_prefer_vectors(children, vectors),
             craft_pptx::ShapeKind::Table(t) => table_prefer_vectors(t, vectors),
+            craft_pptx::ShapeKind::Chart(c) => chart_prefer_vectors(c, vectors),
             _ => {}
         }
     }
@@ -298,6 +377,19 @@ fn shapes_prefer_vectors(shapes: &mut [craft_pptx::Shape], vectors: &Vectors) {
 fn background_prefer_vectors(background: &mut Option<craft_pptx::Background>, vectors: &Vectors) {
     if let Some(craft_pptx::Background::Fill { fill }) = background {
         fill_prefer_vector(fill, vectors);
+    }
+}
+
+fn master_prefer_vectors(master: &mut craft_pptx::Master, vectors: &Vectors) {
+    shapes_prefer_vectors(&mut master.shapes, vectors);
+    background_prefer_vectors(&mut master.background, vectors);
+    theme_prefer_vectors(&mut master.theme, vectors);
+    list_style_prefer_vectors(&mut master.title_style, vectors);
+    list_style_prefer_vectors(&mut master.body_style, vectors);
+    list_style_prefer_vectors(&mut master.other_style, vectors);
+    for layout in &mut master.layouts {
+        shapes_prefer_vectors(&mut layout.shapes, vectors);
+        background_prefer_vectors(&mut layout.background, vectors);
     }
 }
 
@@ -2513,5 +2605,60 @@ mod tests {
             matches!(cell.text.paragraphs[0].runs[0].props.fill.as_ref(), Some(Fill::Picture(pf)) if pf.media == MediaId(7)),
             "cell text switches to its vector"
         );
+    }
+
+    #[test]
+    fn imported_vectors_cover_notes_outlines_theme_and_table_styles() {
+        use craft_pptx::table::{TableBorder, TablePart, TablePartStyle, TableStyleDef};
+        use craft_pptx::{Line, Master, RunProps, Theme};
+        let mut p = imported_presentation();
+        let slide = Arc::make_mut(&mut p.slides[0]);
+        slide.notes = text_with(pic(5, Some(7)));
+        slide.shapes[0].line = Some(Line { fill: Some(pic(5, Some(7))), ..Default::default() });
+        if let ShapeKind::Table(t) = &mut slide.shapes[0].kind {
+            let cell = &mut t.rows[0].cells[0];
+            t.background = Some(pic(5, Some(7)));
+            cell.borders[0] = Some(Line { fill: Some(pic(5, Some(7))), ..Default::default() });
+            let par = &mut cell.text.paragraphs[0];
+            par.def_props.fill = Some(pic(5, Some(7)));
+            par.runs[0].props.outline = Some(Line { fill: Some(pic(5, Some(7))), ..Default::default() });
+        }
+        let mut style = craft_pptx::text::ListStyle::default();
+        style.set(0, craft_pptx::text::LevelStyle { run: RunProps { fill: Some(pic(5, Some(7))), ..Default::default() }, ..Default::default() });
+        p.default_text_style = style;
+        let mut theme = Theme::default();
+        theme.format.fills.push(pic(5, Some(7)));
+        theme.format.bg_fills.push(pic(5, Some(7)));
+        let mut master = Master::default();
+        master.theme = theme;
+        p.masters.push(Arc::new(master));
+        let mut ts = TableStyleDef::default();
+        ts.background = Some(TablePartStyle { fill: Some(pic(5, Some(7))), ..Default::default() });
+        ts.parts.push((
+            TablePart::WholeTbl,
+            TablePartStyle {
+                fill: Some(pic(5, Some(7))),
+                borders: [Some(TableBorder::Line { line: Line { fill: Some(pic(5, Some(7))), ..Default::default() } }), None, None, None, None, None],
+                ..Default::default()
+            },
+        ));
+        p.table_styles.push(ts);
+
+        prefer_vectors(&mut p);
+        let vec_fill = |f: &Fill| matches!(f, Fill::Picture(pf) if pf.media == MediaId(7));
+        let slide = Arc::make_mut(&mut p.slides[0]);
+        assert!(slide.notes.paragraphs[0].runs[0].props.fill.as_ref().is_some_and(vec_fill), "notes run");
+        assert!(slide.shapes[0].line.as_ref().and_then(|l| l.fill.as_ref()).is_some_and(vec_fill), "shape line");
+        let ShapeKind::Table(t) = &slide.shapes[0].kind else { panic!("table") };
+        assert!(t.background.as_ref().is_some_and(vec_fill), "table background");
+        assert!(t.rows[0].cells[0].borders[0].as_ref().and_then(|l| l.fill.as_ref()).is_some_and(vec_fill), "cell border");
+        let par = &t.rows[0].cells[0].text.paragraphs[0];
+        assert!(par.def_props.fill.as_ref().is_some_and(vec_fill), "paragraph default");
+        assert!(par.runs[0].props.outline.as_ref().and_then(|l| l.fill.as_ref()).is_some_and(vec_fill), "run outline");
+        assert!(p.default_text_style.levels[0].as_ref().and_then(|l| l.run.fill.as_ref()).is_some_and(vec_fill), "default text style");
+        assert!(p.masters[0].theme.format.fills.iter().any(vec_fill), "theme fill");
+        assert!(p.masters[0].theme.format.bg_fills.iter().any(vec_fill), "theme background fill");
+        assert!(p.table_styles[0].background.as_ref().and_then(|b| b.fill.as_ref()).is_some_and(vec_fill), "table style background");
+        assert!(p.table_styles[0].parts[0].1.fill.as_ref().is_some_and(vec_fill), "table style part");
     }
 }

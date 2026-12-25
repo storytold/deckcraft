@@ -715,7 +715,8 @@ pub fn import_with_chart_budget(bytes: &[u8], points: usize) -> Result<Presentat
 
 /// Read the theme of a `.thmx` file, or of a `.pptx` / `.potx`'s first master, with its media.
 pub fn import_theme(bytes: &[u8]) -> Result<(deckcraft_model::theme::Theme, Vec<deckcraft_model::MediaItem>), PptxError> {
-    let (theme, media) = craft_pptx::import_theme(bytes)?;
+    let (mut theme, media) = craft_pptx::import_theme(bytes)?;
+    convert::prefer_vectors_in_theme(&mut theme, &media);
     Ok((convert::theme_from_craft(theme), media.into_iter().map(convert::media_item_from_craft).collect()))
 }
 
