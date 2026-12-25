@@ -47,23 +47,31 @@ struct Picked {
     seen: Arc<Slide>,
     shapes: Vec<ShapeId>,
     rows: Selection<usize>,
-    /// Earlier states of the slide, with the rows picked in each.
-    known: Vec<(Arc<Slide>, Selection<usize>)>,
+    /// Earlier states of the slide.
+    known: Vec<Known>,
+}
+
+/// What the pick was in an earlier state of the slide.
+struct Known {
+    slide: Arc<Slide>,
+    /// The object selection history brings back along with the state.
+    shapes: Vec<ShapeId>,
+    rows: Selection<usize>,
 }
 
 impl Picked {
     /// Records the rows that stand for the pick in the state `slide`.
-    fn remember(&mut self, slide: Arc<Slide>, rows: Selection<usize>) {
-        self.known.retain(|(s, _)| !Arc::ptr_eq(s, &slide));
+    fn remember(&mut self, slide: Arc<Slide>, shapes: Vec<ShapeId>, rows: Selection<usize>) {
+        self.known.retain(|k| !Arc::ptr_eq(&k.slide, &slide));
         if self.known.len() >= KNOWN_STATES {
             self.known.remove(0);
         }
-        self.known.push((slide, rows));
+        self.known.push(Known { slide, shapes, rows });
     }
 
     /// Moves to the state `slide`, in which `rows` are picked.
     fn advance(&mut self, slide: Arc<Slide>, rows: Selection<usize>) {
-        self.remember(self.seen.clone(), self.rows.clone());
+        self.remember(self.seen.clone(), self.shapes.clone(), self.rows.clone());
         self.seen = slide;
         self.rows = rows;
     }
@@ -124,8 +132,13 @@ pub(crate) fn drop_stale_pick(app: &mut SlideApp) {
     }
     // Dropping the pick instead would widen it to every effect of the selected objects, so an
     // unknown state keeps a pick of no rows.
-    let rows = match p.known.iter().find(|(s, _)| Arc::ptr_eq(s, slide)) {
-        Some((_, rows)) => rows.clone(),
+    let rows = match p.known.iter().find(|k| Arc::ptr_eq(&k.slide, slide)) {
+        Some(k) if *shapes == k.shapes => k.rows.clone(),
+        // Selected after history brought the state back: the newer choice is the user's.
+        Some(_) => {
+            app.anim_pane.picked = None;
+            return;
+        }
         None if slide.animations == p.seen.animations && *shapes == p.shapes => p.rows.clone(),
         None => no_rows(),
     };
@@ -357,8 +370,10 @@ fn retime(app: &mut SlideApp, params: serde_json::Value) {
 
 /// Moves the effect in row `from` to row `to` and leaves it, alone, picked.
 fn move_row(app: &mut SlideApp, doc: u64, slide: usize, from: usize, to: usize) {
-    app.anim_pane.picked = None;
+    // Only a pick of this effect alone says where it was in earlier states.
+    let earlier = app.anim_pane.picked.take().filter(|p| p.rows.items == [from]).map(|p| p.known).unwrap_or_default();
     let before = shown_slide(app);
+    let shapes = app.session.active().map(|st| st.selection.shapes.clone()).unwrap_or_default();
     run(app, "animation.move", json!({"index": from, "to": to}));
     let Some(len) = shown_slide(app).map(|s| s.animations.len()) else { return };
     // The command puts a row moved past the end last.
@@ -366,7 +381,8 @@ fn move_row(app: &mut SlideApp, doc: u64, slide: usize, from: usize, to: usize) 
     pick(app, doc, slide, Selection::new(vec![to], Some(to), Some(to)));
     // Undo brings the old order back, with the effect in its old row.
     if let (Some(p), Some(before)) = (&mut app.anim_pane.picked, before) {
-        p.remember(before, Selection::new(vec![from], Some(from), Some(from)));
+        p.known = earlier;
+        p.remember(before, shapes, Selection::new(vec![from], Some(from), Some(from)));
     }
 }
 
@@ -377,6 +393,7 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
     }
     app.anim_pane.picked = None;
     let before = shown_slide(app);
+    let selected = app.session.active().map(|st| st.selection.shapes.clone()).unwrap_or_default();
     // Its own command: an engine without it refuses, where `animation.remove` would ignore the
     // list and remove every effect of the selected objects.
     run(app, "animation.removeEffects", json!({"indices": rows}));
@@ -393,6 +410,6 @@ fn remove(app: &mut SlideApp, rows: &[usize]) {
         seen,
         shapes: st.selection.shapes.clone(),
         rows: no_rows(),
-        known: vec![(before, removed)],
+        known: vec![Known { slide: before, shapes: selected, rows: removed }],
     });
 }

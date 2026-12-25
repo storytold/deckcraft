@@ -594,3 +594,36 @@ fn an_edit_that_leaves_the_effects_alone_keeps_the_pick() {
     press(&mut h, egui::Key::Delete);
     assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
 }
+
+#[test]
+fn undoing_two_moves_of_one_effect_keeps_it_picked() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    for row in [1, 2] {
+        h.run_steps(60);
+        click_row(&mut h, row, egui::PointerButton::Secondary);
+        h.get_by_label("Move Down").click();
+        h.run_steps(3);
+    }
+    assert_eq!(effects(&h), ["zoom", "pulse", "fade", "spin"]);
+    undo(&mut h);
+    undo(&mut h);
+    assert_eq!(effects(&h), ["fade", "zoom", "pulse", "spin"]);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["zoom", "pulse", "spin"]);
+}
+
+#[test]
+fn an_object_selected_right_after_an_undo_wins_over_the_restored_rows() {
+    let mut h = four_effects();
+    click_row(&mut h, 1, PRIMARY);
+    press(&mut h, egui::Key::Delete);
+    // Zoom's object, not the one the removed Fade belongs to.
+    let other = h.state().session.active().unwrap().current_slide().unwrap().animations[0].shape.0;
+    // Both land before the pane's next frame.
+    h.state_mut().session.execute("edit.undo", &json!({})).unwrap();
+    h.state_mut().session.execute("edit.select", &json!({"ids": [other]})).unwrap();
+    h.run_steps(3);
+    press(&mut h, egui::Key::Delete);
+    assert_eq!(effects(&h), ["fade", "pulse"]);
+}
