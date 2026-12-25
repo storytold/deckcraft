@@ -119,9 +119,10 @@ a pattern that nests another or needs more than 4096 cells.
 - **Impact:** a picture that needs a filter or a mask is a bitmap at the size on screen, so it is as
 sharp as the display and not resolution-independent like the vector pictures around it. An extreme
 filter region, a very large embedded image or a very dense pattern can exceed what the mapping or
-the draw budget handles, and that picture then loses those effects. A group's opacity
-applies to each shape in it rather than to the composited group, and a `url(#…)` paint that resolves
-to nothing is drawn black where a browser draws nothing.
+the draw budget handles, and that picture then loses those effects. A translucent group that
+paints several shapes is composited by the shared rasterizer; if that draw is refused by its
+budget, its opacity falls back to each shape in it rather than to the composited group. A
+`url(#…)` paint that resolves to nothing is drawn black where a browser draws nothing.
 - **Estimate:** 10–16 h (a bounded filter graph: `feGaussianBlur`, `feOffset`, `feFlood`,
 `feComposite`, `feMerge`; masks as luminance layers; clip paths through vello's clip layers;
 patterns as tiles).
