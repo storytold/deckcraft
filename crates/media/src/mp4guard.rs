@@ -90,7 +90,7 @@ fn boxes_fit(b: &[u8], file_len: u64, depth: u32, budget: &mut FragmentBudget) -
             return !matches!(kind, b"moov" | b"moof");
         }
         let ok = if kind == b"moof" {
-            let prev = std::mem::replace(&mut budget.moof, (0, 0));
+            let prev = std::mem::take(&mut budget.moof);
             let inner = boxes_fit(bx.payload, file_len, depth + 1, budget);
             budget.moof = prev;
             inner
