@@ -195,7 +195,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | SmartArt | Insert SmartArt (lists, processes, cycles, hierarchy) | P1 | P |
 | SmartArt | Text pane and layout switching | P2 | P |
 | Pictures | Insert picture (PNG, JPEG, GIF, WebP, BMP, TIFF) | P0 | D |
-| Pictures | SVG pictures (read through the shared `craft-svg` crate, which runs usvg: paths, shapes, groups, `use`, nested `svg`, text as glyph outlines, markers, gradient ramps; single-shape clip paths and plain pattern fills stay vector; multi-shape clip paths, nested patterns and over-budget patterns, filters and masks are composed by the shared bounded resvg draw at display size, and if that draw is refused the picture falls back to the vector mapping, which may omit those effects; a PNG fallback is saved beside the vector when the engine exports through its renderer and that render succeeds) | P1 | P |
+| Pictures | SVG pictures (read through the shared `craft-svg` crate, which runs usvg: paths, shapes, groups, `use`, nested `svg`, text as glyph outlines, markers, gradient ramps; the vector mapping keeps single-shape clip paths and plain pattern fills, and `paint::picture` rasterizes the mapped SVG for display into a bitmap capped at 8192 px; multi-shape clip paths, nested patterns and over-budget patterns, filters and masks are composed by the shared bounded resvg draw at display size, and if that draw is refused the picture falls back to the vector mapping, which may omit those effects; a PNG fallback is saved beside the vector when the engine exports through its renderer and that render succeeds) | P1 | P |
 | Pictures | Crop (and crop to shape, aspect ratio) | P0 | P |
 | Pictures | Corrections, colour, transparency (recolor and Set Transparent Color done; sharpen/soften and colour temperature pending) | P1 | P |
 | Pictures | Artistic effects | P2 | P |
@@ -257,7 +257,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | 2026-11-16 | minor | SVG pictures read through the shared `craft-svg` crate (usvg behind its preflight); row stays Partial for the filters and masks |
 | 2026-11-14 | minor | SVG pictures save a PNG fallback beside the vector; row stays Partial for the filters and masks |
 | 2026-11-13 | minor | SVG pictures draw text, real gradient ramps and markers; row stays Partial for the filters, masks and the missing raster fallback |
-| 2026-11-13 | minor | SVG pictures insert, render as vectors and import their vector original; row Missing → Partial, Pictures 60 → 64%, weighted breadth unchanged |
+| 2026-11-13 | minor | SVG pictures insert, render as a bitmap capped at 8192 px from vector-mapped geometry and import their vector original; row Missing → Partial, Pictures 60 → 64%, weighted breadth unchanged |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |
