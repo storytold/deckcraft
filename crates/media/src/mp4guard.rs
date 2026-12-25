@@ -4,14 +4,34 @@
 //! without checking them against the file, so a damaged count asks for gigabytes and the process
 //! aborts — an allocation failure cannot be caught. A file passes when every box fits inside its
 //! parent, every table's and run's entries fit inside its box, every sample fits inside the
-//! file, and the fragment runs together claim no more samples than the file has bytes.
+//! file, the fragment runs together claim no more samples than the file has bytes, and the
+//! cumulative run-list lookups implied by each `moof` stay bounded by the file length.
 
 /// Boxes whose payload is a sequence of boxes.
 const CONTAINERS: [&[u8; 4]; 11] = [b"moov", b"trak", b"mdia", b"minf", b"stbl", b"edts", b"dinf", b"udta", b"mvex", b"moof", b"traf"];
 
+/// Maximum cumulative per-`moof` `runs * samples` work allowed, as a multiple of the file length.
+/// Symphonia walks a fragment's `trun` list from the start on every packet (for every track in
+/// `sample_timing`, and again in `sample_data`), so bounding only the sample count still lets many
+/// small entry-less runs stall decoding quadratically. A single-run fragment always scores
+/// `samples <= file_len`; a multiplier of 4 also admits multi-track fragments (up to 4 tracks even
+/// at 1 byte per sample, and far more for typical compressed packets).
+const MAX_RUN_WORK_PER_BYTE: u64 = 4;
+
+/// Running fragment bounds tracked across a box-tree walk.
+#[derive(Default)]
+struct FragmentBudget {
+    /// Total samples claimed by all `trun` boxes seen so far.
+    samples: u64,
+    /// Cumulative `moof_runs * moof_samples` across every `moof` seen so far.
+    work: u64,
+    /// `(runs, samples)` seen inside the current `moof`.
+    moof: (u64, u64),
+}
+
 /// Whether symphonia can be given `b` (an MP4) without a damaged size reaching an allocation.
 pub(crate) fn tables_fit(b: &[u8]) -> bool {
-    boxes_fit(b, b.len() as u64, 0, &mut 0)
+    boxes_fit(b, b.len() as u64, 0, &mut FragmentBudget::default())
 }
 
 /// Bytes symphonia's probe scans for a format marker before giving up.
@@ -54,8 +74,8 @@ fn be32(b: &[u8], at: usize) -> Option<u64> {
     b.get(at..at.checked_add(4)?).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as u64)
 }
 
-/// `samples` counts the samples the fragment runs read so far claim (`trun_fits`).
-fn boxes_fit(b: &[u8], file_len: u64, depth: u32, samples: &mut u64) -> bool {
+/// `budget` tracks claimed fragment samples and cumulative per-`moof` run-walk work (`trun_fits`).
+fn boxes_fit(b: &[u8], file_len: u64, depth: u32, budget: &mut FragmentBudget) -> bool {
     if depth > 16 {
         return false;
     }
@@ -69,14 +89,19 @@ fn boxes_fit(b: &[u8], file_len: u64, depth: u32, samples: &mut u64) -> bool {
             // short; symphonia stops there), but never inside a parent (the iterator rejects it there) or for `moov` / `moof`.
             return !matches!(kind, b"moov" | b"moof");
         }
-        let ok = if CONTAINERS.contains(&kind) {
-            boxes_fit(bx.payload, file_len, depth + 1, samples)
+        let ok = if kind == b"moof" {
+            let prev = std::mem::replace(&mut budget.moof, (0, 0));
+            let inner = boxes_fit(bx.payload, file_len, depth + 1, budget);
+            budget.moof = prev;
+            inner
+        } else if CONTAINERS.contains(&kind) {
+            boxes_fit(bx.payload, file_len, depth + 1, budget)
         } else if kind == b"meta" {
             // ISO `meta` is a full box (4 bytes of version and flags first); QuickTime's is not.
             let skip = if be32(bx.payload, 0) == Some(0) { 4 } else { 0 };
-            boxes_fit(&bx.payload[skip.min(bx.payload.len())..], file_len, depth + 1, samples)
+            boxes_fit(&bx.payload[skip.min(bx.payload.len())..], file_len, depth + 1, budget)
         } else {
-            table_fits(kind, bx.payload, file_len, samples)
+            table_fits(kind, bx.payload, file_len, budget)
         };
         if !ok {
             return false;
@@ -86,7 +111,7 @@ fn boxes_fit(b: &[u8], file_len: u64, depth: u32, samples: &mut u64) -> bool {
 }
 
 /// A sample table (a full box: version and flags, then a count and that many entries).
-fn table_fits(kind: &[u8], body: &[u8], file_len: u64, samples: &mut u64) -> bool {
+fn table_fits(kind: &[u8], body: &[u8], file_len: u64, budget: &mut FragmentBudget) -> bool {
     let entry = match kind {
         b"stts" | b"ctts" | b"co64" => 8,
         b"stsc" => 12,
@@ -100,7 +125,7 @@ fn table_fits(kind: &[u8], body: &[u8], file_len: u64, samples: &mut u64) -> boo
             return count <= entries.len() as u64 / 4
                 && entries.as_chunks::<4>().0.iter().take(count as usize).all(|s| u32::from_be_bytes(*s) as u64 <= file_len);
         }
-        b"trun" => return trun_fits(body, file_len, samples),
+        b"trun" => return trun_fits(body, file_len, budget),
         b"tfhd" => return tfhd_fits(body, file_len),
         // `mvex`'s default sample size, used when a fragment run gives none.
         b"trex" => return be32(body, 16).is_some_and(|size| size <= file_len),
@@ -112,13 +137,23 @@ fn table_fits(kind: &[u8], body: &[u8], file_len: u64, samples: &mut u64) -> boo
 /// A track fragment run: its per-sample fields must fit the box, and every sample size it gives
 /// must fit the file (symphonia reads each sample whole at that size). A run without a size field
 /// takes the default checked in `tfhd` / `trex`. Symphonia steps through every sample a run
-/// claims, also in a run with no per-sample fields, whose count no entry bounds, and adds the
-/// counts up. A sample takes at least a byte of the file, so the runs of the whole file
-/// (`samples`, counted across calls) may claim no more samples than the file has bytes.
-fn trun_fits(body: &[u8], file_len: u64, samples: &mut u64) -> bool {
+/// claims, also in a run with no per-sample fields, whose count no entry bounds, and walks the
+/// fragment's run list from the start on every packet. A sample takes at least a byte of the file,
+/// so all runs may claim no more samples than the file has bytes, and cumulative per-`moof`
+/// `runs * samples` work may not exceed `MAX_RUN_WORK_PER_BYTE * file_len`.
+fn trun_fits(body: &[u8], file_len: u64, budget: &mut FragmentBudget) -> bool {
     let (Some(flags), Some(count)) = (be32(body, 0), be32(body, 4)) else { return false };
-    *samples = samples.saturating_add(count);
-    if *samples > file_len {
+    budget.samples = budget.samples.saturating_add(count);
+    if budget.samples > file_len {
+        return false;
+    }
+    // Incrementally add `(r + 1) * (s + count) - r * s = s + (r + 1) * count` for this `moof`.
+    let (runs, moof_samples) = budget.moof;
+    let runs = runs.saturating_add(1);
+    let delta = moof_samples.saturating_add(runs.saturating_mul(count));
+    budget.moof = (runs, moof_samples.saturating_add(count));
+    budget.work = budget.work.saturating_add(delta);
+    if budget.work > file_len.saturating_mul(MAX_RUN_WORK_PER_BYTE) {
         return false;
     }
     let entry = [0x100u64, 0x200, 0x400, 0x800].iter().filter(|bit| flags & *bit != 0).count() as u64 * 4;
@@ -240,5 +275,41 @@ mod tests {
         let len = runs(0).len() as u32;
         assert!(!tables_fit(&runs(len / 2)), "three runs of half the file's length each");
         assert!(tables_fit(&runs(len / 4)));
+    }
+
+    #[test]
+    fn fragment_run_work_is_bounded_by_file_length() {
+        let entryless_trun = |count: u32| mp4_box(b"trun", &[&[0; 4][..], &count.to_be_bytes()].concat());
+        let traf_of = |runs: usize, count: u32| mp4_box(b"traf", &entryless_trun(count).repeat(runs));
+
+        // Many small entry-less runs whose total samples fit in the file, but whose
+        // `runs * samples` product exceeds the file-length budget.
+        let flood = mp4_with(b"moof", &traf_of(100, 8));
+        assert!(100 * 8 <= flood.len(), "total samples alone pass the sample-count check");
+        assert!(!tables_fit(&flood), "100 runs * 800 samples exceeds 4 * file_len");
+
+        // Control: the same sample count in a single run passes once the file holds those bytes.
+        let single = [&mp4_with(b"moof", &traf_of(1, 800))[..], &mp4_box(b"mdat", &[0; 800])].concat();
+        assert!(tables_fit(&single));
+
+        // Many zero-sample runs in a second `traf` of the same `moof` still stall `sample_timing`
+        // when another `traf` in that `moof` carries samples.
+        let empty_traf = mp4_with(b"moof", &[&traf_of(1, 100)[..], &traf_of(100, 0)].concat());
+        assert!(100 <= empty_traf.len());
+        assert!(!tables_fit(&empty_traf), "zero-sample runs multiply the other track's sample lookups");
+
+        let one_empty_traf = [&mp4_with(b"moof", &[&traf_of(1, 100)[..], &traf_of(1, 0)].concat())[..], &mp4_box(b"mdat", &[0; 100])].concat();
+        assert!(tables_fit(&one_empty_traf));
+
+        // Splitting across multiple `moof`s sums each `moof`'s work so it still cannot exceed the
+        // budget, while separate single-run `moof`s do not multiply against each other.
+        let ftyp = [&16u32.to_be_bytes()[..], b"ftyp", b"isom", &[0; 4]].concat();
+        let multi_moof_bad = [&ftyp[..], &mp4_box(b"moof", &traf_of(20, 8)).repeat(20)].concat();
+        assert!(20 * 20 * 8 <= multi_moof_bad.len());
+        assert!(!tables_fit(&multi_moof_bad), "20 moofs * (20 runs * 160 samples) exceeds 4 * file_len");
+
+        let multi_moof_ok = [&ftyp[..], &mp4_box(b"moof", &traf_of(1, 200)).repeat(5), &mp4_box(b"mdat", &[0; 1000])].concat();
+        assert!(5 * 1000 > 4 * multi_moof_ok.len(), "a global runs * samples product would wrongly reject this");
+        assert!(tables_fit(&multi_moof_ok), "separate single-run moofs stay linear");
     }
 }
