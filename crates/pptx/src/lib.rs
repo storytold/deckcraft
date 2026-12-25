@@ -1074,7 +1074,9 @@ pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
 /// SVG support still draw the picture.
 pub fn export_with(p: &Presentation, fallback: SvgFallback<'_>) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
-    let bytes = craft_pptx::export_with(&convert::pres_to_craft(p), &DeckDefaults, &svg_raster(fallback))?;
+    let mut exported = convert::pres_to_craft(p);
+    audio::convert_embedded_flac(&mut exported)?;
+    let bytes = craft_pptx::export_with(&exported, &DeckDefaults, &svg_raster(fallback))?;
     patch_exported_slides(p, bytes)
 }
 
@@ -1093,7 +1095,9 @@ pub fn export_as(p: &Presentation, ext: &str) -> Result<Vec<u8>, PptxError> {
 pub fn export_as_with(p: &Presentation, ext: &str, fallback: SvgFallback<'_>) -> Result<Vec<u8>, PptxError> {
     check_table_caps(p)?;
     let ext = ext.trim_start_matches('.').to_ascii_lowercase();
-    let bytes = craft_pptx::export_as_with(&convert::pres_to_craft(p), &DeckDefaults, &ext, &svg_raster(fallback))?;
+    let mut exported = convert::pres_to_craft(p);
+    audio::convert_embedded_flac(&mut exported)?;
+    let bytes = craft_pptx::export_as_with(&exported, &DeckDefaults, &ext, &svg_raster(fallback))?;
     patch_exported_slides(p, bytes)
 }
 
