@@ -37,6 +37,8 @@ const MAX_COORD: f64 = 1e5;
 const MAX_PATTERN_CELLS: usize = 4096;
 /// Most clip references kept across the shapes of one picture.
 const MAX_CLIP_REFS: usize = 2_000_000;
+/// Most gradient stops retained across the shapes of one picture.
+const MAX_PAINT_STOPS: usize = 1_000_000;
 
 /// An SVG document as the renderer draws it.
 #[derive(Clone, Debug, Default)]
@@ -66,11 +68,15 @@ pub struct Skipped {
     pub group_opacity: bool,
     /// One clip path cut from several shapes: SVG unions them, while clips here intersect.
     pub clips: bool,
+    /// An item, segment, paint or geometry limit left drawable content out.
+    pub limits: bool,
+    /// A stroke under a non-uniform transform, whose width this mapping cannot scale evenly.
+    pub strokes: bool,
 }
 
 impl Skipped {
     pub fn any(&self) -> bool {
-        self.filters || self.masks || self.patterns || self.images || self.group_opacity || self.clips
+        self.filters || self.masks || self.patterns || self.images || self.group_opacity || self.clips || self.limits || self.strokes
     }
 }
 
@@ -232,7 +238,8 @@ pub fn parse(bytes: &[u8]) -> Option<Svg> {
     if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && w <= MAX_COORD * 100.0 && h <= MAX_COORD * 100.0) {
         return None;
     }
-    let mut build = Build { items: Vec::new(), segments: 0, skipped: Skipped::default(), clips: Vec::new(), clip_refs: 0, pattern_depth: 0 };
+    let mut build =
+        Build { items: Vec::new(), segments: 0, skipped: Skipped::default(), clips: Vec::new(), clip_refs: 0, paint_stops: 0, pattern_depth: 0 };
     build.group(parsed.root(), 1.0);
     Some(Svg { size: (w, h), skipped: build.skipped, items: build.items })
 }
@@ -328,6 +335,8 @@ struct Build {
     clips: Vec<Clip>,
     /// Clip references held by emitted shapes.
     clip_refs: usize,
+    /// Gradient stops held by emitted shapes.
+    paint_stops: usize,
     /// How deep inside a pattern tile the walk is; a pattern within a pattern is not tiled.
     pattern_depth: u32,
 }
@@ -432,23 +441,31 @@ impl Build {
     }
 
     fn path(&mut self, path: &usvg::Path, opacity: f64) {
-        if !path.is_visible() || self.items.len() >= MAX_ITEMS {
+        if !path.is_visible() {
+            return;
+        }
+        if self.items.len() >= MAX_ITEMS {
+            self.skipped.limits = true;
             return;
         }
         let Some(mut bez) = to_bez(path.data()) else { return };
         let segments = bez.elements().len();
-        if self.segments.saturating_add(segments) > MAX_SEGMENTS_TOTAL {
-            return;
-        }
+        let clip_work = self.clips.iter().map(|c| c.path.elements().len()).sum::<usize>();
+        let m = affine(path.abs_transform());
+        bez.apply_affine(m);
         let bb = bez.bounding_box();
         if !(bb.x0.is_finite() && bb.y0.is_finite() && bb.x1.is_finite() && bb.y1.is_finite() && bb.width() <= MAX_COORD && bb.height() <= MAX_COORD)
         {
+            self.skipped.limits = true;
             return;
         }
-        let m = affine(path.abs_transform());
-        bez.apply_affine(m);
-        // The pen is scaled with the shape; a non-uniform transform cannot scale it evenly, so the
-        // mean of both axes stands in.
+        let charge = segments.saturating_add(clip_work);
+        if self.segments.saturating_add(charge) > MAX_SEGMENTS_TOTAL {
+            self.skipped.limits = true;
+            return;
+        }
+        // A non-uniform transform cannot scale a stroke evenly; the pen marks the picture for the
+        // rasterizer instead of drawing a wrong width.
         let scale = m.determinant().abs().sqrt();
         let even_odd = path.fill().is_some_and(|f| f.rule() == usvg::FillRule::EvenOdd);
         let fill = match path.fill().map(|f| f.paint()) {
@@ -464,7 +481,12 @@ impl Build {
                 self.skipped.patterns = true;
                 Some(Paint::Solid(Rgba::BLACK.with_alpha(mul_alpha(255, k))))
             }
-            Some(other) => Some(shifted(paint(other, opacity * path.fill().map(|f| f64::from(f.opacity().get())).unwrap_or(1.0)), m, 1.0)),
+            Some(other) => {
+                if !self.charge_stops(other) {
+                    return;
+                }
+                Some(shifted(paint(other, opacity * path.fill().map(|f| f64::from(f.opacity().get())).unwrap_or(1.0)), m, 1.0))
+            }
             None => None,
         };
         let stroke = self.pen(path, opacity, scale);
@@ -476,28 +498,54 @@ impl Build {
             return;
         }
         self.clip_refs += self.clips.len();
-        self.segments += segments;
+        self.segments += charge;
         self.items.push(Item { path: bez, even_odd, fill, stroke, clips: self.clips.clone() });
     }
 
     /// Emit `path`'s outline, if it has one, over a fill that was drawn some other way (a pattern).
     fn stroke(&mut self, path: &usvg::Path, opacity: f64, scale: f64, bez: &BezPath, segments: usize) {
-        let Some(stroke) = self.pen(path, opacity, scale) else { return };
         if self.items.len() >= MAX_ITEMS {
+            self.skipped.limits = true;
             return;
         }
+        let clip_work = self.clips.iter().map(|c| c.path.elements().len()).sum::<usize>();
+        let charge = segments.saturating_add(clip_work);
+        if self.segments.saturating_add(charge) > MAX_SEGMENTS_TOTAL {
+            self.skipped.limits = true;
+            return;
+        }
+        let Some(stroke) = self.pen(path, opacity, scale) else { return };
         if self.clip_refs.saturating_add(self.clips.len()) > MAX_CLIP_REFS {
             self.skipped.clips = true;
             return;
         }
         self.clip_refs += self.clips.len();
-        self.segments += segments;
+        self.segments += charge;
         self.items.push(Item { path: bez.clone(), even_odd: false, fill: None, stroke: Some(stroke), clips: self.clips.clone() });
+    }
+
+    /// Charge a paint's gradient stops against the picture's paint budget.
+    fn charge_stops(&mut self, p: &usvg::Paint) -> bool {
+        let stops = match p {
+            usvg::Paint::LinearGradient(g) => g.stops().len(),
+            usvg::Paint::RadialGradient(g) => g.stops().len(),
+            _ => 0,
+        };
+        if stops > 0 && self.paint_stops.saturating_add(stops) > MAX_PAINT_STOPS {
+            self.skipped.limits = true;
+            return false;
+        }
+        self.paint_stops += stops;
+        true
     }
 
     fn pen(&mut self, path: &usvg::Path, opacity: f64, scale: f64) -> Option<(Paint, kurbo::Stroke)> {
         let s = path.stroke().filter(|s| s.width().get() > 0.0)?;
         let m = affine(path.abs_transform());
+        if !is_similarity(m) {
+            self.skipped.strokes = true;
+            return None;
+        }
         let color = match s.paint() {
             usvg::Paint::Pattern(_) => {
                 // A patterned outline is not tiled here: report the picture so the rasterizer
@@ -505,7 +553,12 @@ impl Build {
                 self.skipped.patterns = true;
                 Paint::Solid(Rgba::BLACK.with_alpha(mul_alpha(255, opacity * f64::from(s.opacity().get()))))
             }
-            other => shifted(paint(other, opacity * f64::from(s.opacity().get())), m, 1.0),
+            other => {
+                if !self.charge_stops(other) {
+                    return None;
+                }
+                shifted(paint(other, opacity * f64::from(s.opacity().get())), m, 1.0)
+            }
         };
         let mut pen = kurbo::Stroke::new(f64::from(s.width().get()) * scale)
             .with_caps(cap(s.linecap()))
@@ -557,10 +610,11 @@ impl Build {
         }
         let cells = cells as usize;
         // The tile's contents, mapped once in the pattern's own space.
-        let items = {
+        let (items, saved_paint_stops) = {
             let saved_items = std::mem::take(&mut self.items);
             let saved_clips = std::mem::take(&mut self.clips);
             let saved_segments = self.segments;
+            let saved_paint_stops = self.paint_stops;
             self.pattern_depth += 1;
             for node in pattern.root().children() {
                 match node {
@@ -574,9 +628,14 @@ impl Build {
             let items = std::mem::replace(&mut self.items, saved_items);
             self.clips = saved_clips;
             self.segments = saved_segments;
-            items
+            (items, saved_paint_stops)
         };
+        self.paint_stops = saved_paint_stops;
         if items.is_empty() {
+            return false;
+        }
+        if items.iter().any(|i| i.stroke.is_some()) && !is_similarity(to_user) {
+            self.skipped.strokes = true;
             return false;
         }
         if self.items.len().saturating_add(items.len().saturating_mul(cells)) > MAX_ITEMS {
@@ -610,6 +669,11 @@ impl Build {
         if self.clip_refs.saturating_add(refs_per_item.saturating_mul(cells)) > MAX_CLIP_REFS {
             return false;
         }
+        let item_stops: Vec<usize> = items.iter().map(paint_stops_of_item).collect();
+        let stops_total = item_stops.iter().fold(0usize, |a, b| a.saturating_add(*b)).saturating_mul(cells);
+        if self.paint_stops.saturating_add(stops_total) > MAX_PAINT_STOPS {
+            return false;
+        }
         let mut outer = self.clips.clone();
         outer.push(Clip { path: Arc::new(shape.clone()), even_odd });
         for i in i0..i1 {
@@ -623,8 +687,9 @@ impl Build {
                 let tile = to_user * rect_path(cell_x, cell_y, rw, rh);
                 let mut cell_clips = outer.clone();
                 cell_clips.push(Clip { path: Arc::new(tile), even_odd: false });
-                for (item, &segments) in items.iter().zip(per_item.iter()) {
+                for ((item, &segments), &stops) in items.iter().zip(per_item.iter()).zip(item_stops.iter()) {
                     if self.items.len() >= MAX_ITEMS || self.segments.saturating_add(segments) > MAX_SEGMENTS_TOTAL {
+                        self.skipped.limits = true;
                         return true;
                     }
                     let mut clone = item.clone();
@@ -643,6 +708,7 @@ impl Build {
                     clone.clips = clips;
                     self.segments += segments;
                     self.clip_refs += clone.clips.len();
+                    self.paint_stops += stops;
                     self.items.push(clone);
                 }
             }
@@ -675,6 +741,26 @@ fn scaled_pen(mut pen: kurbo::Stroke, m: Affine) -> kurbo::Stroke {
     }
     pen.dash_offset *= k;
     pen
+}
+
+fn paint_stops_of_item(item: &Item) -> usize {
+    let count = |p: &Option<Paint>| match p {
+        Some(Paint::Gradient(g)) => g.stops.len(),
+        _ => 0,
+    };
+    count(&item.fill).saturating_add(item.stroke.as_ref().map_or(0, |(p, _)| match p {
+        Paint::Gradient(g) => g.stops.len(),
+        _ => 0,
+    }))
+}
+
+/// Whether a transform is a similar transform: equal axis lengths and perpendicular axes, so a
+/// stroke width scales evenly.
+fn is_similarity(m: Affine) -> bool {
+    let [a, b, c, d, _, _] = m.as_coeffs();
+    let x = a.hypot(b);
+    let y = c.hypot(d);
+    x > 0.0 && y > 0.0 && x.is_finite() && y.is_finite() && (x - y).abs() <= 1e-6 * x.max(y) && (a * c + b * d).abs() <= 1e-6 * x * y
 }
 
 /// A usvg paint as this renderer draws it, `opacity` multiplied into every colour's alpha.
@@ -1099,5 +1185,61 @@ mod tests {
         .expect("reads");
         assert!(s.skipped.clips, "an oversized clip is left to the rasterizer");
         assert!(s.items[0].clips.is_empty(), "the oversized clip is not applied");
+    }
+
+    #[test]
+    fn a_view_box_scaled_shape_is_kept() {
+        let s = parse(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 1000000 1000000'><rect width='1000000' height='1000000' fill='red'/></svg>",
+        )
+        .expect("reads");
+        assert_eq!(s.items.len(), 1);
+        assert!(!s.skipped.limits, "the transformed rectangle fits the bounds");
+        let b = s.items[0].path.bounding_box();
+        assert!((b.width() - 100.0).abs() < 1e-3, "{b:?}");
+    }
+
+    #[test]
+    fn a_non_uniform_stroke_is_left_to_the_rasterizer() {
+        let s = parse(
+            b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><path d='M0 0 L25 0' transform='scale(4 1)' stroke='black' stroke-width='4' fill='none'/></svg>",
+        )
+        .expect("reads");
+        assert!(s.skipped.strokes, "a non-uniform stroke transform is reported");
+        assert!(s.items.iter().all(|i| i.stroke.is_none()), "no stroke is drawn at the wrong width");
+    }
+
+    #[test]
+    fn gradient_stops_are_bounded_across_shapes() {
+        let mut doc = String::from("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><linearGradient id='g'>");
+        for i in 0..20_000 {
+            doc.push_str(&format!("<stop offset='{}' stop-color='red'/>", i as f64 / 20_000.0));
+        }
+        doc.push_str("</linearGradient></defs>");
+        for _ in 0..60 {
+            doc.push_str("<rect width='10' height='10' fill='url(#g)'/>");
+        }
+        doc.push_str("</svg>");
+        let s = parse(doc.as_bytes()).expect("reads");
+        assert!(s.skipped.limits, "stops beyond the budget are reported");
+        assert!(s.items.len() < 60, "later shapes are left to the rasterizer: {}", s.items.len());
+    }
+
+    #[test]
+    fn clip_work_is_charged_per_shape() {
+        let mut d = String::from("M0 0");
+        for _ in 0..20_000 {
+            d.push_str(" l0.001 0");
+        }
+        let mut doc = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><clipPath id='c'><path d='{d}'/></clipPath></defs><g clip-path='url(#c)'>"
+        );
+        for _ in 0..120 {
+            doc.push_str("<rect width='10' height='10' fill='black'/>");
+        }
+        doc.push_str("</g></svg>");
+        let s = parse(doc.as_bytes()).expect("reads");
+        assert!(s.skipped.limits, "clip work across shapes is bounded");
+        assert!(s.items.len() < 120, "later shapes are left to the rasterizer: {}", s.items.len());
     }
 }
