@@ -220,8 +220,11 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(|doc, sel| {
         let last = *indices.last().unwrap_or(&0);
         let mut new_ids = vec![];
+        // The copies whose source is in a section.
+        let mut in_section = vec![];
         for (k, i) in indices.iter().enumerate() {
             let Some(src) = doc.slides.get(*i).map(|x| x.as_ref().clone()) else { continue };
+            let sectioned = doc.section_of(src.id).is_some();
             let mut copy = src;
             copy.id = SlideId(doc.alloc_id().ok_or_else(|| bad("slide.duplicate", NO_ID_SPACE))?);
             // Animations follow the new shape ids, triggers included.
@@ -229,14 +232,22 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             super::edit::remap_animations(&mut copy.animations, &map);
             let at = (last + 1 + k).min(doc.slides.len());
             new_ids.push(copy.id);
+            if sectioned {
+                in_section.push(copy.id);
+            }
             doc.slides.insert(at, Arc::new(copy));
         }
         // The copies land as one run after the last selected slide, so they join the section
         // of the slide before them, not each its source's: that keeps every section one run.
-        // After a slide in no section (a pasted one) they stay in none, and with no copies
-        // (an index past the end) there is nothing to place.
-        if doc.slides.get(last).is_some_and(|x| doc.section_of(x.id).is_some()) && !new_ids.is_empty() {
-            reassign_sections(doc, &new_ids, last + 1);
+        // After a slide in no section (a pasted one), the copies of slides in no section stay in
+        // none and the others join the nearest section before them. With no copies (an index past
+        // the end) there is nothing to place.
+        let before = doc.slides.iter().take(last.saturating_add(1)).rposition(|x| doc.section_of(x.id).is_some());
+        let joining = if before == Some(last) { &new_ids } else { &in_section };
+        if let Some(near) = before
+            && !joining.is_empty()
+        {
+            reassign_sections(doc, joining, near + 1);
         }
         sel.slide = (last + new_ids.len()).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
@@ -1169,6 +1180,33 @@ mod tests {
         let doc = &s.doc().expect("doc").doc;
         assert_eq!(section_order(&s), slide_order(&s), "sections no longer follow the slide order: {:?}", doc.sections);
         assert_eq!(doc.sections[1].slides.len(), 3, "the copies join the section of the slide before them");
+    }
+
+    /// A selection that ends in a slide in no section (a pasted one): the copy of a slide in a
+    /// section stays in it, and the copy of the pasted slide is in none.
+    #[test]
+    fn duplicating_a_slide_in_a_section_with_one_in_none_keeps_its_copy_in_the_section() {
+        // "Default Section" holds slide A, "Second" holds slide B; U, between them, is in none.
+        let mut s = Session::with_new();
+        for _ in 0..2 {
+            s.execute("slide.new", &json!({})).expect("new slide");
+        }
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("section");
+        s.edit(|doc, _| {
+            let u = doc.slides[1].id;
+            for sec in &mut doc.sections {
+                sec.slides.retain(|x| *x != u);
+            }
+            Ok(())
+        })
+        .expect("edit");
+        let second = s.doc().expect("doc").doc.sections[1].clone();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        let sections: Vec<_> = doc.slides.iter().map(|x| doc.section_of(x.id)).collect();
+        assert_eq!(sections, [Some(0), None, Some(0), None, Some(1)], "A, U, A's copy, U's copy, B");
+        assert_eq!(doc.sections[1], second, "the other section is untouched");
     }
 
     #[test]
