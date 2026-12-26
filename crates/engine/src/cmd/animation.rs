@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use deckcraft_model::anim::{ANIMATIONS, AnimClass, AnimStart, Animation, TextBuild, animation_info};
+use deckcraft_model::text::RunKind;
 use serde_json::{Value, json};
 
 use super::{
@@ -544,7 +545,12 @@ fn painter_apply(s: &mut Session, p: &Value) -> Result<Value> {
         sl.animations.retain(|a| !ids.contains(&a.shape));
         let mut added = 0;
         for id in &ids {
-            let paras = deckcraft_model::find_shape(&sl.shapes, *id).and_then(|sh| sh.text.as_ref()).map_or(0, |t| t.paragraphs.len());
+            // A body with nothing in it (a shape inserted without text has one empty paragraph)
+            // counts as having no paragraphs. A field or a break is content even with no text.
+            let paras = deckcraft_model::find_shape(&sl.shapes, *id).and_then(|sh| sh.text.as_ref()).map_or(0, |t| {
+                let has_content = t.paragraphs.iter().flat_map(|p| &p.runs).any(|r| !matches!(r.kind, RunKind::Text) || !r.text.is_empty());
+                if has_content { t.paragraphs.len() } else { 0 }
+            });
             for a in &painted {
                 let mut cloned = a.clone();
                 cloned.shape = *id;
@@ -735,6 +741,55 @@ mod tests {
         // Apply to shape 3 - painter still armed
         s.execute("animation.painterApply", &json!({"ids": [id3]})).unwrap();
         assert!(s.anim_painter.is_some());
+    }
+
+    /// Paints a fade on paragraph `para` of a "Lorem" rectangle onto a second rectangle made by
+    /// `dst` (an extra `shape.insert` parameter set), after `edit` has changed the second
+    /// rectangle's body, and returns the painted effect's paragraph.
+    fn painted_paragraph(dst: Value, para: u32, edit: impl FnOnce(&mut deckcraft_model::Shape)) -> Option<u32> {
+        let mut s = Session::with_new();
+        let src = s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 100.0, 100.0], "text": "Lorem"})).unwrap();
+        let src = src.get("id").unwrap().as_u64().unwrap();
+        let mut ins = json!({"preset": "rect", "rect": [150.0, 10.0, 100.0, 100.0]});
+        ins.as_object_mut().unwrap().extend(dst.as_object().unwrap().clone());
+        let dst = s.execute("shape.insert", &ins).unwrap();
+        let dst = dst.get("id").unwrap().as_u64().unwrap();
+        s.execute("animation.add", &json!({"effect": "fade", "class": "entrance", "ids": [src]})).unwrap();
+        s.edit(|doc, sel| {
+            let sl = Arc::make_mut(doc.slides.get_mut(sel.slide).unwrap());
+            sl.animations[0].paragraph = Some(para);
+            let id = deckcraft_model::ShapeId(u32::try_from(dst).unwrap());
+            edit(deckcraft_model::find_shape_mut(&mut sl.shapes, id).unwrap());
+            Ok(())
+        })
+        .unwrap();
+        s.execute("animation.painter", &json!({"id": src})).unwrap();
+        s.execute("animation.painterApply", &json!({"ids": [dst]})).unwrap();
+        let st = s.doc().unwrap();
+        st.doc.slides[0].animations.iter().find(|a| u64::from(a.shape.0) == dst).unwrap().paragraph
+    }
+
+    /// A paragraph effect painted onto a shape whose only paragraph is empty (a shape inserted
+    /// without text) animates the whole shape, as it does for a shape with no paragraph at all.
+    #[test]
+    fn painting_a_paragraph_effect_onto_an_empty_shape_animates_the_whole_shape() {
+        assert_eq!(painted_paragraph(json!({}), 0, |_| {}), None);
+    }
+
+    /// An empty paragraph between filled ones keeps a painted paragraph effect.
+    #[test]
+    fn painting_a_paragraph_effect_onto_an_empty_middle_paragraph_keeps_the_paragraph() {
+        assert_eq!(painted_paragraph(json!({"text": "Lorem\n\nIpsum"}), 1, |_| {}), Some(1));
+    }
+
+    /// A paragraph holding only a field whose cached value is empty still has content.
+    #[test]
+    fn painting_a_paragraph_effect_onto_a_field_paragraph_keeps_the_paragraph() {
+        let field = |sh: &mut deckcraft_model::Shape| {
+            let para = &mut sh.text.as_mut().unwrap().paragraphs[0];
+            para.runs = vec![deckcraft_model::text::Run { kind: RunKind::Field { field: "slidenum".into() }, ..deckcraft_model::text::Run::new("") }];
+        };
+        assert_eq!(painted_paragraph(json!({}), 0, field), Some(0));
     }
 
     fn setup_triggers() -> (Session, [u64; 4]) {

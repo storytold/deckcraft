@@ -218,6 +218,9 @@ fn soak_long() {
 fn undo_stack_stays_bounded_and_drains() {
     let mut s = Session::with_new();
     let limit = s.doc().unwrap().history.limit;
+    // This checks the step count only; the memory budget, which 550 shapes on one slide reach
+    // first, has its own tests.
+    s.doc_mut().unwrap().history.byte_limit = usize::MAX;
     for i in 0..limit + 50 {
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [i % 500, 10, 20, 20]})).unwrap();
     }
