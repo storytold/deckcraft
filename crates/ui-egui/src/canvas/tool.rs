@@ -295,7 +295,8 @@ impl CanvasTool for EngineTool<'_> {
             ToolKey::Submit => ("Enter", cx.mods),
             ToolKey::Cancel if claims.keys.contains(&Chord::new(KeyMods::NONE, Key::Escape)) => ("Escape", cx.mods),
             ToolKey::Delete { forward, .. } if claims.deletes => (if *forward { "Delete" } else { "Backspace" }, cx.mods),
-            ToolKey::Nudge { direction, mods, .. } if !mods.cmd && !mods.ctrl => {
+            // Ctrl+arrow is the fine nudge, only with shapes selected (the same state in which Delete removes them).
+            ToolKey::Nudge { direction, mods, .. } if !(mods.cmd || mods.ctrl) || self.deletes_shapes() => {
                 let name = if direction.x < 0.0 {
                     "Left"
                 } else if direction.x > 0.0 {

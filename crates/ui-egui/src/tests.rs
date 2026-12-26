@@ -408,6 +408,30 @@ fn ctrl_equal_in_the_file_view_does_not_format_the_hidden_slide() {
     assert!(baseline.is_some_and(|b| b < 0.0), "Ctrl+= subscripts the selected text on the slide");
 }
 
+/// #3051: with a shape selected, Ctrl+arrow reaches the slide and nudges it by less than the plain arrow.
+#[test]
+fn ctrl_arrow_nudges_the_selected_shape_finely() {
+    use egui::{Key, Modifiers};
+    let mut session = Session::with_new();
+    session.mac_keys = false;
+    let mut harness = crate::test_harness::harness(session, Services::default());
+    harness.run_steps(2);
+    harness.state_mut().session.execute("insert.textBox", &json!({"rect": [60.0, 60.0, 300.0, 200.0], "text": "x"})).unwrap();
+    let id = harness.state().session.active().unwrap().selection.shapes[0];
+    harness.state_mut().session.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
+    harness.run_steps(2);
+    let x = |h: &egui_kittest::Harness<'_, SlideApp>| h.state().session.active().unwrap().doc.slides[0].shape(id).unwrap().xfrm.unwrap().x;
+    let start = x(&harness);
+    harness.key_press(Key::ArrowRight);
+    harness.run_steps(2);
+    let coarse = x(&harness) - start;
+    assert!(coarse > 0.0, "the plain arrow nudges the shape");
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    harness.run_steps(2);
+    let fine = x(&harness) - start - coarse;
+    assert!(fine > 0.0 && fine < coarse, "Ctrl+Right moved {fine}, Right moved {coarse}");
+}
+
 /// #268: Ctrl+Backspace, Ctrl+Delete, Ctrl+arrows and Ctrl+Shift+arrows in text, through real
 /// egui key events (Windows keys).
 #[test]
