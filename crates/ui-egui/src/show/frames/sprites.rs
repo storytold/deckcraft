@@ -243,7 +243,16 @@ fn resizing_outline(
         return None;
     }
     let (sin, cos) = shadow.dir.to_radians().sin_cos();
-    let offset = [shadow.dist * cos, shadow.dist * sin];
+    // The endpoint flips agree. Only a shape-relative shadow follows them.
+    let mut offset = [shadow.dist * cos, shadow.dist * sin];
+    if shadow.rotate_with_shape {
+        if endpoints[0].flip_h {
+            offset[0] = -offset[0];
+        }
+        if endpoints[0].flip_v {
+            offset[1] = -offset[1];
+        }
+    }
     // The length of every interpolated diagonal is >= (w+h)/sqrt(2). Leave
     // two fixed-size end caps and stretch only the uniform middle of the line.
     let pixels = ((width + 2.0 * shadow.blur) * scale).ceil() + 4.0;
@@ -811,6 +820,22 @@ mod tests {
             assert!(delta.x.abs() < 0.001 && (delta.y - 5.).abs() < 0.001);
         }
         assert!(((v[0].pos - v[1].pos).length() - 2. * *pad as f32).abs() < 0.001);
+        for (flip_h, flip_v, relative, dx, dy) in
+            [(true, false, true, -3., 4.), (false, true, true, 3., -4.), (true, true, true, -3., -4.), (true, true, false, 3., 4.)]
+        {
+            for slide in &mut doc.slides {
+                let shape = &mut Arc::make_mut(slide).shapes[0];
+                let x = shape.xfrm.as_mut().ok_or("no transform")?;
+                x.flip_h = flip_h;
+                x.flip_v = flip_v;
+                let shadow = shape.effects.as_mut().and_then(|e| e.outer_shadow.as_mut()).ok_or("no shadow")?;
+                shadow.dir = 4.0_f64.atan2(3.).to_degrees();
+                shadow.rotate_with_shape = relative;
+            }
+            let items = rasterize(&doc, pair, || false).ok_or("missing flipped line plan")?;
+            let Drawing::StraightLine { offset, .. } = &items.last().ok_or("no connector")?.image else { return Err("expected a line") };
+            assert!((offset[0] - dx).abs() < 1e-6 && (offset[1] - dy).abs() < 1e-6);
+        }
         for slide in &mut doc.slides {
             let shape = &mut Arc::make_mut(slide).shapes[0];
             shape.line.as_mut().ok_or("no stroke")?.dash = Some(deckcraft_model::style::Dash::Preset { name: "dash".into() });
