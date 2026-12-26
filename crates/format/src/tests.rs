@@ -55,6 +55,7 @@ fn native_save_keeps_chart_relationships_and_payloads() {
             content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
             bytes: vec![0, 255, 128, 42],
             native_entry: None,
+            media: None,
         }],
     };
     let mut p = defaults::new_presentation(None);
@@ -70,7 +71,12 @@ fn native_save_keeps_chart_relationships_and_payloads() {
     for _ in 0..2 {
         let ShapeKind::Group { children, .. } = &q.slides[0].shapes[0].kind else { panic!("group") };
         let ShapeKind::Chart(chart) = &children[0].kind else { panic!("chart") };
-        assert_eq!(chart.kept, kept);
+        assert_eq!(chart.kept.rels, kept.rels);
+        assert_eq!(chart.kept.parts.len(), kept.parts.len());
+        for (got, want) in chart.kept.parts.iter().zip(&kept.parts) {
+            assert_eq!((&got.name, &got.content_type, &got.bytes), (&want.name, &want.content_type, &want.bytes));
+            assert!(got.media.is_some(), "a loaded part is addressed by a media id");
+        }
         q = load(&save(&q).expect("save again")).expect("load again");
     }
 }

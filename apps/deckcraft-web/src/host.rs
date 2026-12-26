@@ -38,6 +38,9 @@ use std::rc::Rc;
 
 use craft::web_host::web::{FileData, Host, Message};
 use deckcraft_ui_egui::SlideApp;
+use deckcraft_ui_egui::collab::{HostSession, SESSION_MESSAGE};
+use wasm_bindgen::JsCast;
+use wasm_bindgen::closure::Closure;
 
 /// The app id in the host messages (`deckcraft:ready`).
 const APP: &str = "deckcraft";
@@ -56,6 +59,10 @@ pub struct Bridge {
     host: Rc<Host>,
     /// Files the host sent (the name, if it sent one), waiting for the next frame.
     opened: Rc<RefCell<Vec<(Option<String>, Vec<u8>)>>>,
+    /// The collaboration session the page sent (`deckcraft:session`), waiting for the next frame.
+    session: Rc<RefCell<Option<HostSession>>>,
+    /// Keeps the window's `message` listener alive for the page's lifetime.
+    listener: Rc<RefCell<Option<Closure<dyn FnMut(web_sys::MessageEvent)>>>>,
 }
 
 impl Bridge {
@@ -63,7 +70,14 @@ impl Bridge {
     /// `data-host="page"` on the canvas, an unframed `?host=parent` page (it stays the normal app
     /// with downloads), or a parent on another origin.
     pub fn detect(canvas: &web_sys::HtmlCanvasElement) -> Option<Self> {
-        Host::connect(APP, canvas).map(|host| Self { host: Rc::new(host), opened: Rc::default() })
+        Host::connect(APP, canvas).map(|host| Self { host: Rc::new(host), opened: Rc::default(), session: Rc::default(), listener: Rc::default() })
+    }
+
+    /// The session the page sent since the last call. The page answers the app's `session-state`
+    /// with connection state and role after the transport reports one; before then the pane shows
+    /// `Connecting` and the granted role.
+    pub fn take_session(&self) -> Option<HostSession> {
+        self.session.borrow_mut().take()
     }
 
     /// `?author=`: the host's name for the user signs new comments.
@@ -118,4 +132,42 @@ impl Bridge {
             ctx.request_repaint();
         });
     }
+
+    /// Hear the cabinet's `deckcraft:session` message. The shared host crate parses the file
+    /// messages only, so the session is read here from the same-origin parent's `message` events;
+    /// a token in the url is refused by the typed parse, never logged.
+    pub fn listen_for_session(&self, ctx: egui::Context) {
+        let session = self.session.clone();
+        let listener = Closure::wrap(Box::new(move |event: web_sys::MessageEvent| {
+            let Some(parsed) = session_from_event(&event) else { return };
+            *session.borrow_mut() = Some(parsed);
+            ctx.request_repaint();
+        }) as Box<dyn FnMut(web_sys::MessageEvent)>);
+        if let Some(window) = web_sys::window() {
+            let _ = window.add_event_listener_with_callback("message", listener.as_ref().unchecked_ref());
+        }
+        *self.listener.borrow_mut() = Some(listener);
+    }
+}
+
+/// The session a same-origin parent's message carries, or `None` when it is another message.
+fn session_from_event(event: &web_sys::MessageEvent) -> Option<HostSession> {
+    let window = web_sys::window()?;
+    let origin = window.location().origin().ok()?;
+    if !event.origin().is_empty() && event.origin() != origin {
+        return None;
+    }
+    let data = event.data();
+    if let Some(text) = data.as_string() {
+        let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+        return HostSession::parse_message(&value)?.ok();
+    }
+    let key = |name: &str| wasm_bindgen::JsValue::from_str(name);
+    let kind = js_sys::Reflect::get(&data, &key("type")).ok()?.as_string()?;
+    if kind != SESSION_MESSAGE {
+        return None;
+    }
+    let field = |name: &str| js_sys::Reflect::get(&data, &key(name)).ok().and_then(|value| value.as_string());
+    let token = field("token")?;
+    HostSession::from_parts(field("sessionId")?, field("wsUrl")?, token, &field("role")?, field("author"), field("name")).ok()
 }

@@ -10,12 +10,13 @@ use deckcraft_geom::Xfrm;
 use deckcraft_model::style::{Gradient, GradientShape, GradientStop, Shadow};
 use deckcraft_model::text::{Align, AutoFit, Paragraph, TextBody};
 use deckcraft_model::{
-    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle,
+    ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Line, Presentation, Shape, ShapeId, ShapeKind, ShapeStyle, SmartArtChange,
 };
 use serde_json::{Value, json};
 
 use super::{
-    CommandSpec, NO_ID_SPACE, NOTHING_SELECTED, bad, bool_or, cmd, current_shapes, has_doc, has_selection, shape_of, str_param, targets, xfrm_of,
+    CommandSpec, NO_ID_SPACE, NOTHING_SELECTED, bad, bool_or, cmd, current_shapes, has_doc, has_selection, has_slide, shape_of, str_param, targets,
+    xfrm_of,
 };
 use crate::{EngineError, Result, Session};
 
@@ -26,7 +27,8 @@ mod nodes;
 mod paint;
 
 use edit::{
-    add_node, change_colors, change_layout, change_style, demote, from_text, nodes, promote, remove_node, set_nodes, set_picture, to_shapes, to_text,
+    add_node, change_colors, change_layout, change_style, demote, exact, from_text, nodes, promote, remove_node, set_nodes, set_picture, to_shapes,
+    to_text,
 };
 pub use edit::{insert, selected};
 pub use nodes::{add, demote_node, nodes_from_lines, normalize, promote_node, remove};
@@ -273,6 +275,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id?, index, data?: base64 | path?: string | reset?: bool} (the node's picture placeholder in picture layouts)",
             has_diagram,
             set_picture
+        ),
+        cmd!(
+            "smartArt.exact",
+            "Diagram Edit",
+            [],
+            None,
+            "{id, change: {change: setNodes|addNode|removeNode|promote|demote|layout|style|colors|picture|fromText|toText|toShapes, ...}} — writes one exact diagram change; regenerated children get deterministic minted ids, picture nodes reference media by id, conversions replace the shape",
+            has_slide,
+            exact
         ),
         cmd!(
             "smartArt.style",

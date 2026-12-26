@@ -183,6 +183,16 @@ impl SlideApp {
             session,
             services: Services::default(),
             ui: saved.ui,
+            presence: crate::presence::PresenceView::default(),
+            presence_focus: None,
+            collab_ready: false,
+            local_edits: Vec::new(),
+            capture_local_edits: false,
+            room_history: false,
+            room_undo: false,
+            room_redo: false,
+            history_request: None,
+            collab_session: None,
             squiggles,
             thesaurus_query: String::new(),
             presenter_disabled: false,
@@ -281,6 +291,35 @@ impl SlideApp {
     pub fn set_status_message(&mut self, msg: crate::i18n::Message) {
         self.status = Some((msg.english(), self.clock.now() * 1000.0));
         self.status_message = Some(msg);
+    }
+
+    /// Accept the collaboration session the host bridge sent (`INTEGRATION.md` §6). The
+    /// participants pane joins it as connecting and names the role the page granted; the status
+    /// bar keeps saying where the connection stands. A page without a session never calls this,
+    /// so the single-user app is unchanged.
+    pub fn apply_collab_session(&mut self, session: crate::collab::HostSession) {
+        self.presence = session.connecting_view();
+        self.collab_ready = true;
+        self.standing_status = Some(format!("Collaboration: {} as {}", crate::presence::LinkState::Connecting.label(), session.role.label()));
+        self.collab_session = Some(session);
+    }
+
+    /// Put the live transport's connection state in the pane's status line and the status bar.
+    /// The role stays the one the host bridge granted; only the state moves.
+    pub fn set_collab_link(&mut self, status: crate::presence::LinkState) {
+        if self.presence.enabled {
+            self.presence.status = status;
+        }
+        if let Some(session) = &self.collab_session {
+            self.standing_status = Some(format!("Collaboration: {} as {}", status.label(), session.role.label()));
+        }
+    }
+
+    /// Take the document-changing engine commands run since the last call, oldest first. The
+    /// collaboration host drains this each frame and turns each into a change set; without a host
+    /// the queue stays empty because [`Self::capture_local_edits`] is off.
+    pub fn take_local_edits(&mut self) -> Vec<crate::local_edit::LocalEdit> {
+        std::mem::take(&mut self.local_edits)
     }
 
     /// Set the notice shown whenever there is no fresh status message (see [`Self::shown_status`]).

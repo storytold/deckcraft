@@ -36,7 +36,11 @@ pub static UI_COMMANDS: &[UiCommand] = &[
     UiCommand { id: "view.zoom", label: "Set Zoom", params: "{percent}" },
     UiCommand { id: "view.zoomDialog", label: "Zoom…", params: "{}" },
     UiCommand { id: "view.fit", label: "Fit to Window", params: "{}" },
-    UiCommand { id: "view.pane", label: "Task Pane", params: "{pane: format|animation|selection|comments|designer|background|smartart|null}" },
+    UiCommand {
+        id: "view.pane",
+        label: "Task Pane",
+        params: "{pane: format|animation|selection|comments|designer|background|smartart|participants|null}",
+    },
     UiCommand { id: "review.thesaurusPane", label: "Thesaurus", params: "{word?}: open the Thesaurus pane on the selected word" },
     UiCommand { id: "view.tab", label: "Ribbon Tab", params: "{tab}" },
     UiCommand { id: "view.collapseRibbon", label: "Collapse the Ribbon", params: "{}" },
@@ -234,6 +238,12 @@ pub(crate) fn command_states(app: &mut SlideApp) -> CommandStates {
         if framework_id_of(row.id) != row.id {
             states.set(CommandRef::new(framework_id_of(row.id)), state);
         }
+    }
+    // A room owns the per-actor history, and its document clears the engine's stacks on every
+    // adoption: the two rows follow the room's history instead of the engine's empty one.
+    if app.room_history {
+        states.set(CommandRef::new("edit.undo"), CommandState::new().enabled(app.room_undo));
+        states.set(CommandRef::new("edit.redo"), CommandState::new().enabled(app.room_redo));
     }
     for row in UI_COMMANDS {
         // The ribbon publisher owns these rows, including their enabled state.

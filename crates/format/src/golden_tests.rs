@@ -38,7 +38,13 @@ fn deck() -> Presentation {
             .into_iter()
             .enumerate()
     {
-        chart.kept.parts.push(ChartPart { name: format!("ppt/charts/part{i}"), content_type: content_type.into(), bytes, native_entry: None });
+        chart.kept.parts.push(ChartPart {
+            name: format!("ppt/charts/part{i}"),
+            content_type: content_type.into(),
+            bytes,
+            native_entry: None,
+            media: None,
+        });
     }
     let chart_id = ShapeId(p.alloc_id().unwrap_or(9000));
     let odd_id = ShapeId(p.alloc_id().unwrap_or(9001));

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::MediaId;
 use crate::style::{ColorRef, Fill, Line};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,18 +436,45 @@ pub struct ChartRel {
 }
 
 /// A part reached from a chart (the workbook, a drawing, an image it uses).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChartPart {
     /// Absolute part name (`ppt/embeddings/Workbook.xlsx`).
     pub name: String,
     pub content_type: String,
-    /// Runtime bytes; older native files stored these inline in the manifest.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Runtime bytes. A part addressed by `media` keeps them out of the JSON model (like
+    /// `MediaItem.data`); an older manifest's inline array still decodes into this field.
+    #[serde(default)]
     pub bytes: Vec<u8>,
     /// Native ZIP member while encoding/decoding. The native reader consumes this reference.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub native_entry: Option<String>,
+    /// The media id the room's store addresses this payload by, next to the document's media.
+    #[serde(default)]
+    pub media: Option<MediaId>,
+}
+
+impl Serialize for ChartPart {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // An id-addressed part keeps its bytes in the room's store, not in the JSON model. An
+        // older part with no id still writes its inline array so legacy manifests stay readable.
+        let show_bytes = self.media.is_none() && !self.bytes.is_empty();
+        let fields = 2 + usize::from(show_bytes) + usize::from(self.native_entry.is_some()) + usize::from(self.media.is_some());
+        let mut out = serializer.serialize_struct("ChartPart", fields)?;
+        out.serialize_field("name", &self.name)?;
+        out.serialize_field("contentType", &self.content_type)?;
+        if show_bytes {
+            out.serialize_field("bytes", &self.bytes)?;
+        }
+        if let Some(entry) = &self.native_entry {
+            out.serialize_field("nativeEntry", entry)?;
+        }
+        if let Some(media) = &self.media {
+            out.serialize_field("media", media)?;
+        }
+        out.end()
+    }
 }
 
 /// Sidecar for an unchanged chart: relationships and the parts they reach.
@@ -460,6 +488,116 @@ pub struct ChartKept {
 impl ChartKept {
     fn is_empty(&self) -> bool {
         self.rels.is_empty() && self.parts.is_empty()
+    }
+}
+
+/// Most data points one shared chart data step may carry (the importer's per-chart cap).
+pub const MAX_CHART_POINTS: usize = 1_000_000;
+
+/// One series' editable data: the name and values `chart.data` replaces while keeping the series'
+/// formatting at the same position.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartSeriesData {
+    pub name: String,
+    pub values: Vec<Option<f64>>,
+}
+
+/// The whole data grid of a chart as an exact value: categories, outer category levels and the
+/// series' names/values (formatting by position stays with the chart on every replica).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartDataValue {
+    pub categories: Vec<String>,
+    pub levels: Vec<Vec<String>>,
+    pub series: Vec<ChartSeriesData>,
+}
+
+/// The whole option set `chart.options` exposes as an exact value. Every core field is the final
+/// model value; `series_data_labels` and `legend_entries` travel only when the step touched them
+/// (they are side effects of `dataLabels` and `textColor`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChartOptionsValue {
+    pub title: Option<String>,
+    pub legend: Option<String>,
+    pub data_labels: bool,
+    pub gridlines: bool,
+    pub palette: String,
+    pub bin_count: Option<u32>,
+    pub bin_size: Option<f64>,
+    pub subtotals: Vec<usize>,
+    pub inclusive_quartiles: bool,
+    pub up_down_bars: bool,
+    pub text_color: Option<ColorRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_data_labels: Option<Vec<Option<bool>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legend_entries: Option<Vec<LegendEntry>>,
+}
+
+/// Walk every kept package part of every chart the presentation holds (slides, masters and their
+/// layouts, notes and handout masters; groups included).
+pub fn visit_parts(presentation: &crate::Presentation, f: &mut impl FnMut(&ChartPart)) {
+    fn visit_shapes(shapes: &[crate::Shape], f: &mut impl FnMut(&ChartPart)) {
+        for shape in shapes {
+            match &shape.kind {
+                crate::ShapeKind::Group { children, .. } => visit_shapes(children, f),
+                crate::ShapeKind::Chart(chart) => {
+                    for part in &chart.kept.parts {
+                        f(part);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn master(m: &crate::Master, f: &mut impl FnMut(&ChartPart)) {
+        visit_shapes(&m.shapes, f);
+        for layout in &m.layouts {
+            visit_shapes(&layout.shapes, f);
+        }
+    }
+    for slide in &presentation.slides {
+        visit_shapes(&slide.shapes, f);
+    }
+    for m in &presentation.masters {
+        master(m, f);
+    }
+    for m in [&presentation.notes_master, &presentation.handout_master].into_iter().flatten() {
+        master(m, f);
+    }
+}
+
+/// The mutable twin of [`visit_parts`].
+pub fn visit_parts_mut(presentation: &mut crate::Presentation, f: &mut impl FnMut(&mut ChartPart)) {
+    fn visit_shapes(shapes: &mut [crate::Shape], f: &mut impl FnMut(&mut ChartPart)) {
+        for shape in shapes {
+            match &mut shape.kind {
+                crate::ShapeKind::Group { children, .. } => visit_shapes(children, f),
+                crate::ShapeKind::Chart(chart) => {
+                    for part in &mut chart.kept.parts {
+                        f(part);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    fn master(m: &mut crate::Master, f: &mut impl FnMut(&mut ChartPart)) {
+        visit_shapes(&mut m.shapes, f);
+        for layout in &mut m.layouts {
+            visit_shapes(&mut layout.shapes, f);
+        }
+    }
+    for slide in &mut presentation.slides {
+        visit_shapes(&mut std::sync::Arc::make_mut(slide).shapes, f);
+    }
+    for m in &mut presentation.masters {
+        master(std::sync::Arc::make_mut(m), f);
+    }
+    for m in [presentation.notes_master.as_mut(), presentation.handout_master.as_mut()].into_iter().flatten() {
+        master(std::sync::Arc::make_mut(m), f);
     }
 }
 
@@ -515,6 +653,47 @@ impl Default for Chart {
 }
 
 impl Chart {
+    /// Change the chart's type, explicitly resetting the options that only the old type carries.
+    /// Bin count/size belong to histogram and Pareto, subtotals to waterfall, category levels to
+    /// treemap/sunburst, inclusive quartiles to box and whisker, up/down bars to stock, and a
+    /// combo's per-series kinds/secondary axis to combo; leaving a type drops those values so a
+    /// later switch back does not resurrect stale options. `raw` is cleared like the ordinary
+    /// `chart.type` command, and the vary-colours/gridlines defaults follow the same rule as that
+    /// command. Deterministic: every replica derives the same model from the old one and `kind`.
+    pub fn set_type(&mut self, kind: ChartType) {
+        self.kind = kind;
+        if !matches!(kind, ChartType::Histogram | ChartType::Pareto) {
+            self.bin_count = None;
+            self.bin_size = None;
+        }
+        if kind != ChartType::Waterfall {
+            self.subtotals.clear();
+        }
+        if !matches!(kind, ChartType::Treemap | ChartType::Sunburst) {
+            self.category_levels.clear();
+        }
+        if kind != ChartType::BoxWhisker {
+            self.inclusive_quartiles = false;
+        }
+        if kind != ChartType::Stock {
+            self.up_down_bars = false;
+        }
+        if kind != ChartType::Combo {
+            for series in &mut self.series {
+                series.kind = None;
+                series.secondary_axis = false;
+            }
+        }
+        self.vary_colors = matches!(
+            kind,
+            ChartType::Pie | ChartType::Doughnut | ChartType::Funnel | ChartType::Treemap | ChartType::Sunburst | ChartType::Waterfall
+        ) || self.series.len() == 1 && self.vary_colors;
+        if matches!(kind, ChartType::Waterfall | ChartType::Histogram | ChartType::Pareto | ChartType::BoxWhisker) {
+            self.gridlines = true;
+        }
+        self.raw = None;
+    }
+
     fn sample_treemap_sunburst(kind: ChartType) -> Self {
         let mut c = Chart {
             kind,

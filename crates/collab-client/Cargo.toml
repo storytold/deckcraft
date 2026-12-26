@@ -1,0 +1,28 @@
+[package]
+name = "deckcraft-collab-client"
+description = "DeckCraft's live client: dial a room over ws or wss and drive the adapter's replica"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+# The state machine, the wire and the document seam the client drives. The native socket link
+# (`WsLink`) is the adapter's; this crate adds the endpoint, the TLS trust anchors and the `wss://`
+# dial that the deployment's own certificate chain needs.
+deckcraft-collab-adapter = { workspace = true, features = ["ws"] }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# A real listener over a throwaway chain: the end-to-end proof stands up the server crate that the
+# deployment runs, not a second copy of its routes.
+deckcraft-collab-server = { workspace = true }
+deckcraft-engine = { workspace = true }
+deckcraft-model = { workspace = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
+serde_json = { workspace = true }

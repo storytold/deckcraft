@@ -10,11 +10,21 @@ default-run = "deckcraft"
 [lints]
 workspace = true
 
+[features]
+default = ["collab"]
+# The in-process collaboration room, the participants pane and the shared live-room pump. Native
+# only. This gate commit turns it on by default so `cargo xtask ci` builds and tests it; the
+# feature keeps its ordinary off-by-default meaning for a single-user build.
+collab = ["dep:deckcraft-collab-adapter", "deckcraft-ui-egui/collab"]
+
 [dependencies]
 craft-nightly = { workspace = true }
 deckcraft-engine = { workspace = true }
+deckcraft-geom = { workspace = true }
+deckcraft-model = { workspace = true }
 deckcraft-ui-egui = { workspace = true }
 deckcraft-media = { workspace = true }
+deckcraft-collab-adapter = { workspace = true, optional = true }
 craft = { workspace = true, features = ["ui-app", "window", "gpu-startup", "quit", "dialogs", "platform", "platform-clipboard-system", "automation", "settings", "font-catalog"] }
 # `clipboard` is the OS clipboard (Ctrl+C/X/V with other apps). Without it egui simulates one inside
 # the app; the egui 0.37 migration (#1350) dropped it from this list.
@@ -24,6 +34,17 @@ serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# The participants pane is asserted on the real application frame, so the collab tests drive
+# `SlideApp` through kittest like the UI crate's own tests.
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
+# The desktop's `wss` room is proven against the deployment's own listener: the cabinet's client
+# and the server crate are test-only dependencies of the application, not of the shipped binary.
+deckcraft-collab-client = { workspace = true }
+deckcraft-collab-server = { workspace = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 
 [build-dependencies]
 # Icon + VERSIONINFO for deckcraft.exe; build.rs only uses it when the target is Windows.
