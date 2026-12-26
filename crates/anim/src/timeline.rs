@@ -285,7 +285,8 @@ impl Timeline {
                 let delay = secs(a.delay_ms);
                 let until_next_click = a.repeat == u32::MAX;
                 let iterations = if until_next_click || a.repeat <= 1 { 1.0 } else { (a.repeat as f64).min(MAX_ITERATIONS) };
-                let span = dur * if a.auto_reverse { 2.0 } else { 1.0 } * iterations;
+                // Combine whole milliseconds before converting to seconds, so 6 × 100 ms ends at 0.6 s.
+                let span = f64::from(a.duration_ms) * if a.auto_reverse { 2.0 } else { 1.0 } * iterations / 1000.0;
                 let after = match a.after.as_deref() {
                     Some("hide") => After::Hide,
                     Some("hideOnNextClick") => After::HideOnNextClick,
@@ -654,6 +655,23 @@ fn build_spec(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_effect_finishes_at_its_exact_millisecond() {
+        let fade = Animation {
+            shape: ShapeId(1),
+            class: AnimClass::Entrance,
+            effect: "fade".into(),
+            duration_ms: 100,
+            repeat: 3,
+            auto_reverse: true,
+            ..Default::default()
+        };
+        let slide = Slide { animations: vec![fade], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        assert_eq!(timeline.locate(0.599).0, 0);
+        assert_eq!(timeline.locate(0.600).0, 1);
+    }
 
     #[test]
     fn indexes_keep_pane_order_and_media_cue_boundaries() {
