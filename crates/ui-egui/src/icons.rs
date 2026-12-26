@@ -319,6 +319,8 @@ icons! {
     Star => "star",
     Image => "image",
     Sparkle => "sparkle",
+    /// The AI Assistant: a large and a small four-pointed spark.
+    Assistant => "assistant",
     Palette => "palette",
     Grid => "grid",
     List => "list",
