@@ -742,12 +742,25 @@ fn encode_rel_target(part: &str) -> String {
     out
 }
 
+/// A root-relationship `Target` that `craft_opc` resolves back to `part`: the part name as
+/// stored, else its percent-encoded form. A candidate is checked with the reader's lookup (the
+/// target as written, then with `%hh` escapes decoded), so a sibling part whose stored name
+/// equals the encoded spelling cannot capture the relationship. `None` when neither spelling
+/// reaches `part`.
+fn root_rel_target(pkg: &craft_opc::Package, part: &str) -> Option<String> {
+    let want = pkg.canonical(part)?;
+    [part.to_string(), encode_rel_target(part)].into_iter().find(|target| {
+        let path = craft_opc::resolve("", target);
+        pkg.canonical(&path).or_else(|| pkg.canonical(&craft_opc::percent_decode(&path))) == Some(want)
+    })
+}
+
 fn retarget_theme_manager(bytes: &[u8]) -> Option<Vec<u8>> {
     let theme_target = theme_manager_target(bytes)?;
     let pkg = craft_opc::Package::open(bytes, &craft_pptx::LIMITS).ok()?;
     let rels_name = pkg.canonical("_rels/.rels")?;
     let mut rels = craft_opc::RelsOut::default();
-    rels.add("officeDocument", &encode_rel_target(&theme_target), false);
+    rels.add("officeDocument", &root_rel_target(&pkg, &theme_target)?, false);
     let rels_xml = rels.to_xml();
     let entries: Vec<(String, Vec<u8>)> = pkg
         .names()
@@ -1206,6 +1219,25 @@ mod import_theme_tests {
             let (t, _) = crate::import_theme(&bytes).unwrap();
             assert_eq!(t.name, "Harbour", "{rel_target} -> {entry_name}");
         }
+    }
+
+    #[test]
+    fn keeps_the_selected_theme_when_an_encoded_sibling_part_exists() {
+        let pptx = crate::export(&custom()).unwrap();
+        let bytes = thmx_with_theme_manager_part(&pptx, "Harbour%231.xml", "theme/theme/Harbour%231.xml");
+        let mut src = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut decoy = String::new();
+        src.by_name("theme/theme/Harbour%231.xml").unwrap().read_to_string(&mut decoy).unwrap();
+        assert!(decoy.contains(r#"name="Harbour""#));
+        let decoy = decoy.replacen(r#"name="Harbour""#, r#"name="Decoy""#, 1);
+        let mut out = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for i in 0..src.len() {
+            out.raw_copy_file(src.by_index_raw(i).unwrap()).unwrap();
+        }
+        out.start_file("theme/theme/Harbour%25231.xml", zip::write::SimpleFileOptions::default()).unwrap();
+        out.write_all(decoy.as_bytes()).unwrap();
+        let (t, _) = crate::import_theme(&out.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(t.name, "Harbour");
     }
 
     #[test]
