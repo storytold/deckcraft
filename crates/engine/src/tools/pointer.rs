@@ -1,4 +1,4 @@
-use super::hit::{EditZone, contains_rect, edit_zone, edited_box, hit_shape, in_table_cell, is_text_first, shape_in_front};
+use super::hit::{EditZone, contains_rect, edit_zone, frame_hit, hit_shape, in_table_cell, is_text_first};
 use super::{
     Arc, DRAW_TABLE, Drag, HistoryEntry, Hit, Mods, Point, PointerEvent, PointerKind, Rect, Result, Session, ShapeId, ShapeKind, TABLE_ERASER,
     TextTarget, ToolKind, Value, Xfrm, box_handles, cmd, is_freeform_tool, json, wordart_handles, xfrm_of,
@@ -14,10 +14,10 @@ impl Session {
 
     /// What's under `p` on the current slide.
     pub fn hit_test(&self, p: Point, tol: f64) -> Option<Hit> {
-        self.hit_test_with_transform(p, tol, true)
+        self.hit_test_with_transform(p, tol, true, false)
     }
 
-    fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool) -> Option<Hit> {
+    fn hit_test_with_transform(&self, p: Point, tol: f64, transform: bool, axis_copy: bool) -> Option<Hit> {
         let st = self.active()?;
         // In Edit Points, the edited shape's vertices come first.
         if let Some(id) = self.tool.editing_points(st)
@@ -80,12 +80,8 @@ impl Session {
         }
         // The frame of the text being edited: grabbing it moves the box, unless a shape in front
         // of the text covers that spot (#931).
-        if let Some(e) = edited_box(st)
-            && e.movable
-            && edit_zone(&e.xfrm, p, tol) == EditZone::Frame
-            && !shape_in_front(st, st.shapes(), e.id, p, tol, 0)
-        {
-            return Some(Hit::Frame { id: e.id });
+        if let Some(frame) = frame_hit(st, p, tol, axis_copy) {
+            return Some(frame);
         }
         // Shapes, topmost first.
         // Locked objects are still picked (to format them or type in them); they just don't move.
@@ -128,7 +124,7 @@ impl Session {
                     self.tool.path_closing = closing;
                     return Ok(Value::Null);
                 }
-                self.tool.hover = self.pointer_hit(p, tol, transform_hit);
+                self.tool.hover = self.pointer_hit(p, tol, transform_hit, ev.mods.cmd && ev.mods.shift);
                 let line_tool = matches!(&self.tool.kind, ToolKind::Shape { preset } if deckcraft_geom::preset::is_line_like(preset));
                 if line_tool {
                     self.update_sites(p, tol, None);
@@ -164,11 +160,9 @@ impl Session {
         result
     }
 
-    fn pointer_hit(&self, p: Point, tol: f64, transform_hit: Option<Option<Hit>>) -> Option<Hit> {
-        match transform_hit {
-            Some(hit) => hit.or_else(|| self.hit_test_with_transform(p, tol, false)),
-            None => self.hit_test(p, tol),
-        }
+    fn pointer_hit(&self, p: Point, tol: f64, transform_hit: Option<Option<Hit>>, axis_copy: bool) -> Option<Hit> {
+        let transform = transform_hit.is_none();
+        transform_hit.flatten().or_else(|| self.hit_test_with_transform(p, tol, transform, axis_copy))
     }
 
     /// Format Painter applies once a text range is selected (drag, word or paragraph click).
@@ -315,12 +309,17 @@ impl Session {
         // Clicking inside the text being edited moves the caret / starts a text selection.
         let before = self.text_selection();
         let canonical_transform = matches!(transform_hit, Some(Some(Hit::Resize { .. } | Hit::Rotate { .. })));
-        if !canonical_transform && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)? {
+        let axis_copy = mods.cmd && mods.shift;
+        let hit = self.pointer_hit(p, tol, transform_hit, axis_copy);
+        let copy_frame = axis_copy && matches!(hit, Some(Hit::Frame { .. }));
+        if !canonical_transform
+            && !copy_frame
+            && let Some((shape, pos)) = self.place_caret(p, tol, mods.shift)?
+        {
             let press = self.doc()?.selection.text.clone();
             self.tool.drag = Some(Drag::TextSelect { shape, before, press });
             return Ok(json!({"caret": [pos.0, pos.1]}));
         }
-        let hit = self.pointer_hit(p, tol, transform_hit);
         // Edit Points: drag a vertex, Ctrl-click one to delete it or the outline to add one;
         // a click anywhere else leaves Edit Points.
         if let Some(eid) = self.doc().ok().and_then(|st| self.tool.editing_points(st)) {
@@ -389,14 +388,15 @@ impl Session {
             Some(Hit::Frame { id }) => {
                 // Like PowerPoint: the box leaves text editing and is selected whole (a click
                 // without a drag stops there), and dragging moves it as one undo step.
-                let origs: Vec<(ShapeId, Xfrm)> = st.shape(id).map(|s| (id, xfrm_of(&st.doc, &st.selection, s))).into_iter().collect();
+                let origs = super::MoveOrigin::get(st, id).into_iter().collect();
                 self.select(|_, sel| {
                     sel.shapes = vec![id];
                     sel.text = None;
                     sel.cells = None;
                 })?;
+                let duplicate = mods.alt || axis_copy;
                 self.tool.drag =
-                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate: mods.alt, enter_text: None, deselect_on_click: None });
+                    Some(Drag::Move { ids: vec![id], start: p, origs, moved: false, duplicate, enter_text: None, deselect_on_click: None });
             }
             Some(Hit::Warp { id, index }) => {
                 let orig = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s)).unwrap_or_default();
@@ -428,9 +428,10 @@ impl Session {
             Some(Hit::Shape { id, text }) => {
                 let selected = st.selection.shapes.contains(&id);
                 let toggle = mods.shift || mods.cmd;
-                // Shift also constrains a move. Keep a selected movable shape in the drag
-                // until release tells us this was a click.
-                let deselect_on_click = (selected && mods.shift && !mods.cmd && !mods.alt && st.shape(id).is_some_and(|s| !s.locked)).then_some(id);
+                // Shift constrains a move and Ctrl+Shift drags a copy. Keep the pressed
+                // shape in the selection until release tells us this was a click.
+                let defer_toggle = axis_copy || (mods.shift && !mods.alt && st.shape(id).is_some_and(|s| !s.locked));
+                let deselect_on_click = (selected && defer_toggle).then_some(id);
                 let ids: Vec<ShapeId> = if toggle && deselect_on_click.is_none() {
                     let mut v = st.selection.shapes.clone();
                     if selected {
@@ -445,8 +446,11 @@ impl Session {
                     vec![id]
                 };
                 // Locked objects stay put when the selection is dragged.
-                let origs: Vec<(ShapeId, Xfrm)> =
-                    ids.iter().filter_map(|i| st.shape(*i).filter(|s| !s.locked).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
+                let mut origs: Vec<_> = ids.iter().filter_map(|&id| super::MoveOrigin::get(st, id)).collect();
+                // A blocked copy must not turn into a move of the unlocked originals.
+                if axis_copy && origs.len() != ids.len() {
+                    origs.clear();
+                }
                 // A click (no drag) on text puts the caret there; unselected text boxes and
                 // placeholders take the caret straight away like PowerPoint. A click in a cell of a
                 // selected table puts the caret there; a click on its grab band keeps the table selected.
@@ -465,7 +469,7 @@ impl Session {
                     sel.text = None;
                     sel.cells = None;
                 })?;
-                let duplicate = mods.alt && origs.len() == ids.len();
+                let duplicate = (mods.alt || axis_copy) && origs.len() == ids.len();
                 self.tool.drag = Some(Drag::Move { ids, start: p, origs, moved: false, duplicate, enter_text, deselect_on_click });
                 // Format Painter applies on click.
                 if self.painter.is_some() && !toggle {

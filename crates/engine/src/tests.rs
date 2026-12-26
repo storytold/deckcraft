@@ -7972,6 +7972,141 @@ fn shift_before_pointer_down_moves_both_selected_pictures() {
 }
 
 #[test]
+fn ctrl_shift_drag_copies_once_along_the_dominant_axis() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let ids = [ShapeId(a as u32), ShapeId(b as u32)];
+    let boxes = ids.map(|id| s.doc().unwrap().shape(id).unwrap().xfrm.unwrap());
+    let before = s.doc().unwrap().doc.clone();
+    let steps = s.doc().unwrap().history.undo.len();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    // Select the differently sized pictures in reverse stacking order for the vertical drag.
+    for (selection, dx, dy, offset) in [(vec![a], 64.0, 12.0, (64.0, 0.0)), (vec![b, a], 12.0, -64.0, (0.0, -64.0))] {
+        s.execute("edit.select", &json!({"ids": selection})).unwrap();
+        let original = s.doc().unwrap().selection.shapes.clone();
+        let event = |kind, fraction| PointerEvent { mods, ..tev(kind, 178.0 + dx * fraction, 181.0 + dy * fraction) };
+        s.pointer(event(PointerKind::Down, 0.0)).unwrap();
+        s.pointer(event(PointerKind::Drag, 0.5)).unwrap();
+        s.pointer(event(PointerKind::Drag, 1.0)).unwrap();
+        s.pointer(event(PointerKind::Up, 1.0)).unwrap();
+
+        let st = s.doc().unwrap();
+        assert_eq!(st.shapes().len(), ids.len() + original.len());
+        assert_eq!(st.selection.shapes.len(), original.len());
+        assert_eq!(ids.map(|id| st.shape(id).unwrap().xfrm.unwrap()), boxes, "originals stay put");
+        for (&id, start) in st.selection.shapes.iter().zip(boxes) {
+            let expected = model::Xfrm { x: start.x + offset.0, y: start.y + offset.1, ..start };
+            assert_eq!(st.shape(id).unwrap().xfrm, Some(expected));
+        }
+        assert_eq!(st.history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+        assert_eq!(s.doc().unwrap().selection.shapes, original);
+    }
+}
+
+#[test]
+fn ctrl_shift_drag_of_edited_group_member_copies_inside_its_scaled_group() {
+    let (mut s, [a, _]) = resize_selection_scene();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    // The two boxes span x=100..200. Double the group's width so x=250 is on
+    // the first member's drawn top edge but outside its unscaled child box.
+    s.execute("shape.resize", &json!({"id": group, "w": 200})).unwrap();
+    let member = ShapeId(a as u32);
+    let parent = ShapeId(group as u32);
+    let original = text_box_xfrm(&s, a);
+    for locked in [false, true] {
+        if locked {
+            s.execute("shape.lock", &json!({"id": group, "locked": true})).unwrap();
+            s.execute("shape.lock", &json!({"id": a, "locked": false})).unwrap();
+        }
+        let before = s.doc().unwrap().doc.clone();
+        let steps = s.doc().unwrap().history.undo.len();
+        s.pointer(tev(PointerKind::DoubleClick, 250.0, 140.0)).unwrap();
+        assert_eq!(s.doc().unwrap().selection.text.as_ref().unwrap().shape, member);
+        let mods = Mods { cmd: true, shift: true, alt: false };
+        let down = s.pointer(PointerEvent { mods, ..tev(PointerKind::Down, 250.0, 100.0) }).unwrap();
+        assert_eq!(down["hit"], json!({"kind": "frame", "id": a}));
+        if !locked {
+            // Expand the group left and up on successive updates. Measure the drawn copy
+            // after each refit, not just its coordinates in the group's child space.
+            for (dx, dy) in [(-20.0, 0.0), (-60.0, 0.0), (0.0, -20.0), (0.0, -50.0)] {
+                s.pointer(PointerEvent { mods, ..tev(PointerKind::Drag, 250.0 + dx, 100.0 + dy) }).unwrap();
+                let st = s.doc().unwrap();
+                let copy = st.selection.shapes[0];
+                let (shape, to_slide) = connect::locate(&st.doc, &st.selection, st.shapes(), copy).unwrap();
+                let drawn = to_slide * shape.xfrm.unwrap().center();
+                let expected = deckcraft_geom::Point::new(200.0 + dx, 140.0 + dy);
+                assert!((drawn - expected).hypot() < 1e-6, "{drawn:?} versus {expected:?}");
+            }
+        }
+        for kind in [PointerKind::Drag, PointerKind::Up] {
+            s.pointer(PointerEvent { mods, ..tev(kind, 310.0, 109.0) }).unwrap();
+        }
+
+        let st = s.doc().unwrap();
+        if locked {
+            assert_eq!(st.doc, before, "a locked group must not gain a child");
+            assert_eq!(st.history.undo.len(), steps);
+            continue;
+        }
+        assert_eq!(st.selection.shapes.len(), 1);
+        let copy = st.selection.shapes[0];
+        assert_eq!(model::parent_of(st.shapes(), copy), Some(Some(parent)));
+        assert_eq!(st.shape(parent).unwrap().children().len(), 3);
+        assert_eq!(text_box_xfrm(&s, a), original);
+        assert_eq!(st.shape(copy).unwrap().xfrm, Some(model::Xfrm { x: original.x + 30.0, ..original }));
+        assert_eq!(st.history.undo.len(), steps + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.doc().unwrap().doc, before);
+    }
+}
+
+#[test]
+fn ctrl_shift_group_frame_uses_slide_tolerance_on_each_axis() {
+    let (mut s, [a, _]) = resize_selection_scene();
+    let group = s.execute("arrange.group", &json!({})).unwrap()["id"].as_u64().unwrap();
+    // Stretch by 10 horizontally and 2 vertically. The first box now spans
+    // x=100..1100, y=100..260. The pointer tolerance stays three slide points.
+    s.execute("shape.resize", &json!({"id": group, "w": 1000, "h": 600})).unwrap();
+    s.pointer(tev(PointerKind::DoubleClick, 360.0, 175.0)).unwrap();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    let frame = Some(tools::Hit::Frame { id: ShapeId(a as u32) });
+    for (x, y, near) in [(1080.0, 175.0, false), (1098.0, 175.0, true), (360.0, 105.0, false), (360.0, 102.0, true)] {
+        s.pointer(PointerEvent { mods, ..tev(PointerKind::Move, x, y) }).unwrap();
+        assert_eq!(s.tool.hover == frame, near, "frame at ({x}, {y})");
+    }
+    // Releasing the modifiers restores normal hit testing at the very same place.
+    s.pointer(tev(PointerKind::Move, 360.0, 102.0)).unwrap();
+    assert_ne!(s.tool.hover, frame);
+    let down = s.pointer(tev(PointerKind::Down, 360.0, 105.0)).unwrap();
+    assert_eq!(down["hit"]["id"], group);
+    s.pointer(tev(PointerKind::Up, 360.0, 105.0)).unwrap();
+}
+
+#[test]
+fn ctrl_shift_click_toggles_but_a_blocked_copy_never_moves_originals() {
+    let (mut s, [a, b]) = two_selected_pictures();
+    let mods = Mods { cmd: true, shift: true, alt: false };
+    let event = |kind, x| PointerEvent { mods, ..tev(kind, x, 181.0) };
+    let before = s.doc().unwrap().doc.clone();
+    s.pointer(event(PointerKind::Down, 178.0)).unwrap();
+    s.pointer(event(PointerKind::Drag, 179.0)).unwrap();
+    s.pointer(event(PointerKind::Up, 179.0)).unwrap();
+    assert_eq!(s.doc().unwrap().selection.shapes, [ShapeId(b as u32)]);
+    assert_eq!(s.doc().unwrap().doc, before, "a small wobble is still a click");
+
+    s.execute("shape.lock", &json!({"id": b, "locked": true})).unwrap();
+    s.execute("edit.select", &json!({"ids": [a, b]})).unwrap();
+    let locked = s.doc().unwrap().doc.clone();
+    for x in [178.0, 440.0] {
+        s.pointer(event(PointerKind::Down, x)).unwrap();
+        s.pointer(event(PointerKind::Drag, x + 50.0)).unwrap();
+        s.pointer(event(PointerKind::Up, x + 50.0)).unwrap();
+        assert_eq!(s.doc().unwrap().doc, locked, "pressing either picture must leave both in place");
+    }
+}
+
+#[test]
 fn shift_click_deselects_on_release_and_cancel_keeps_the_selection() {
     let (mut s, [a, b]) = two_selected_pictures();
     let both = [ShapeId(a as u32), ShapeId(b as u32)];
