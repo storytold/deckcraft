@@ -20,6 +20,7 @@ mod mesh;
 mod morph;
 mod path;
 mod show;
+mod spatial;
 mod timeline;
 mod transition;
 mod transition_fx;
@@ -42,6 +43,7 @@ pub use mesh::{MeshVertex, layer_mesh};
 pub use morph::{MorphFrame, MorphPath, MorphText, morph_crop, morph_frame, morph_pairs, morph_xfrm};
 pub use path::{MotionPath, default_path};
 pub use show::{LinkJump, ShowAction, ShowState, looping, safe_url, show_order};
+pub use spatial::{Camera, Projected, lerp_camera, project_slide};
 pub use timeline::{EffectTiming, Sequence, StepStamp, Timeline, TriggerPlay};
 pub use transition::{DEFAULT_ASPECT, Layer, Source, transition_frame, transition_layers, uses_slide_parts};
 

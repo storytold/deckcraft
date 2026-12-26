@@ -14,6 +14,7 @@ pub mod defaults;
 pub mod edit;
 pub use craft_drawingml::numfmt;
 pub mod resolve;
+pub mod spatial;
 pub mod style;
 pub mod table;
 pub mod text;
@@ -647,6 +648,9 @@ pub struct Slide {
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
+    /// Where the slide sits on the spatial canvas (#2352); `None` leaves it to the deck's layout.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub placement: Option<spatial::Placement>,
     /// Unmodelled XML kept for round-trip (custom data).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_ext: Option<String>,
@@ -669,6 +673,7 @@ impl Default for Slide {
             comments: vec![],
             color_map: None,
             tags: vec![],
+            placement: None,
             raw_ext: None,
         }
     }
@@ -1016,6 +1021,9 @@ pub struct Presentation {
     /// Add-in tags (`p:custDataLst` → `ppt/tags/tagN.xml`): name/value pairs kept for round trip.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<(String, String)>,
+    /// The spatial show (#2352): present when slides are shown as a camera moving over one canvas.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spatial: Option<spatial::SpatialSettings>,
     /// Package parts kept verbatim for round trip: custom XML data (SharePoint metadata), the
     /// sensitivity label and custom document properties.
     #[serde(skip_serializing_if = "Vec::is_empty")]
