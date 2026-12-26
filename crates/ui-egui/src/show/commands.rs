@@ -63,9 +63,12 @@ pub(crate) enum ShowCommands {
     /// Open or close this window's slide grid.
     #[command(label = "All slides", default = "G")]
     Grid,
-    /// Arm a zoom click or return to the whole slide.
+    /// Zoom the current slide in or out.
     #[command(label = "Zoom", default = "Z")]
     Zoom,
+    /// Swap the audience show and Presenter View displays.
+    #[command(label = "Swap displays")]
+    SwapDisplays,
     /// Pause or resume the presenter timer.
     #[command(label = "Pause or resume timer", default = "T")]
     Timer,
@@ -216,6 +219,10 @@ pub(crate) fn run_command(
         }
         Zoom => {
             show.zoom_key(zoom);
+            None
+        }
+        SwapDisplays => {
+            show.swap_displays();
             None
         }
         Timer => {

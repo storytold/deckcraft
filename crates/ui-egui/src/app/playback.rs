@@ -1,5 +1,9 @@
 use super::{AnimPreview, SlideApp, Value, ViewMode, json, media, preview, show};
-use craft::ui::runtime::{frame, windows::WindowHost};
+use craft::host::target::WindowState;
+use craft::ui::runtime::{
+    frame,
+    windows::{WindowAction, WindowHost},
+};
 use craft::web_host::link::LinkState;
 
 /// The longest a hidden show waits between logic passes, in seconds: a hidden event loop has no
@@ -182,6 +186,122 @@ impl SlideApp {
             // A delayed repaint keeps the logic clock ticking; with no paint request pending
             // eframe services it as a logic-only pass, not a visible frame.
             frame::request_repaint_after(ctx, (deadline - show_time).clamp(0.0, HIDDEN_WAKE_CAP_SECS));
+        }
+    }
+
+    /// Places the audience show on a second display before full screen and restores the editor on exit.
+    pub(crate) fn sync_show_displays(&mut self, ctx: &egui::Context) {
+        let host = WindowHost::of(ctx);
+        let root = egui::ViewportId::ROOT;
+        let Some(doc) = self.session.active().map(|d| d.doc.clone()) else {
+            self.restore_editor(&host, root, ctx);
+            return;
+        };
+        let remote = self.services.presenter.is_some();
+        let Some(show) = self.show.as_mut() else {
+            self.restore_editor(&host, root, ctx);
+            return;
+        };
+        match show.display_move.clone() {
+            show::DisplayMove::Done => {}
+            show::DisplayMove::Pending => {
+                if !show.wants_dual_display(&doc, remote) || !host.positions_reported() {
+                    show.display_move = show::DisplayMove::Done;
+                    return;
+                }
+                let monitors = host.monitors();
+                let editor_monitor = host.monitor_of(root);
+                let Some(plan) = show::choose_displays(&monitors, editor_monitor.as_ref()) else {
+                    show.display_move = show::DisplayMove::Done;
+                    return;
+                };
+                let facts = host.facts(root);
+                let already_there = editor_monitor.as_ref().is_some_and(|m| show::same_monitor(m, &plan.audience));
+                let already_fullscreen = facts.is_some_and(|f| f.state == WindowState::Fullscreen);
+                show.presenter_plan = Some(plan.clone());
+                // Save editor geometry before any early return so a later Swap Displays still restores it on exit.
+                if let Some(f) = facts
+                    && !already_fullscreen
+                    && self.editor_restore.is_none()
+                {
+                    self.editor_restore = Some(show::SavedEditor {
+                        outer: f.outer.unwrap_or(f.inner),
+                        inner_size: f.inner.size(),
+                        maximized: f.state == WindowState::Maximized,
+                        sent: false,
+                        wait_frames: 0,
+                    });
+                }
+                if already_there || already_fullscreen {
+                    show.display_move = show::DisplayMove::Done;
+                    return;
+                }
+                if let Some(f) = facts
+                    && f.state == WindowState::Maximized
+                {
+                    host.act(root, WindowAction::SetMaximized(false));
+                }
+                // Move while still a plain window: macOS ignores moves once a window is in a full-screen Space.
+                host.act(root, WindowAction::SetOuterPosition(show::audience_target_pos(&plan.audience)));
+                show.display_move = show::DisplayMove::Moving { target: plan.audience, wait_frames: 0 };
+                ctx.request_repaint();
+            }
+            show::DisplayMove::ExitingFullscreen { target, wait_frames } => {
+                let facts = host.facts(root);
+                let exited = facts.is_some_and(|f| f.state != WindowState::Fullscreen);
+                if exited || wait_frames >= show::MAX_FULLSCREEN_EXIT_FRAMES {
+                    if facts.is_some_and(|f| f.state == WindowState::Maximized) {
+                        host.act(root, WindowAction::SetMaximized(false));
+                    }
+                    host.act(root, WindowAction::SetOuterPosition(show::audience_target_pos(&target)));
+                    show.display_move = show::DisplayMove::Moving { target, wait_frames: 0 };
+                } else {
+                    show.display_move = show::DisplayMove::ExitingFullscreen { target, wait_frames: wait_frames + 1 };
+                }
+                ctx.request_repaint();
+            }
+            show::DisplayMove::Moving { target, wait_frames } => {
+                let arrived = host.monitor_of(root).is_some_and(|m| show::same_monitor(&m, &target));
+                if arrived || wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+                    show.display_move = show::DisplayMove::Done;
+                } else {
+                    show.display_move = show::DisplayMove::Moving { target, wait_frames: wait_frames + 1 };
+                    ctx.request_repaint();
+                }
+            }
+        }
+    }
+
+    fn restore_editor(&mut self, host: &WindowHost, root: egui::ViewportId, ctx: &egui::Context) {
+        let Some(mut saved) = self.editor_restore.take() else { return };
+        if !host.positions_reported() {
+            return;
+        }
+        let Some(facts) = host.facts(root) else {
+            self.editor_restore = Some(saved);
+            return;
+        };
+        if facts.state == WindowState::Fullscreen {
+            self.editor_restore = Some(saved);
+            return;
+        }
+        if !saved.sent {
+            host.act(root, WindowAction::SetOuterPosition(saved.outer.min));
+            host.act(root, WindowAction::SetInnerSize(saved.inner_size));
+            if saved.maximized {
+                saved.sent = true;
+                self.editor_restore = Some(saved);
+                ctx.request_repaint();
+            }
+            return;
+        }
+        let current = facts.outer.unwrap_or(facts.inner).min;
+        if (current - saved.outer.min).length() <= 4.0 || saved.wait_frames >= show::MAX_DISPLAY_WAIT_FRAMES {
+            host.act(root, WindowAction::SetMaximized(true));
+        } else {
+            saved.wait_frames += 1;
+            self.editor_restore = Some(saved);
+            ctx.request_repaint();
         }
     }
 }

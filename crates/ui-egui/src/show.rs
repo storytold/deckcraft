@@ -19,8 +19,12 @@ mod render;
 mod ui;
 mod zoom;
 
-pub(crate) use presenter::format_elapsed;
+pub(crate) use presenter::{
+    DisplayMove, MAX_DISPLAY_WAIT_FRAMES, MAX_FULLSCREEN_EXIT_FRAMES, SavedEditor, audience_target_pos, choose_displays, format_elapsed, same_monitor,
+};
 use presenter::{NOTES_DEFAULT, PresenterTimer};
+#[cfg(test)]
+pub(crate) use presenter::{PRESENTER_SIZE, is_builtin_display, monitor_rect_pts, presenter_window_rect};
 pub(crate) use ui::ui;
 
 /// Playback state shared by the audience and presenter windows.
@@ -33,6 +37,16 @@ pub struct Show {
     pub(crate) presenter_start: PresenterStart,
     /// Native presenter identity for capture requests while its body is open.
     pub(crate) presenter_viewport: Option<egui::ViewportId>,
+    /// Dual-display placement chosen when the show started.
+    pub(crate) presenter_plan: Option<presenter::DisplayPlan>,
+    /// Whether the presenter viewport's monitor placement was verified once after opening.
+    pub(crate) presenter_placed: bool,
+    /// Passes waited while confirming Presenter View landed on its target display.
+    pub(crate) presenter_place_waits: u8,
+    /// Whether the dual-display Presenter View window was sent full screen once after placement.
+    pub(crate) presenter_fullscreen: bool,
+    /// Progress of moving the root window to the audience display before entering full screen.
+    pub(crate) display_move: DisplayMove,
     remote_images: crate::presenter::DeltaCache,
     /// A control-requested logical time; wall-clock wakeups cannot advance it.
     hold: Option<f64>,
@@ -208,6 +222,11 @@ impl Show {
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
+            presenter_plan: None,
+            presenter_placed: false,
+            presenter_place_waits: 0,
+            presenter_fullscreen: false,
+            display_move: DisplayMove::Pending,
             remote_images: Default::default(),
             hold: None,
             instance: 0,
@@ -763,9 +782,33 @@ impl Show {
 }
 
 impl Show {
+    /// Whether this show should split audience and presenter windows across two displays.
+    pub(crate) fn wants_dual_display(&self, doc: &Presentation, remote: bool) -> bool {
+        self.presenter_start != PresenterStart::Off && !remote && show_fills_screen(self.reading, &doc.show.show_type)
+    }
+
+    /// Whether a display move or full-screen exit for a display swap is in progress.
+    pub(crate) fn is_moving_displays(&self) -> bool {
+        matches!(self.display_move, DisplayMove::ExitingFullscreen { .. } | DisplayMove::Moving { .. })
+    }
+
+    /// Swaps the audience and presenter displays and queues a clean exit-move-fullscreen transition.
+    pub(crate) fn swap_displays(&mut self) {
+        let Some(plan) = self.presenter_plan.as_mut() else { return };
+        std::mem::swap(&mut plan.audience, &mut plan.presenter);
+        let target = plan.audience.clone();
+        self.presenter_viewport = None;
+        self.presenter_placed = false;
+        self.presenter_place_waits = 0;
+        self.presenter_fullscreen = false;
+        self.display_move = DisplayMove::ExitingFullscreen { target, wait_frames: 0 };
+    }
+
     /// The shell page kind for this show.
     pub(crate) fn page_kind(&self, doc: &Presentation, remote: bool) -> craft::ui::shell::PageKind {
-        if show_fills_screen(self.reading, &doc.show.show_type) && !(self.presenter_start != PresenterStart::Off && remote) {
+        if self.is_moving_displays() {
+            craft::ui::shell::PageKind::Window
+        } else if show_fills_screen(self.reading, &doc.show.show_type) && !(self.presenter_start != PresenterStart::Off && remote) {
             craft::ui::shell::PageKind::Presentation
         } else {
             craft::ui::shell::PageKind::Window
