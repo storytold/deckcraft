@@ -96,10 +96,11 @@ pub(super) fn info(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs: &m
             ) {
                 let _ = app.run("app.dialog", json!({"id": "accessibility"}));
             }
-            let (detail, enabled) = match (dirty, path.is_some()) {
+            let has_baseline = app.session.active().is_some_and(|st| st.saved_doc.is_some());
+            let (detail, enabled) = match (dirty, has_baseline) {
                 (false, _) => ("There are no unsaved changes.", false),
-                (true, true) => ("This presentation has unsaved changes. Revert goes back to the saved file.", true),
-                (true, false) => ("This presentation has never been saved.", false),
+                (true, true) => ("This presentation has unsaved changes. Revert restores its opening or last saved state.", true),
+                (true, false) => ("The saved state is unavailable for this recovered presentation. Save it before reverting.", false),
             };
             if task_row(ui, Icon::ResetSlide, "Revert", "Manage Presentation", detail, enabled) {
                 let _ = app.run("file.revert", json!({}));
