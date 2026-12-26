@@ -1,10 +1,16 @@
 use crate::SlideApp;
 use craft::ui::contract::{CollectionEvent, ShowCollection as _, WordSetCx as _};
 use craft::ui::dialog::{DialogHost, DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
-use craft::ui::list::{Finding, Findings, FindingsList, FindingsWords, Severity};
+use craft::ui::list::{Finding, Findings, FindingsList, FindingsWords, RowEvent, Severity, TrailingFace, TrailingPart};
 use craft::ui::patterns::form_dialogs::{FormButtons, FormDialog};
 use egui::{Context, Ui};
 use serde_json::{Value, json};
+
+const GO_TO: TrailingPart = TrailingPart::new(0);
+
+#[cfg(test)]
+#[path = "accessibility_tests.rs"]
+mod tests;
 
 /// Accessibility findings and the document locations their activations reveal.
 struct AccessibilityDialog {
@@ -41,11 +47,21 @@ impl StackDialog for AccessibilityDialog {
             let events = FindingsList::new("Accessibility issues")
                 .empty(tl!("No accessibility issues found. People with disabilities should not have difficulty reading this document."))
                 .max_rows(12)
-                .show_items(ui, &source, &mut |key, icx| self.findings[*key as usize].row(&icx.words::<FindingsWords>()))
+                .show_items(ui, &source, &mut |key, icx| {
+                    let finding = &self.findings[*key as usize];
+                    finding.row(&icx.words::<FindingsWords>()).trailing_part(
+                        GO_TO,
+                        TrailingFace::Strong(tl!("Go to").into()),
+                        format!("{}: {}", tl!("Go to"), finding.text),
+                    )
+                })
                 .events;
             for event in events {
-                if let CollectionEvent::Activate(id) = event {
-                    self.go_to = Some(id as usize);
+                match event {
+                    CollectionEvent::Activate(id) | CollectionEvent::Item(id, RowEvent::Trailing { part: GO_TO, .. }) => {
+                        self.go_to = Some(id as usize);
+                    }
+                    _ => {}
                 }
             }
             true
