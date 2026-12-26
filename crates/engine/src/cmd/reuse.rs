@@ -449,6 +449,7 @@ fn reuse(s: &mut Session, p: &Value) -> Result<Value> {
                 a.shape = map.get(&a.shape).copied().unwrap_or(a.shape);
                 a.trigger = a.trigger.map(|t| map.get(&t).copied().unwrap_or(t));
             }
+            super::edit::remap_comments(&mut sl.comments, &map);
             sl.layout = match layout_map.get(&sl.layout) {
                 Some(l) => *l,
                 None => {
@@ -894,6 +895,44 @@ mod tests {
             r.props.link = Some(link_to(slide));
         }
         text
+    }
+
+    /// Comments and replies on a reused slide follow the copies of their shapes, grouped ones
+    /// too; a comment on the slide stays on the slide and an anchor naming no shape is cleared.
+    #[test]
+    fn reused_slide_comments_stay_attached_to_the_copied_shapes() {
+        use deckcraft_model::Comment;
+        let mut src = defaults::new_presentation(None);
+        if let Some(sl) = src.slides.first_mut().map(Arc::make_mut) {
+            sl.shapes = vec![Shape {
+                id: ShapeId(9002),
+                kind: ShapeKind::Group { children: vec![Shape { id: ShapeId(9003), ..Default::default() }], child: Default::default() },
+                ..Default::default()
+            }];
+            let reply = Comment { shape: Some(ShapeId(9003)), ..Default::default() };
+            sl.comments = vec![
+                Comment { shape: Some(ShapeId(9003)), replies: vec![reply], ..Default::default() },
+                Comment::default(),
+                Comment { shape: Some(ShapeId(9999)), ..Default::default() },
+            ];
+        }
+        let bytes = deckcraft_format::save(&src).expect("save");
+        let mut s = Session::with_new();
+        let out =
+            s.execute("slide.reuse", &json!({"data": super::super::base64_encode(&bytes), "name": "src.deckcraft", "slides": [0]})).expect("reuse");
+        let new: Vec<SlideId> = serde_json::from_value(out.get("ids").cloned().unwrap_or_default()).expect("ids");
+        let doc = &s.doc().expect("doc").doc;
+        let copy = new.first().and_then(|id| doc.slide(*id)).expect("copied slide");
+        let child = match copy.shapes.first().map(|sh| &sh.kind) {
+            Some(ShapeKind::Group { children, .. }) => children.first().map(|c| c.id).expect("child"),
+            _ => panic!("the group is copied"),
+        };
+        assert_ne!(child, ShapeId(9003), "the copy's shapes have fresh ids");
+        let shape = |i: usize| copy.comments.get(i).and_then(|c| c.shape);
+        assert_eq!(shape(0), Some(child), "a comment on a grouped shape follows its copy");
+        assert_eq!(copy.comments.first().and_then(|c| c.replies.first()).and_then(|r| r.shape), Some(child), "a reply's anchor follows the copy");
+        assert_eq!(shape(1), None, "a comment on the slide stays on the slide");
+        assert_eq!(shape(2), None, "an anchor naming no copied shape is cleared");
     }
 
     /// Links to a slide that is reused too follow the copy; links to a slide left behind stay.

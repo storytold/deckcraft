@@ -34,10 +34,10 @@ pub fn specs() -> Vec<CommandSpec> {
             adopt
         ),
         cmd!(noundo "file.openBytes", "Open Data", [], None, "{name, data: base64}", always, open_bytes),
-        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, format?: deckcraft|pptx}", has_doc, save),
-        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?}", has_doc, save_as),
+        cmd!(noundo "file.save", "Save", ["File"], Some("Cmd+S"), "{path?, format?: deckcraft|pptx|potx|ppsx}", has_doc, save),
+        cmd!(noundo "file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), "{path, format?: deckcraft|pptx|potx|ppsx}", has_doc, save_as),
         cmd!(noundo "file.saveTemplate", "Save as Template…", ["File"], None, "{path}", has_doc, save_as),
-        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx} → {data: base64}", has_doc, save_bytes_cmd),
+        cmd!(query "file.saveBytes", "Save to Data", [], None, "{format?: deckcraft|pptx|potx|ppsx|outline|txt|rtf|pdf|gif} → {data: base64}", has_doc, save_bytes_cmd),
         cmd!(noundo "file.export", "Export…", ["File"], None, "{path, format?: png|jpeg|pptx|deckcraft|outline|txt|rtf|pdf|gif (else by path), slide?: index, all?: bool, scale?: px per pt, layout?: slides|notes|handouts (pdf), perPage?: 1|2|3|4|6|9, paper?: letter|a4|legal|a3 (pdf), orientation?: portrait|landscape (pdf), dpi?, slides?: [index]|range (\"1-3,5\"), includeHidden?, textLayer?, frame?, transparentBackground?: bool (png: leave the slide background out), width?: px 16-3840|small|medium|large|extraLarge (gif), secondsPerSlide?: 0.1-600 (gif; 5), loop?: bool (gif; true: forever)} → {path, bytes} or {files} (png, jpeg; files carry the format's extension when path has none); gif adds frames, width, height, secondsPerSlide", has_doc, export),
         cmd!(
             query "file.info",
@@ -569,6 +569,45 @@ pub fn writable_format_for_path(path: &str) -> Option<&'static str> {
     WRITABLE_EXTENSIONS.contains(&ext.as_str()).then(|| format_for_path(path))
 }
 
+/// Formats that can become the saved association of an editable presentation.
+pub fn is_presentation_save_format(format: &str) -> bool {
+    matches!(format, "deckcraft" | "pptx" | "potx" | "ppsx")
+}
+
+/// The editable presentation format named by a path, not an export-copy format.
+pub fn presentation_save_format(path: &str) -> Option<&'static str> {
+    writable_format_for_path(path).filter(|format| is_presentation_save_format(format))
+}
+
+/// Check Save policy before writing bytes or asking a host for a destination.
+/// Serialization and Export deliberately support more formats than presentation Save.
+pub fn validate_presentation_save(path: Option<&str>, format: Option<&str>) -> Result<()> {
+    let path_format = path
+        .map(|path| {
+            presentation_save_format(path).ok_or_else(|| {
+                EngineError::Other(format!(
+                    "{path}: DeckCraft cannot save this file type as a presentation; choose .deckcraft, .pptx, .potx or .ppsx, or use Export to make a copy"
+                ))
+            })
+        })
+        .transpose()?;
+    if let Some(format) = format {
+        if !is_presentation_save_format(format) {
+            return Err(EngineError::Other(format!(
+                "DeckCraft cannot save `{format}` as a presentation; choose deckcraft, pptx, potx or ppsx, or use Export to make a copy"
+            )));
+        }
+        if let (Some(path), Some(path_format)) = (path, path_format)
+            && format != path_format
+        {
+            return Err(EngineError::Other(format!(
+                "{path}: format `{format}` does not match the file type; save as {path_format} or choose a matching extension"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The format a save path names, or an error listing the file types DeckCraft writes.
 fn writable_format(path: &str) -> Result<&'static str> {
     writable_format_for_path(path).ok_or_else(|| {
@@ -578,10 +617,10 @@ fn writable_format(path: &str) -> Result<&'static str> {
     })
 }
 
-/// Whether an explicit save format names the same writer as the path. `txt`/`outline` are the
+/// Whether an explicit output format names the same writer as the path. `txt`/`outline` are the
 /// same writer only for a `.txt` path, and `jpg`/`jpeg` are aliases; every other mismatch would
 /// write bytes that lie about the file type.
-fn same_save_format(path: &str, path_format: &str, format: &str) -> bool {
+fn same_output_format(path: &str, path_format: &str, format: &str) -> bool {
     if format == path_format {
         return true;
     }
@@ -592,14 +631,14 @@ fn same_save_format(path: &str, path_format: &str, format: &str) -> bool {
 
 /// Whether an explicit export format may be written under `path`. A path with no extension
 /// claims no file type, so `out --format png` keeps working. A path with one must name the same
-/// writer [`same_save_format`] allows for Save, with its `txt`/`outline` and `jpg`/`jpeg`
+/// writer [`same_output_format`] allows, with its `txt`/`outline` and `jpg`/`jpeg`
 /// aliases; an extension DeckCraft does not write (`.pptm`, `.odp`) never matches.
 fn export_format_matches_path(path: &str, format: &str) -> bool {
     let has_extension = std::path::Path::new(path).extension().is_some_and(|ext| !ext.is_empty());
     if !has_extension {
         return true;
     }
-    writable_format_for_path(path).is_some_and(|path_format| same_save_format(path, path_format, format))
+    writable_format_for_path(path).is_some_and(|path_format| same_output_format(path, path_format, format))
 }
 
 /// `.txt` needs CRLF for the reference app's outline importer; every other outline target
@@ -655,18 +694,12 @@ fn write_file(path: &str, bytes: &[u8]) -> Result<()> {
 
 fn save(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").map(String::from).or_else(|| s.active().and_then(|d| d.path.clone()));
+    validate_presentation_save(path.as_deref(), str_param(p, "format"))?;
     let Some(path) = path else {
         s.ui_requests.push(crate::UiRequest::PickFile { purpose: "saveAs".into() });
         return Ok(json!({"needsPath": true}));
     };
-    let path_format = writable_format(&path)?;
-    let format = str_param(p, "format").unwrap_or(path_format);
-    if !same_save_format(&path, path_format, format) {
-        return Err(EngineError::Other(format!(
-            "{path}: format `{format}` does not match the file type; save as {path_format} or choose a matching extension"
-        )));
-    }
-    let format = outline_format(&path, format);
+    let format = format_for_path(&path);
     let bytes = save_bytes(&s.doc()?.doc, format)?;
     write_file(&path, &bytes)?;
     mark_saved(s, Some(path.clone()))?;
@@ -675,6 +708,7 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn save_as(s: &mut Session, p: &Value) -> Result<Value> {
     if str_param(p, "path").is_none() {
+        validate_presentation_save(None, str_param(p, "format"))?;
         s.ui_requests.push(crate::UiRequest::PickFile { purpose: "saveAs".into() });
         return Ok(json!({"needsPath": true}));
     }
@@ -1037,6 +1071,7 @@ where
 /// Records the serialized snapshot as the saved state of its originating document.
 /// Leaves later edits dirty and never switches or redirects a closed document.
 pub fn mark_saved_snapshot(s: &mut Session, uid: u64, snapshot: std::sync::Arc<deckcraft_model::Presentation>, path: Option<String>) -> Result<()> {
+    validate_presentation_save(path.as_deref(), None)?;
     let st = s.docs.iter_mut().find(|d| d.uid == uid).ok_or_else(|| EngineError::Other("the presentation is closed".into()))?;
     st.saved_doc = snapshot;
     if path.is_some() {
