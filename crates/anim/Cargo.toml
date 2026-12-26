@@ -12,3 +12,6 @@ workspace = true
 deckcraft-model = { workspace = true }
 deckcraft-geom = { workspace = true }
 serde = { workspace = true }
+
+[features]
+wingman = ["deckcraft-model/wingman"]

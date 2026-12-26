@@ -368,10 +368,19 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
     let base = c.text_size.unwrap_or_else(|| (h.min(w) / 22.0).clamp(7.0, 18.0));
     let title_size = c.title_size.unwrap_or(base * 1.4);
     let mut area = Rect::new(w * 0.04, h * 0.04, w * 0.96, h * 0.96);
+    let pie = matches!(c.kind, ChartType::Pie | ChartType::Doughnut);
+    let combo = c.kind == ChartType::Combo;
+    let waterfall = c.kind == ChartType::Waterfall;
+    // Bars are drawn first and lines over them; a combo chart has both.
+    let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
+    let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
+    let legend_items = build_legend_items(rctx, c, pie, waterfall);
+    let legend_draw = LegendDraw { rctx, chart: c, transform: m, items: &legend_items, base, text_color: text_col, width: w };
+    let legend = measure_legend(&legend_draw);
     if let Some(t) = &c.title {
         let title_rect = Rect::new(0.0, area.y0, w, h);
         let layout = title_layout(rctx, t, title_size, text_col, title_rect);
-        let advance = title_advance(area, layout.content_height, title_size, base);
+        let advance = title_advance(area, layout.content_height, title_size, title_reserve(c, area, legend.as_ref(), base, horiz));
         let title_clip = Rect::new(0.0, area.y0, w, area.y0 + advance);
         ctx.set_transform(m);
         ctx.push_clip_layer(&title_clip.to_path(0.1));
@@ -379,12 +388,10 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         ctx.pop_layer();
         area.y0 += advance;
     }
-    let pie = matches!(c.kind, ChartType::Pie | ChartType::Doughnut);
     // Legend placed by `c:legendPos`.
-    let waterfall = c.kind == ChartType::Waterfall;
-    // Each legend entry: its name, its key's paint and the key's outline.
-    let legend_items = build_legend_items(rctx, c, pie, waterfall);
-    area = draw_legend(ctx, &LegendDraw { rctx, chart: c, transform: m, items: &legend_items, base, text_color: text_col, width: w }, area);
+    if let Some(legend) = &legend {
+        area = draw_legend(ctx, &legend_draw, legend, area);
+    }
     if pie {
         draw_pie(ctx, rctx, c, m, area, base, text_col);
         return;
@@ -397,10 +404,6 @@ fn draw_inner(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, frame: ChartFrame<
         crate::radar::draw(ctx, rctx, c, m, area, base, text_col);
         return;
     }
-    let combo = c.kind == ChartType::Combo;
-    // Bars are drawn first and lines over them; a combo chart has both.
-    let bar_kind = c.series.iter().map(|s| c.series_kind(s)).find(|k| k.is_bar_like());
-    let horiz = if combo { bar_kind.is_some_and(ChartType::horizontal) } else { c.kind.horizontal() };
     area = draw_axis_titles(ctx, rctx, &AxisTitleDrawing { chart: c, transform: m, base, text_color: text_col, horiz }, area);
     // As many major units as the value axis has room for labels (PowerPoint's automatic unit).
     let axis_len = if horiz { area.width() - base * 4.5 } else { area.height() - base * 1.8 };
@@ -586,9 +589,35 @@ fn auto_plot_bottom(area: Rect, base: f64, inset: f64) -> f64 {
     (area.y1 - base * inset).max(area.y0 + 1.0)
 }
 
-fn title_advance(area: Rect, content_height: f64, size: f64, base: f64) -> f64 {
-    // Reserve the axis-title band and plot inset too, not just one point below the chart title.
-    (content_height + size * 0.4).min((area.height() - base * 3.7 - 1.0).max(0.0))
+fn title_advance(area: Rect, content_height: f64, size: f64, reserved: f64) -> f64 {
+    (content_height + size * 0.4).min((area.height() - reserved).max(0.0))
+}
+
+fn title_reserve(c: &Chart, area: Rect, legend: Option<&LegendLayout>, base: f64, horiz: bool) -> f64 {
+    let legend_area = legend.map_or(area, |legend| legend_layout(c.legend.as_deref().unwrap_or("r"), legend.size, area, base, c.legend_overlay).1);
+    let axes = !matches!(
+        c.kind,
+        ChartType::Pie
+            | ChartType::Doughnut
+            | ChartType::Funnel
+            | ChartType::Treemap
+            | ChartType::Sunburst
+            | ChartType::RegionMap
+            | ChartType::Radar
+            | ChartType::FilledRadar
+    );
+    let bottom_title = if horiz { &c.axis_titles.1 } else { &c.axis_titles.0 };
+    let axis_band = if axes {
+        base * (if horiz { 1.6 } else { 1.8 }) + if bottom_title.as_ref().is_some_and(|t| !t.is_empty()) { base * 1.9 } else { 0.0 }
+    } else {
+        0.0
+    };
+    let plot_reserve = axis_band + 1.0;
+    if !c.legend_overlay && matches!(c.legend.as_deref(), Some("l" | "r" | "tr")) {
+        plot_reserve.max(legend.map_or(0.0, |legend| legend.size.1))
+    } else {
+        area.height() - legend_area.height() + plot_reserve
+    }
 }
 
 struct LegendDraw<'a, 'ctx> {
@@ -601,15 +630,19 @@ struct LegendDraw<'a, 'ctx> {
     width: f64,
 }
 
-fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rect) -> Rect {
+struct LegendLayout {
+    styles: Vec<(f64, bool, Rgba)>,
+    size: (f64, f64),
+}
+
+fn measure_legend(draw: &LegendDraw<'_, '_>) -> Option<LegendLayout> {
     let rctx = draw.rctx;
     let c = draw.chart;
-    let m = draw.transform;
     let legend_items = draw.items;
     let base = draw.base;
     let text_col = draw.text_color;
     let width = draw.width;
-    let Some(pos) = c.legend.as_ref().filter(|_| !legend_items.is_empty()) else { return area };
+    let pos = c.legend.as_ref().filter(|_| !legend_items.is_empty())?;
     let vertical = matches!(pos.as_str(), "l" | "r" | "tr");
     // Each entry's text: its own size, weight and colour (`c:legendEntry`) over the legend's.
     let own = |i: usize| c.legend_entries.iter().find(|e| usize::try_from(e.idx).ok() == Some(i));
@@ -628,10 +661,18 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
     } else {
         (item_ws.iter().sum::<f64>().min(width * 0.9), tallest * 1.4)
     };
-    let (origin, plot_area) = legend_layout(pos, size, area, base, c.legend_overlay);
-    area = plot_area;
+    Some(LegendLayout { styles, size })
+}
+
+fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, layout: &LegendLayout, area: Rect) -> Rect {
+    let rctx = draw.rctx;
+    let c = draw.chart;
+    let m = draw.transform;
+    let pos = c.legend.as_deref().unwrap_or("r");
+    let vertical = matches!(pos, "l" | "r" | "tr");
+    let (origin, plot_area) = legend_layout(pos, layout.size, area, draw.base, c.legend_overlay);
     let (mut x, mut y) = (origin.x, origin.y);
-    for ((name, paint, outline), (sz, bold, col)) in legend_items.iter().zip(&styles) {
+    for ((name, paint, outline), (sz, bold, col)) in draw.items.iter().zip(&layout.styles) {
         let (sz, bold, col) = (*sz, *bold, *col);
         let key = Rect::new(x, y + sz * 0.3, x + sz * 0.7, y + sz);
         fill_with(ctx, paint, key, m);
@@ -656,7 +697,7 @@ fn draw_legend(ctx: &mut RenderContext, draw: &LegendDraw<'_, '_>, mut area: Rec
             x += tw + sz * 0.6;
         }
     }
-    area
+    plot_area
 }
 
 fn build_legend_items(rctx: &Ctx, c: &Chart, pie: bool, waterfall: bool) -> Vec<(String, Paint, Option<(Rgba, f64)>)> {
@@ -1580,11 +1621,55 @@ mod tests {
             Rect::new(0.0, area.y0, area.x1, 100.0),
         );
         let base = 13.0;
-        let advance = title_advance(area, title.content_height, 18.0, base);
+        let advance = title_advance(area, title.content_height, 18.0, base * 3.7 + 1.0);
         let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
         let axis_area = Rect::new(after_title.x0, after_title.y0, after_title.x1, after_title.y1 - base * 1.9);
         let plot_bottom = auto_plot_bottom(axis_area, base, 1.8);
         assert!(plot_bottom - (area.y0 + advance) >= 1.0);
+    }
+
+    #[test]
+    fn title_budget_keeps_the_legend_and_axis_text_bands_separate() {
+        let mut chart = Chart::sample(ChartType::Column);
+        chart.legend = Some("b".into());
+        chart.axis_titles.0 = Some("Categories".into());
+        let base = 18.0;
+        let area = Rect::new(10.4, 8.0, 249.6, 192.0);
+        let legend = LegendLayout { styles: Vec::new(), size: (100.0, base * 1.4) };
+        let advance = title_advance(area, 1000.0, base, title_reserve(&chart, area, Some(&legend), base, false));
+        let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
+        let (_, after_legend) = legend_layout("b", legend.size, after_title, base, false);
+        let axis_area = Rect::new(after_legend.x0, after_legend.y0, after_legend.x1, after_legend.y1 - base * 1.9);
+        let plot_bottom = auto_plot_bottom(axis_area, base, 1.8);
+        assert!(plot_bottom > axis_area.y0 && plot_bottom <= axis_area.y1);
+        assert!(plot_bottom + base * 1.6 < after_legend.y1 - base * 1.6);
+        chart.legend_overlay = true;
+        assert_eq!(title_reserve(&chart, area, Some(&legend), base, false), title_reserve(&chart, area, None, base, false));
+    }
+
+    #[test]
+    fn a_small_axis_free_chart_keeps_its_title_and_content_visible() {
+        for kind in [ChartType::Pie, ChartType::Doughnut, ChartType::Treemap] {
+            let mut chart = Chart::sample(kind);
+            chart.legend = None;
+            let area = Rect::new(8.0, 2.4, 192.0, 57.6);
+            let advance = title_advance(area, 22.0, 18.0, title_reserve(&chart, area, None, 18.0, false));
+            assert!(advance > 0.0 && advance < area.height(), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_title_leaves_room_for_each_side_legend() {
+        let area = Rect::new(0.0, 0.0, 260.0, 200.0);
+        let legend = LegendLayout { styles: Vec::new(), size: (70.0, 54.0) };
+        for position in ["l", "r", "tr"] {
+            let mut chart = Chart::sample(ChartType::Column);
+            chart.legend = Some(position.into());
+            let advance = title_advance(area, 1000.0, 18.0, title_reserve(&chart, area, Some(&legend), 18.0, false));
+            let after_title = Rect::new(area.x0, area.y0 + advance, area.x1, area.y1);
+            let (origin, _) = legend_layout(position, legend.size, after_title, 18.0, false);
+            assert!(origin.y >= area.y0 && origin.y + legend.size.1 <= area.y1, "{position}");
+        }
     }
 
     #[test]

@@ -48,3 +48,7 @@ winit = { version = "0.30", default-features = false, features = ["x11"] }
 # GhostBSD ships a PulseAudio server.
 [target.'cfg(target_os = "freebsd")'.dependencies]
 cpal = { git = "https://github.com/storytold/cpal", rev = "ec472292dccc9969d9dfe407adc605b5e61f1e04", features = ["pulseaudio"] }
+
+[features]
+default = ["wingman"]
+wingman = ["deckcraft-engine/wingman", "deckcraft-ui-egui/wingman"]
