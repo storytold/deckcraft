@@ -625,19 +625,52 @@ fn a_placeholder_duplicated_by_dragging_keeps_its_look() {
     }
 }
 
+fn first_run_colour(s: &Session, id: ShapeId) -> deckcraft_color::Rgba {
+    use deckcraft_model::resolve;
+    let st = s.doc().unwrap();
+    let ctx = resolve::Ctx::for_slide(&st.doc, st.current_slide().unwrap()).unwrap();
+    let sh = st.shape(id).unwrap();
+    let p = &sh.text.as_ref().unwrap().paragraphs[0];
+    resolve::text_color(&ctx, &resolve::run(&ctx, sh, p, &p.runs[0].props))
+}
+
+#[test]
+fn grouping_preserves_placeholder_text_colour_fallback() {
+    use deckcraft_color::SchemeSlot;
+    use deckcraft_model::{ColorRef, Fill, PhType};
+    use std::sync::Arc;
+
+    let mut s = session();
+    let title = s.doc().unwrap().shapes().iter().find(|sh| sh.ph_type().is_some_and(PhType::is_title)).unwrap().id;
+    s.execute("text.set", &json!({"id": title.0, "text": "Title"})).unwrap();
+    let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    Arc::make_mut(&mut doc.masters[0]).title_style.levels[0].as_mut().unwrap().run.fill = None;
+    doc.default_text_style.levels[0].as_mut().unwrap().run.fill = Some(Fill::solid(ColorRef::scheme(SchemeSlot::Accent1)));
+    let before = first_run_colour(&s, title);
+    s.execute("shape.insert", &json!({"preset": "rect", "text": "Control"})).unwrap();
+    let rect = s.doc().unwrap().selection.shapes[0];
+    s.execute("edit.select", &json!({"ids": [title.0, rect.0]})).unwrap();
+    for command in ["arrange.group", "arrange.ungroup"] {
+        s.execute(command, &json!({})).unwrap();
+        assert_eq!(first_run_colour(&s, title), before, "{command}");
+    }
+
+    let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    Arc::make_mut(&mut doc.slides[0]).color_map = swapped_colour_map();
+    let remapped = first_run_colour(&s, title);
+    assert_ne!(remapped, before, "the detached title still follows the theme");
+
+    // Apply the same accent text style to the detached title and an ordinary shape.
+    s.execute("shape.quickStyle", &json!({"ids": [title.0, rect.0], "index": 15})).unwrap();
+    assert_ne!(first_run_colour(&s, title), remapped, "the quick style replaces the fallback");
+    assert_eq!(first_run_colour(&s, title), first_run_colour(&s, rect));
+}
+
 /// Keep Source Formatting fixes a copy's theme colours as the source drew them: through the colour
 /// map of its slide or layout, not the master's. A title's inherited `tx1` stays the light colour
 /// an override gave it.
 #[test]
 fn keep_source_formatting_uses_the_slides_colour_map() {
-    use deckcraft_model::resolve;
-    let first_run_colour = |s: &Session, id: ShapeId| {
-        let st = s.doc().unwrap();
-        let ctx = resolve::Ctx::for_slide(&st.doc, st.current_slide().unwrap()).unwrap();
-        let sh = st.shape(id).unwrap();
-        let p = &sh.text.as_ref().unwrap().paragraphs[0];
-        resolve::text_color(&ctx, &resolve::run(&ctx, sh, p, &p.runs[0].props))
-    };
     for on_layout in [false, true] {
         let mut s = session();
         s.execute("slide.new", &json!({})).unwrap();
