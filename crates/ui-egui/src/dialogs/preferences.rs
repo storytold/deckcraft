@@ -35,6 +35,7 @@ pub(crate) struct PrefDraft {
     snap_to_grid: bool,
     smart_quotes: bool,
     autocorrect: bool,
+    check_english_grammar: bool,
     author: String,
     ac_two_initials: bool,
     ac_sentence_caps: bool,
@@ -88,6 +89,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
         snap_to_grid: prefs.snap_to_grid,
         smart_quotes: prefs.smart_quotes,
         autocorrect: prefs.autocorrect,
+        check_english_grammar: prefs.check_english_grammar,
         author: prefs.author.clone(),
         ac_two_initials: prefs.ac_two_initials,
         ac_sentence_caps: prefs.ac_sentence_caps,
@@ -130,6 +132,7 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
         snap_to_grid,
         smart_quotes,
         autocorrect,
+        check_english_grammar,
         ac_two_initials,
         ac_sentence_caps,
         ac_days,
@@ -313,8 +316,12 @@ impl PreferencesModel for PreferencesDialog {
                 RowSpec::new("author", tl!("Your name (comments)"), RowKind::Text(&d.author)),
             ],
         );
+        let proofing = GroupSpec::new(
+            Some(tl!("Proofing")),
+            vec![RowSpec::new("checkEnglishGrammar", tl!("Check English grammar"), RowKind::Bool(d.check_english_grammar))],
+        );
         let mut page = PageSpec::new("preferences", tl!("Preferences"), Vec::new()).resettable(false);
-        page.groups = vec![general, editing];
+        page.groups = vec![general, editing, proofing];
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![page];
         #[cfg(not(target_arch = "wasm32"))]
