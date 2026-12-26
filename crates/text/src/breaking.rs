@@ -29,12 +29,6 @@ pub(crate) fn line_metrics(face: &FontFace, size: f64) -> (f64, f64) {
     (h * face.line_split, h * (1.0 - face.line_split))
 }
 
-/// Hangul syllables and jamo: PowerPoint wraps Korean at word boundaries (spaces), not between
-/// syllables.
-fn is_hangul(c: char) -> bool {
-    matches!(c, '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' | '\u{A960}'..='\u{A97F}' | '\u{AC00}'..='\u{D7FF}')
-}
-
 /// East Asian commas and full stops, the punctuation PowerPoint lets hang past the end of a line
 /// (`hangingPunct`). Closing brackets don't hang: "「。」" overflowing by its "」" moves to the next
 /// line whole.
@@ -93,7 +87,8 @@ fn is_word_char(c: char) -> bool {
 /// Break opportunities: allowed[i] = a line may start at char i. Unicode line breaking, then
 /// PowerPoint's differences: without `latinLnBrk` a word doesn't break after `/`, `\`, `?`, `!`, `}`
 /// or `+` inside a word (measured in PowerPoint 2016 for Windows; before an ideograph or a space
-/// the Unicode break stays), and Korean breaks only between words.
+/// the Unicode break stays). Hangul keeps Unicode's breaks between syllables: PowerPoint wraps
+/// Korean inside a word, whatever `latinLnBrk` says (#2091).
 pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, Vec<bool>) {
     let n = text.chars().count();
     let mut allowed = vec![false; n + 1];
@@ -119,7 +114,7 @@ pub(crate) fn break_opportunities(text: &str, latin_break: bool) -> (Vec<bool>, 
     for (i, w) in chars.windows(2).enumerate() {
         let (prev, next) = (w[0], w[1]);
         // PowerPoint never breaks after a zero-width space, nor before an em dash (only after it).
-        let keep = if (is_hangul(prev) && is_hangul(next)) || prev == '\u{200B}' || next == '\u{2014}' || is_cj_nonstarter(next) {
+        let keep = if prev == '\u{200B}' || next == '\u{2014}' || is_cj_nonstarter(next) {
             false
         } else {
             latin_break || !matches!(prev, '/' | '\\' | '?' | '!' | '}' | '+') || !is_word_char(next)
