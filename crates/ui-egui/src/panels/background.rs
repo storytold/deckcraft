@@ -1,6 +1,7 @@
 //! Background fills and picture placement, edited through engine commands.
 
 use craft::i18n::Word;
+use craft::theme::{Rgba, Srgba};
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
@@ -13,7 +14,7 @@ use craft::ui::text::{NumberField, StepArrows};
 use deckcraft_model::Fill;
 use deckcraft_model::style::{PictureFill, PictureMode};
 
-use super::color_row::color_row_named;
+use super::color_row::color_row_showing;
 use super::{SlideApp, Ui, Value, cref_param, json, run};
 
 /// Edits the current slide's background and its master-graphics visibility.
@@ -62,7 +63,9 @@ pub(super) fn background(app: &mut SlideApp, ui: &mut Ui) {
         match &fill {
             Some(Fill::Solid { color }) => {
                 let mut picked = None;
-                color_row_named(app, ui, "background", "Color", false, None, |_, color| {
+                let rgba = color.resolve(&app.color_scheme(), None);
+                let chip = Srgba::from(Rgba([rgba.r, rgba.g, rgba.b, rgba.a]));
+                color_row_showing(app, ui, "background", "Color", chip, |_, color| {
                     picked = color;
                 });
                 if let Some(color) = picked {
