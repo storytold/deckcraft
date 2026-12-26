@@ -535,7 +535,7 @@ fn change_file_type_exports_all_slides_as_pictures() {
     for (format, label, _) in SAVE_TYPES.into_iter().filter(|entry| entry.0 != "pdf") {
         page_choice(&h, label).click();
         h.run_steps(2);
-        assert_eq!(h.query_by_label("Transparent background").is_some(), matches!(format, "png" | "pngAll"));
+        assert_eq!(h.query_by_label("Transparent background").is_some(), matches!(format, "png" | "pngAll" | "jxl" | "jxlAll"));
     }
     let mut jpeg_corner_alpha = None;
     for (label, extension, transparent) in [("JPEG Pictures, all slides (*.jpg)", "jpg", false), ("PNG Pictures, all slides (*.png)", "png", true)] {

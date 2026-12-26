@@ -5791,7 +5791,9 @@ fn a_picture_export_adds_the_formats_extension_when_the_path_has_none() {
     let mut s = session();
     let dir = std::env::temp_dir().join(format!("deckcraft-no-ext-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    for (name, format, ext) in [("slide", "png", "png"), ("picture", "jpeg", "jpeg"), ("clip", "jpg", "jpg"), ("dot.", "png", "png")] {
+    for (name, format, ext) in
+        [("slide", "png", "png"), ("picture", "jpeg", "jpeg"), ("clip", "jpg", "jpg"), ("still", "jxl", "jxl"), ("dot.", "png", "png")]
+    {
         let answer = s.execute("file.export", &json!({"path": dir.join(name).to_str().unwrap(), "format": format, "scale": 0.1})).unwrap();
         let written = answer["files"][0].as_str().unwrap();
         let name = std::path::Path::new(written).file_name().unwrap().to_string_lossy().into_owned();
@@ -5827,10 +5829,63 @@ fn a_png_export_can_leave_the_background_transparent() {
     for (name, format) in [("slide.jpg", "jpeg"), ("deck.pdf", "pdf"), ("deck.gif", "gif"), ("deck.pptx", "pptx")] {
         let path = dir.join(name);
         let e = s.execute("file.export", &json!({"path": path.to_str().unwrap(), "format": format, "transparentBackground": true})).unwrap_err();
-        assert!(e.to_string().contains("for PNG export"), "{format}: {e}");
+        assert!(e.to_string().contains("for PNG and JPEG XL export"), "{format}: {e}");
         assert!(!path.exists(), "{format}: nothing is written");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// #3236: a JPEG XL export has the PNG export's size, for one slide and for all of them, and can
+/// leave the slide background out; a picture too small for the format is refused with nothing written.
+#[test]
+fn a_jpeg_xl_export_matches_the_png_and_refuses_a_tiny_picture() {
+    let mut s = session();
+    s.execute("slide.new", &json!({})).unwrap();
+    let dir = std::env::temp_dir().join(format!("deckcraft-jxl-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut export = |name: &str, mut params: Value| {
+        params["path"] = json!(dir.join(name).to_str().unwrap());
+        params["scale"] = json!(0.5);
+        let answer = s.execute("file.export", &params).unwrap();
+        answer["files"].as_array().unwrap().iter().map(|f| std::fs::read(f.as_str().unwrap()).unwrap()).collect::<Vec<_>>()
+    };
+    let png = export("deck.png", json!({"all": true}));
+    let jxl = export("deck.jxl", json!({"all": true}));
+    assert_eq!(jxl.len(), png.len(), "a file per slide");
+    for (jxl, png) in jxl.iter().zip(&png) {
+        assert_eq!(jxl_size(jxl), png_size(png));
+    }
+    let clear = export("clear.jxl", json!({"slide": 0, "transparentBackground": true}));
+    assert_eq!(jxl_size(&clear[0]), png_size(&png[0]));
+    assert_ne!(clear[0], jxl[0], "the background is left out");
+
+    let doc = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    (doc.slide_size.width, doc.slide_size.height) = (72.0, 72.0);
+    let tiny = dir.join("tiny.jxl");
+    let e = s.execute("file.export", &json!({"path": tiny.to_str().unwrap(), "all": true, "scale": 0.01})).unwrap_err();
+    assert!(e.to_string().contains("2 × 2 pixels"), "{e}");
+    assert!(std::fs::read_dir(&dir).unwrap().all(|f| !f.unwrap().file_name().to_string_lossy().starts_with("tiny")), "nothing is written");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The size in a bare JPEG XL codestream's header: after the signature, a bit for small sizes, then
+/// height, a three-bit aspect ratio (0: the width follows) and width, each least significant bit first.
+fn jxl_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes.strip_prefix(&[0xFF, 0x0A])?;
+    let mut bits = header.iter().flat_map(|byte| (0..8).map(move |i| u32::from(byte >> i & 1)));
+    let mut take = |n: u32| (0..n).try_fold(0, |v, i| Some(v | bits.next()? << i));
+    if take(1)? != 0 {
+        return None;
+    }
+    let side = |take: &mut dyn FnMut(u32) -> Option<u32>| {
+        let width = [9, 13, 18, 30][take(2)? as usize];
+        Some(take(width)? + 1)
+    };
+    let height = side(&mut take)?;
+    if take(3)? != 0 {
+        return None;
+    }
+    Some((side(&mut take)?, height))
 }
 
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
@@ -9185,7 +9240,7 @@ fn presentation_save_refuses_export_destinations_without_losing_unsaved_work() {
     let checkpoint = s.recovery_dir.as_ref().unwrap().join(format!("{}.deckcraft", st.uid));
     let checkpoint_bytes = std::fs::read(&checkpoint).unwrap();
     for command in ["file.save", "file.saveAs", "file.saveTemplate"] {
-        for extension in ["txt", "md", "rtf", "pdf", "gif", "png", "jpg", "jpeg"] {
+        for extension in ["txt", "md", "rtf", "pdf", "gif", "png", "jpg", "jpeg", "jxl"] {
             let destination = dir.join(format!("copy.{extension}"));
             std::fs::write(&destination, b"existing destination").unwrap();
             for explicit_format in [false, true] {

@@ -79,6 +79,16 @@ impl Image {
         }
         buf
     }
+    /// Lossless JPEG XL of this image, with its transparency. The file records no resolution.
+    pub fn to_jxl(&self) -> Result<Vec<u8>, String> {
+        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format};
+        let (width, height) = (self.width, self.height);
+        if width < 2 || height < 2 {
+            return Err(format!("a JPEG XL picture needs at least 2 × 2 pixels, and this one is {width} × {height}"));
+        }
+        let img = craft_image_codecs::Image::from_u8(width, height, ChannelLayout::Rgba, self.to_straight()).map_err(|e| e.to_string())?;
+        craft_image_codecs::encode(&img, Format::Jxl, &EncodeOptions::default()).map_err(|e| e.to_string())
+    }
     /// Pixel at (x, y) as straight RGBA.
     pub fn pixel(&self, x: u32, y: u32) -> [u8; 4] {
         let i = (y as usize * self.width as usize + x as usize) * 4;
