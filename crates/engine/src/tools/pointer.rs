@@ -220,11 +220,19 @@ impl Session {
         true
     }
 
-    /// Cancels an ordinary shape transform on Escape. Other tools keep their own key handling.
+    /// Cancels a shape transform or shape creation drag on Escape. Other tools keep their own key handling.
     pub(crate) fn cancel_shape_drag(&mut self) -> bool {
         if !matches!(
             self.tool.drag,
-            Some(Drag::Move { .. } | Drag::Resize { .. } | Drag::LineEnd { .. } | Drag::Rotate { .. } | Drag::Adjust { .. } | Drag::Warp { .. })
+            Some(
+                Drag::Move { .. }
+                    | Drag::Resize { .. }
+                    | Drag::LineEnd { .. }
+                    | Drag::Rotate { .. }
+                    | Drag::Adjust { .. }
+                    | Drag::Warp { .. }
+                    | Drag::Create { .. }
+            )
         ) {
             return false;
         }
