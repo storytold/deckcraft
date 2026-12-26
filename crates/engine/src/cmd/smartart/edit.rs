@@ -341,12 +341,13 @@ pub(super) fn set_picture(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// The answer of a command that regenerated a graphic's shapes: the group's id and its new children's ids.
-fn regenerated(s: &Session, gid: ShapeId) -> Value {
-    let kids: Vec<u32> = match s.doc().ok().and_then(|st| st.shape(gid).map(|g| g.kind.clone())) {
+fn regenerated(s: &Session, gid: ShapeId) -> Result<Value> {
+    let st = s.doc()?;
+    let kids: Vec<u32> = match st.shape(gid).map(|g| &g.kind) {
         Some(ShapeKind::Group { children, .. }) => children.iter().map(|c| c.id.0).collect(),
         _ => vec![],
     };
-    json!({"id": gid.0, "ids": kids})
+    Ok(json!({"id": gid.0, "ids": kids}))
 }
 
 pub(super) fn change_style(s: &mut Session, p: &Value) -> Result<Value> {
@@ -360,7 +361,7 @@ pub(super) fn change_style(s: &mut Session, p: &Value) -> Result<Value> {
         d.style = v;
         Ok(Value::Null)
     })?;
-    Ok(regenerated(s, gid))
+    regenerated(s, gid)
 }
 
 pub(super) fn change_colors(s: &mut Session, p: &Value) -> Result<Value> {
@@ -374,7 +375,7 @@ pub(super) fn change_colors(s: &mut Session, p: &Value) -> Result<Value> {
         d.colors = v;
         Ok(Value::Null)
     })?;
-    Ok(regenerated(s, gid))
+    regenerated(s, gid)
 }
 
 pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
@@ -390,5 +391,5 @@ pub(super) fn change_layout(s: &mut Session, p: &Value) -> Result<Value> {
         d.kind = kind;
         Ok(Value::Null)
     })?;
-    Ok(regenerated(s, gid))
+    regenerated(s, gid)
 }
