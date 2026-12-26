@@ -223,6 +223,15 @@ impl MediaHost {
         self.player.wait_loaded(key(id), std::time::Duration::from_secs(5))
     }
 
+    #[cfg(test)]
+    pub(crate) fn wait_for_video(&mut self, id: ShapeId) -> bool {
+        self.videos
+            .get_mut(&id)
+            .and_then(|video| video.feed.as_mut())
+            .and_then(|feed| feed.frame_at_blocking(0.0, std::time::Duration::from_secs(5)))
+            .is_some()
+    }
+
     pub fn owner(&self, id: ShapeId) -> Option<Owner> {
         self.owners.get(&id).map(|o| o.owner)
     }

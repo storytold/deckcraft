@@ -377,21 +377,8 @@ impl Renderer {
     /// group whose child coordinates scale the shape unevenly, the preset's rounded corners and
     /// other size-derived features stay as they would be on a plain shape of that size (#1083).
     fn scaled_geometry(&self, s: &Shape, m: Affine, depth: usize, w: f64, h: f64) -> Geometry {
-        let (tw, th, _) = self.text_space(m, depth, w, h);
-        if (tw, th) == (w, h) {
-            return shape_geometry(s, w, h);
-        }
-        let mut geo = shape_geometry(s, tw, th);
-        let k = |a: f64, b: f64| if b.abs() > 1e-12 { a / b } else { 1.0 };
-        let back = Affine::scale_non_uniform(k(w, tw), k(h, th));
-        for p in &mut geo.paths {
-            p.path.apply_affine(back);
-        }
-        geo.text_rect = back.transform_rect_bbox(geo.text_rect);
-        for p in &mut geo.sites {
-            *p = back * *p;
-        }
-        geo
+        let (_, relative) = self.line_space(m, depth);
+        super::geometry::scaled_geometry(s, relative, depth, w, h)
     }
 
     /// Whether `id` is in `skip`, looked up in a set built once per frame and slice.
@@ -782,12 +769,7 @@ impl Renderer {
                 // emphasis tint recolours it, as it does any shape's fill). A picture that sets
                 // neither a fill nor a style shows the fill its layout or master placeholder sets
                 // (#2068). A style fill alone, its own or inherited, stays undrawn.
-                let explicit = |sh: &deckcraft_model::Shape| sh.fill.as_ref().is_some_and(|f| !f.is_none());
-                let inherited = || {
-                    let (lp, mp) = resolve::parents(rctx, s);
-                    [lp, mp].into_iter().flatten().find(|p| p.fill.is_some() || p.style.is_some()).is_some_and(explicit)
-                };
-                if (explicit(s) || (s.fill.is_none() && s.style.is_none() && inherited()))
+                if paint::picture_draws_fill(rctx, s)
                     && let Some(fl) = &fill
                 {
                     self.fill_geometry(ctx, f, rctx, fl, fill_ph, geo, (w, h), m, pt_xy, &fade);

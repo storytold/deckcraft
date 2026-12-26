@@ -1,6 +1,6 @@
 use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::frames::{self, ShowFrameOptions};
-use super::media::{media_bar_height, media_bar_target, shapes_under_pointer};
+use super::media::{media_bar_height, media_bar_target};
 use super::presenter::{PresenterTimer, presenter_pass};
 use super::tool::{Out, ShowTool};
 use super::{Blank, PresenterStart, Show, ShowZoomInputs, SlideApp, bars, grid};
@@ -85,6 +85,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     let mut out = Out { keep: true, actions: vec![] };
     let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let grid_was_open = show.grid;
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
@@ -97,6 +98,17 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
     }
     if out.keep && with_window_intents(&ctx, false, |intents| intents.take(Intent::Cancel)) {
         out.keep &= run_command(&mut show, &doc, now, ShowCommands::Cancel, ShowWindow::Audience, &pass.zoom);
+    }
+    if grid_was_open && !show.grid {
+        // The grid has no audience tool passes. Seed from its live pointer, not the last
+        // pre-grid position, whether it closed by selection, shortcut or Escape.
+        show.hover_screen = pointer::frame(&ctx).pos.filter(|pos| show.view.rect.contains(*pos));
+        show.hover_at = show
+            .hover_screen
+            .map(|pos| show.view.to_doc(pos))
+            .filter(|at| at.x >= 0.0 && at.y >= 0.0 && at.x <= doc.slide_size.width && at.y <= doc.slide_size.height);
+        show.hover_view_reset = false;
+        show.seed_hover(&doc, now);
     }
     let wake = match (show.next_wake(&doc, &app.media, now), media_wake) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -189,7 +201,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     space.set_view(show.view);
                     pass.space = Some(space);
                     pass.view = Some(show.view);
-                    run_tool(ui, show, p, out, &pass);
+                    run_tool(ui, show, p, out, &pass, &app.media, &mut app.pending_urls);
                     advance(app, show, p.doc_uid, p.doc, p.now, out);
                     if !show.zoomed {
                         show.view.rect = pass.rect;
@@ -354,26 +366,29 @@ fn end_notice(ui: &mut Ui, rect: Rect) {
     });
 }
 
-fn run_tool(ui: &mut Ui, show: &mut Show, p: &PagePass<'_>, out: &mut Out, pass: &craft::ui::canvas::ToolPass) {
-    let at = pointer::frame(ui.ctx()).pos.filter(|at| pass.rect.contains(*at)).map(|at| show.view.to_doc(at));
-    let under = if !show.grid
-        && !show.pen
-        && !show.laser
-        && !show.ended
-        && show.blank.is_none()
-        && !show.zoomed
-        && !show.zoom_arm
-        && !ToolHost::controls_pressing(ui.ctx(), pass.id)
-    {
-        // PLAN: assumed shapes_under_pointer(show, doc, at: Point, now) -> Option<Under> (show-w4)
-        at.and_then(|at| shapes_under_pointer(show, p.doc, at, p.now))
-    } else {
-        None
-    };
+fn run_tool(
+    ui: &mut Ui,
+    show: &mut Show,
+    p: &PagePass<'_>,
+    out: &mut Out,
+    pass: &craft::ui::canvas::ToolPass,
+    media: &crate::media::MediaHost,
+    urls: &mut Vec<String>,
+) {
+    // The background's hover respects controls and overlays, unlike the raw pointer position.
+    // It cannot have an old active gesture, so following it must not cancel/spend the next press.
+    let hovering = matches!(pass.press.phase, craft::behavior::PressPhase::Hover)
+        && pointer::hovers(ui.ctx(), pass.id)
+        && !frames::covers_slide(&show.frames, media, p.doc, show.state.slide);
     let Some(space) = pass.space else { return };
     let reply = with_canvas_space(ui, space, |ui| {
-        ToolHost::new().enabled(out.keep && !show.grid).run(ui, pass, &mut ShowTool { show: &mut *show, doc: p.doc, under, out: &mut *out })
+        ToolHost::new().enabled(out.keep && !show.grid).run(
+            ui,
+            pass,
+            &mut ShowTool { show: &mut *show, doc: p.doc, under: None, hovering, out: &mut *out },
+        )
     });
+    urls.extend(reply.urls);
     if let Some(view) = reply.view {
         show.view = view;
     }

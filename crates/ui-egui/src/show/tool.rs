@@ -34,6 +34,8 @@ pub(crate) struct ShowTool<'a> {
     pub doc: &'a Arc<Presentation>,
     /// This pass's animated hit targets, also used by the pointer cursor.
     pub under: Option<Under>,
+    /// The canvas background owns the pointer's hover, not a covering control or held gesture.
+    pub hovering: bool,
     /// Actions the page applies after pointer dispatch.
     pub out: &'a mut Out,
 }
@@ -130,10 +132,44 @@ impl CanvasTool for ShowTool<'_> {
                 }
             }
         }
+        // Seed the landing at the previous screen position, before processing this frame's
+        // movement. Wheel navigation can change the slide before Show::apply runs.
+        if self.show.hover_view_reset {
+            self.show.hover_at = self.show.hover_screen.map(|p| self.show.view.to_doc(p)).filter(|at| self.slide_point(*at));
+            self.show.hover_view_reset = false;
+            self.show.seed_hover(self.doc, now);
+        } else if self.show.hover_slide != self.show.state.slide {
+            self.show.seed_hover(self.doc, now);
+        }
+        self.show.hover_screen = cx.pointer.filter(|p| cx.rect.contains(p.pos)).map(|p| p.pos);
+        self.show.hover_at = self.show.hover_screen.map(|p| self.show.view.to_doc(p)).filter(|at| self.slide_point(*at));
         if let Some(pointer) = cx.pointer {
             self.hit(&pointer, cx);
         } else {
             self.under = None;
+        }
+        // Occupancy is independent of permission: a held gesture, covering mode/control or
+        // transition must not manufacture an exit followed by another entry.
+        let target = self.show.hover_at.and_then(|at| {
+            if let Some(under) = &self.under { under.hover } else { shapes_under_pointer(self.show, self.doc, at, now).and_then(|under| under.hover) }
+        });
+        // Wheel navigation mutates ShowState before the page installs its incoming transition.
+        // Record occupancy, but never dispatch against that not-yet-presented landing.
+        let navigating = self.out.actions.iter().any(|action| matches!(action, ShowAction::Slide(_) | ShowAction::End | ShowAction::Exit));
+        let eligible = self.hovering && self.on_slide() && self.show.trans.is_none() && !navigating;
+        if self.show.hover_entry(target, eligible && cx.pointer_moved())
+            && let Some(target) = target
+        {
+            match self.show.follow_hover(self.doc, target) {
+                LinkJump::Show(action) => {
+                    self.out.actions.push(action);
+                    self.under = None;
+                }
+                LinkJump::Open(url) => cx.open_url(url),
+                LinkJump::Exit => self.out.keep = false,
+                LinkJump::None => {}
+            }
+            cx.request_repaint();
         }
         if self.show.hold.is_none() && (self.show.state.playing || self.show.state.trigger_playing() || self.show.trans.is_some()) {
             cx.request_repaint();

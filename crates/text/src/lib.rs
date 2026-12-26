@@ -81,6 +81,9 @@ pub struct LineInfo {
     /// Visual box (left, right) of each character start..end. Characters inside a grapheme have
     /// empty boxes; a ligature's characters share its width (GDEF ligature carets).
     pub edges: Vec<(f64, f64)>,
+    /// Paragraph character index of the shaping-cluster head for each character start..end.
+    /// The head's glyph run paints the entire cluster, even across paint-only style changes.
+    pub cluster_heads: Vec<usize>,
     /// Whether a caret may stand before each character start..end (grapheme boundaries).
     pub boundary: Vec<bool>,
     /// Visual extent (left, right) of the line's text.
