@@ -204,8 +204,8 @@ const PICTURE_SCALE: f64 = 2.0;
 /// The most pixels that picture has; a larger selection is drawn at fewer pixels per point.
 const PICTURE_PIXELS: f64 = 16_000_000.0;
 
-/// Adds `png` to a copy's `reply` when `{picture: true}` asked for it: the copied shapes as a
-/// base64 PNG, for programs that paste pictures. Copied text and copied slides have none, and
+/// Adds `png` to a copy's `reply` when `{picture: true}` asked for it: the copied shapes or the
+/// first copied slide as a base64 PNG, for programs that paste pictures. Copied text has none, and
 /// what can't be drawn leaves the reply as it was.
 fn with_picture(s: &Session, p: &Value, cmd: &str, caret: bool, mut reply: Value) -> Value {
     if !caret
@@ -217,10 +217,18 @@ fn with_picture(s: &Session, p: &Value, cmd: &str, caret: bool, mut reply: Value
     reply
 }
 
-/// The PNG of the shapes just copied, as Paste Special › Picture draws them. Drawn from the
-/// clipboard, so a cut's picture shows what it removed. A selection too large for
-/// [`PICTURE_PIXELS`] or the renderer's longest side is drawn smaller, never cropped.
+/// The PNG of what was just copied: its shapes as Paste Special › Picture draws them, or its
+/// first slide. Drawn from the clipboard, so a cut's picture shows what it removed. Shapes too
+/// large for [`PICTURE_PIXELS`] or the renderer's longest side are drawn smaller, never cropped.
 fn copied_png(s: &Session, cmd: &str) -> Option<Vec<u8>> {
+    if let Some(slide) = s.clipboard.slides.first() {
+        let mut doc = (*s.active()?.doc).clone();
+        let media = bring_media(cmd, &mut doc, &s.clipboard.media).ok()?;
+        let mut slide = slide.clone();
+        crate::media_refs::visit_mut::slide(&mut slide, &mut remap_media(&media));
+        doc.slides.push(Arc::new(slide));
+        return Some(super::file::render_png(&doc, doc.slides.len() - 1, PICTURE_SCALE, false).0);
+    }
     let xs: Vec<deckcraft_geom::Xfrm> = s.clipboard.shapes.iter().filter_map(|x| x.xfrm).collect();
     let b = super::arrange::union_bounds(&xs)?.inflate(8.0, 8.0);
     let (w, h) = (b.width().max(1.0), b.height().max(1.0));

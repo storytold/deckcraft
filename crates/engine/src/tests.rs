@@ -460,6 +460,8 @@ fn copy_and_cut_answer_with_a_picture_of_the_copied_shapes() {
     assert!(wide.0 > one.0 && wide.1 == one.1, "{one:?} {wide:?}");
     s.execute("edit.select", &json!({"ids": [small]})).unwrap();
     assert_eq!(size(&s.execute("edit.cut", &json!({"picture": true})).unwrap()), one, "a cut draws what it removed");
+    let slide = size(&s.execute("edit.copy", &json!({"scope": "slides", "picture": true})).unwrap());
+    assert!(wide.0 < slide.0 && wide.1 < slide.1, "a copied slide is drawn whole: {wide:?} {slide:?}");
 
     let title = s.doc().unwrap().current_slide().unwrap().shapes[0].id.0;
     s.execute("text.edit", &json!({"id": title})).unwrap();

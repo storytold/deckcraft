@@ -918,8 +918,8 @@ fn copied_shapes_are_offered_as_a_picture_and_still_paste_as_shapes() {
     assert_eq!(pictures(&harness), 1, "another program's picture is pasted as a picture");
 }
 
-/// A copied slide with no title offers other programs nothing, so the picture of shapes copied
-/// before it stays on the clipboard. A paste still pastes the slide: before, it pasted that picture.
+/// A copied slide goes to other programs as its picture, also when it has no title to offer as
+/// text. A paste inside DeckCraft still pastes the slide, not that picture.
 #[test]
 fn a_slide_copied_after_shapes_is_what_a_paste_brings_back() {
     let mut harness = crate::test_harness::harness(Session::with_new(), Services::default());
@@ -930,7 +930,10 @@ fn a_slide_copied_after_shapes_is_what_a_paste_brings_back() {
     let ctx = harness.ctx.clone();
     let reply = harness.state_mut().run("edit.copy", json!({"scope": "slides", "picture": true})).unwrap();
     assert_eq!(reply["text"], "", "an untitled slide");
+    let shapes_png = ClipboardHandle::of(&ctx).read(&["image/png"]).unwrap().expect("the shapes' picture").data;
     harness.state_mut().offer_clipboard(&ctx, &reply);
+    let slide_png = ClipboardHandle::of(&ctx).read(&["image/png"]).unwrap().expect("the slide's picture").data;
+    assert!(slide_png.starts_with(b"\x89PNG\r\n\x1a\n") && slide_png != shapes_png, "the slide's picture replaced the shapes'");
     let counts = |h: &egui_kittest::Harness<'_, SlideApp>| {
         let doc = &h.state().session.active().unwrap().doc;
         (doc.slides.len(), doc.slides[0].shapes.len())
@@ -938,7 +941,7 @@ fn a_slide_copied_after_shapes_is_what_a_paste_brings_back() {
     let (slides, shapes) = counts(&harness);
     harness.event(egui::Event::PasteImage(Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::RED))));
     harness.run_steps(2);
-    assert_eq!(counts(&harness), (slides + 1, shapes), "the slide is pasted, not the earlier shapes' picture");
+    assert_eq!(counts(&harness), (slides + 1, shapes), "the slide is pasted, not a picture");
 }
 
 /// Where the host kept only the picture of copied shapes, Paste Text Only still pastes their text.
