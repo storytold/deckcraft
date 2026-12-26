@@ -3,6 +3,7 @@ name = "deckcraft-model"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+homepage.workspace = true
 description = "DeckCraft document model: presentations, masters, layouts, slides, shapes, text, themes, transitions, animations"
 
 [lints]
