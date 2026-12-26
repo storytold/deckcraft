@@ -4,6 +4,9 @@ use super::{
     Align, AutoFit, ColorRef, ColorTransform, Diagram, DiagramNode, Effects, Fill, Geom, Gradient, GradientShape, GradientStop, Line, MAX_LEVEL,
     Paragraph, SchemeSlot, Shadow, Shape, ShapeStyle, TextBody, Xfrm,
 };
+use deckcraft_geom::Affine;
+use deckcraft_model::RunProps;
+use deckcraft_model::text::RunKind;
 
 fn slot(i: usize) -> SchemeSlot {
     [SchemeSlot::Accent1, SchemeSlot::Accent2, SchemeSlot::Accent3, SchemeSlot::Accent4, SchemeSlot::Accent5, SchemeSlot::Accent6][i % 6]
@@ -194,50 +197,327 @@ pub fn layout(d: &Diagram, area: Xfrm) -> Vec<Shape> {
     layout_items(d, area).into_iter().map(|(s, _)| s).collect()
 }
 
-/// Lay out `d`, painted with its style and colours, each shape with the nodes it shows; text is
-/// shrunk per shape so its longest word fits on a line.
+/// Lay out `d`, painted with its style and colours, each shape with the nodes it shows. All the
+/// text of a graphic is sized alike, as PowerPoint does: the one scale that lets every shape's
+/// longest word fit on a line, or the size the user set (`Diagram::font_size`) for every node.
+/// Text that still overflows down a shape is fitted on the slide by [`share_shrink`], again at
+/// one scale for every shape.
 pub(super) fn layout_items(d: &Diagram, area: Xfrm) -> Vec<Item> {
     let mut v = layout_raw(d, area);
+    let scale = v.iter().map(|(sh, _)| word_scale(sh, 1.0, &OWN_SIZE)).fold(1.0_f64, f64::min);
     for (sh, _) in &mut v {
-        fit_words(sh);
+        // A set size replaces the automatic one outright: the long word's scale would otherwise
+        // still narrow the bullets' indents.
+        match d.font_size.filter(|z| z.is_finite() && *z > 0.0) {
+            Some(size) => set_size(sh, size.clamp(1.0, 4000.0)),
+            None => apply_scale(sh, scale),
+        }
+        if let Some(c) = &d.text_color {
+            set_color(sh, c);
+        }
+        if let Some(o) = &d.text_style {
+            set_props(sh, o);
+        }
     }
     v
+}
+
+/// The text of `sh` laid out as the renderer draws it (None: no text or no box): in the box the
+/// shape has on the slide, its own size stretched by `scale`, what the groups above it make of its
+/// width and height ([`each_shape`]).
+pub(super) fn laid_out(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, scale: (f64, f64)) -> Option<deckcraft_text::TextLayout> {
+    let body = sh.text.as_ref()?;
+    let x = sh.xfrm?;
+    let rect = deckcraft_render::shape_geometry(sh, x.w * scale.0, x.h * scale.1).text_rect;
+    let opts = deckcraft_text::Opts { rect, fields: &deckcraft_text::NoFields, prompt_color: None, no_shrink: false };
+    Some(deckcraft_text::layout(ctx, sh, body, &opts))
+}
+
+/// The font scale and line reduction shrink-on-overflow gives the text of `sh` (None: it does not shrink).
+pub(super) fn fitted(ctx: &deckcraft_model::resolve::Ctx<'_>, sh: &Shape, scale: (f64, f64)) -> Option<(f64, f64)> {
+    sh.text.as_ref().filter(|b| matches!(b.body.autofit, Some(AutoFit::Shrink { .. })))?;
+    let l = laid_out(ctx, sh, scale)?;
+    Some((l.font_scale, l.line_reduction))
+}
+
+/// One shrink-on-overflow scale for every shape of an automatically sized graphic, as PowerPoint
+/// sizes SmartArt text alike: the smallest scale any shape's text needs to fit its box, across or
+/// down (a node of many lines as much as a long word), saved on every shape. A saved scale is
+/// drawn as it is, so no shape shrinks on its own. A set size (`AutoFit::None`) is left alone.
+///
+/// The shapes of nested groups count like the others (an imported drawing may group a node's
+/// shapes), each measured in the box it has on the slide.
+///
+/// `space` is the transform the shapes are drawn under: their group's, with every group above it
+/// ([`child_space`]).
+pub(super) fn share_shrink(ctx: &deckcraft_model::resolve::Ctx<'_>, shapes: &mut [Shape], space: Affine) {
+    // The tightest fit down a box, and the rule layout_items applies at generation, against the
+    // displayed widths: a word an edit made too long for its line breaks mid-word without
+    // overflowing down, so it shrinks every node. A run with no size of its own is measured at the
+    // size it inherits, as the text layout draws it.
+    let mut fit: Option<(f64, f64)> = None;
+    let mut words = 1.0_f64;
+    each_shape(shapes, space, 0, &mut |sh, k| {
+        let Some(f) = fitted(ctx, sh, k) else { return };
+        if fit.is_none_or(|best| f.0 < best.0) {
+            fit = Some(f);
+        }
+        words = words.min(word_scale(sh, k.0, &|p, r| deckcraft_model::resolve::run(ctx, sh, p, &r.props).size));
+    });
+    let Some((fit, reduction)) = fit else { return };
+    let scale = fit.min(words);
+    if scale >= 1.0 {
+        return;
+    }
+    each_shape_mut(shapes, 0, &mut |sh| {
+        if let Some(t) = sh.text.as_mut()
+            && let Some(AutoFit::Shrink { font_scale, line_reduction }) = &mut t.body.autofit
+        {
+            (*font_scale, *line_reduction) = (Some(scale), reduction);
+        }
+    });
+}
+
+/// How deep the groups of a graphic's drawing are followed.
+const MAX_DEPTH: usize = 64;
+
+/// The transform group `g`, itself drawn under `parent`, draws its children under, as the renderer
+/// composes it: its box over its child space, with its rotation and flips.
+fn inside(parent: Affine, g: &Shape) -> Affine {
+    match (&g.kind, g.xfrm) {
+        (super::ShapeKind::Group { child, .. }, Some(x)) => {
+            parent * deckcraft_geom::group_child_affine(&x, deckcraft_geom::Rect::new(child.x, child.y, child.x + child.w, child.y + child.h))
+        }
+        _ => parent,
+    }
+}
+
+/// Every shape under `shapes`, those of nested groups too, with the stretch its text box has on
+/// the slide along its width and height. `parent` is the transform `shapes` are drawn under; the
+/// stretch is what the renderer takes from the shape's composed transform
+/// (`deckcraft_render::text_scale`), so a rotation between a scaled group and the shape counts.
+pub(super) fn each_shape(shapes: &[Shape], parent: Affine, depth: usize, f: &mut impl FnMut(&Shape, (f64, f64))) {
+    for sh in shapes {
+        f(sh, deckcraft_render::text_scale(sh.xfrm.map_or(parent, |x| parent * x.affine())));
+        if matches!(sh.kind, super::ShapeKind::Group { .. }) && depth < MAX_DEPTH {
+            each_shape(sh.children(), inside(parent, sh), depth + 1, f);
+        }
+    }
+}
+
+/// The transform shape `id` is drawn under: every group above it composed (the identity for a
+/// shape of the slide itself, and where `id` is not under `shapes`). A graphic inside an ordinary
+/// group is drawn at that group's scale and turn.
+pub(super) fn transform_above(shapes: &[Shape], id: super::ShapeId) -> Affine {
+    fn find(shapes: &[Shape], parent: Affine, id: super::ShapeId, depth: usize) -> Option<Affine> {
+        shapes.iter().find_map(|sh| {
+            if sh.id == id {
+                Some(parent)
+            } else if depth < MAX_DEPTH {
+                find(sh.children(), inside(parent, sh), id, depth + 1)
+            } else {
+                None
+            }
+        })
+    }
+    find(shapes, Affine::IDENTITY, id, 0).unwrap_or(Affine::IDENTITY)
+}
+
+/// The transform the children of group `id` are drawn under ([`transform_above`] with the group's own).
+pub(super) fn child_space(shapes: &[Shape], id: super::ShapeId) -> Affine {
+    let above = transform_above(shapes, id);
+    deckcraft_model::find_shape(shapes, id).map_or(above, |g| inside(above, g))
+}
+
+/// Every shape under `shapes`, those of nested groups too, to change.
+pub(super) fn each_shape_mut(shapes: &mut [Shape], depth: usize, f: &mut impl FnMut(&mut Shape)) {
+    for sh in shapes {
+        f(sh);
+        if let super::ShapeKind::Group { children, .. } = &mut sh.kind
+            && depth < MAX_DEPTH
+        {
+            each_shape_mut(children, depth + 1, f);
+        }
+    }
+}
+
+/// Every run of the shape's text at `size`; a fixed size turns shrink-on-overflow off, so no node
+/// is fitted to a size of its own.
+pub(super) fn set_size(sh: &mut Shape, size: f64) {
+    let Some(body) = &mut sh.text else { return };
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            r.props.size = Some(size);
+        }
+        p.end_props.size = Some(size);
+    }
+    body.body.autofit = Some(AutoFit::None);
+}
+
+pub(super) fn set_color(sh: &mut Shape, c: &ColorRef) {
+    let Some(body) = &mut sh.text else { return };
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            r.props.fill = Some(Fill::solid(c.clone()));
+        }
+        p.end_props.fill = Some(Fill::solid(c.clone()));
+    }
+}
+
+/// Every run of the shape's text without a colour of its own: none on the runs and end marks, and none the
+/// paragraphs or the body's own list levels give them by default, so the text shows the style's colour.
+pub(super) fn unset_color(sh: &mut Shape) {
+    let Some(body) = &mut sh.text else { return };
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            r.props.fill = None;
+        }
+        p.def_props.fill = None;
+        p.end_props.fill = None;
+    }
+    for l in body.list_style.levels.iter_mut().flatten() {
+        l.run.fill = None;
+    }
+}
+
+/// Whether [`unset_color`] would change the shape's text.
+pub(super) fn has_color(sh: &Shape) -> bool {
+    sh.text.as_ref().is_some_and(|body| {
+        body.paragraphs.iter().any(|p| p.def_props.fill.is_some() || p.end_props.fill.is_some() || p.runs.iter().any(|r| r.props.fill.is_some()))
+            || body.list_style.levels.iter().flatten().any(|l| l.run.fill.is_some())
+    })
+}
+
+/// The text colours the style gives generated graphic `d` (its text synced, no colour set) put back on `kids`, its
+/// shapes in layout order: the layout paints each paragraph's text for its shape's fill, so Automatic is that colour
+/// and not none. Whether any colour changed; `None`, touching nothing, where the shapes no longer match the layout
+/// paragraph for paragraph.
+pub(super) fn restore_colors(d: &Diagram, area: Xfrm, kids: &mut [Shape]) -> Option<bool> {
+    let fresh = layout_raw(d, area);
+    let matches = |kid: &Shape, raw: &Shape| match (&kid.text, &raw.text) {
+        (Some(kt), Some(rt)) => kt.paragraphs.len() == rt.paragraphs.len(),
+        (None, None) => true,
+        _ => false,
+    };
+    if fresh.len() != kids.len() || !kids.iter().zip(&fresh).all(|(kid, (raw, _))| matches(kid, raw)) {
+        return None;
+    }
+    let mut changed = false;
+    let mut put = |at: &mut Option<Fill>, fill: &Option<Fill>| {
+        if at != fill {
+            *at = fill.clone();
+            changed = true;
+        }
+    };
+    for (kid, (raw, _)) in kids.iter_mut().zip(&fresh) {
+        let (Some(kt), Some(rt)) = (&mut kid.text, &raw.text) else { continue };
+        for (kp, rp) in kt.paragraphs.iter_mut().zip(&rt.paragraphs) {
+            let fill = rp.runs.first().map_or(&rp.end_props.fill, |r| &r.props.fill);
+            for r in &mut kp.runs {
+                put(&mut r.props.fill, fill);
+            }
+            put(&mut kp.end_props.fill, &rp.end_props.fill);
+        }
+    }
+    Some(changed)
+}
+
+/// The Font dialog's settings (`Diagram::text_style`) on every run of the shape's text: only the properties `o` sets.
+pub(super) fn set_props(sh: &mut Shape, o: &RunProps) {
+    let Some(body) = &mut sh.text else { return };
+    let put = |r: &mut RunProps| {
+        if o.font.is_some() {
+            r.font = o.font.clone();
+        }
+        r.bold = o.bold.or(r.bold);
+        r.italic = o.italic.or(r.italic);
+        if o.underline.is_some() {
+            r.underline = o.underline.clone();
+        }
+        r.strike = o.strike.or(r.strike);
+        r.baseline = o.baseline.or(r.baseline);
+        r.caps = o.caps.or(r.caps);
+        r.spacing = o.spacing.or(r.spacing);
+    };
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            put(&mut r.props);
+        }
+        put(&mut p.end_props);
+    }
+}
+
+/// Clear All Formatting on the shape's text: every run property but the language and the link, as `format.clear` does
+/// on text.
+pub(super) fn clear_props(sh: &mut Shape) {
+    let Some(body) = &mut sh.text else { return };
+    let clear = |r: &mut RunProps| *r = RunProps { lang: r.lang.take(), link: r.link.take(), ..Default::default() };
+    for p in &mut body.paragraphs {
+        for r in &mut p.runs {
+            clear(&mut r.props);
+        }
+        clear(&mut p.end_props);
+    }
 }
 
 /// Rough advance of a character as a fraction of the font size (a sans text face).
 const CHAR_W: f64 = 0.6;
 
+/// A run's own size: what [`word_scale`] measures a generated shape with, whose runs all carry one.
+const OWN_SIZE: fn(&Paragraph, &deckcraft_model::text::Run) -> Option<f64> = |_, r| r.props.size;
+
 /// Smallest font scale shrinking to fit goes to.
 pub(super) const MIN_SCALE: f64 = 0.25;
 
-/// Shrink the shape's text (all paragraphs together, as PowerPoint's per-shape font size does) so
-/// no word is wider than its line and would break mid-word. Overflow in height is left to the
-/// body's shrink-on-overflow autofit.
-fn fit_words(sh: &mut Shape) {
-    let Some(w) = sh.xfrm.map(|x| x.w) else { return };
+/// The scale (`MIN_SCALE..=1`) at which no word of the shape's text is wider than its line and
+/// would break mid-word. Overflow in height is left to the body's shrink-on-overflow autofit.
+/// `size_of` gives a run's size in points (None: the 18 pt default).
+fn word_scale(sh: &Shape, stretch: f64, size_of: &dyn Fn(&Paragraph, &deckcraft_model::text::Run) -> Option<f64>) -> f64 {
+    let Some(w) = sh.xfrm.map(|x| x.w * stretch) else { return 1.0 };
     // Round shapes keep their text in the inscribed rectangle (about 71% of the width).
     let text_w = match sh.geom.preset_name() {
         Some("ellipse" | "gear6" | "gear9") => w * 0.71,
         _ => w,
     };
-    let Some(body) = &mut sh.text else { return };
+    let Some(body) = &sh.text else { return 1.0 };
     let avail = text_w - body.body.inset_l.unwrap_or(7.2) - body.body.inset_r.unwrap_or(7.2);
     let mut scale: f64 = 1.0;
     for p in &body.paragraphs {
         let line = avail - p.props.margin_left.unwrap_or(0.0).max(0.0);
+        // A word split across runs by formatting is one word: sum its fragments' widths, and end
+        // it only at whitespace or a line break.
+        let mut word = 0.0;
+        let mut fit = |word: &mut f64| {
+            if *word > 0.0 {
+                scale = scale.min(line.max(0.0) / *word);
+            }
+            *word = 0.0;
+        };
         for r in &p.runs {
-            let size = r.props.size.unwrap_or(18.0);
-            let word = r.text.split_whitespace().map(|t| t.chars().count()).max().unwrap_or(0) as f64;
-            let need = word * size * CHAR_W;
-            if need > 0.0 {
-                scale = scale.min(line.max(0.0) / need);
+            if matches!(r.kind, RunKind::Break) {
+                fit(&mut word);
+                continue;
+            }
+            let size = size_of(p, r).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(18.0);
+            for c in r.text.chars() {
+                if c.is_whitespace() {
+                    fit(&mut word);
+                } else {
+                    word += size * CHAR_W;
+                }
             }
         }
+        fit(&mut word);
     }
-    let scale = scale.max(MIN_SCALE);
+    scale.max(MIN_SCALE)
+}
+
+/// Shrink the shape's text (all paragraphs together, as PowerPoint's per-shape font size does).
+fn apply_scale(sh: &mut Shape, scale: f64) {
     if scale >= 0.999 {
         return;
     }
+    let Some(body) = &mut sh.text else { return };
     let shrink = |v: &mut Option<f64>| {
         if let Some(x) = v {
             *x = (*x * scale * 2.0).floor() / 2.0;
@@ -264,4 +544,30 @@ pub(super) fn picture_shape(d: &Diagram, preset: &str, x: Xfrm, i: usize, node: 
         sh.line = Some(Line::solid(ColorRef::scheme(SchemeSlot::Lt1), 1.5));
     }
     sh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use deckcraft_model::text::Run;
+
+    fn shape(runs: Vec<Run>) -> Shape {
+        let mut sh = Shape { xfrm: Some(Xfrm::new(0.0, 0.0, 100.0, 40.0)), ..Default::default() };
+        sh.text = Some(TextBody { paragraphs: vec![Paragraph { runs, ..Default::default() }], ..Default::default() });
+        sh
+    }
+
+    #[test]
+    fn a_word_split_across_runs_is_measured_whole() {
+        let run = |t: &str| Run::new(t);
+        // 10 characters at 18 pt need 108 pt; the line is 100 - 14.4 = 85.6 pt. Each half (54 pt) fits.
+        let whole = word_scale(&shape(vec![run("Internatio")]), 1.0, &OWN_SIZE);
+        assert!(whole < 1.0);
+        let split = word_scale(&shape(vec![run("Inter"), run("natio")]), 1.0, &OWN_SIZE);
+        assert!((split - whole).abs() < 1e-9, "{split} vs {whole}");
+        // A space or a line break between the fragments ends the word.
+        assert_eq!(word_scale(&shape(vec![run("Inter "), run("natio")]), 1.0, &OWN_SIZE), 1.0);
+        let brk = Run { kind: RunKind::Break, ..Run::new("") };
+        assert_eq!(word_scale(&shape(vec![run("Inter"), brk, run("natio")]), 1.0, &OWN_SIZE), 1.0);
+    }
 }
