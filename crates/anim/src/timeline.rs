@@ -426,11 +426,17 @@ impl Timeline {
         for (i, s) in self.main.iter().enumerate() {
             let end_ms = before_ms + s.duration_ms;
             if time < end_ms / 1000.0 || (time == 0.0 && i == 0) {
-                // At a scheduled millisecond, subtract earlier steps before converting to
-                // seconds. Between milliseconds keep the caller's full playback precision.
+                // Subtraction can round a time just before an effect ends onto the end.
+                // Keep it on the same side of the nearest scheduled millisecond on both clocks.
                 let ms = (time * 1000.0).round();
-                let local = if time == ms / 1000.0 { (ms - before_ms) / 1000.0 } else { time - before_ms / 1000.0 };
-                return (i, local);
+                let boundary = (ms - before_ms) / 1000.0;
+                let local = time - before_ms / 1000.0;
+                let t = match time.total_cmp(&(ms / 1000.0)) {
+                    std::cmp::Ordering::Less => local.min(boundary.next_down()),
+                    std::cmp::Ordering::Equal => boundary,
+                    std::cmp::Ordering::Greater => local.max(boundary.next_up()),
+                };
+                return (i, t);
             }
             before_ms = end_ms;
         }
@@ -748,6 +754,23 @@ mod tests {
         let longer = Timeline::new(&slide, 960.0, 540.0);
         assert_eq!(longer.locate(0.120), (1, 0.070));
         assert!(!longer.state_at(ShapeId(2), None, 0.120).visible);
+    }
+
+    #[test]
+    fn play_all_hides_at_the_boundary_and_never_early() {
+        let fade = Animation { shape: ShapeId(1), class: AnimClass::Entrance, effect: "fade".into(), duration_ms: 10, ..Default::default() };
+        let second = Animation { shape: ShapeId(2), ..fade.clone() };
+        let hide = Animation { shape: ShapeId(3), duration_ms: 150, after: Some("hide".into()), ..fade.clone() };
+        let longer = Animation { shape: ShapeId(4), duration_ms: 200, start: AnimStart::WithPrevious, ..fade.clone() };
+        let slide = Slide { animations: vec![fade, second, hide, longer], ..Default::default() };
+        let timeline = Timeline::new(&slide, 960.0, 540.0);
+        let end = 0.170_f64;
+        assert!(timeline.state_at(ShapeId(3), None, end.next_down()).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end).visible);
+        assert!(!timeline.state_at(ShapeId(3), None, end.next_up()).visible);
+        assert!(timeline.locate(end.next_down()).1 < 0.150);
+        assert_eq!(timeline.locate(end), (2, 0.150));
+        assert!(timeline.locate(end.next_up()).1 > 0.150);
     }
 
     #[test]
