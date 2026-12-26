@@ -19,8 +19,10 @@ mod render;
 mod ui;
 mod zoom;
 
-pub(crate) use presenter::format_elapsed;
+pub(crate) use presenter::{DisplayMove, MAX_DISPLAY_WAIT_FRAMES, SavedEditor, audience_target_pos, choose_displays, format_elapsed, same_monitor};
 use presenter::{NOTES_DEFAULT, PresenterTimer};
+#[cfg(test)]
+pub(crate) use presenter::{PRESENTER_SIZE, monitor_rect_pts, presenter_window_rect};
 pub(crate) use ui::ui;
 
 /// Playback state shared by the audience and presenter windows.
@@ -33,6 +35,12 @@ pub struct Show {
     pub(crate) presenter_start: PresenterStart,
     /// Native presenter identity for capture requests while its body is open.
     pub(crate) presenter_viewport: Option<egui::ViewportId>,
+    /// Dual-display placement chosen when the show started.
+    pub(crate) presenter_plan: Option<presenter::DisplayPlan>,
+    /// Whether the presenter viewport's monitor placement was verified once after opening.
+    pub(crate) presenter_placed: bool,
+    /// Progress of moving the root window to the audience display before entering full screen.
+    pub(crate) display_move: DisplayMove,
     remote_images: crate::presenter::DeltaCache,
     /// A control-requested logical time; wall-clock wakeups cannot advance it.
     hold: Option<f64>,
@@ -208,6 +216,9 @@ impl Show {
             next_preview: None,
             presenter_start: if presenter { PresenterStart::Forced } else { PresenterStart::Off },
             presenter_viewport: None,
+            presenter_plan: None,
+            presenter_placed: false,
+            display_move: DisplayMove::Pending,
             remote_images: Default::default(),
             hold: None,
             instance: 0,
@@ -763,9 +774,16 @@ impl Show {
 }
 
 impl Show {
+    /// Whether this show should split audience and presenter windows across two displays.
+    pub(crate) fn wants_dual_display(&self, doc: &Presentation, remote: bool) -> bool {
+        self.presenter_start != PresenterStart::Off && !remote && show_fills_screen(self.reading, &doc.show.show_type)
+    }
+
     /// The shell page kind for this show.
     pub(crate) fn page_kind(&self, doc: &Presentation, remote: bool) -> craft::ui::shell::PageKind {
-        if show_fills_screen(self.reading, &doc.show.show_type) && !(self.presenter_start != PresenterStart::Off && remote) {
+        if matches!(self.display_move, DisplayMove::Moving { .. }) {
+            craft::ui::shell::PageKind::Window
+        } else if show_fills_screen(self.reading, &doc.show.show_type) && !(self.presenter_start != PresenterStart::Off && remote) {
             craft::ui::shell::PageKind::Presentation
         } else {
             craft::ui::shell::PageKind::Window

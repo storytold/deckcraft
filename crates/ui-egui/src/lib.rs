@@ -231,6 +231,8 @@ pub struct SlideApp {
     pub(crate) hide_about_community_link: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
+    /// Editor window geometry to restore after exiting a dual-display show.
+    editor_restore: Option<show::SavedEditor>,
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.

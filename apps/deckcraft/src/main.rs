@@ -433,11 +433,8 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let ctx = &cc.egui_ctx;
             let _ = context.set(ctx.clone());
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+            // List connected monitors on every desktop platform so dual-display Presenter View can place windows.
             let window_system = embed::listed_monitors(cc);
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
-            // PLAN: plan error: SystemWindows is craft::window::system::SystemWindows, supplied by AppSpec, not craft::ui::runtime::SystemWindows.
-            let window_system = spec.window_system;
             let appearance_wake = wake.clone();
             let install = InstallSpec::new(spec.shell_info, window_system)
                 .placement(spec.placement)

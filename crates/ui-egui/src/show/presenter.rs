@@ -2,12 +2,14 @@ use super::commands::{ShowCommands, ShowWindow, run_command};
 use super::{Presentation, Show, ShowZoomInputs, Ui};
 use crate::presenter::{Command, Preview, Snapshot, SnapshotDelta};
 use crate::presenter_view::{NextPic, PresenterModel, PreviewPic, presenter_body, slide_aspect};
+use craft::behavior::Monitor;
 use craft::behavior::kurbo::{Point, Rect, Size};
 use craft::i18n::Word;
 use craft::ui::contract::{Politeness, Show as _};
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
 use craft::ui::runtime::commands::{CommandRef, CommandSet as _};
 use craft::ui::runtime::env::Env;
+use craft::ui::runtime::windows::{WindowAction, WindowHost};
 use craft::ui::shell::{ViewportWindow, ViewportWindowKind};
 use craft::web_host::link::{LinkError, LinkState, WindowLink};
 use deckcraft_render::RenderOpts;
@@ -78,6 +80,75 @@ pub(crate) fn format_elapsed(secs: f64) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, (s / 60) % 60, s % 60)
 }
 
+/// Maximum passes to wait for the OS to report a window move before falling back.
+pub(crate) const MAX_DISPLAY_WAIT_FRAMES: u8 = 12;
+
+/// Default Presenter View window size in logical points.
+pub(crate) const PRESENTER_SIZE: egui::Vec2 = egui::vec2(1100.0, 700.0);
+
+/// Distinct displays chosen for a dual-display presentation.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct DisplayPlan {
+    pub(crate) audience: Monitor,
+    pub(crate) presenter: Monitor,
+}
+
+/// Root window geometry saved before moving the show to another display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SavedEditor {
+    pub(crate) outer: egui::Rect,
+    pub(crate) inner_size: egui::Vec2,
+    pub(crate) maximized: bool,
+    pub(crate) sent: bool,
+    pub(crate) wait_frames: u8,
+}
+
+/// Progress of moving the root window onto the audience display before entering full screen.
+#[derive(Clone, Debug)]
+pub(crate) enum DisplayMove {
+    Pending,
+    Moving { target: Monitor, wait_frames: u8 },
+    Done,
+}
+
+pub(crate) fn same_monitor(a: &Monitor, b: &Monitor) -> bool {
+    a.pos_px == b.pos_px && a.size_px == b.size_px
+}
+
+/// Picks distinct displays for the audience show and Presenter View.
+/// Returns `None` when fewer than two distinct desktop origins exist (single or mirrored displays).
+pub(crate) fn choose_displays(monitors: &[Monitor], editor: Option<&Monitor>) -> Option<DisplayPlan> {
+    if monitors.len() < 2 {
+        return None;
+    }
+    let presenter_idx = editor
+        .and_then(|ed| monitors.iter().position(|m| same_monitor(m, ed)))
+        .or_else(|| monitors.iter().position(|m| m.pos_px == [0, 0]))
+        .unwrap_or(0);
+    let presenter = &monitors[presenter_idx];
+    let audience = monitors.iter().enumerate().find(|(i, m)| *i != presenter_idx && m.pos_px != presenter.pos_px)?.1;
+    Some(DisplayPlan { audience: audience.clone(), presenter: presenter.clone() })
+}
+
+/// Monitor rectangle in logical desktop points using that monitor's own scale.
+/// Matches `winit` macOS `CGDisplayBounds` scaling and `WindowHost::monitor_of`.
+pub(crate) fn monitor_rect_pts(monitor: &Monitor) -> egui::Rect {
+    monitor.points_at(monitor.scale)
+}
+
+/// Point inset inside `monitor` so `WindowHost::monitor_of` never hits an inclusive adjacent edge.
+pub(crate) fn audience_target_pos(monitor: &Monitor) -> egui::Pos2 {
+    let rect = monitor_rect_pts(monitor);
+    egui::pos2(rect.min.x + 24.0_f32.min(rect.width() * 0.1), rect.min.y + 24.0_f32.min(rect.height() * 0.1))
+}
+
+/// Centered Presenter View rectangle inside `monitor`, clamped so it fits smaller displays.
+pub(crate) fn presenter_window_rect(monitor: &Monitor) -> egui::Rect {
+    let rect = monitor_rect_pts(monitor);
+    let size = egui::vec2(PRESENTER_SIZE.x.min(rect.width()).max(1.0), PRESENTER_SIZE.y.min(rect.height()).max(1.0));
+    egui::Rect::from_center_size(rect.center(), size)
+}
+
 /// Shows one presenter pass and returns whether the audience show continues.
 pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut Show, doc: &Arc<Presentation>, now: f64) -> bool {
     // A companion window takes no page room; measuring the page must not drain its link or open a window.
@@ -87,6 +158,9 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
     // PLAN: assumed Show::presenter_viewport: Option<egui::ViewportId> (show-w4)
     if !show.presenter || show.reading {
         show.presenter_viewport = None;
+        return true;
+    }
+    if matches!(show.display_move, DisplayMove::Moving { .. }) {
         return true;
     }
     let size = Size::new(doc.slide_size.width, doc.slide_size.height);
@@ -135,11 +209,22 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 },
                 slides: super::GridSource::Deck { doc, thumbs: &thumbs, source: &source },
             };
+            let plan = show.presenter_plan.as_ref();
+            let place_rect = plan.map(|p| presenter_window_rect(&p.presenter));
+            // Place only before the window opens so subsequent moves/resizes belong to the user.
+            let initial_rect = place_rect.filter(|_| show.presenter_viewport.is_none());
+            let open_size = place_rect.map_or(PRESENTER_SIZE, |r| r.size());
             ViewportWindow::new(Word::plain("Presenter View — DeckCraft"))
                 .kind(ViewportWindowKind::App)
                 // The view lays itself out over the window's room: the pictures, notes and slide grid fit it, and the
                 // notes and the grid scroll themselves.
-                .overlay(|overlay| overlay.size(egui::vec2(1100.0, 700.0)).body_scroll(false))
+                .overlay(move |overlay| {
+                    let overlay = overlay.body_scroll(false);
+                    match initial_rect {
+                        Some(rect) => overlay.placed(rect),
+                        None => overlay.size(open_size),
+                    }
+                })
                 .takes_unfocused_keys()
                 .opens_over_full_screen()
                 .show(ui, |ui, cx| {
@@ -152,6 +237,22 @@ pub(super) fn presenter_pass(ui: &mut Ui, app: &mut crate::SlideApp, show: &mut 
                 .is_some()
         };
         show.presenter_viewport = viewport;
+        if let (Some(vp), Some(plan)) = (viewport, show.presenter_plan.as_ref())
+            && !show.presenter_placed
+        {
+            let host = WindowHost::of(ui.ctx());
+            if host.positions_reported() {
+                if let Some(facts) = host.facts(vp) {
+                    let window_center = facts.outer.unwrap_or(facts.inner).center();
+                    if !monitor_rect_pts(&plan.presenter).contains(window_center) {
+                        host.act(vp, WindowAction::SetOuterPosition(presenter_window_rect(&plan.presenter).min));
+                    }
+                    show.presenter_placed = true;
+                }
+            } else {
+                show.presenter_placed = true;
+            }
+        }
         let mut keep = true;
         for command in out {
             if !apply_command(show, doc, now, command, &zoom) {
