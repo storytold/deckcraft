@@ -32,6 +32,7 @@ fn fixture(payload: Vec<u8>) -> Presentation {
         ..Default::default()
     };
     Arc::make_mut(&mut p.slides[0]).shapes = vec![group];
+    p.ensure_chart_part_media_ids();
     p
 }
 
@@ -191,7 +192,9 @@ fn with_two_parts() -> Presentation {
     let ShapeKind::Chart(chart) = &mut children[0].kind else { panic!("chart") };
     let mut second = chart.kept.parts[0].clone();
     second.bytes = vec![4; 10];
+    second.media = None;
     chart.kept.parts.push(second);
+    p.ensure_chart_part_media_ids();
     p
 }
 

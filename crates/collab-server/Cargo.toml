@@ -1,0 +1,26 @@
+[package]
+name = "deckcraft-collab-server"
+description = "DeckCraft's live room over a network listener: one authoritative room behind WebSocket/JWT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+deckcraft-collab-adapter = { workspace = true }
+# The room's document, for the `deckcraft-collab-serve` entry point (the library itself takes a
+# `Session` from its caller).
+deckcraft-engine = { workspace = true }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+deckcraft-model = { workspace = true }
+# A throwaway self-signed certificate for the wss test; the key never leaves the test's temp dir.
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }

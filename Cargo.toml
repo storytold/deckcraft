@@ -40,9 +40,48 @@ deckcraft-ppt = { path = "crates/ppt" }
 deckcraft-format = { path = "crates/format" }
 deckcraft-anim = { path = "crates/anim" }
 deckcraft-engine = { path = "crates/engine" }
+deckcraft-collab-adapter = { path = "crates/collab-adapter" }
+deckcraft-collab-client = { path = "crates/collab-client" }
+deckcraft-collab-server = { path = "crates/collab-server" }
 deckcraft-mcp = { path = "crates/mcp" }
 deckcraft-ui-egui = { path = "crates/ui-egui" }
 deckcraft-media = { path = "crates/media" }
+
+# RFC-0020 live-session contracts. Not merged into storytold/craft-libs yet: #8139
+# (`feat/live-session-contracts`, head `a2dacd5e`) carries `crates/live`, and #8201
+# (`feat/live-relay-crdt`, head `410d71b4`) adds `craft-crdt` and `craft-live-relay`.
+# The two heads diverged after `bd573ed6` (neither is an ancestor of the other), and
+# `craft-crdt`/`craft-live-relay` take `craft-live` by path, so pinning them at two
+# revs would put two `craft_live` crates in the graph and break the `Session` types.
+# ADR-0016 §3 fork pin: `copoka/craft-libs` `repin/live-8139-8201` `83724dbd`, the
+# merge of both heads (chunked text state + the review-round contract additions).
+# Re-pin to the merge commit in its own change once #8139/#8201 land; see
+# `docs/collab/adapters.md`.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
+# RGA text behind `craft_live::Texts` (storytold/craft-libs#345/#8201): the replicated
+# sequence the adapter keeps behind an offset address.
+craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
+# The relay's shared half (storytold/craft-libs#8201): one document's relay over
+# `craft_live::Session`, a durable journal and the versioned `Command`/`Crdt`/`Frame`
+# envelope. Same rev as `craft-live`, so the contract types are one crate.
+craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
+# Grouping and z-order as ordered structure commands (storytold/craft-libs#8547,
+# `contract/live-structure`, head `c87184c6`): the contract's `serde` feature carries the
+# wire vocabulary, and `ZOrder`/`Place` are generic over the consumer's key, so the adapter
+# instantiates them with its slide-scoped `ShapeKey` instead of keeping a mirror. The same
+# head dissolves a group a move emptied and carries dissolved ids as tombstones through
+# `Tree::with_retired`, which the adapter's join path uses. The crate has no `craft-live`
+# dependency, so its rev does not compete with the three above and cannot duplicate a
+# `craft_live` crate. ADR-0016 §3 fork pin: `copoka/craft-libs` `pin/structure-abb590bc`
+# carries the PR head; re-pin to the craft-libs merge commit in its own change once #8547
+# lands. See `docs/collab/adapters.md`.
+craft-structure = { git = "https://github.com/copoka/craft-libs", rev = "c87184c68a3103c269c997cc461ef9438607a5eb", version = "0.1.0", features = ["serde"] }
+
+# TLS termination for the sync server's listener: one certificate chain and one key from files.
+# rustls is Apache-2.0/MIT/ISC and already in the graph through the HTTP client; the crate pins the
+# ring provider explicitly so a build with both providers compiled cannot be ambiguous.
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "logging", "ring"] }
+rustls-pemfile = "2"
 
 # foundation
 kurbo = { version = "0.13", features = ["serde"] }

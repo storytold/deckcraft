@@ -22,6 +22,8 @@ mod audio;
 #[cfg(test)]
 mod build_channel;
 mod build_flavor;
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+mod collab;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod display;
 #[cfg(any(target_os = "macos", test))]
@@ -62,11 +64,21 @@ struct App {
     app: SlideApp,
     panels: FilePanels,
     _control: Option<Listening>,
+    /// The in-process collaboration room, opened while the participants pane is up (`collab`
+    /// feature only; `None` in a single-user build).
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    room: Option<collab::Room>,
+    /// The host-bridge session's live room, driven by the shared pump (`deckcraft_ui_egui`). Empty
+    /// on a plain launch: the app is the single-user editor, or uses the in-process room above.
+    #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+    pump: deckcraft_ui_egui::collab::live::SessionPump,
 }
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.app.logic(ctx);
+        #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+        self.tick_collab(ctx);
     }
     /// Forward native raw input to the wrapped application once per frame, then hand the framework
     /// runtime this frame's root values.
@@ -86,6 +98,67 @@ impl eframe::App for App {
     }
     fn on_exit(&mut self) {
         self.app.leave();
+    }
+}
+
+#[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+impl App {
+    /// Keep the room in step with the window. With a host-bridge session (`?host=parent` on the
+    /// web, `DECKCRAFT_COLLAB_SESSION` on the desktop) the shared pump drives the live transport
+    /// on this pass: it opens the room on the open document, announces a state change once, reads
+    /// the room on its cadence, and puts the transport's state in the pane's status line. Without
+    /// a session the in-process room still serves the single-user participants pane, exactly as
+    /// before.
+    fn tick_collab(&mut self, ctx: &egui::Context) {
+        use deckcraft_ui_egui::presence::PANE;
+        // The host has a room to offer, so the pane command is allowed to open it.
+        self.app.collab_ready = true;
+        let elapsed = ctx.input(|input| std::time::Duration::from_secs_f32(input.stable_dt));
+        // The socket owns the document, the locks and the presence when there is a session; the
+        // in-process room would take the same captured edits, so it stays closed.
+        if self.pump.tick(&mut self.app, ctx, elapsed).is_some() {
+            self.room = None;
+            // The socket owns the document, the history and the presence: the pump sets the
+            // history flags with the room it opens and clears them when it closes, so the
+            // in-process room's rows and request do not touch this path.
+            self.drain_presence_focus();
+            return;
+        }
+        let uid = self.app.session.active().map(|d| d.uid);
+        if uid.is_none() || self.room.as_ref().is_some_and(|room| Some(room.uid()) != uid) {
+            // A closed or replaced document ends the room: its locks and presence go with it, and
+            // the engine stops capturing edits (nobody would send them).
+            self.room = None;
+            self.app.capture_local_edits = false;
+            self.app.room_history = false;
+            self.app.history_request = None;
+            self.app.local_edits.clear();
+            self.app.presence = Default::default();
+        }
+        if uid.is_some() && self.app.ui.pane.as_deref() == Some(PANE) && self.room.is_none() {
+            match collab::Room::open(&mut self.app, "me", "Me") {
+                Ok(room) => self.room = Some(room),
+                Err(error) => {
+                    log::warn!("collab: could not open the room: {error}");
+                    self.app.ui.pane = None;
+                }
+            }
+        }
+        if let Some(room) = self.room.as_mut() {
+            room.observe(&mut self.app);
+            self.app.presence = room.view().clone();
+        }
+        self.drain_presence_focus();
+    }
+
+    /// A row activated with Enter, Space or a click asks to show that participant's slide.
+    fn drain_presence_focus(&mut self) {
+        if let Some(request) = self.app.presence_focus.take()
+            && let Some(slide) = request.slide
+            && let Err(error) = self.app.session.execute("slide.selectSlides", &serde_json::json!({ "indices": [slide.saturating_sub(1)] }))
+        {
+            log::warn!("collab: could not show slide {slide}: {error}");
+        }
     }
 }
 
@@ -518,7 +591,19 @@ fn main() -> eframe::Result {
             if show {
                 app.start_show(0, false);
             }
-            Ok(Box::new(App { app, panels, _control: listening }))
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            if let Some(session) = collab::env_session() {
+                app.apply_collab_session(session);
+            }
+            Ok(Box::new(App {
+                app,
+                panels,
+                _control: listening,
+                #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+                room: None,
+                #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+                pump: deckcraft_ui_egui::collab::live::SessionPump::deployment(),
+            }))
         }),
     );
     // The exit hook normally finished it already; this covers a start that never created a window.
@@ -565,7 +650,15 @@ mod tests {
         let counted = runs.clone();
         let install = InstallSpec::new(ShellInfo::default(), Arc::new(craft::window::system::SystemWindows));
         let (platform, panels) = desktop_platform(install, Location::Memory, Wake::none(), Some(Box::new(move || counted.set(counted.get() + 1))));
-        let mut app = App { app: SlideApp::new(&ctx, platform).unwrap(), panels, _control: None };
+        let mut app = App {
+            app: SlideApp::new(&ctx, platform).unwrap(),
+            panels,
+            _control: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            room: None,
+            #[cfg(all(feature = "collab", not(target_arch = "wasm32")))]
+            pump: Default::default(),
+        };
         assert_eq!(runs.get(), 0);
         app.app.leave();
         assert_eq!(runs.get(), 1);

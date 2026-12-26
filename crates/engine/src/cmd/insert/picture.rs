@@ -1,6 +1,10 @@
+use std::sync::Arc;
+
+use deckcraft_model::{MediaId, MediaItem, ShapeId};
+
 use super::{
-    EngineError, MediaClip, NO_ID_SPACE, PictureFill, Result, Session, Shape, ShapeKind, Value, Xfrm, add_shape, bad, base64_decode, default_rect,
-    json, rect_param, str_param, xfrm_of,
+    EngineError, MediaClip, NO_ID_SPACE, PictureFill, Result, Session, Shape, ShapeKind, Value, Xfrm, add_shape, auto_name_base, bad, base64_decode,
+    default_rect, first_free_name, json, rect_param, str_param, xfrm_of,
 };
 
 /// Read media bytes from `data` (base64) or `path`.
@@ -197,6 +201,72 @@ pub(super) fn picture(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"id": id}))
 }
 
+/// Insert a picture whose bytes live in the room's media-by-id store (`insert.pictureExact`): the
+/// step names the media id the author's upload already occupies, and the document gets the media
+/// inventory entry (a placeholder without bytes until the store fills it by id) plus a picture
+/// shape whose id and name are derived deterministically from the document at the head.
+///
+/// The author's own `insert.picture` allocated the media id from the document counter before it
+/// called `add_shape`, so a new entry consumes that id here too (`next_id = max(next_id, id)`),
+/// and the shape id that follows is the same on every replica. An existing media entry (the same
+/// bytes were already in the document, so `add_media` reused its id) is left as it is.
+pub(super) fn picture_exact(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "insert.pictureExact";
+    let media = p
+        .get("media")
+        .and_then(Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|id| *id != 0)
+        .ok_or_else(|| bad(CMD, "`media` is not a valid media id"))?;
+    let name = str_param(p, "name").filter(|name| !name.is_empty()).ok_or_else(|| bad(CMD, "missing `name`"))?.to_string();
+    let content_type = str_param(p, "contentType")
+        .or_else(|| str_param(p, "content_type"))
+        .filter(|kind| kind.starts_with("image/"))
+        .ok_or_else(|| bad(CMD, "`contentType` is not an image type"))?
+        .to_string();
+    let descr = str_param(p, "descr").filter(|value| !value.is_empty()).unwrap_or(&name).to_string();
+    let rect = rect_param(p, "rect").ok_or_else(|| bad(CMD, "missing finite `rect`"))?;
+    let crop = match p.get("crop") {
+        None | Some(Value::Null) => [0.0; 4],
+        Some(value) => {
+            let Some(items) = value.as_array() else { return Err(bad(CMD, "`crop` is not four numbers")) };
+            let read = |index: usize| items.get(index).and_then(Value::as_f64).filter(|value| value.is_finite());
+            let Some(crop) = (0..4).map(read).collect::<Option<Vec<f64>>>() else { return Err(bad(CMD, "`crop` is not four finite numbers")) };
+            [crop[0], crop[1], crop[2], crop[3]]
+        }
+    };
+    let id = MediaId(media);
+    let shape_id = s.edit(|doc, sel| {
+        if !doc.media.iter().any(|item| item.id == id) {
+            doc.media.push(MediaItem { id, name: name.clone(), content_type: content_type.clone(), data: Arc::new(Vec::new()), link: None });
+            // The author's `add_media` left the counter on the allocated id (`alloc_id` returns
+            // and stores `next_id`); consume the same id so the shape below mints the same id.
+            if doc.next_id < media {
+                doc.next_id = media;
+            }
+        }
+        let mut shape = Shape {
+            xfrm: Some(rect),
+            kind: ShapeKind::Picture { fill: PictureFill { media: id, crop, ..Default::default() } },
+            descr,
+            ..Default::default()
+        };
+        shape.id = ShapeId(doc.alloc_id().ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
+        if shape.name.is_empty() {
+            let base = auto_name_base(&shape);
+            let (taken, count) = crate::cmd::current_names(doc, sel);
+            shape.name = first_free_name(&base, &taken, count);
+        }
+        let id = shape.id;
+        let list = crate::shapes_mut(doc, sel).ok_or_else(|| bad(CMD, "no slide"))?;
+        list.push(shape);
+        sel.shapes = vec![id];
+        sel.text = None;
+        Ok(id)
+    })?;
+    Ok(json!({"id": shape_id, "media": media}))
+}
+
 fn media(s: &mut Session, p: &Value, video: bool) -> Result<Value> {
     let cmd = if video { "insert.video" } else { "insert.audio" };
     let (name, bytes) = media_bytes(p, cmd)?;
@@ -290,7 +360,10 @@ pub(super) fn video(s: &mut Session, p: &Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::audio_content_type;
+    use crate::Session;
 
     #[test]
     fn audio_content_type_maps_every_audio_only_container() {
@@ -305,5 +378,93 @@ mod tests {
         }
         assert_eq!(audio_content_type("audio/mpeg"), "audio/mpeg");
         assert_eq!(audio_content_type("application/octet-stream"), "application/octet-stream");
+    }
+
+    #[test]
+    fn picture_exact_consumes_the_media_id_mints_the_shape_and_refuses_bad_input() {
+        let mut s = Session::with_new();
+        let next = s.doc().expect("doc").doc.next_id;
+        let media = next + 5;
+        let out = s
+            .execute(
+                "insert.pictureExact",
+                &json!({
+                    "media": media,
+                    "name": "pic.png",
+                    "contentType": "image/png",
+                    "descr": "Alt",
+                    "rect": [10.0, 20.0, 30.0, 40.0],
+                    "crop": [0.1, 0.0, 0.2, 0.0]
+                }),
+            )
+            .expect("the picture step writes");
+        let shape_id = out["id"].as_u64().expect("shape id");
+        assert_eq!(shape_id, u64::from(media) + 1, "the media id is consumed so the shape mints the next id");
+        assert_eq!(out["media"], media);
+        let document = &s.doc().expect("doc").doc;
+        let item = document.media.iter().find(|item| item.id.0 == media).expect("media entry");
+        assert_eq!((item.name.as_str(), item.content_type.as_str()), ("pic.png", "image/png"));
+        assert!(item.data.is_empty(), "no bytes travel in the step");
+        let shape = document.slides[0].shapes.iter().find(|shape| shape.id.0 == media + 1).expect("picture shape");
+        assert_eq!(shape.descr, "Alt");
+        assert!(shape.name.starts_with("Picture"), "auto name: {}", shape.name);
+        match &shape.kind {
+            deckcraft_model::ShapeKind::Picture { fill } => {
+                assert_eq!(fill.media.0, media);
+                assert_eq!(fill.crop, [0.1, 0.0, 0.2, 0.0]);
+            }
+            other => panic!("not a picture: {other:?}"),
+        }
+
+        // An identical media id is reused: no second entry, only the shape consumes the counter.
+        let out = s
+            .execute(
+                "insert.pictureExact",
+                &json!({
+                    "media": media,
+                    "name": "other.png",
+                    "contentType": "image/png",
+                    "rect": [50.0, 60.0, 70.0, 80.0]
+                }),
+            )
+            .expect("a second picture reuses the media id");
+        assert_eq!(out["id"], u64::from(media) + 2);
+        let document = &s.doc().expect("doc").doc;
+        assert_eq!(document.media.iter().filter(|item| item.id.0 == media).count(), 1, "one media entry per id");
+        let shape = document.slides[0].shapes.iter().find(|shape| shape.id.0 == media + 2).expect("second picture");
+        assert_eq!(shape.descr, "other.png", "an empty descr falls back to the file name");
+
+        // A media id already in the inventory is reused without touching the counter, and the
+        // shape takes the next id exactly as `add_shape` would after `add_media`.
+        let existing =
+            s.edit(|doc, _| Ok(doc.add_media("held.png", "image/png", vec![1, 2, 3]).expect("an existing media item"))).expect("seed media");
+        let next = s.doc().expect("doc").doc.next_id;
+        let out = s
+            .execute(
+                "insert.pictureExact",
+                &json!({
+                    "media": existing.0,
+                    "name": "held.png",
+                    "contentType": "image/png",
+                    "rect": [0.0, 0.0, 20.0, 20.0]
+                }),
+            )
+            .expect("the existing media id is used");
+        assert_eq!(out["id"], u64::from(next) + 1);
+        assert_eq!(s.doc().expect("doc").doc.media.iter().filter(|item| item.id == existing).count(), 1);
+
+        // Every bad input is refused before the document moves.
+        let baseline = serde_json::to_value(&*s.doc().expect("doc").doc).expect("json");
+        let cases = [
+            json!({"media": 0, "name": "a.png", "contentType": "image/png", "rect": [0, 0, 10, 10]}),
+            json!({"media": 9999, "name": "", "contentType": "image/png", "rect": [0, 0, 10, 10]}),
+            json!({"media": 9999, "name": "a.bin", "contentType": "application/octet-stream", "rect": [0, 0, 10, 10]}),
+            json!({"media": 9999, "name": "a.png", "contentType": "image/png"}),
+            json!({"media": 9999, "name": "a.png", "contentType": "image/png", "rect": [0, 0, 10, 10], "crop": [0.0, 0.0, 0.0]}),
+        ];
+        for (index, params) in cases.iter().enumerate() {
+            assert!(s.execute("insert.pictureExact", params).is_err(), "case {index} must be refused");
+            assert_eq!(serde_json::to_value(&*s.doc().expect("doc").doc).expect("json"), baseline, "case {index} moves nothing");
+        }
     }
 }

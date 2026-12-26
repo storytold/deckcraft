@@ -48,6 +48,14 @@ pub const TABLE: &[(&str, Class)] = &[
     ("ppt", Class::Layer(3)),
     ("pdf", Class::Layer(4)),
     ("engine", Class::Layer(5)),
+    // The RFC-0020 adapter: above the engine, not wired into the app yet.
+    ("collab-adapter", Class::Layer(6)),
+    // The client half over a socket: the endpoint, the `wss://` trust anchors and the native
+    // link. It sits beside the adapter, below the app that will drive it.
+    ("collab-client", Class::Layer(6)),
+    // The deployment's binary: one room behind a listener, a user of the adapter and of nothing
+    // above the engine.
+    ("collab-server", Class::Exempt),
     ("ui-egui", Class::Layer(6)),
     ("mcp", Class::Layer(6)),
     ("testkit", Class::Testkit),
@@ -60,10 +68,12 @@ pub const TABLE: &[(&str, Class)] = &[
 
 /// Upward dev-dependencies allowed for integration tests: the PPTX round-trip tests drive the
 /// engine (build a deck with commands, export, re-import), and the PPT tests open a file through it.
-pub const DEV_EXCEPTIONS: &[(&str, &str)] = &[("pptx", "engine"), ("ppt", "engine")];
+pub const DEV_EXCEPTIONS: &[(&str, &str)] = &[("pptx", "engine"), ("ppt", "engine"), ("collab-client", "collab-server")];
 
-/// Explicit orderings *within* a layer (earlier may be used by later).
-pub const INTRA_LAYER_ORDER: &[&[&str]] = &[];
+/// Explicit orderings *within* a layer (earlier may be used by later). The live-room pump lives
+/// in `ui-egui` and drives the RFC-0020 adapter's client, so the adapter precedes the UI crate
+/// inside L6; the adapter itself still depends on nothing above layer 5.
+pub const INTRA_LAYER_ORDER: &[&[&str]] = &[&["collab-adapter", "collab-client", "ui-egui"]];
 
 fn intra_layer_allowed(from: &str, to: &str) -> bool {
     let (from, to) = (short_name(from), short_name(to));

@@ -59,12 +59,14 @@ fn source() -> Vec<u8> {
                 content_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet".into(),
                 bytes: WORKBOOK.to_vec(),
                 native_entry: None,
+                media: None,
             },
             ChartPart {
                 name: "ppt/drawings/owned.xml".into(),
                 content_type: "application/vnd.openxmlformats-officedocument.drawingml.chartshapes+xml".into(),
                 bytes: DRAWING.to_vec(),
                 native_entry: None,
+                media: None,
             },
         ],
     };

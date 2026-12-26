@@ -251,6 +251,9 @@ pub enum TextBuild {
 /// Most paragraphs a by-paragraph build animates separately; later ones follow the last of them.
 pub const MAX_BUILD_PARAGRAPHS: usize = 1_000;
 
+/// Most animations one slide may carry; a shared whole-list replacement over the cap is refused.
+pub const MAX_ANIMATIONS: usize = 1_000;
+
 /// What a paragraph does in a by-paragraph build.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildRole {
