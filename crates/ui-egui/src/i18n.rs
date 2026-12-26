@@ -218,6 +218,12 @@ pub fn tn(n: u64, one: &str, other: &str) -> String {
     lang.i18n().trn(lang.lang, n, one, other)
 }
 
+/// `n` as [`tn`] writes its count (the region's digits and grouping), for numbers that go into
+/// another message.
+pub fn integer(n: u64) -> String {
+    current().i18n().format().integer(n)
+}
+
 /// A UI message kept as its English template and values (#2110): the English text is what the
 /// control channel and scripts read, and [`Message::shown`] fills the template in the interface
 /// language when the message is drawn, so it also follows a language switch while it shows.
@@ -292,6 +298,8 @@ pub fn location(loc: &str) -> String {
 pub(crate) fn fixture_lang(code: &'static str, source: &'static str) -> Lang {
     let embedded: &'static craft_i18n::Embedded = Box::leak(Box::new([(code, "", source)]));
     let (i18n, _) = I18n::new(embedded, &[code]);
+    // Numbers as in en-US with 0–9, whatever the system region: tests expect `1,234`, not `1.234` or `١٬٢٣٤`.
+    i18n.set_region(&craft_i18n::Region::from_tag("en-US"), craft_i18n::Digits::Latin);
     let i18n: &'static I18n = Box::leak(Box::new(i18n));
     let lang = i18n.from_code(code).unwrap_or(craft_i18n::Lang::EN);
     Lang { lang, catalogs: Some(i18n) }

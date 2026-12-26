@@ -1,6 +1,6 @@
 # Localization parity with PowerPoint
 
-> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-10-14 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607; previous: minor, strings the German smoke check found in English are looked up, #2235; previous: minor, status bar messages follow the interface language, #2110; previous: minor, labels built from a number or a name and dialog choice lists go through the catalogs, #2014; previous: minor, French interface, #1492; previous: minor, placeholder prompts on slides follow the interface language, #2107; previous: minor, accessible names, field labels and the catalog check follow up #1488, #2142; previous: major, interface catalogs from craft-i18n, language setting, German; previous: minor, Review › Language offers Serbian in Cyrillic and Latin, each with its own dictionary; previous: minor, opt-in native LXGW WenKai Lite fallback and interface CJK tests; local implementation only, managed validation pending; previous: minor, IME composition underlined in table cells; previous: minor, IME composition and CJK interface text, #101; previous: major, created) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
 DeckCraft's interface is shown in English, German, French or Spanish. Strings stay English literals in the code and
 are looked up in the shared [craft-i18n](https://github.com/storytold/craft-i18n) catalogs when the
@@ -15,7 +15,9 @@ English. The placeholder prompts on slides (`Click to add title`) are drawn in t
 language too where the catalog has them: the renderer takes the UI's lookup
 (`RenderOpts::prompt`, #2107); the wiring covers every generated prompt, and a prompt without a row
 in the catalog shows English. Labels built from a number or a name (`Slide {n} of {total}`, `{n} Columns`) are looked up with their
-placeholders before the value goes in, and counts take the language's plural form. The status bar looks its message up as it draws it (#2110): the UI's own messages and the engine's fixed ones follow the interface
+placeholders before the value goes in, and counts take the language's plural form. The Accessibility Checker shows its fixed issues (`Missing slide title`) in the interface language where the catalog has a row;
+`review.accessibility` still returns them in English, and one with a value filled in (the contrast
+ratio) stays English. The status bar looks its message up as it draws it (#2110): the UI's own messages and the engine's fixed ones follow the interface
 language, and switch with it while they show. A message built from a template (`Saved {name}`, `Inserted {n} slides`,
 `Couldn't save {name}: {error}`) is kept as the template and filled in as it is drawn; the control channel and scripts read
 its English text. Still English:
@@ -88,6 +90,7 @@ A dictionary of the other script would flag every word, so it is never used.
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-06 | minor | Spanish interface (`es`, #2607, #1086): ~660 DeckCraft rows in craft-i18n, native-reviewed, plus the shared ones, which no native speaker has reviewed; one catalog for Spain and Latin America |
+| 2026-11-18 | minor | Strings the German smoke check on #2015 found in English are looked up: Set Up Show's closed choice, the GitHub link, the Language list's dictionary mark, task pane titles, fixed Accessibility Checker issues and its list name, the Bullets and Numbering tabs and Accent 5/6, colour openers named after their property, legacy toolbar items saved with empty parameters (#2235); score unchanged |
 | 2026-11-15 | minor | Follow-ups to #1488 (#2142): self-named ribbon buttons and other accessible names are translated, long field labels wrap instead of being cut off, and the catalog check covers only the offered languages |
 | 2026-11-13 | minor | Status bar messages follow the interface language (#2110), also a failed save's; engine messages with variable parts stay English |
 | 2026-11-13 | minor | French interface (`fr`, #1492): ~650 DeckCraft rows in craft-i18n plus the shared ones; catalogs craft-i18n has for languages not yet offered are embedded but not shown |

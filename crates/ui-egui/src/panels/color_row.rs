@@ -108,7 +108,7 @@ fn color_opener(app: &mut SlideApp, ui: &mut Ui, key: &str, label: &str, face: F
     let name = if plain {
         Label::from(Word::plain(tl!("Color")))
     } else {
-        Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", label)]))
+        Label::from(Env::of(ui).words::<ColorRowWords>().named.fill(&[("label", crate::i18n::t(label))]))
     };
     let mut field = Field::new(crate::i18n::t(label).to_owned()).layout(FieldLayout::Beside).id_salt(&key).show(ui, |ui, _| {
         let button = Button::new(name.clone()).keeps_name(true).trailing_icon(DisclosureGlyph::dropdown());

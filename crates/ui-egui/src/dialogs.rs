@@ -29,7 +29,7 @@ mod grid_options;
 mod header_footer;
 mod hyperlink;
 mod insert_forms;
-mod language;
+pub(crate) mod language;
 mod paragraph;
 mod photo_album;
 /// Preferences drafts and their nested AutoCorrect transaction.

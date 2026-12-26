@@ -178,8 +178,9 @@ fn find_next(app: &mut SlideApp, query: &str, options: FindOptions) -> String {
     } else {
         tl!("Match {n} of {total} on slide {slide}.")
     };
-    let slide = (found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1).to_string();
-    crate::i18n::fmt(template, &[("n", &(n + 1).to_string()), ("total", &matches.len().to_string()), ("slide", &slide)])
+    let number = |n: usize| crate::i18n::integer(n as u64);
+    let slide = crate::i18n::integer(found.get("slide").and_then(Value::as_u64).unwrap_or(0) + 1);
+    crate::i18n::fmt(template, &[("n", &number(n + 1)), ("total", &number(matches.len())), ("slide", &slide)])
 }
 
 #[cfg(test)]
