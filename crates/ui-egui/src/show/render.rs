@@ -1,4 +1,53 @@
-use super::{BackKey, Color32, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for};
+use super::{
+    BackKey, Color32, Key, Layer, Mesh, Presentation, Rect, RenderOpts, ShapeId, Show, ShowState, StepStamp, Timeline, TriggerPlay, pos2, state_for,
+};
+use std::sync::Arc;
+
+/// Playback inputs shared by GPU frame preparation and CPU-only presenter previews.
+pub(super) struct FrameInputs {
+    pub key: Key,
+    pub clips: Vec<(ShapeId, deckcraft_geom::Xfrm, deckcraft_model::MediaClip)>,
+    pub animating: bool,
+    pub t: f64,
+    pub plays: Vec<TriggerPlay>,
+    pub stamps: Vec<StepStamp>,
+    pub times: Vec<(ShapeId, f64)>,
+}
+
+pub(super) fn frame_inputs(
+    show: &Show,
+    doc: &Arc<Presentation>,
+    media: &crate::media::MediaHost,
+    now: f64,
+    gifs: &[crate::media::Gif],
+    size: (u32, u32),
+) -> FrameInputs {
+    let clips = crate::media::slide_media(doc, show.state.slide);
+    let hidden = clips
+        .iter()
+        .filter(|(id, _, clip)| clip.hidden_during_show(media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)))
+        .map(|clip| clip.0)
+        .collect();
+    let plays = show.state.trigger_plays();
+    let key = Key {
+        slide: show.state.slide,
+        step: show.state.step,
+        size,
+        doc: Arc::as_ptr(doc) as usize,
+        hidden,
+        plays: plays.iter().map(|play| (play.trigger, play.step)).collect(),
+        gif: crate::media::gif_key(gifs),
+    };
+    FrameInputs {
+        key,
+        clips,
+        animating: show.state.playing || show.state.trigger_playing(),
+        t: if show.state.playing { now - show.step_start } else { 0.0 },
+        plays,
+        stamps: show.state.trigger_stamps(),
+        times: gifs.iter().map(|gif| (gif.id, gif.t)).collect(),
+    }
+}
 
 pub(super) fn render_threads() -> u16 {
     if cfg!(target_arch = "wasm32") { 0 } else { std::thread::available_parallelism().map(|n| n.get().min(8) as u16).unwrap_or(0) }
@@ -163,20 +212,18 @@ pub(super) fn preview_job(
     next: usize,
     size: (u32, u32),
 ) -> impl FnOnce(&craft::host::queue::Cancel) -> egui::ColorImage + Send {
-    move |_cancel| {
-        // Leave a core for the UI thread; wasm's renderer must remain sequential.
-        let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
-        let hidden = hidden_on_entry(&doc, next);
-        let state = |id| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
-        let opts = RenderOpts {
-            scale: f64::from(size.0) / doc.slide_size.width.max(1.0),
-            size: Some(size),
-            threads,
-            state: Some(&state),
-            ..Default::default()
-        };
-        crate::textures::to_color_image(&deckcraft_render::render_slide(&doc, next, &opts), false)
-    }
+    move |_cancel| render_preview(&doc, next, size)
+}
+
+/// All animation builds shown, with the same media-on-entry policy as queued previews.
+pub(super) fn render_preview(doc: &Presentation, next: usize, size: (u32, u32)) -> egui::ColorImage {
+    // Leave a core for the UI thread; wasm's renderer must remain sequential.
+    let threads = if cfg!(target_arch = "wasm32") { 0 } else { render_threads().saturating_sub(1).max(1) };
+    let hidden = hidden_on_entry(doc, next);
+    let state = |id| deckcraft_render::ShapeState { visible: !hidden.contains(&id), ..Default::default() };
+    let opts =
+        RenderOpts { scale: f64::from(size.0) / doc.slide_size.width.max(1.0), size: Some(size), threads, state: Some(&state), ..Default::default() };
+    crate::textures::to_color_image(&deckcraft_render::render_slide(doc, next, &opts), false)
 }
 
 /// A transition layer as an egui mesh: [`deckcraft_anim::layer_mesh`]'s triangles (perspective

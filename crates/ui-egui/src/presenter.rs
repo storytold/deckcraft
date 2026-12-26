@@ -150,6 +150,8 @@ pub enum Command {
     },
     /// The window missed a snapshot (its inbox was full): the audience sends every image again.
     Resync,
+    /// Requests an actual audience snapshot, including playback and timer state.
+    Poll,
 }
 impl Command {
     /// Reads an action, refusing malformed messages and nonfinite zoom coordinates.

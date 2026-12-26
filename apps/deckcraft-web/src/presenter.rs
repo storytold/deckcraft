@@ -29,9 +29,12 @@ fn limits(max_in: usize, max_out: usize) -> LinkLimits {
 /// Creates the audience's presenter link; opening it remains a user action.
 pub fn opener(ctx: &egui::Context) -> Option<Box<dyn WindowLink>> {
     let ctx = ctx.clone();
-    PopupOpener::new("deckcraft", "popup,width=1100,height=700", limits(MAX_COMMAND, MAX_SNAPSHOT), move || ctx.request_repaint())
-        .ok()
-        .map(|link| Box::new(link) as Box<dyn WindowLink>)
+    PopupOpener::new("deckcraft", "popup,width=1100,height=700", limits(MAX_COMMAND, MAX_SNAPSHOT), move || {
+        ctx.request_repaint();
+        crate::web::request_logic();
+    })
+    .ok()
+    .map(|link| Box::new(link) as Box<dyn WindowLink>)
 }
 
 // Separate variants keep slide zero distinct from either large preview.
@@ -52,6 +55,8 @@ pub struct PopupApp {
     current_revision: u64,
     next_revision: u64,
     slides_revision: u64,
+    /// A snapshot request uses the visible peer's clock, not a timer in the hidden audience.
+    requested_at: Option<f64>,
 }
 
 impl PopupApp {
@@ -72,6 +77,7 @@ impl PopupApp {
             current_revision: 0,
             next_revision: 0,
             slides_revision: 0,
+            requested_at: None,
         })
     }
 
@@ -184,10 +190,15 @@ impl eframe::App for PopupApp {
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         embed::logic(ctx, || embed::CloseDecision::Close);
+        self.receive(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.receive(ui.ctx());
+        let now = js_sys::Date::now();
+        if self.requested_at.is_none_or(|last| now < last || now - last >= 500.0) {
+            let _ = self.peer.post(&Command::Poll.to_payload());
+            self.requested_at = Some(now);
+        }
         // The popup is its own program: it draws in the audience window's language (the system's before the first snapshot).
         deckcraft_ui_egui::presenter::apply_language(self.snapshot.as_ref());
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));

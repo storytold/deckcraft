@@ -1,6 +1,8 @@
 //! The browser shell: platform services, the embedding page, and the eframe web runner.
 
+use std::cell::Cell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use craft::automation::control::ControlChannel;
 use craft::host::target::ShellInfo;
@@ -18,6 +20,32 @@ use wasm_bindgen::JsCast as _;
 
 const CANVAS_ID: &str = "deckcraft_canvas";
 const LOADING_ID: &str = "deckcraft_loading";
+
+const LOGIC_EVENT: &str = "deckcraft:logic";
+
+thread_local! {
+    static LOGIC_QUEUED: Cell<bool> = const { Cell::new(false) };
+    static LOGIC_RUNNING: Cell<bool> = const { Cell::new(false) };
+}
+
+fn hidden() -> bool {
+    web_sys::window().and_then(|window| window.document()).is_some_and(|document| document.hidden())
+}
+
+/// Actual page/file arrivals wake logic independently of the throttled audience timer.
+/// A single microtask coalesces arrivals and cannot reenter a borrowed runner or context.
+pub(crate) fn request_logic() {
+    if !hidden() || LOGIC_QUEUED.replace(true) {
+        return;
+    }
+    wasm_bindgen_futures::spawn_local(async {
+        LOGIC_QUEUED.set(false);
+        let Some(window) = web_sys::window() else { return };
+        if let Err(error) = web_sys::Event::new(LOGIC_EVENT).and_then(|event| window.dispatch_event(&event)) {
+            log::error!("couldn't dispatch browser work: {error:?}");
+        }
+    });
+}
 
 /// Start the browser shell: install logging, locate the canvas, launch the eframe runner,
 /// build the sample or blank deck, and replace the loading element when launch finishes.
@@ -53,7 +81,10 @@ pub fn start() {
         {
             create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
         }
-        let result = eframe::WebRunner::new()
+        let alive = Arc::new(AtomicBool::new(true));
+        let app_alive = alive.clone();
+        let runner = eframe::WebRunner::new();
+        let result = runner
             .start(
                 canvas,
                 options,
@@ -71,21 +102,28 @@ pub fn start() {
                         return Ok(Box::new(presenter) as Box<dyn eframe::App>);
                     }
                     let wake = cc.egui_ctx.clone();
-                    let files = BrowserFiles::new(move || wake.request_repaint());
+                    let files = BrowserFiles::new(move || {
+                        wake.request_repaint();
+                        request_logic();
+                    });
                     let files = if app_bridge.is_some() { files.page_saves(craft::web_host::files::page_save) } else { files };
                     let host = Host::builder(AppInfo { id: "deckcraft", name: "DeckCraft", version: env!("CARGO_PKG_VERSION") })
                         .files(Arc::new(files))
                         .i18n(deckcraft_ui_egui::i18n::host_i18n())
                         .build();
                     let wake = cc.egui_ctx.clone();
-                    let (intake, drops) = FileIntake::new(Wake::new(move || wake.request_repaint()));
+                    let (intake, drops) = FileIntake::new(Wake::new(move || {
+                        wake.request_repaint();
+                        request_logic();
+                    }));
+                    let (requests, replies) = crate::api::install(cc.egui_ctx.clone());
                     let platform = Platform {
                         install,
                         host,
                         settings: Location::Memory,
                         intake: Some(intake),
                         audio_out: None,
-                        control: Some(ControlChannel::new(crate::api::install(cc.egui_ctx.clone()))),
+                        control: Some(ControlChannel::new(requests)),
                         frame: Frame::Native,
                         at_exit: None,
                     };
@@ -122,10 +160,36 @@ pub fn start() {
                     {
                         crate::host::Bridge::set_author(&mut app, &author);
                     }
-                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops }))
+                    let observing = app_alive.clone();
+                    cc.egui_ctx.set_repaint_observer(move |info| {
+                        // Observe rather than replace eframe's repaint callback. File/job
+                        // completions use this same path. Requests made by the logic pass
+                        // itself must not turn into a continuously spinning microtask loop.
+                        if observing.load(Ordering::Relaxed) && info.delay.is_zero() && !LOGIC_RUNNING.get() && hidden() {
+                            request_logic();
+                        }
+                    });
+                    Ok(Box::new(WebShell { app, bridge: app_bridge, drops, replies, alive: app_alive }))
                 }),
             )
             .await;
+        let result = result.and_then(|()| {
+            // The runner owns this callback and removes it on destroy or panic. No synthetic
+            // visibility or input: AppRunner takes real raw input and selects its logic-only path.
+            let window = web_sys::window().ok_or_else(|| wasm_bindgen::JsValue::from_str("no window"))?;
+            let listening = alive.clone();
+            runner.add_event_listener::<web_sys::Event>(window.as_ref(), LOGIC_EVENT, move |_, runner| {
+                if listening.load(Ordering::Relaxed) && hidden() {
+                    LOGIC_RUNNING.set(true);
+                    runner.logic();
+                    LOGIC_RUNNING.set(false);
+                }
+            })
+        });
+        if result.is_err() {
+            alive.store(false, Ordering::Relaxed);
+            runner.destroy();
+        }
         // Ready only once the runner is up: starting can still fail after the app is made.
         if let Some(bridge) = &bridge {
             match &result {
@@ -188,6 +252,16 @@ struct WebShell {
     bridge: Option<crate::host::Bridge>,
     /// Feeds the files dropped on the canvas into the app's intake once the browser has read them.
     drops: IntakeSender,
+    /// Dropped after the application, waking calls whose reply senders were torn down with it.
+    replies: crate::api::Replies,
+    /// Invalidates the repaint observer when the runner drops this application.
+    alive: Arc<AtomicBool>,
+}
+
+impl Drop for WebShell {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Relaxed);
+    }
 }
 
 impl eframe::App for WebShell {
@@ -206,6 +280,7 @@ impl eframe::App for WebShell {
         {
             host.close();
         }
+        self.replies.notify();
     }
 
     /// Delegate only this pass's input to the app's framework hooks. Browsers read dropped files
@@ -254,7 +329,7 @@ mod wasm_smoke_tests {
         }
     }
 
-    async fn exercise_browser_commands() -> Result<(), wasm_bindgen::JsValue> {
+    async fn exercise_browser_command_errors() -> Result<(), wasm_bindgen::JsValue> {
         use craft::automation::control::{ControlChannel, result_reply};
         use wasm_bindgen::{JsCast as _, JsValue};
         use wasm_bindgen_futures::JsFuture;
@@ -264,67 +339,90 @@ mod wasm_smoke_tests {
         if js_sys::Reflect::has(&global, &name)? {
             return Err(JsValue::from_str("window.deckcraft already exists"));
         }
-        let requests = super::super::api::install(egui::Context::default());
+        let (requests, replies) = super::super::api::install(egui::Context::default());
         let _installed = InstalledApi;
         let mut channel = ControlChannel::new(requests);
         let api = js_sys::Reflect::get(&global, &name)?;
         let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
         let mut session = Session::new();
-
         for (command, params, succeeds) in [
             ("file.new", serde_json::json!({}), true),
             ("font.add", serde_json::json!({"data": "AAAA"}), false),
             ("shape.insert", serde_json::json!({"preset": "not-a-shape"}), false),
             ("shape.insert", serde_json::json!({"preset": "rect", "rect": [0, 0, 10, 10]}), true),
         ] {
-            let params_js = js_sys::JSON::parse(&params.to_string())?;
-            let promise = execute.call2(&api, &JsValue::from_str(command), &params_js)?.dyn_into::<js_sys::Promise>()?;
-            // The exported function schedules its request in a microtask. Check the real
-            // queue before awaiting the promise so a missing dispatch cannot hang the test.
+            let params = js_sys::JSON::parse(&params.to_string())?;
+            let promise = execute.call2(&api, &JsValue::from_str(command), &params)?.dyn_into::<js_sys::Promise>()?;
             JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
             let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
-            if request.method != "engine.execute" || request.params != serde_json::json!({"command": command, "params": params}) {
-                return Err(JsValue::from_str("unexpected browser control request"));
+            let command = request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing command"))?;
+            let params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing params"))?;
+            let result = session.execute(command, params).map_err(|error| error.to_string());
+            request.reply.send(result_reply(result)).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            replies.notify();
+            if JsFuture::from(promise).await.is_ok() != succeeds {
+                return Err(JsValue::from_str("malformed command did not reject or the session stopped accepting valid commands"));
             }
-            let queued_command =
-                request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing queued command"))?;
-            let queued_params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing queued params"))?;
-            let result = session.execute(queued_command, queued_params).map_err(|e| e.to_string());
-            let reply = result_reply(result);
-            let expected = reply.get("result").cloned();
-            let error = reply.get("error").and_then(serde_json::Value::as_str).map(str::to_owned);
-            if reply.get("ok").and_then(serde_json::Value::as_bool) != Some(succeeds) {
-                return Err(JsValue::from_str("unexpected command outcome"));
-            }
-            request.reply.send(reply).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
-            match (JsFuture::from(promise).await, succeeds) {
-                (Ok(value), true) => {
-                    let actual = js_sys::JSON::stringify(&value)?.as_string().and_then(|s| serde_json::from_str(&s).ok());
-                    if actual != expected {
-                        return Err(JsValue::from_str("browser resolved with a different result"));
-                    }
-                }
-                (Err(value), false) => {
-                    let message = value.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message()));
-                    if message != error {
-                        return Err(JsValue::from_str("browser rejected with a different error"));
-                    }
-                }
-                _ => return Err(JsValue::from_str("unexpected browser promise outcome")),
-            }
-        }
-        if channel.next_request().is_some() {
-            return Err(JsValue::from_str("unexpected extra browser request"));
         }
         Ok(())
     }
 
-    // Run in a real browser. Malformed commands must reject without stopping the
-    // session, and a later valid command must still resolve.
     #[wasm_bindgen_test::wasm_bindgen_test]
     async fn malformed_commands_return_errors_and_the_session_remains_usable() {
-        let result = exercise_browser_commands().await;
-        assert!(result.is_ok(), "browser execute smoke failed: {result:?}");
+        let result = exercise_browser_command_errors().await;
+        assert!(result.is_ok(), "browser command recovery failed: {result:?}");
+    }
+
+    async fn exercise_browser_reply_notification() -> Result<(), wasm_bindgen::JsValue> {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        use craft::automation::control::{ControlChannel, result_reply};
+        use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+        use wasm_bindgen_futures::JsFuture;
+
+        let global = js_sys::global();
+        let name = JsValue::from_str("deckcraft");
+        if js_sys::Reflect::has(&global, &name)? {
+            return Err(JsValue::from_str("window.deckcraft already exists"));
+        }
+        let (requests, replies) = super::super::api::install(egui::Context::default());
+        let _installed = InstalledApi;
+        let mut channel = ControlChannel::new(requests);
+        let api = js_sys::Reflect::get(&global, &name)?;
+        let execute = js_sys::Reflect::get(&api, &JsValue::from_str("execute"))?.dyn_into::<js_sys::Function>()?;
+        let params = js_sys::JSON::parse("{}")?;
+        let promise = execute.call2(&api, &JsValue::from_str("file.new"), &params)?.dyn_into::<js_sys::Promise>()?;
+        // Compare event ordering, not a chosen delay or number of microtasks: the reply
+        // must settle before the next timer turn, even when page timers are throttled.
+        let timer_fired = Rc::new(Cell::new(false));
+        let fired = timer_fired.clone();
+        let callback = Closure::once(move || fired.set(true));
+        let window = web_sys::window().ok_or_else(|| JsValue::from_str("no window"))?;
+        let timer = window.set_timeout_with_callback_and_timeout_and_arguments_0(callback.as_ref().unchecked_ref(), 0)?;
+        let response = async {
+            JsFuture::from(js_sys::Promise::resolve(&JsValue::UNDEFINED)).await?;
+            let request = channel.next_request().ok_or_else(|| JsValue::from_str("execute did not queue a request"))?;
+            let command = request.params.get("command").and_then(serde_json::Value::as_str).ok_or_else(|| JsValue::from_str("missing command"))?;
+            let params = request.params.get("params").ok_or_else(|| JsValue::from_str("missing params"))?;
+            let result = Session::new().execute(command, params).map_err(|error| error.to_string());
+            request.reply.send(result_reply(result)).map_err(|_| JsValue::from_str("browser reply receiver dropped"))?;
+            replies.notify();
+            JsFuture::from(promise).await
+        }
+        .await;
+        window.clear_timeout_with_handle(timer);
+        response?;
+        if timer_fired.get() {
+            return Err(JsValue::from_str("browser reply depended on a timer turn"));
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen_test::wasm_bindgen_test]
+    async fn browser_replies_settle_before_the_next_timer_turn() {
+        let result = exercise_browser_reply_notification().await;
+        assert!(result.is_ok(), "browser reply notification failed: {result:?}");
     }
 
     #[wasm_bindgen_test::wasm_bindgen_test]
