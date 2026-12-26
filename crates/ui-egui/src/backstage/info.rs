@@ -1,8 +1,9 @@
 use super::{Backstage, Icon, Outcome, Page, SlideApp, Ui, Value, json};
-use crate::app::files::SaveOutcome;
+use crate::app::files::{SaveOutcome, pdf_resolution, smaller_pdf_label};
 use craft::behavior::ColumnWidth;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Arrangement, Button, Link};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{
     Bind, BodyCx, Entry, FieldLayout, Gap, LabelGap, LabelScheme, Props as _, Show as _, ShowContainer as _, Sizing, WrapWidth,
 };
@@ -178,35 +179,48 @@ pub(super) fn save_as(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>, bs:
     let (title, path) = app.session.active().map(|doc| (doc.title(), doc.path.clone())).unwrap_or_default();
     Text::new(title).role(TypeRole::Heading).show(ui);
     Text::new(path.as_deref().unwrap_or(tl!("Not saved yet")).to_string()).shade(Shade::Muted).show(ui);
-    let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, *label)).collect();
+    let entries: Vec<_> = SAVE_TYPES.iter().map(|(id, label, _)| Entry::new(*id, tl!(label))).collect();
     Field::new(tl!("Save as type")).show(ui, |ui, _| {
         Select::new(tl!("Save as type"), Bind::bound(&mut bs.file_type), &entries).show(ui);
     });
+    if bs.file_type == "pdf" {
+        pdf_resolution_checkbox(ui, &mut bs.smaller_pdf);
+    }
     let files = app.host.files();
     let download = files.browser_saves() && !files.saves_to_page();
-    let hint = if files.saves_to_page() {
+    let hint = tl!(if files.saves_to_page() {
         "Save to the page"
     } else if download {
         "Download the file"
     } else {
         "Choose where to save"
-    };
-    if Button::new(if download { "Download" } else { "Save" }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
+    });
+    if Button::new(if download { tl!("Download") } else { tl!("Save") }).variant(Variant::PRIMARY).tooltip(hint).show(ui).clicked() {
         let format = bs.file_type;
-        let result = if matches!(format, "pptx" | "deckcraft") {
-            app.backstage_save_as(format, bs.instance.clone())
-        } else {
-            app.backstage_export_as(format, json!({}), bs.instance.clone())
+        let result = match format {
+            "pptx" | "deckcraft" => app.backstage_save_as(format, bs.instance.clone()),
+            "pdf" => app.backstage_export_as(format, pdf_resolution(json!({}), bs.smaller_pdf), bs.instance.clone()),
+            _ => app.backstage_export_as(format, json!({}), bs.instance.clone()),
         };
         match result {
             SaveOutcome::Saved | SaveOutcome::Downloaded => out.close = true,
-            SaveOutcome::Failed(reason) => app.set_status(reason),
+            // A failed save has set its status already, as a template the status bar translates;
+            // setting the English reason again would lose that. Other failures only give a reason.
+            SaveOutcome::Failed(reason) => {
+                if app.fresh_status() != Some(reason.as_str()) {
+                    app.set_status(reason);
+                }
+            }
             SaveOutcome::Cancelled | SaveOutcome::Pending => {}
         }
     }
     if let Some((_, _, detail)) = SAVE_TYPES.iter().find(|entry| entry.0 == bs.file_type) {
         Text::new(tl!(*detail)).shade(Shade::Muted).show(ui);
     }
+}
+
+pub(super) fn pdf_resolution_checkbox(ui: &mut Ui, smaller: &mut bool) {
+    Checkbox::new(Bind::bound(smaller)).label(smaller_pdf_label()).show(ui);
 }
 
 /// Product information, project links, credits and appearance preferences.
@@ -231,7 +245,7 @@ pub(super) fn about(app: &mut SlideApp, ui: &mut Ui, _cx: &mut BodyCx<'_>) {
         Stack::new().sizing(Sizing::Content).show(ui, |ui, _| {
             Text::new(tl!("Appearance")).role(TypeRole::Heading).show(ui);
             let dark = app.ui.brightness == crate::state::Brightness::Dark;
-            let entries = [Entry::new(false, "Light"), Entry::new(true, "Dark")];
+            let entries = [Entry::new(false, tl!("Light")), Entry::new(true, tl!("Dark"))];
             if let Some(on) = Select::new(tl!("Appearance"), Bind::given(dark), &entries).show(ui).value() {
                 let _ = app.run("view.dark", json!({"on": on}));
             }

@@ -7,8 +7,12 @@ use craft::ui::runtime::env::Env;
 use deckcraft_model::style::Effects;
 use egui::{Color32, CornerRadius, Painter, Rect, Stroke, StrokeKind, Ui, pos2, vec2};
 
-use super::preset_grid::preset_grid;
+use super::preset_grid::framed_preset_grid;
 use crate::theme::Tokens;
+
+#[cfg(test)]
+#[path = "effect_preset_cards_tests.rs"]
+mod card_tests;
 
 craft::ui::words! {
     /// Names and radius templates of the effect preset collections.
@@ -62,12 +66,13 @@ pub(super) fn shadow_preset_id(fx: &Effects) -> &'static str {
 pub(super) fn shadow_row(ui: &mut Ui, current: &str) -> Option<&'static str> {
     let words = Env::of(ui).words::<PresetWords>();
     let presets: Vec<_> = SHADOWS.iter().map(|&(id, label)| (id, Word::plain(label).into())).collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.shadow.as_str(),
         &presets,
         SHADOWS.iter().find(|(id, _)| *id == current).map(|(id, _)| *id),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, id| paint_shadow(&cx.painter, rect, id),
     )
 }
@@ -84,12 +89,13 @@ pub(super) fn glow_row(ui: &mut Ui, current: f64) -> Option<f64> {
             (at, label)
         })
         .collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.glow.as_str(),
         &presets,
         radii.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_glow(&cx.painter, rect, radii[at]),
     )
     .map(|at| radii[at])
@@ -106,12 +112,13 @@ pub(super) fn soft_edge_row(ui: &mut Ui, current: f64) -> Option<f64> {
             (at, label)
         })
         .collect();
-    preset_grid(
+    framed_preset_grid(
         ui,
         words.soft_edges.as_str(),
         &presets,
         SOFT_EDGES.iter().position(|&r| r == current),
         ThumbAspect::new(TILE.x as u16, TILE.y as u16),
+        (TILE.x as u16, TILE.y as u16),
         |cx, rect, &at| paint_soft(&cx.painter, rect, SOFT_EDGES[at]),
     )
     .map(|at| SOFT_EDGES[at])

@@ -482,6 +482,23 @@ fn table_text_takes_the_masters_other_style_and_shapes_the_default_text_style() 
 }
 
 #[test]
+fn placeholders_do_not_inherit_the_presentation_default_text_style() {
+    // A bold `defaultTextStyle` over a master body style that leaves bold unset: a body
+    // placeholder stays regular, as in PowerPoint, while a text box and a table cell still take the default.
+    let mut p = Presentation::default();
+    let bold = crate::text::LevelStyle { run: RunProps { bold: Some(true), ..Default::default() }, ..Default::default() };
+    p.default_text_style.set(0, bold);
+    let s = p.slides[0].clone();
+    let ctx = Ctx::for_slide(&p, &s).unwrap();
+    let body = Shape { ph: Some(Placeholder { kind: PhType::Body, idx: 1, ..Default::default() }), ..Default::default() };
+    assert_eq!(resolve::level_style(&ctx, &body, 0).run.bold, Some(false), "a body placeholder");
+    let text_box = Shape { text: Some(TextBody::from_text("Text")), text_box: true, ..Default::default() };
+    assert_eq!(resolve::level_style(&ctx, &text_box, 0).run.bold, Some(true), "a text box");
+    let cell = Shape::table_cell(TextBody::from_text("Cell"));
+    assert_eq!(resolve::level_style(&ctx, &cell, 0).run.bold, Some(true), "a table cell, under an other-text style that leaves bold unset");
+}
+
+#[test]
 fn only_web_and_mail_links_are_safe_to_open() {
     use crate::text::safe_url;
     for url in ["https://example.com", " HTTP://example.com/x", "mailto:someone@example.com"] {
