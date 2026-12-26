@@ -406,7 +406,9 @@ pub(crate) fn prepare(
         .filter(|(id, _, clip)| clip.hidden_during_show(media.status(*id).is_some_and(|status| status.state != deckcraft_media::PlayState::Ended)))
         .map(|clip| clip.0)
         .collect();
-    let animating = show.state.playing || show.state.trigger_playing();
+    // Media commands (play/pause/stop) change no pixel of the slide: re-rendering the whole slide
+    // on the CPU every pass while a clip plays only starves the video of frames.
+    let animating = (show.state.playing || show.state.trigger_playing()) && !show.timeline(doc).media_only();
     let t = if show.state.playing { now - show.step_start } else { 0.0 };
     let plays = show.state.trigger_plays();
     let stamps = show.state.trigger_stamps();
