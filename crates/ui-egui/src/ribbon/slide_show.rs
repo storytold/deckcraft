@@ -19,11 +19,13 @@ pub(crate) fn slide_show(app: &mut SlideApp, row: &mut RibbonRow<'_>) {
             .label(crate::i18n::t_flat("Play from Current Slide"))
             .arrangement(Arrangement::Stacked)
             .show(ui);
-        ToggleButton::command("show.presenter")
-            .icon(Icon::PresenterView.id())
-            .label(tl!("Presenter View"))
-            .arrangement(Arrangement::Stacked)
-            .show(ui);
+        if !app.presenter_disabled {
+            ToggleButton::command("show.presenter")
+                .icon(Icon::PresenterView.id())
+                .label(tl!("Presenter View"))
+                .arrangement(Arrangement::Stacked)
+                .show(ui);
+        }
         Button::command(CommandRef::with_params("app.dialog", json!({"id": "customShow"})))
             .icon(Icon::CustomShow.id())
             .label(crate::i18n::t_flat("Custom Show"))

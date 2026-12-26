@@ -200,3 +200,161 @@ fn a_closed_or_cancelled_request_does_not_insert_into_the_active_document() {
     let status = app.status.as_ref().map(|(t, _)| t.as_str()).unwrap_or("");
     assert!(status.contains("closed"), "{status}");
 }
+
+/// Change Picture retains both shape ids and the target place for browser Contents answers.
+#[test]
+fn change_picture_replaces_the_picture_selected_when_the_dialog_opened() {
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='4' height='4'><rect width='4' height='4'/></svg>".to_vec();
+    let media_of = |app: &SlideApp, id: u64| {
+        app.session.documents()[0].doc.slides[0]
+            .shapes
+            .iter()
+            .find_map(|s| match &s.kind {
+                ShapeKind::Picture { fill } if u64::from(s.id.0) == id => Some(fill.media),
+                _ => None,
+            })
+            .expect("picture")
+    };
+    for movement in 0..3 {
+        let (mut h, files) = setup();
+        let app = h.state_mut();
+        let data = deckcraft_engine::cmd::base64_encode(&png());
+        let a = app.session.execute("insert.picture", &json!({"name": "a.png", "data": data})).unwrap()["id"].as_u64().unwrap();
+        let b = app.session.execute("insert.picture", &json!({"name": "b.png", "data": data})).unwrap()["id"].as_u64().unwrap();
+        let (a_before, b_before) = (media_of(app, a), media_of(app, b));
+        app.session.execute("edit.select", &json!({"ids": [a]})).unwrap();
+        app.run("app.changePictureDialog", json!({})).unwrap();
+        let ticket = app.pending_files[0].ticket;
+        assert_eq!(files.requests()[0].purpose, "picture");
+        app.session.execute("edit.select", &json!({"ids": [b]})).unwrap();
+        if movement == 1 {
+            app.session.execute("slide.new", &json!({})).unwrap();
+        } else if movement == 2 {
+            app.session.execute("file.new", &json!({})).unwrap();
+        }
+        let active = app.session.active_index();
+        let selection = app.session.active().unwrap().selection.clone();
+        deliver(&files, ticket, "new.svg", svg.clone());
+        app.take_file_answers();
+        assert_ne!(media_of(app, a), a_before, "the original picture is replaced");
+        assert_eq!(media_of(app, b), b_before, "the later selection is left alone");
+        assert_eq!(app.session.active_index(), active);
+        assert_eq!(app.session.active().unwrap().selection, selection);
+    }
+}
+
+#[test]
+fn a_transition_sound_goes_to_the_slides_selected_when_the_dialog_opened() {
+    for later in [&[0usize][..], &[2]] {
+        let (mut h, files) = setup();
+        let app = h.state_mut();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let ids: Vec<_> = app.session.active().unwrap().doc.slides.iter().map(|s| s.id).collect();
+        app.session.execute("slide.go", &json!({"index": 0})).unwrap();
+        app.session.active_mut().unwrap().selection.slides = vec![ids[0], ids[1]];
+        app.pick_transition_sound();
+        let ticket = app.pending_files[0].ticket;
+        app.session.execute("slide.go", &json!({"index": later[0]})).unwrap();
+        app.session.active_mut().unwrap().selection.slides = later.iter().map(|&i| ids[i]).collect();
+        let selection = app.session.active().unwrap().selection.clone();
+        deliver(&files, ticket, "chime.wav", wav());
+        app.take_file_answers();
+        let sounds: Vec<_> =
+            app.session.active().unwrap().doc.slides.iter().map(|s| s.transition.as_ref().is_some_and(|t| t.sound.is_some())).collect();
+        assert_eq!(sounds, [true, true, false]);
+        assert_eq!(app.session.active().unwrap().selection, selection);
+    }
+}
+
+/// A0 → picker → A1 with selection → B → answer/insert must leave both views intact.
+#[test]
+fn reuse_slides_uses_the_nonblocking_dialog() {
+    let mut source = Session::with_new();
+    source.execute("slide.new", &json!({"title": "From elsewhere"})).unwrap();
+    let bytes = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    let params = json!({"name": "source.deckcraft", "data": deckcraft_engine::cmd::base64_encode(&bytes)});
+    for switch_document in [false, true] {
+        let (mut h, files) = setup();
+        let app = h.state_mut();
+        let first = app.session.active().unwrap().current_slide().unwrap().id;
+        app.session.execute("slide.new", &json!({})).unwrap();
+        let shape = app.session.execute("shape.insert", &json!({"preset": "rect", "rect": [20, 20, 100, 80]})).unwrap()["id"].clone();
+        let second = app.session.active().unwrap().current_slide().unwrap().id;
+        app.session.execute("slide.go", &json!({"index": 0})).unwrap();
+        app.run("app.reuseSlidesDialog", json!({})).unwrap();
+        let ticket = app.pending_files[0].ticket;
+        assert!(app.reuse_target.is_none(), "no slides are offered before the file arrives");
+        app.session.execute("slide.go", &json!({"index": 1})).unwrap();
+        app.session.execute("edit.select", &json!({"ids": [shape]})).unwrap();
+        app.session.active_mut().unwrap().selection.slides = vec![second];
+        let mut saved_a = app.session.active().unwrap().selection.clone();
+        if switch_document {
+            app.session.execute("file.new", &json!({})).unwrap();
+            app.session.execute("shape.insert", &json!({"preset": "ellipse", "rect": [10, 10, 50, 50]})).unwrap();
+        }
+        let active = app.session.active_index();
+        let saved_view = app.session.active().unwrap().selection.clone();
+        deliver(&files, ticket, "source.deckcraft", bytes.clone());
+        app.take_file_answers();
+        assert!(app.reuse_target.is_some(), "the deferred file is offered for reuse");
+        app.reuse_slides(&params, false, &[1]).unwrap();
+        assert_eq!(app.session.active_index(), active);
+        let st = &app.session.documents()[0];
+        assert_eq!(st.doc.slides.len(), 3);
+        assert_eq!(st.doc.slides[0].id, first);
+        assert_eq!(st.doc.slides[1].title(), "From elsewhere");
+        assert_eq!(st.current_slide().unwrap().id, second);
+        saved_a.slide = st.doc.slide_index(second).unwrap();
+        assert_eq!(st.selection, saved_a, "restore the target's complete selection by slide identity");
+        if switch_document {
+            assert_eq!(app.session.active().unwrap().selection, saved_view);
+            app.session.set_active(0);
+            assert_eq!(app.session.active().unwrap().current_slide().unwrap().id, second);
+        }
+    }
+}
+
+#[test]
+fn an_immediate_dialog_cancel_changes_nothing_and_releases_the_slot() {
+    let (mut h, files) = setup();
+    let app = h.state_mut();
+    app.run("app.insertPictureDialog", json!({})).unwrap();
+    files.answer_to(app.pending_files[0].ticket, Picked::Cancelled);
+    app.take_file_answers();
+    app.take_file_answers();
+    assert!(app.pending_files.is_empty());
+    assert_eq!(files.requests().len(), 1, "cancellation never reopens the picker");
+    assert!(app.session.active().unwrap().doc.media.is_empty());
+    app.run("app.insertPictureDialog", json!({})).unwrap();
+    assert_eq!(files.requests().len(), 2, "a new user request is independent");
+}
+
+#[test]
+fn async_only_dialogs_apply_diagram_pictures_themes_and_comparisons() {
+    let (mut h, files) = setup();
+    let app = h.state_mut();
+    app.session.execute("insert.smartArt", &json!({"kind": "pictureCaption", "items": ["Lake", "Hill"]})).unwrap();
+    app.run("app.smartArtPictureDialog", json!({"index": 0})).unwrap();
+    deliver(&files, app.pending_files[0].ticket, "lake.png", png());
+    app.take_file_answers();
+    let diagram = app.session.active().unwrap().current_slide().unwrap().shapes.iter().find_map(|s| s.diagram.as_ref()).unwrap();
+    assert!(diagram.nodes[0].picture.is_some());
+    assert!(diagram.nodes[1].picture.is_none());
+
+    let mut source = Session::with_new();
+    source.execute("design.fonts", &json!({"major": "Lato", "minor": "Lato"})).unwrap();
+    let theme = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "pptx").unwrap();
+    app.run("app.browseThemeDialog", json!({})).unwrap();
+    deliver(&files, app.pending_files[0].ticket, "brand.pptx", theme);
+    app.take_file_answers();
+    assert_eq!(app.session.active().unwrap().doc.masters[0].theme.fonts.major.latin, "Lato");
+
+    source.execute("slide.new", &json!({"title": "Revised"})).unwrap();
+    let revised = deckcraft_engine::cmd::file::save_bytes(&source.doc().unwrap().doc, "deckcraft").unwrap();
+    app.run("app.compareDialog", json!({})).unwrap();
+    deliver(&files, app.pending_files[0].ticket, "revised.deckcraft", revised);
+    app.take_file_answers();
+    let changes = app.session.execute("review.revisions", &json!({})).unwrap();
+    assert!(!changes["changes"].as_array().unwrap().is_empty());
+}
