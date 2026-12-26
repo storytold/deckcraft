@@ -371,6 +371,7 @@ mod tests {
     use egui::{Event, Key, Modifiers, MouseWheelSource, MouseWheelUnit, Pos2, Rect, vec2};
     use egui_kittest::Harness;
     use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    use serde_json::Value;
 
     use super::*;
     use crate::Services;
@@ -521,6 +522,28 @@ mod tests {
         assert!(!h.state().sorter.collapsed.is_empty(), "the sorter keeps the fold");
         toggle(&mut h);
         assert!(shown(&h, 3) && shown(&h, 4), "unfolding shows them again");
+        Ok(())
+    }
+
+    /// `view.thumbnails` folds the slide pane away, the slide taking its room, and brings it back as it was; `{on}` sets
+    /// it either way.
+    #[test]
+    fn the_thumbnail_pane_folds_away_and_back() -> Result<(), String> {
+        let mut h = editor(slides(3)?, 800.0);
+        let run = |h: &mut Harness<'static, Framed>, params: Value| -> Result<Rect, String> {
+            h.state_mut().run("view.thumbnails", params)?;
+            h.run_steps(3);
+            h.state().canvas_rect().ok_or_else(|| "the slide's canvas is drawn".into())
+        };
+        let pane = |h: &Harness<'static, Framed>| h.query_by_role_and_label(Role::ListBox, ThumbWords::english().slides.as_str()).is_some();
+        let shown = h.state().canvas_rect().ok_or("the slide's canvas is drawn")?;
+        assert!(pane(&h), "the pane starts open");
+        let folded = run(&mut h, json!({}))?;
+        assert!(!pane(&h), "the pane is folded away");
+        assert!(folded.left() < shown.left() - 100.0 && folded.width() > shown.width() + 100.0, "{shown:?} folded to {folded:?}");
+        assert_eq!(run(&mut h, json!({"on": false}))?, folded, "off stays off");
+        let back = run(&mut h, json!({"on": true}))?;
+        assert!(pane(&h) && (back.left() - shown.left()).abs() < 1.0, "{shown:?} back to {back:?}");
         Ok(())
     }
 

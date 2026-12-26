@@ -59,6 +59,7 @@ pub(crate) fn publish(app: &mut SlideApp, states: &mut CommandStates) {
         ("view.gridlines", app.ui.gridlines),
         ("view.guides", app.ui.guides),
         ("view.notes", app.ui.notes),
+        ("view.thumbnails", !app.ui.thumbs_hidden),
         ("view.grayscale", app.ui.grayscale),
         ("view.dark", app.ui.brightness == Brightness::Dark),
         ("view.newWindow", app.doc_window.is_some()),
