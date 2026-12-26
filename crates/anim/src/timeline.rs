@@ -279,7 +279,14 @@ impl Timeline {
                 };
                 let xf = xfrm_of(a.shape).or_else(|| shape.and_then(|s| s.xfrm)).unwrap_or(Xfrm::new(sw / 4.0, sh / 4.0, sw / 2.0, sh / 2.0));
                 let xf = sanitize_xfrm(xf, sw, sh);
-                let grays_own_fill = shape.is_some_and(|s| !s.text_box && matches!(s.fill, Some(Fill::Solid { .. })));
+                let grays_own_fill = shape.is_some_and(|s| {
+                    !s.text_box
+                        && match &s.fill {
+                            Some(Fill::None) => false,
+                            Some(_) => true,
+                            None => s.style.as_ref().is_some_and(|st| st.fill_ref.0 > 0),
+                        }
+                });
                 let spec = Arc::new(build_spec(a, xf, sw, sh, carries_text(shape), grays_own_fill, &resolve));
                 let dur = secs(a.duration_ms);
                 let delay = secs(a.delay_ms);
