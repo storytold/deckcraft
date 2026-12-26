@@ -155,7 +155,7 @@ pub enum Command {
         /// Zero-based slide index.
         slide: usize,
     },
-    /// The slide strip's scroll control moved: the strip shows the slides from `first` until the show moves on.
+    /// The slide strip's scroll control or the wheel over the strip moved it: the strip shows the slides from `first` until the show moves on.
     StripScroll {
         /// Zero-based index of the strip's first slide.
         first: usize,

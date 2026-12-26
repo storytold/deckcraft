@@ -47,10 +47,10 @@ fn stack() -> Stack<'static> {
 }
 
 /// The slides the strip shows in `width`: its first slide, how many, and how far its scroll control can move it.
-struct Window {
-    first: usize,
-    cells: usize,
-    span: usize,
+pub(crate) struct Window {
+    pub(crate) first: usize,
+    pub(crate) cells: usize,
+    pub(crate) span: usize,
     total: usize,
 }
 
@@ -100,7 +100,11 @@ fn scroll_control<'a>(window: &Window, env: &Env) -> Slider<'a> {
 
 /// The strip's height laid out `width` wide: its row of slides, and its scroll control when the deck does not fit.
 fn height_at(ui: &Ui, model: &PresenterModel<'_>, aspect: f32, width: f32) -> f32 {
-    let height = stack().measure_in(ui, Proposal::Width(width), |ui, _| contents(ui, model, None, aspect, &mut Vec::new())).y;
+    let height = stack()
+        .measure_in(ui, Proposal::Width(width), |ui, _| {
+            contents(ui, model, None, aspect, &mut Vec::new());
+        })
+        .y;
     if height.is_finite() { height.max(0.0) } else { 0.0 }
 }
 
@@ -120,23 +124,32 @@ pub(crate) fn fit(ui: &Ui, model: &PresenterModel<'_>, aspect: f32, max_height: 
     (width, height)
 }
 
-/// Shows the strip `width` wide and centred (see [`fit`]), from `first` once its scroll control moved it, else lined up
-/// with the show.
-pub(crate) fn strip(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, width: f32, out: &mut Vec<Command>) {
+/// Shows the strip `width` wide and centred (see [`fit`]), from `first` once its scroll control or the wheel moved it,
+/// else lined up with the show. Returns the slides it shows.
+pub(crate) fn strip(
+    ui: &mut Ui,
+    model: &PresenterModel<'_>,
+    first: Option<usize>,
+    aspect: f32,
+    width: f32,
+    out: &mut Vec<Command>,
+) -> Option<Window> {
     let room = ui.available_rect_before_wrap();
+    let mut shown = None;
     if width.is_nan() || width >= room.width() - 0.5 {
-        stack().show(ui, |ui, _| contents(ui, model, first, aspect, out));
-        return;
+        stack().show(ui, |ui, _| shown = contents(ui, model, first, aspect, out));
+        return shown;
     }
     let at = Rect::from_min_size(pos2(room.center().x - width / 2.0, room.top()), vec2(width, room.height()));
     ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
-        stack().show(ui, |ui, _| contents(ui, model, first, aspect, out));
+        stack().show(ui, |ui, _| shown = contents(ui, model, first, aspect, out));
     });
+    shown
 }
 
-fn contents(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, out: &mut Vec<Command>) {
+fn contents(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspect: f32, out: &mut Vec<Command>) -> Option<Window> {
     let env = Env::of(ui);
-    let Some(window) = window(model, first, ui.available_width(), &env) else { return };
+    let window = window(model, first, ui.available_width(), &env)?;
     let indices: Vec<usize> = (window.first..window.first + window.cells).collect();
     let source = craft::behavior::keyed(&indices, |key: &usize| *key);
     // The current slide is the selected tile, so the strip marks it as the grid does.
@@ -183,4 +196,5 @@ fn contents(ui: &mut Ui, model: &PresenterModel<'_>, first: Option<usize>, aspec
             }
         }
     }
+    Some(window)
 }

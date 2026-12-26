@@ -2255,30 +2255,37 @@ fn the_show_keys_move_through_the_show_after_a_click_in_the_strip() {
     }
 }
 
-/// #975: the wheel over the strip turns the page as it does over the audience window: one page a notch, down to the
-/// next slide and up to the previous one.
+/// #975: the wheel over the strip moves the strip through the deck, a slide a notch and no further than its ends, and
+/// leaves the show where it is; the strip lines up with the show again when the show moves on.
 #[test]
-fn the_wheel_over_the_strip_turns_the_page() {
+fn the_wheel_over_the_strip_scrolls_the_strip() {
     use egui_kittest::kittest::Queryable;
 
-    let mut harness = strip_harness(10);
-    let wheel = |harness: &mut egui_kittest::Harness<'static, SlideApp>, lines: f32| {
-        harness.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: vec2(0.0, lines),
-            modifiers: egui::Modifiers::NONE,
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-        });
-        harness.run_steps(3);
-    };
+    let mut harness = strip_harness(30);
     let over = harness.get_by_label("Strip slides").rect().center();
-    harness.hover_at(over);
-    harness.run_steps(1);
-    wheel(&mut harness, -2.0);
-    assert_eq!(strip_show(&harness).state.slide, 2, "two notches down: two slides on");
-    wheel(&mut harness, 1.0);
-    assert_eq!(strip_show(&harness).state.slide, 1, "a notch up: one slide back");
+    wheel_at(&mut harness, over, -2.0);
+    assert_eq!(strip_show(&harness).strip_first, Some(2), "two notches down: two slides along");
+    wheel_at(&mut harness, over, 1.0);
+    assert_eq!(strip_show(&harness).strip_first, Some(1), "a notch up: one slide back");
+    wheel_at(&mut harness, over, 5.0);
+    assert_eq!(strip_show(&harness).strip_first, Some(0), "no further than the first slide");
+    wheel_at(&mut harness, over, -100.0);
+    assert!(harness.get_by_label("Strip slides").query_by_label("30").is_some(), "no further than the last slide");
+    assert_eq!(strip_show(&harness).state.slide, 0, "the show stays where it is");
+    harness.key_press(egui::Key::ArrowRight);
+    harness.run_steps(3);
+    assert_eq!((strip_show(&harness).state.slide, strip_show(&harness).strip_first), (1, None), "the strip follows the show again");
+}
+
+/// #975: a strip that shows the whole deck has nowhere to scroll: the wheel over it turns the page, as over notes that fit.
+#[test]
+fn the_wheel_over_a_strip_showing_the_whole_deck_turns_the_page() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = strip_harness(3);
+    let over = harness.get_by_label("Strip slides").rect().center();
+    wheel_at(&mut harness, over, -1.0);
+    assert_eq!(strip_show(&harness).state.slide, 1);
 }
 
 /// #975: a drag on the strip's scroll control leaves the show's keys with the show once the button is let go.
@@ -2346,8 +2353,8 @@ fn the_strip_stays_on_the_bottom_edge_whatever_the_notes() {
     assert!(short.top() > 1100.0 * 0.6, "the strip is in the bottom part of the window: {short:?}");
 }
 
-/// #975: the wheel turns the page anywhere in presenter view, as over the audience window, except over notes long
-/// enough to scroll, which it scrolls.
+/// #975: the wheel turns the page in presenter view, as over the audience window, except over notes long enough to
+/// scroll, which it scrolls.
 #[test]
 fn the_wheel_turns_the_page_anywhere_in_presenter_view_but_long_notes() {
     use egui_kittest::kittest::Queryable;

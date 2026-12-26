@@ -171,7 +171,11 @@ pub fn presenter_body(ui: &mut egui::Ui, _cx: &mut BodyCx<'_>, model: &Presenter
                 if short.is_finite() && short > 0.0 {
                     ui.add_space(short);
                 }
-                crate::show::strip::strip(ui, model, first, aspect, width, out);
+                let shown = crate::show::strip::strip(ui, model, first, aspect, width, out);
+                if let Some(shown) = shown.filter(|_| !craft::ui::runtime::measure::active(ui.ctx())) {
+                    let band = egui::Rect::from_min_max(egui::pos2(room.min.x, strip_top), room.max);
+                    crate::show::page_wheel::scroll_strip(ui, band, &shown, out);
+                }
             } else {
                 pictures_and_notes(ui, model, aspect, 0.0, out);
             }
