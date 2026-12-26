@@ -17,6 +17,7 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::{UnitKind, Word};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, StepArrows};
+use deckcraft_model::text::RunProps;
 use deckcraft_model::{Fill, Shape, ShapeKind};
 use egui::Ui;
 use serde_json::json;
@@ -621,5 +622,165 @@ pub(crate) fn text_transparency_of(sh: &deckcraft_model::Shape) -> f64 {
 pub(crate) fn text_transparency_slider(app: &mut SlideApp, ui: &mut Ui, sh: &deckcraft_model::Shape) {
     if let Some(value) = slider(ui, "Transparency", text_transparency_of(sh) * 100.0, 0.0..=100.0, UnitKind::Percent, TRANSPARENCY_DECIMALS) {
         run(app, "format.textTransparency", json!({"value": value / 100.0}));
+    }
+}
+
+fn selected_run_props(app: &SlideApp) -> Option<RunProps> {
+    let doc = app.session.active()?;
+    let (shape, body, paragraph, range) = if let Some(selection) = doc.selection.text.as_ref() {
+        if selection.notes {
+            return None;
+        }
+        let shape = doc.shape(selection.shape)?;
+        let body = match (&shape.kind, selection.cell) {
+            (ShapeKind::Table(table), Some((row, column))) => &table.cell(row, column)?.text,
+            (ShapeKind::Table(table), None) => &table.cell(0, 0)?.text,
+            _ => shape.text.as_ref()?,
+        };
+        let (start, end) = deckcraft_engine::cmd::text::format_range(doc, selection);
+        let paragraph = body.paragraphs.get(start.0)?;
+        (shape, body, paragraph, (start, end))
+    } else {
+        let shape = doc.selected_shapes().into_iter().next()?;
+        let body = match &shape.kind {
+            ShapeKind::Table(table) => {
+                let cell = deckcraft_engine::cmd::table::selected_range(doc.selection.cells, shape.id, table).map_or((0, 0), |(first, _)| first);
+                &table.cell(cell.0, cell.1)?.text
+            }
+            _ => shape.text.as_ref()?,
+        };
+        let para = body.paragraphs.first()?;
+        (shape, body, para, ((0, 0), (0, para.char_len())))
+    };
+    let ctx = match doc.selection.target {
+        deckcraft_engine::Target::Slides => {
+            let slide = doc.doc.slides.get(doc.selection.slide)?;
+            deckcraft_model::resolve::Ctx::for_slide(&doc.doc, slide)
+        }
+        deckcraft_engine::Target::Master { master } => Some(deckcraft_model::resolve::Ctx::for_master(&doc.doc, doc.doc.masters.get(master)?)),
+        deckcraft_engine::Target::Layout { master, layout } => {
+            let master = doc.doc.masters.get(master)?;
+            Some(deckcraft_model::resolve::Ctx::for_layout(&doc.doc, master, master.layouts.get(layout)?))
+        }
+        target @ (deckcraft_engine::Target::Handout | deckcraft_engine::Target::NotesMaster) => {
+            deckcraft_engine::page_master(&doc.doc, target).map(|master| deckcraft_model::resolve::Ctx::for_master(&doc.doc, master))
+        }
+    };
+    let raw = run_props_for_format_target(body, range)?;
+    let mut effective = resolve_body_run_props(shape, body, paragraph, &raw);
+    if let Some(ctx) = ctx {
+        effective.inherit(&deckcraft_model::resolve::run(&ctx, shape, paragraph, &raw));
+    }
+    Some(effective)
+}
+
+fn run_props_for_format_target(
+    body: &deckcraft_model::text::TextBody,
+    range: (deckcraft_model::edit::Pos, deckcraft_model::edit::Pos),
+) -> Option<RunProps> {
+    let paragraph = body.paragraphs.get(range.0.0)?;
+    Some(if range.0 == range.1 { paragraph.end_props.clone() } else { deckcraft_model::edit::props_at(body, (range.0.0, range.0.1 + 1)) })
+}
+
+fn resolve_body_run_props(
+    shape: &Shape,
+    body: &deckcraft_model::text::TextBody,
+    paragraph: &deckcraft_model::text::Paragraph,
+    raw: &RunProps,
+) -> RunProps {
+    let mut effective = raw.clone();
+    effective.inherit(&paragraph.def_props);
+    if matches!(&shape.kind, ShapeKind::Table(_))
+        && let Some(level) = body.list_style.level(paragraph.level)
+    {
+        effective.inherit(&level.run);
+    }
+    effective
+}
+
+fn committed_value_changed(value: f64, current: f64) -> bool {
+    (value - current).abs() > 1e-9
+}
+
+/// Adjust the selected text outline without changing its colour.
+pub(crate) fn text_outline_width_slider(app: &mut SlideApp, ui: &mut Ui) {
+    let Some(line) = selected_run_props(app).and_then(|props| props.outline).filter(|line| line.fill.as_ref().is_some_and(|fill| !fill.is_none()))
+    else {
+        return;
+    };
+    Divider::horizontal().show(ui);
+    let width = line.width.unwrap_or(0.75).clamp(0.25, 100.0);
+    let output = SliderField::new(tl!("Width"), Bind::given(width), 0.25..=100.0).unit_kind(UnitKind::Points).step(0.25).show(ui);
+    if let Some(value) = output.edit.events.committed().filter(|value| committed_value_changed(**value, width)) {
+        run(app, "format.textOutlineWidth", json!({"width": value}));
+    }
+}
+
+/// Adjust the selected text shadow's opacity through its transparency value.
+pub(crate) fn text_shadow_transparency_slider(app: &mut SlideApp, ui: &mut Ui) {
+    let Some(shadow) = selected_run_props(app).and_then(|props| props.shadow) else {
+        return;
+    };
+    Divider::horizontal().show(ui);
+    let transparency = (1.0 - shadow.color.alpha()) * 100.0;
+    let output = SliderField::new(tl!("Transparency"), Bind::given(transparency), 0.0..=100.0).unit_kind(UnitKind::Percent).step(1.0).show(ui);
+    if let Some(value) = output.edit.events.committed().filter(|value| committed_value_changed(**value, transparency)) {
+        run(app, "format.textShadow", json!({"transparency": value / 100.0}));
+    }
+}
+
+#[cfg(test)]
+mod selected_run_props_tests {
+    use super::*;
+    use deckcraft_model::{ColorRef, Line, Rgba};
+
+    #[test]
+    fn collapsed_target_reads_end_mark_while_nonempty_target_reads_run() {
+        let mut body = deckcraft_model::text::TextBody::default();
+        let mut paragraph = deckcraft_model::text::Paragraph::default();
+        let run_props = deckcraft_model::text::RunProps { outline: Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 2.0)), ..Default::default() };
+        paragraph.runs.push(deckcraft_model::text::Run::with("word", run_props));
+        paragraph.end_props.outline = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 7.0));
+        body.paragraphs.push(paragraph);
+
+        let collapsed = run_props_for_format_target(&body, ((0, 4), (0, 4))).unwrap();
+        let selected = run_props_for_format_target(&body, ((0, 0), (0, 4))).unwrap();
+        assert_eq!(collapsed.outline.and_then(|line| line.width), Some(7.0));
+        assert_eq!(selected.outline.and_then(|line| line.width), Some(2.0));
+    }
+
+    #[test]
+    fn table_cell_style_is_read_below_run_and_paragraph_properties() {
+        let shape = Shape { kind: ShapeKind::Table(Default::default()), ..Default::default() };
+        let mut body = deckcraft_model::text::TextBody::default();
+        let mut paragraph = deckcraft_model::text::Paragraph { level: 1, ..Default::default() };
+        body.list_style.set(
+            1,
+            deckcraft_model::text::LevelStyle {
+                run: RunProps {
+                    outline: Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 3.0)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        let inherited = resolve_body_run_props(&shape, &body, &paragraph, &RunProps::default());
+        assert_eq!(inherited.outline.and_then(|line| line.width), Some(3.0));
+
+        paragraph.def_props.outline = Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 4.0));
+        let paragraph_value = resolve_body_run_props(&shape, &body, &paragraph, &RunProps::default());
+        assert_eq!(paragraph_value.outline.and_then(|line| line.width), Some(4.0));
+        let explicit = RunProps {
+            outline: Some(deckcraft_model::Line::solid(deckcraft_model::ColorRef::rgb(deckcraft_model::Rgba::BLACK), 5.0)),
+            ..Default::default()
+        };
+        let run_value = resolve_body_run_props(&shape, &body, &paragraph, &explicit);
+        assert_eq!(run_value.outline.and_then(|line| line.width), Some(5.0));
+    }
+
+    #[test]
+    fn unchanged_committed_values_do_not_dispatch_a_write() {
+        assert!(!committed_value_changed(25.0, 25.0));
+        assert!(committed_value_changed(25.1, 25.0));
     }
 }
