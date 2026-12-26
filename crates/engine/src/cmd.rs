@@ -686,7 +686,34 @@ fn param_optional(alt: &str) -> Option<bool> {
     }
 }
 
-/// Base64 (standard alphabet) for binary payloads in JSON params and results.
+/// A raster picture's size from its header, before any pixels are decoded.
+pub(crate) fn raster_size(data: &[u8]) -> Option<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
+/// The picture's pixels and whether the render is complete: a raster format decoded as it is,
+/// or an SVG drawn by the renderer (`complete` false when only the mapped vectors drew after the
+/// shared rasterizer refused), so effects that work on pixels also work on vector pictures.
+/// `None` for a format neither reads.
+pub(crate) fn picture_pixels_checked(data: &[u8]) -> Option<(image::DynamicImage, bool)> {
+    if let Some((w, h)) = deckcraft_render::svg_natural_size(data) {
+        // Twice the picture's own size, so an effect that spreads pixels has room without
+        // drawing a 24 px icon at 2048 px.
+        const MIN_SIDE: f64 = 256.0;
+        const MAX_SIDE: f64 = 2048.0;
+        let side = (w.max(h) * 2.0).clamp(MIN_SIDE, MAX_SIDE) as u32;
+        return deckcraft_render::rasterize_svg_checked(data, side).map(|r| (image::DynamicImage::ImageRgba8(r.image), r.complete));
+    }
+    image::load_from_memory(data).ok().map(|img| (img, true))
+}
+
+/// Whether the picture can be opened: an SVG by its parser (a draw that refuses a large view may
+/// still draw smaller), every other format by decoding it.
+pub(crate) fn picture_readable(data: &[u8]) -> bool {
+    deckcraft_render::svg_is_readable(data) || deckcraft_render::decode_image(data).is_some()
+}
+
+/// A base64 encoding, as the `data` parameter of the insert and open commands expects it.
 pub fn base64_encode(data: &[u8]) -> String {
     craft_mime::base64::STANDARD.encode(data)
 }
@@ -901,5 +928,27 @@ mod tests {
         let at_cap = color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS]}));
         assert_eq!(at_cap.map(|c| c.mods), Some(vec![ColorTransform::Inv; MAX_COLOR_MODS]));
         assert_eq!(color_value(&json!({"preset": "red", "mods": vec![json!({"op": "inv"}); MAX_COLOR_MODS + 1]})), None);
+    }
+
+    #[test]
+    fn picture_pixels_admits_a_long_xml_prologue_svg() {
+        let mut doc = String::from("<?xml version='1.0'?>\n");
+        for _ in 0..400 {
+            doc.push_str("<!-- padding padding padding padding -->\n");
+        }
+        doc.push_str("<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12'><rect width='12' height='12' fill='red'/></svg>");
+        assert!(doc.len() > 4096);
+        let (img, complete) = picture_pixels_checked(doc.as_bytes()).expect("pixel effects admit the same SVG as display");
+        assert!(complete);
+        assert!(img.width() > 0 && img.height() > 0);
+    }
+
+    #[test]
+    fn a_size_refused_svg_is_still_readable() {
+        // The default 1024 px decode refuses this SVG, while a smaller view draws.
+        const SVG: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        assert!(deckcraft_render::decode_image(SVG).is_none(), "the default draw refuses");
+        assert!(picture_readable(SVG), "the parser still admits it");
+        assert!(!picture_readable(b"<svg><oops"));
     }
 }

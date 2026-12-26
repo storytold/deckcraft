@@ -2,6 +2,7 @@
 
 **Stage: alpha** · next: beta, ~20 points and ~120–210 h away
 
+> **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-21 · **Change:** minor (PPTX import and export moved to `craft-pptx`, and the SVG picture path with it: a vector picture still saves with its PNG fallback and a picture that carries only a vector is kept; also every slide as PNG or JPEG from File › Export › Change File Type and Save As, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-06 · **Change:** minor (Spanish interface, #2607, #1086; Localization ~18% → ~21%) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-12-06 · **Change:** trivial (legacy Intel Mac startup uses craft-gpu's shared indirect-validation workaround, #2146; Apple silicon under Rosetta retains validation; parity scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-04 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking file dialogs accept async-only hosts, preserve the target presentation's view and selection across document switches, and honor quick cancellation, #2040 / #2120; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -75,7 +76,7 @@ Calibration is the same as for the full number (see [docs/target-app-parity.md](
 transitions, animations, media and presenter view, export PDF), but depth, fidelity and polish
 have known gaps, and PPTX has never been tested on a corpus of real decks. Beta needs ~75% ready
 and no blocking gap in `.pptx`: the real-deck corpus, the round-trip losses (#70, #74),
-EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the beta list in
+EMF/SVG picture fidelity, the data-loss and startup-crash bugs (#60, #40, #59) and the beta list in
 [docs/roadmap.md](docs/roadmap.md).
 
 ## By dimension
@@ -109,7 +110,7 @@ EMF/SVG pictures, the data-loss and startup-crash bugs (#60, #40, #59) and the b
 | Tables | 97% | ~75% | 3–6 | [checklist](docs/parity-checklist.md) |
 | Charts | 65% | ~45% | 12–20 | [gaps](docs/gaps.md#charts-data-grid-elements-and-the-newer-chart-types) |
 | SmartArt | 50% | ~35% | 8–14 | [gaps](docs/gaps.md#smartart-editing-is-shallow) |
-| Pictures | 60% | ~45% | 12–20 | [file formats](docs/file-format-parity.md) |
+| Pictures | 64% | ~45% | 8–16 | [file formats](docs/file-format-parity.md) |
 | Media | 67% | ~60% | 8–14 | [file formats](docs/file-format-parity.md) |
 | Transitions | 100% | ~80% | 4–8 | [animation-parity](docs/animation-parity.md) |
 | Animations | 85% | ~65% | 10–16 | [animation-parity](docs/animation-parity.md) |
@@ -151,8 +152,8 @@ Ranked; detail and the full beta plan in [docs/roadmap.md](docs/roadmap.md).
 2. **PPTX on real decks:** the owned corpus now round-trips comments, links and actions, custom
    shows, rotated groups, inherited placeholders, text effects and body layout, theme effects,
    fills, bevels, connectors, tables, charts, animations, media, sections, masters, 3-D models
-   and animation bounce end. Still open: a corpus of real decks, #70, #74, EMF+ records,
-   MicroType Express font subsets and SVG. 36–64 h.
+   and animation bounce end. Still open: a corpus of real decks, #70, #74, EMF+ records and
+   MicroType Express font subsets. 34–60 h.
 3. **Localization:** zh-Hans and ja with IME (the catalog, system language #15, German, French and Spanish have shipped). 10–17 h.
 4. **Output:** vector PDF, printing. 10–16 h.
 5. **Depth that users hit:** font weights (#69), chart data and elements, Animation Pane timeline,
@@ -180,6 +181,7 @@ unmerged dependency revision is pinned here.
 
 | Date | What landed |
 |---|---|
+| 2026-11-21 | PPTX import and export are `craft-pptx` (`#2276`), and the SVG picture path moved with them: `craft-libs#2845` writes a PNG fallback beside a vector picture, keeps a picture that carries only a vector, and `deckcraft-pptx` supplies the renderer from above it and prefers the imported vector over the raster copy |
 | 2026-12-09 | Nonblocking dialogs (#2120): transition-sound slide capture uses `to_vec()` as required by clippy. Current main's shared ticket architecture is retained. Its pinned native service still retries Linux/BSD cancellation within 300 ms; correcting that needs an upstream shared-service fix and separate dependency revision update, not an app-only ticket test. |
 | 2026-12-06 | Startup: the shared craft-gpu configuration leaves indirect-call validation off on Intel Mac hardware to avoid Metal compiler failures on legacy GPUs (#2146). Apple silicon, including x86_64 builds under Rosetta, keeps validation; `WGPU_VALIDATION_INDIRECT_CALL` still overrides. The obsolete app-local graphics configuration is removed. |
 | 2026-12-06 | Nonblocking dialogs (#2120 / #2040) migrate cleanly to current main's shared host Files tickets, removing the obsolete local rfd launcher. Browser Change Picture retains its command and original shape ids; transition sounds retain selected slides. Cross-document Reuse Slides restores complete selection and viewed slide identity before reactivating the other document. |
@@ -188,6 +190,11 @@ unmerged dependency revision is pinned here.
 | 2026-11-30 | Hyperlink contrast recovery rejects nonopaque automatic theme ink, including transparent text/background fallback slots; opaque highlights remain the contrast background, translucent highlights retain the theme hyperlink colour, and explicit run colours are preserved (#2345). |
 | 2026-12-06 | Spanish interface (#2607, #1086): Preferences › Interface language and `app.language` offer `es`, from the Spanish DeckCraft catalog in craft-i18n (already in the pinned commit). One catalog for Spain and Latin America: `es-ES`, `es-MX`, `es-419` … follow it |
 | 2026-11-20 | WMF pictures that draw sub-pictures through the scale and offset mapping records (charts and clip art from older Office versions) place each one in its part of the frame (#2069) |
+| 2026-11-16 | SVG pictures read through the shared `craft-svg` crate (usvg behind its bounded preflight): the app keeps only the mapping onto its geometry, paints and text outlines, and a vector-only picture still shows when it would draw incomplete |
+| 2026-11-14 | Saved packages carry a PNG fallback beside every SVG picture, the way PowerPoint writes it: `a:blip/@r:embed` is the raster, `asvg:svgBlip` the vector, so readers without SVG support draw the picture. The writer takes the rasterizer from above it (layering), the engine draws it at twice the picture size (512–2048 px) from `crates/render/src/svg.rs` |
+| 2026-11-13 | SVG review pass: gradients follow the element transform and resolve viewport percentages, markers cannot recurse and follow a curve's tangent, a stroked label without a fill draws, and text positions follow the nearest `tspan`. Limits unchanged (filters, masks, clip paths, export fallback) |
+| 2026-11-13 | SVG pictures draw their text (`text`/`tspan`, font family, size, weight, style, `text-anchor`, letter spacing, whitespace as SVG reads it), real gradient ramps (stops, `objectBoundingBox`/`userSpaceOnUse`, `gradientTransform`, `spreadMethod`) and markers (`marker-start`/`-mid`/`-end`, `orient`, `markerUnits`, view box). Filters, masks and clip paths are still not read. Checklist Pictures 64%, unchanged |
+| 2026-11-13 | SVG pictures: `crates/svg` reads paths, basic shapes, groups, transforms, `use` and solid or gradient fills, and `crates/render/src/svg.rs` draws them as vectors, so SVG files insert at their own size and render; import takes `asvg:svgBlip` over the PNG fallback. Export still writes no raster fallback. Checklist Pictures 60 → 64% |
 | 2026-11-16 | Export: every slide as its own PNG or JPEG picture from File › Export › Change File Type and File › Save As; the Export… dialog adds JPEG images (all slides) (#2019) |
 | 2026-11-15 | Interface languages (#2142): Insert › Date & Time and Design › Colors, Fonts and Effects keep their translated screen-reader names, as do the media position, GIF button, presenter, pen, rulers and title bar; dialog field labels wrap instead of being cut off in longer languages; a craft-i18n checkout made after the first build is picked up; the catalog check covers only the languages DeckCraft offers; File › Info and Save As show a file's path as it is, never through the catalogs; control-channel input queued before a language change is retracted, as the ribbon's buttons move |
 | 2026-11-15 | Animated GIFs play every frame: their frames are scaled down so the whole animation fits the 64 MiB decode budget, instead of keeping full-size frames until the budget ran out and looping those (a 1000×560 GIF of 120 frames played its first 29). The 1000-frame cap and the decoded-pixel limit stay (#873) |
@@ -399,6 +406,10 @@ unmerged dependency revision is pinned here.
 | 2026-11-30 | trivial | Progress log: opaque automatic hyperlink ink (#2345); scores unchanged |
 | 2026-12-06 | minor | Spanish interface (#2607, #1086): Localization ~18% → ~21%, Spanish row partial |
 | 2026-11-20 | trivial | Progress log: WMF scale and offset mapping records (#2069); scores unchanged |
+| 2026-11-16 | minor | SVG pictures are parsed by the shared `craft-svg` crate; parity scores unchanged |
+| 2026-11-14 | minor | SVG pictures save a PNG fallback beside the vector; the export shortfall is closed, Pictures 64% unchanged |
+| 2026-11-13 | minor | SVG pictures draw text, real gradient ramps and markers; Pictures 64%, unchanged |
+| 2026-11-13 | minor | SVG pictures insert, render as vectors and import their vector original from PowerPoint files; Pictures 60 → 64%, weighted breadth unchanged |
 | 2026-11-16 | trivial | Progress log: export all slides as PNG or JPEG from the File tab (#2019); scores unchanged |
 | 2026-11-15 | trivial | Progress log: animated GIFs keep every frame (#873); parity scores unchanged |
 | 2026-11-15 | trivial | v0.19.0 version preparation; Diagram and Decorative Text naming (#1981) scoped to DeckCraft's own labels — the PowerPoint-matching empty-placeholder prompt still reads "Click icon to add SmartArt graphic" and saved control-channel identifiers keep their keys; wasm32 fix (#1954); control-protocol reference fix (#2132); parity scores unchanged |

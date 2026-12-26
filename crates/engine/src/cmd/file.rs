@@ -454,10 +454,28 @@ fn report_damage(s: &mut Session, damaged: &Damage) -> Result<()> {
     Ok(())
 }
 
+/// The PNG a saved package carries beside an SVG picture, the way PowerPoint writes it, so a
+/// reader without SVG support still draws something.
+fn svg_fallback(m: &deckcraft_model::MediaItem) -> Option<Vec<u8>> {
+    if m.content_type != "image/svg+xml" {
+        return None;
+    }
+    // Twice the picture's own size, with a floor that keeps an icon crisp when it is placed
+    // large, and a ceiling that bounds the export.
+    let (w, h) = deckcraft_render::natural_size(&m.data)?;
+    let max = w.max(h);
+    let side = (max * 2.0).clamp(512.0, 2048.0).round() as u32;
+    // The fallback stands for the same physical size as the vector: user units are 96-dpi pixels.
+    let dpi = f64::from(side) * 96.0 / max;
+    // A degraded preview is not written as a complete fallback for older readers.
+    let (png, complete) = deckcraft_render::svg_png_at_checked(&m.data, side, dpi)?;
+    complete.then_some(png)
+}
+
 /// Encode the presentation in `format` (`deckcraft`, `pptx`, `potx`, `ppsx`, `outline`, `txt`, `pdf`, `gif`).
 pub fn save_bytes(doc: &Presentation, format: &str) -> Result<Vec<u8>> {
     match format {
-        f @ ("pptx" | "potx" | "ppsx") => deckcraft_pptx::export_as(doc, f).map_err(|e| EngineError::Other(e.to_string())),
+        f @ ("pptx" | "potx" | "ppsx") => deckcraft_pptx::export_as_with(doc, f, &svg_fallback).map_err(|e| EngineError::Other(e.to_string())),
         "outline" => Ok(deckcraft_format::slides_to_outline(doc).into_bytes()),
         "txt" => Ok(outline_txt_bytes(&deckcraft_format::slides_to_outline(doc))),
         "rtf" => Ok(deckcraft_format::rtf::slides_to_rtf(doc).into_bytes()),
@@ -1004,7 +1022,7 @@ mod color_at_tests;
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use super::{parse_slide_range, write_file};
+    use super::{parse_slide_range, svg_fallback, write_file};
 
     #[test]
     fn broad_and_repeated_slide_ranges_expand_once() {
@@ -1014,6 +1032,40 @@ mod tests {
         assert_eq!(v.len(), 100_000);
         assert!(v.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(parse_slide_range("3, 1-3, 2", 3).unwrap(), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn an_svg_fallback_records_the_vector_density() {
+        use std::sync::Arc;
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><rect width='24' height='24' fill='red'/></svg>";
+        let m = deckcraft_model::MediaItem {
+            id: deckcraft_model::MediaId(1),
+            name: "a.svg".into(),
+            content_type: "image/svg+xml".into(),
+            data: Arc::new(svg.to_vec()),
+            link: None,
+        };
+        let png = svg_fallback(&m).expect("a fallback");
+        let w = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+        assert_eq!(w, 512, "the fallback's longer side");
+        let at = png.windows(4).position(|w| w == b"pHYs").expect("a pHYs chunk");
+        let ppm = u32::from_be_bytes([png[at + 4], png[at + 5], png[at + 6], png[at + 7]]);
+        // 512 px over 24 user units at 96 dpi is 2048 dpi = 80630 dots per metre.
+        assert!((80630..=80631).contains(&ppm), "{ppm}");
+    }
+
+    #[test]
+    fn an_svg_fallback_declines_a_degraded_preview() {
+        use std::sync::Arc;
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='1000000000' height='1000000000'><feGaussianBlur stdDeviation='1'/></filter></defs><path d='M0 0 L99999 99999 L0 99999 Z' fill='#ff0000'/><rect width='10' height='10' fill='#0000ff' filter='url(#f)'/></svg>";
+        let m = deckcraft_model::MediaItem {
+            id: deckcraft_model::MediaId(1),
+            name: "a.svg".into(),
+            content_type: "image/svg+xml".into(),
+            data: Arc::new(svg.to_vec()),
+            link: None,
+        };
+        assert!(svg_fallback(&m).is_none(), "a degraded preview is not written as a complete fallback");
     }
 
     #[test]

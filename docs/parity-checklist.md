@@ -2,7 +2,11 @@
 
 > **Generated:** 2026-10-14 (bullets/numbering remain D after empty-line marker review; summary by `cargo xtask parity`; rows re-scored by the 2026-10-14 community PR wave, duplicate Thesaurus, AutoCorrect, Artistic effects and Corrections rows folded; Preview in editor re-scored 2026-10-13; earlier rows re-scored 2026-10-10 against PowerPoint for Mac 16.113.4; video/animated GIF row re-scored 2026-10-11, #171) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 
-> **Last updated:** 2026-11-09 · Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
+> **Last updated:** 2026-11-16 · SVG pictures read through the shared `craft-svg` crate; the row stays Partial for filters and masks.
+>
+> **Previously (2026-11-14):** SVG pictures are saved with a PNG fallback beside the vector, so readers without SVG support draw them; text, real gradient ramps and markers already draw. Filters and masks are not read, so the row stays Partial. Pictures 64%, weighted breadth unchanged.
+>
+> **Previously (2026-11-09):** Legacy `.ppt` import (#239): the row moves from M to P and lists what the import leaves out, as `docs/gaps.md` does. Files 76% → 78%.
 >
 > **Previously (2026-11-04):** Slide-size scaling now includes default-size table text and table content on masters/layouts; slide-size row remains D. Summary scores unchanged.
 >
@@ -18,7 +22,7 @@ The summary between `<!-- SUMMARY -->
 | Priority | Features | Done | Partial | Missing | Parity |
 |---|---|---|---|---|---|
 | P0 | 72 | 61 | 11 | 0 | 92% |
-| P1 | 65 | 45 | 16 | 4 | 82% |
+| P1 | 65 | 45 | 17 | 3 | 82% |
 | P2 | 54 | 18 | 25 | 11 | 56% |
 
 | Area | Parity |
@@ -35,7 +39,7 @@ The summary between `<!-- SUMMARY -->
 | Tables | 97% |
 | Charts | 65% |
 | SmartArt | 50% |
-| Pictures | 60% |
+| Pictures | 64% |
 | Media | 67% |
 | Transitions | 100% |
 | Animations | 85% |
@@ -191,7 +195,7 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 | SmartArt | Insert SmartArt (lists, processes, cycles, hierarchy) | P1 | P |
 | SmartArt | Text pane and layout switching | P2 | P |
 | Pictures | Insert picture (PNG, JPEG, GIF, WebP, BMP, TIFF) | P0 | D |
-| Pictures | SVG pictures | P1 | M |
+| Pictures | SVG pictures (read through the shared `craft-svg` crate, which runs usvg: paths, shapes, groups, `use`, nested `svg`, text as glyph outlines, markers, gradient ramps; the vector mapping keeps single-shape clip paths and plain pattern fills, and `paint::picture` rasterizes the mapped SVG for display into a bitmap capped at 8192 px; multi-shape clip paths, nested patterns and over-budget patterns, filters and masks are composed by the shared bounded resvg draw at display size, and if that draw is refused the picture falls back to the vector mapping, which may omit those effects; a PNG fallback is saved beside the vector when the engine exports through its renderer and that render is complete (a degraded preview is not written as a fallback)) | P1 | P |
 | Pictures | Crop (and crop to shape, aspect ratio) | P0 | P |
 | Pictures | Corrections, colour, transparency (recolor and Set Transparent Color done; sharpen/soften and colour temperature pending) | P1 | P |
 | Pictures | Artistic effects | P2 | P |
@@ -250,6 +254,10 @@ Open P0 items: Contextual tabs (Shape Format, Picture Format, Table Design/Layou
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-11-16 | minor | SVG pictures read through the shared `craft-svg` crate (usvg behind its preflight); row stays Partial for the filters and masks |
+| 2026-11-14 | minor | SVG pictures save a PNG fallback beside the vector; row stays Partial for the filters and masks |
+| 2026-11-13 | minor | SVG pictures draw text, real gradient ramps and markers; row stays Partial for the filters, masks and the missing raster fallback |
+| 2026-11-13 | minor | SVG pictures insert, render as a bitmap capped at 8192 px from vector-mapped geometry and import their vector original; row Missing → Partial, Pictures 60 → 64%, weighted breadth unchanged |
 | 2026-11-02 | trivial | Slide-size scaling regression coverage includes table grids and cell content; slide-size row remains D and summary scores are unchanged |
 | 2026-11-02 | trivial | Find/replace re-assessed: combining marks stay inside whole words; P remains P, summary scores unchanged |
 | 2026-11-02 | trivial | Reflection transform/fade serialization retained; its P score stays because rendering remains partial |
