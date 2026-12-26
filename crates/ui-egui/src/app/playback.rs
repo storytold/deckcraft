@@ -219,27 +219,45 @@ impl SlideApp {
                 let already_there = editor_monitor.as_ref().is_some_and(|m| show::same_monitor(m, &plan.audience));
                 let already_fullscreen = facts.is_some_and(|f| f.state == WindowState::Fullscreen);
                 show.presenter_plan = Some(plan.clone());
+                // Save editor geometry before any early return so a later Swap Displays still restores it on exit.
+                if let Some(f) = facts
+                    && !already_fullscreen
+                    && self.editor_restore.is_none()
+                {
+                    self.editor_restore = Some(show::SavedEditor {
+                        outer: f.outer.unwrap_or(f.inner),
+                        inner_size: f.inner.size(),
+                        maximized: f.state == WindowState::Maximized,
+                        sent: false,
+                        wait_frames: 0,
+                    });
+                }
                 if already_there || already_fullscreen {
                     show.display_move = show::DisplayMove::Done;
                     return;
                 }
-                if let Some(f) = facts {
-                    if self.editor_restore.is_none() {
-                        self.editor_restore = Some(show::SavedEditor {
-                            outer: f.outer.unwrap_or(f.inner),
-                            inner_size: f.inner.size(),
-                            maximized: f.state == WindowState::Maximized,
-                            sent: false,
-                            wait_frames: 0,
-                        });
-                    }
-                    if f.state == WindowState::Maximized {
-                        host.act(root, WindowAction::SetMaximized(false));
-                    }
+                if let Some(f) = facts
+                    && f.state == WindowState::Maximized
+                {
+                    host.act(root, WindowAction::SetMaximized(false));
                 }
                 // Move while still a plain window: macOS ignores moves once a window is in a full-screen Space.
                 host.act(root, WindowAction::SetOuterPosition(show::audience_target_pos(&plan.audience)));
                 show.display_move = show::DisplayMove::Moving { target: plan.audience, wait_frames: 0 };
+                ctx.request_repaint();
+            }
+            show::DisplayMove::ExitingFullscreen { target, wait_frames } => {
+                let facts = host.facts(root);
+                let exited = facts.is_some_and(|f| f.state != WindowState::Fullscreen);
+                if exited || wait_frames >= show::MAX_FULLSCREEN_EXIT_FRAMES {
+                    if facts.is_some_and(|f| f.state == WindowState::Maximized) {
+                        host.act(root, WindowAction::SetMaximized(false));
+                    }
+                    host.act(root, WindowAction::SetOuterPosition(show::audience_target_pos(&target)));
+                    show.display_move = show::DisplayMove::Moving { target, wait_frames: 0 };
+                } else {
+                    show.display_move = show::DisplayMove::ExitingFullscreen { target, wait_frames: wait_frames + 1 };
+                }
                 ctx.request_repaint();
             }
             show::DisplayMove::Moving { target, wait_frames } => {
