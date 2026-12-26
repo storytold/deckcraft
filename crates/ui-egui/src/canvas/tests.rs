@@ -656,3 +656,73 @@ fn a_deck_with_no_slides_shows_each_pane_once() {
         .collect();
     assert!(clashes.is_empty(), "egui reported id clashes: {clashes:?}");
 }
+
+fn zoom_for_pan(h: &mut Harness<'_, SlideApp>) -> Pos2 {
+    let center = h.state().canvas_rect().unwrap().center();
+    h.event(Event::PointerMoved(center));
+    h.run_steps(1);
+    h.event(Event::Zoom(3.0));
+    h.run_steps(3);
+    center
+}
+
+fn middle_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: egui::PointerButton::Middle, pressed, modifiers: Modifiers::NONE }
+}
+
+#[test]
+fn middle_drag_pans_the_zoomed_slide_without_editing() {
+    let mut h = harness();
+    let id = h.state_mut().run("shape.insert", json!({"preset": "rect", "rect": [200, 150, 300, 200]})).unwrap()["id"].clone();
+    h.state_mut().run("edit.select", json!({"ids": [id]})).unwrap();
+    h.run_steps(3);
+    let start = zoom_for_pan(&mut h);
+    let before = h.state().slide_rect().unwrap().min;
+    let selection = h.state().session.doc().unwrap().selection.shapes.clone();
+    assert!(!selection.is_empty(), "a shape is selected before the pan");
+    let undo_steps = h.state().session.doc().unwrap().history.undo.len();
+    h.event(middle_button(start, true));
+    h.run_steps(1);
+    let first = start - vec2(80.0, 60.0);
+    h.event(Event::PointerMoved(first));
+    h.run_steps(2);
+    assert_near(h.state().slide_rect().unwrap().min, before + (first - start), "middle pan");
+
+    h.event(Event::PointerGone);
+    h.run_steps(1);
+    h.event(Event::PointerMoved(first));
+    h.run_steps(1);
+    let end = first + vec2(30.0, 20.0);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(2);
+    assert_near(h.state().slide_rect().unwrap().min, before + (end - start), "resumed middle pan");
+    h.event(middle_button(end, false));
+    h.run_steps(1);
+    h.event(Event::PointerMoved(start));
+    h.run_steps(2);
+    assert_near(h.state().slide_rect().unwrap().min, before + (end - start), "hover after release");
+    assert_eq!(h.state().session.doc().unwrap().selection.shapes, selection);
+    assert_eq!(h.state().session.doc().unwrap().history.undo.len(), undo_steps);
+}
+
+#[test]
+fn a_new_middle_press_in_the_release_frame_starts_a_second_pan() {
+    let mut h = harness();
+    let first = zoom_for_pan(&mut h);
+    h.event(middle_button(first, true));
+    h.run_steps(1);
+    let end = first - vec2(40.0, 30.0);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(2);
+    let before = h.state().slide_rect().unwrap().min;
+    let second = first + vec2(40.0, 30.0);
+    h.input_mut().events.extend([middle_button(end, false), middle_button(second, true)]);
+    h.run_steps(2);
+    assert_near(h.state().slide_rect().unwrap().min, before, "release and re-grab");
+    let drag = vec2(-20.0, -15.0);
+    h.event(Event::PointerMoved(second + drag));
+    h.run_steps(2);
+    assert_near(h.state().slide_rect().unwrap().min, before + drag, "second pan");
+    h.event(middle_button(second + drag, false));
+    h.run_steps(1);
+}
