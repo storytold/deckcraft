@@ -1,7 +1,7 @@
 //! Keep the vector renderer's object matching, but rasterize each object only once.
 //! The presentation compositor moves the resulting textures at display rate.
 use super::{Arc, Color32, ColorImage, Context, Presentation, Rect, RenderOpts, has_gifs};
-use deckcraft_model::{ShapeKind, Xfrm, resolve};
+use deckcraft_model::{Fill, Shape, ShapeKind, Xfrm, resolve};
 use deckcraft_render::{SlidePart, render_slide_part};
 use egui::{Mesh, TextureHandle, pos2};
 
@@ -64,6 +64,101 @@ pub(super) fn build(doc: Arc<Presentation>, pair: Pair, stop: impl Fn() -> bool)
     Plan { doc, pair, items }
 }
 
+/// Return a conservative margin in slide points, or leave this pair to the vector renderer.
+/// Only rotate a texture on the GPU if its paints also turn with the shape.
+fn sprite_margin(ctx: &resolve::Ctx<'_>, shape: &Shape, start: Xfrm, end: Xfrm, tint: bool) -> Option<f64> {
+    use deckcraft_geom::preset::FillMode;
+    use deckcraft_model::style::PictureMode;
+    let (fill, _) = resolve::fill(ctx, shape);
+    let (line, _) = resolve::line(ctx, shape);
+    let (effects, _) = resolve::effects(ctx, shape);
+    let outlined = line.fill.as_ref().is_some_and(|f| !f.is_none());
+    let text = shape.text.as_ref().is_some_and(|t| !t.is_empty());
+    let decorated = effects.as_ref().is_some_and(|e| !e.is_empty());
+    let turned = start.rot != 0.0 || end.rot != 0.0;
+    let resizing = start.w != end.w || start.h != end.h;
+    let picture = match &shape.kind {
+        ShapeKind::Picture { fill } => Some(fill),
+        _ => None,
+    };
+    if matches!(fill, Some(Fill::Background)) {
+        return None;
+    }
+    // A white mask cannot recover highlights added to the actual solid colour.
+    if tint
+        && (text
+            || decorated
+            || outlined
+            || !matches!(shape.kind, ShapeKind::Shape)
+            || deckcraft_render::shape_geometry(shape, start.w, start.h).paths.iter().any(|p| !matches!(p.fill, FillMode::Norm | FillMode::None)))
+    {
+        return None;
+    }
+    if resizing {
+        // Resizing a text box requires fresh layout. Strokes, effects and tiles have point-sized detail.
+        let stretch = |p: &deckcraft_model::style::PictureFill| matches!(p.mode, PictureMode::Stretch { .. });
+        let scalable_fill = match &fill {
+            None | Some(Fill::None | Fill::Solid { .. }) => true,
+            Some(Fill::Picture(p)) => stretch(p),
+            _ => false,
+        };
+        if text
+            || decorated
+            || outlined
+            || !scalable_fill
+            || picture.is_some_and(|p| !stretch(p))
+            || !matches!(shape.geom.preset_name(), Some("rect" | "ellipse"))
+            || start.w.min(start.h).min(end.w).min(end.h) <= 0.0
+        {
+            return None;
+        }
+    }
+    if turned {
+        let slide_aligned = |f: &Fill| match f {
+            Fill::Gradient(g) => !g.rotate_with_shape,
+            Fill::Picture(p) => p.upright,
+            _ => false,
+        };
+        if fill.as_ref().is_some_and(slide_aligned) || line.fill.as_ref().is_some_and(slide_aligned) || picture.is_some_and(|p| p.upright) {
+            return None;
+        }
+    }
+    // Allow for the renderer's miter limit of eight half-widths. Reflections
+    // and perspective shadows require their own transformed bounds.
+    let mut pad: f64 = if text { 26.0 } else { 4.0 };
+    if outlined {
+        let width = line.width.unwrap_or(0.75).abs();
+        pad += 4.0 * width;
+        for end in [&line.head, &line.tail].into_iter().flatten() {
+            // A triangle is at most five stroke widths long (minimum basis 2 pt).
+            match end.kind.as_str() {
+                "triangle" => pad += 6.0 * width.max(2.0),
+                "none" => {}
+                _ => return None,
+            }
+        }
+    }
+    if let Some(fx) = effects {
+        if fx.reflection.is_some() || fx.bevel.is_some() || fx.fill_overlay.is_some() {
+            return None;
+        }
+        if turned && fx.inner_shadow.as_ref().is_some_and(|s| !s.rotate_with_shape) {
+            return None;
+        }
+        if let Some(s) = fx.outer_shadow {
+            if (turned && !s.rotate_with_shape) || s.sx != 1.0 || s.sy != 1.0 || s.kx != 0.0 || s.ky != 0.0 {
+                return None;
+            }
+            pad += s.dist.abs() + 2.0 * s.blur.abs();
+        }
+        if let Some(glow) = fx.glow {
+            pad += 2.0 * glow.radius.abs();
+        }
+        pad += fx.soft_edge.unwrap_or_default().abs();
+    }
+    (pad.is_finite() && pad <= 2000.0).then_some(pad)
+}
+
 fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<Vec<Sprite<ColorImage>>> {
     let Pair { from, to, size, .. } = pair;
     let (a, b) = (doc.slides.get(from)?, doc.slides.get(to)?);
@@ -73,11 +168,10 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
         || has_gifs(doc, to)
         || a.shapes.len() + b.shapes.len() > 256
         || b.transition.as_ref().is_some_and(|t| matches!(t.option.as_str(), "words" | "characters"))
-        || a.shapes.iter().chain(&b.shapes).any(|s| {
-            s.xfrm.is_none()
-                || !matches!(s.kind, ShapeKind::Shape | ShapeKind::Picture { .. } | ShapeKind::Connector { .. })
-                || matches!(s.fill, Some(deckcraft_model::Fill::Background))
-        })
+        || a.shapes
+            .iter()
+            .chain(&b.shapes)
+            .any(|s| s.xfrm.is_none() || !matches!(s.kind, ShapeKind::Shape | ShapeKind::Picture { .. } | ShapeKind::Connector { .. }))
     {
         return None;
     }
@@ -148,25 +242,30 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
         if ![start, end].iter().all(|x| [x.x, x.y, x.w, x.h, x.rot].iter().all(|v| v.is_finite()) && x.w >= 0. && x.h >= 0.) {
             return None;
         }
+        let ctx = resolve::Ctx::for_slide(doc, doc.slides.get(idx)?)?;
+        // With translation alone, bake the angle into the raster. This keeps shadows,
+        // gradients and upright pictures in slide space, even at a non-zero angle.
+        let fixed = start.rot == end.rot && start.w == end.w && start.h == end.h;
+        let angle = if fixed { base.rot } else { 0.0 };
+        let start = Xfrm { rot: start.rot - angle, ..start };
+        let end = Xfrm { rot: end.rot - angle, ..end };
+        let mut pad = sprite_margin(&ctx, &shape, start, end, changed)?;
+        if angle != 0.0 {
+            let (sin, cos) = angle.to_radians().sin_cos();
+            let extra_w = base.w * cos.abs() + base.h * sin.abs() - base.w;
+            let extra_h = base.h * cos.abs() + base.w * sin.abs() - base.h;
+            pad = pad * (sin.abs() + cos.abs()) + 0.5 * extra_w.max(extra_h).max(0.0);
+        }
         let mut tint = None;
         if changed {
             // Morph supplies resolved, interpolated solid colours. Use a white mask.
-            use deckcraft_model::{ColorBase, ColorRef, Fill};
-            let rgb = |s: &deckcraft_model::Shape| match &s.fill {
+            use deckcraft_model::{ColorBase, ColorRef};
+            let rgb = |s: &Shape| match &s.fill {
                 Some(Fill::Solid { color: ColorRef { base: ColorBase::Rgb { rgb }, mods } }) if mods.is_empty() && rgb.a == 255 => {
                     Some([rgb.r, rgb.g, rgb.b])
                 }
                 _ => None,
             };
-            // Check the resolved paint: an explicit no-line overrides a theme outline.
-            let ctx = resolve::Ctx::for_slide(doc, doc.slides.get(idx)?)?;
-            if shape.text.as_ref().is_some_and(|t| !t.is_empty())
-                || resolve::effects(&ctx, &shape).0.is_some_and(|fx| !fx.is_empty())
-                || !matches!(resolve::line(&ctx, &shape).0.fill, None | Some(Fill::None))
-                || !matches!(shape.kind, ShapeKind::Shape)
-            {
-                return None;
-            }
             tint = Some([rgb(left)?, rgb(right)?]);
             if let Some(Fill::Solid { color: ColorRef { base: ColorBase::Rgb { rgb }, .. } }) = &mut shape.fill {
                 rgb.r = 255;
@@ -174,14 +273,7 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
                 rgb.b = 255;
             }
         }
-        let pad = if shape.effects.as_ref().is_some_and(|fx| !fx.is_empty()) {
-            70.
-        } else if shape.text.as_ref().is_some_and(|t| !t.is_empty()) {
-            26.
-        } else {
-            4.
-        };
-        shape.xfrm = Some(Xfrm { rot: 0., ..base });
+        shape.xfrm = Some(Xfrm { rot: angle, ..base });
         let k = scale.min(4096.0 / (base.w.max(base.h) + pad * 2.0));
         if !(k.is_finite() && k > 0.) {
             return None;
@@ -304,6 +396,136 @@ mod tests {
         let moving = items.iter().find(|s| s.start.x != s.end.x).ok_or("missing matching object")?;
         assert!(moving.start.x < moving.end.x && moving.alpha[0] == moving.alpha[1]);
         assert!(!build(doc, pair, || true).ready());
+        Ok(())
+    }
+
+    fn fixture() -> Result<(Presentation, Pair), &'static str> {
+        use deckcraft_model::{ColorRef, Fill, Line, Rgba};
+        let mut doc = Presentation::default();
+        let a = Arc::make_mut(doc.slides.first_mut().ok_or("no slide")?);
+        a.shapes = vec![Shape {
+            id: ShapeId(201),
+            name: "!!match".into(),
+            xfrm: Some(Xfrm::new(50., 70., 120., 60.)),
+            line: Some(Line::none()),
+            fill: Some(Fill::solid(ColorRef::rgb(Rgba::BLACK))),
+            ..Default::default()
+        }];
+        let b = a.clone();
+        doc.slides.push(Arc::new(b));
+        Ok((doc, Pair { from: 0, to: 1, size: (640, 360), doc: 0 }))
+    }
+
+    #[test]
+    fn a_highlight_cannot_be_recovered_by_tinting_white() -> Result<(), &'static str> {
+        use deckcraft_geom::preset::FillMode;
+        use deckcraft_model::{ColorRef, CustomPath, Fill, Geom, Rgba};
+        let (mut doc, pair) = fixture()?;
+        let path = CustomPath { d: "M 0 0 L 120 0 L 120 60 Z".into(), fill: FillMode::Lighten, ..Default::default() };
+        for slide in &mut doc.slides {
+            Arc::make_mut(slide).shapes[0].geom = Geom::Custom { paths: vec![path.clone()] };
+        }
+        Arc::make_mut(&mut doc.slides[1]).shapes[0].fill = Some(Fill::solid(ColorRef::rgb(Rgba::rgb(240, 0, 0))));
+        assert!(rasterize(&doc, pair, || false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cache_bounds_include_the_outline_and_inherited_glow() -> Result<(), &'static str> {
+        use deckcraft_model::{ColorRef, Effects, Line, Rgba, SchemeSlot, ShapeStyle, style::Glow};
+        let (mut doc, pair) = fixture()?;
+        let color = ColorRef::rgb(Rgba::BLACK);
+        let master = Arc::make_mut(doc.masters.first_mut().ok_or("no master")?);
+        master.theme.format.effects = vec![Effects { glow: Some(Glow { radius: 35., color: color.clone() }), ..Default::default() }];
+        for slide in &mut doc.slides {
+            let s = &mut Arc::make_mut(slide).shapes[0];
+            s.line = Some(Line::solid(color.clone(), 20.));
+            let mut style = ShapeStyle::accent(SchemeSlot::Accent1);
+            style.effect_ref.0 = 1;
+            s.style = Some(style);
+        }
+        let sprites = rasterize(&doc, pair, || false).ok_or("missing plan")?;
+        let s = sprites.last().ok_or("missing object")?;
+        assert!(s.bounds[0] <= -95. && s.bounds[2] >= 95.);
+        assert!(s.bounds[1] <= -65. && s.bounds[3] >= 65.);
+        for slide in &mut doc.slides {
+            Arc::make_mut(slide).shapes[0].line = Some(Line::none());
+        }
+        let items = rasterize(&doc, pair, || false).ok_or("missing glow")?;
+        let glow = items.last().ok_or("missing object")?;
+        assert!(glow.bounds[0] <= -95. && glow.bounds[2] >= 95.);
+        assert!(s.bounds[0] < glow.bounds[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn constant_rotation_must_leave_slide_aligned_paints_upright() -> Result<(), &'static str> {
+        use deckcraft_model::{
+            ColorRef, Effects, Fill, Rgba,
+            style::{Gradient, GradientShape, PictureFill, Shadow},
+        };
+        let (mut doc, pair) = fixture()?;
+        for slide in &mut doc.slides {
+            let s = &mut Arc::make_mut(slide).shapes[0];
+            s.xfrm.as_mut().ok_or("no transform")?.rot = 90.;
+            s.effects = Some(Effects {
+                outer_shadow: Some(Shadow {
+                    color: ColorRef::rgb(Rgba::BLACK),
+                    blur: 4.,
+                    dist: 20.,
+                    dir: 0.,
+                    inner: false,
+                    sx: 1.,
+                    sy: 1.,
+                    kx: 0.,
+                    ky: 0.,
+                    align: String::new(),
+                    rotate_with_shape: false,
+                }),
+                ..Default::default()
+            });
+        }
+        let items = rasterize(&doc, pair, || false).ok_or("fixed rotation")?;
+        let sprite = items.last().ok_or("missing shadow")?;
+        assert_eq!((sprite.start.rot, sprite.end.rot), (0., 0.));
+        assert!(sprite.bounds[1] <= -60. && sprite.bounds[3] >= 60.);
+        // With a changing angle the same shadow cannot be baked into one texture.
+        Arc::make_mut(&mut doc.slides[1]).shapes[0].xfrm.as_mut().ok_or("no transform")?.rot = 180.;
+        assert!(rasterize(&doc, pair, || false).is_none());
+        let gradient = Gradient {
+            stops: vec![],
+            shape: GradientShape::Linear { angle: 0., scaled: false },
+            flip: None,
+            rotate_with_shape: false,
+            tile: [0.; 4],
+        };
+        for fill in [Fill::Gradient(gradient), Fill::Picture(PictureFill { upright: true, ..Default::default() })] {
+            for slide in &mut doc.slides {
+                let s = &mut Arc::make_mut(slide).shapes[0];
+                s.effects = None;
+                s.fill = Some(fill.clone());
+            }
+            assert!(rasterize(&doc, pair, || false).is_none());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resize_a_plain_fill_but_relayout_text_and_keep_line_widths() -> Result<(), &'static str> {
+        use deckcraft_model::{ColorRef, Line, Rgba, TextBody};
+        let (mut doc, pair) = fixture()?;
+        Arc::make_mut(&mut doc.slides[1]).shapes[0].xfrm.as_mut().ok_or("no transform")?.w = 240.;
+        assert!(rasterize(&doc, pair, || false).is_some());
+        for slide in &mut doc.slides {
+            Arc::make_mut(slide).shapes[0].text = Some(TextBody::from_text("Keep this font size"));
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
+        for slide in &mut doc.slides {
+            let s = &mut Arc::make_mut(slide).shapes[0];
+            s.text = None;
+            s.line = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 2.));
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
         Ok(())
     }
 }
