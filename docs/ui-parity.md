@@ -2,6 +2,9 @@
 
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (a retired Replace Font form refuses acceptance instead of editing another presentation, #3185; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-12-22 · **Change:** trivial (correctness fix; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-12-19 · **Last updated:** 2026-12-19 · **Change:** trivial (save review fixes and explicit shared-service limitations, #2233; File parity score unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-30 · **Last updated:** 2026-11-30 · **Change:** trivial (document the residual external-write race while preserving normal Save, #2233; no behavior change) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
+> **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-30 · **Change:** trivial (nonblocking picker capabilities, cancellation and cross-document Reuse Slides restoration, #2120 / #2040; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-11-02 · **Last updated:** 2026-11-10 · **Change:** trivial (File › Export › Change File Type and Save As export every slide as PNG or JPEG, #2019; scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-11-01 · **Change:** trivial (locked No Fill and no-outline click-through regression coverage added; No Fill hit-testing follows resolved fill instead of the presence of a style (#1621); scores unchanged) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
 > **Last reviewed:** 2026-10-14 · **Last updated:** 2026-10-26 · **Change:** trivial (dragging several selected slides moves them all; previous: trivial, Edit Points: Shift, Ctrl/Cmd or Alt/Option on a handle drag sets the point type; previous: trivial, scroll bars on the zoomed slide pane, #1157; previous: major, community PR wave 2026-10-14: 14 new dialogs (41 in all), Eyedropper, Export button, New Window, Grid Options, WordArt gallery and handles, Slide Sorter sections, Quick Access Toolbar, Format Background and Format Shape depth, rich-text clipboard; duplicated rows and headers folded; previous: minor, File tab / Backstage, #76) · **Target:** Microsoft PowerPoint for Mac 16.113 (Microsoft 365)
@@ -69,7 +72,7 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | New | Blank Presentation, template search with suggested searches, gallery of online templates and themes | Blank Presentation, search box, the built-in themes, six original starter decks (`file.new {template}`) and the sample deck (`file.new {theme}`). No online templates |
 | Open | Recent, Shared with Me, OneDrive, This PC, Add a Place, Browse; Presentations / Folders; Recover Unsaved Presentations | Recent and Browse (`app.openDialog`), recent presentations with a search box (`file.open`), Recover Unsaved Presentations (`file.recovery.open`). No cloud places or Folders tab |
 | Info | Name and path, Upload / Share / Copy path / Open file location; Protect, Inspect, Version History, Manage Presentation; Properties, Related Dates, Related People | Name and path, Copy path, Open file location; Inspect Presentation (Accessibility Checker), Manage Presentation (Revert); Size, Slides, Hidden slides and editable Title, Subject, Tags, Categories, Company, Comments, Author (`file.info`, `file.properties`). No Protect, Version History or dates |
-| Save | Saves; a presentation never saved goes to Save As | Same (`file.save`): only `.deckcraft`, `.pptx`, `.potx` and `.ppsx` are presentation saves. Export-only destinations are refused before writing or changing dirty/recovery state (#3184) |
+| Save | Saves; a presentation never saved goes to Save As | Same (`file.save`): only `.deckcraft`, `.pptx`, `.potx` and `.ppsx` are presentation saves. Export-only destinations are refused before writing or changing dirty/recovery state (#3184). Compares the native destination with its saved baseline and refuses detected external changes, but replacement is not atomic conditional replacement (see limitation below) |
 | Save As | Places, folder, file name, type, Save, More options | Type (PowerPoint, DeckCraft, PDF, Outline, PNG, JPEG, and PNG or JPEG of every slide, #2019) and Save, which opens the system Save dialog (web: Download). Presentation formats take the new file through `file.saveAs`; other types are copies through `file.export`, never a new saved association |
 | Print | Print and Copies, Printer, Print All / Selection / Current / Custom Range, Slides box, layout (Full Page Slides, Notes Pages, Outline, Handouts 1–9), sides, collation, colour, Edit Header & Footer; page preview with pager and zoom | Print, Print All Slides / Current Slide / Custom Range, Slides box (`1-3, 5`), Full Page Slides / Notes Pages / Handouts 1–9, Print Hidden Slides, Frame Slides, Edit Header & Footer; preview with pager. DeckCraft prints through a PDF (`file.export`) opened in the system viewer, which has the printers (web: downloaded). No printer list, copies, sides or colour |
 | Share | Cloud sharing | Not offered |
@@ -77,6 +80,40 @@ menu colours taken from the theme tokens (menu `chrome`, page `card`).
 | Close | Closes; asks Save / Don't Save / Cancel about unsaved changes | Same (`file.close` after the prompt); Ctrl+W asks too |
 | Account | User information, sign-in, Office Background and Office Theme, product information, About | About: product information, project links, contributor/model credits and appearance (light/dark, `view.dark`). No Account entry |
 | Options | Opens the PowerPoint Options dialog | Opens Preferences |
+
+Native Save and native exports of any suggested format compare the actual destination with the
+opened or last-saved baseline only when it matches the source presentation's path or recorded
+resolved identity. An export to a different existing file retains normal explicit-overwrite behavior
+without a baseline check. A moved or deleted matching destination is refused rather than recreated;
+the message directs the user to Save As with a different name or location. An external-change
+refusal also says to choose a different name, including when already using Save As.
+For matching destinations, engine and native UI comparisons use write authority without returning
+output bytes through public reads; independent automation read roots remain enforced.
+Engine path writes compare again after writing the temporary sibling, immediately before rename.
+Native UI Save and export perform **one comparison before the write**, then call
+`Files::write(path, bytes, intent)`, which takes no baseline. Its race window extends from that
+check through replacement; the engine's window extends from its final recheck through rename.
+**An external write within either window can still be overwritten.** Neither comparison is atomic
+conditional replacement. Maintainers must accept this data-loss risk or require a shared/platform
+conditional-commit capability before merge. Normal in-place Save remains enabled.
+Document saves refresh their baseline after successful writes. Exports refresh a live source
+document's baseline only when the destination matches its live identity; separate-path copies
+leave it unchanged. Successful writes also refresh matching captured baselines in queued exports,
+so a later source closure or Save As does not misclassify DeckCraft's own write as an external edit.
+Deferred exports retain their source identity and can finish after the source closes without
+updating another document's baseline; snapshot saves still reject a closed source. Distinct
+captured and live destinations after Save As retain their own baseline protection.
+Recovery fingerprints use specified FNV-1a-64 over exact bytes, tagged `fnv1a64-v1` in metadata.
+Legacy untagged or unknown-algorithm recovery entries require Save As rather than interpreting
+an unstable old hash or trusting today's destination. This is change detection, not a cryptographic
+integrity guarantee.
+
+Engine baseline reads stream in fixed-size chunks. The pinned host `Files` API offers only a
+whole-file `read -> Vec<u8>`, with no streaming or compare-only operation. Native UI comparisons
+therefore still allocate the destination bytes on the calling thread. Replacing that read with
+direct native filesystem access would bypass installed virtual/custom transports, including
+ScriptedFiles. Eliminating this allocation requires a merged shared-service capability; no
+dependency on an unmerged implementation or native-path bypass is included.
 
 ## Panes and dialogs
 
@@ -219,6 +256,8 @@ consistency is open (#73, #56).
 | Date | Change | Summary |
 |---|---|---|
 | 2026-12-22 | trivial | A retired Replace Font form refuses acceptance visibly instead of editing another presentation (#3185); same-owner repeats still work; scores unchanged |
+| 2026-12-19 | trivial | Save review fixes: write-authorized native comparisons, actual export destinations, actionable missing-file guidance, queued-export baseline refresh and versioned recovery hashes. Document one UI pre-write comparison, the wider residual race and the unresolved shared streaming/conditional-commit capabilities (#2233); scores unchanged. |
+| 2026-11-30 | trivial | Disclose the residual comparison/rename race for native presentation writes; preserve ordinary Save pending explicit maintainer acceptance (#2233). No behavior change. |
 | 2026-11-30 | trivial | Nonblocking file pickers (#2120 / #2040): async-only host support, cancellation without retries and cross-document Reuse Slides view/selection restoration; existing blocking-picker scope documented; scores unchanged |
 | 2026-11-10 | trivial | Change File Type and Save As export every slide as PNG or JPEG (#2019); scores unchanged |
 | 2026-11-02 | trivial | File › About replaces Account; product links, credits and appearance retained |
