@@ -146,6 +146,11 @@ pub fn transition_option_label(kind: &str, option: &str) -> String {
         (_, "horz") => "Horizontal".into(),
         (_, "vert") => "Vertical".into(),
         ("split", o) => format!("{} {}", if o.starts_with("horz") { "Horizontal" } else { "Vertical" }, if o.ends_with("In") { "In" } else { "Out" }),
+        // Shape stores its option as the bare preset id, so name it here rather than letting the
+        // fallback print `circle`. The file format's own ids are what the menu then looks up.
+        ("shape", "circle") => "Circle".into(),
+        ("shape", "diamond") => "Diamond".into(),
+        ("shape", "plus") => "Plus".into(),
         ("fade" | "cut", "throughBlack") => "Through Black".into(),
         ("fade", _) => "Smoothly".into(),
         ("cut", _) => "Cut".into(),
@@ -639,9 +644,23 @@ mod option_label_tests {
         assert_eq!(transition_option_label("shred", "particlesOut"), "Particles Out");
         assert_eq!(transition_option_label("zoom", "rotate"), "Zoom and Rotate");
         assert_eq!(transition_option_label("split", "vertIn"), "Vertical In");
+        assert_eq!(transition_option_label("shape", "circle"), "Circle");
+        assert_eq!(transition_option_label("shape", "diamond"), "Diamond");
+        assert_eq!(transition_option_label("shape", "plus"), "Plus");
         for (id, _, _, _, opts) in TRANSITIONS {
             for o in opts.iter() {
                 assert!(!transition_option_label(id, o).is_empty(), "{id}/{o}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_transition_option_is_named_not_an_id() {
+        for (id, _, _, _, opts) in TRANSITIONS {
+            for o in opts.iter() {
+                let label = transition_option_label(id, o);
+                let first = label.chars().next().unwrap_or(' ');
+                assert!(first.is_uppercase(), "{id}/{o} shows the raw id {label:?} instead of a name");
             }
         }
     }
