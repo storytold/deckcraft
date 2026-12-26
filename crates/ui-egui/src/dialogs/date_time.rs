@@ -70,7 +70,7 @@ pub(crate) fn open(_app: &SlideApp, ctx: &Context, _params: &Value) -> HostedPar
             Param::new(
                 "language",
                 tl!("Language"),
-                ParamKind::choice(DATE_LANGS.iter().map(|(tag, name)| ((*tag).into(), (*name).into())).collect(), Some("en-US".into())),
+                ParamKind::choice(DATE_LANGS.iter().map(|(tag, name)| ((*tag).into(), tl!(name).into())).collect(), Some("en-US".into())),
             ),
             // PLAN: plan error: no secondary-text note row in ParamKind
             Param::read_only_text(

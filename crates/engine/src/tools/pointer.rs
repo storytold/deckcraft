@@ -220,6 +220,26 @@ impl Session {
         true
     }
 
+    /// Cancels a shape transform or shape creation drag on Escape. Other tools keep their own key handling.
+    pub(crate) fn cancel_shape_drag(&mut self) -> bool {
+        if !matches!(
+            self.tool.drag,
+            Some(
+                Drag::Move { .. }
+                    | Drag::Resize { .. }
+                    | Drag::LineEnd { .. }
+                    | Drag::Rotate { .. }
+                    | Drag::Adjust { .. }
+                    | Drag::Warp { .. }
+                    | Drag::Create { .. }
+            )
+        ) {
+            return false;
+        }
+        self.cancel_drag();
+        true
+    }
+
     /// Abandons the pointer drag in progress, as a cancelled press does: ends the drag without committing it, clears
     /// its previews, puts back the document and selection saved at the press, and adds no undo step.
     pub fn cancel_drag(&mut self) {
@@ -229,6 +249,8 @@ impl Session {
         self.tool.preview = None;
         self.tool.marquee = None;
         self.tool.guides.clear();
+        self.tool.sites.clear();
+        self.tool.glue = None;
         self.tool.path_preview.clear();
         self.tool.path_closing = false;
         self.tool.ink_preview.clear();
@@ -356,6 +378,9 @@ impl Session {
             }
             Some(Hit::Rotate { id }) => {
                 let ids: Vec<ShapeId> = if st.selection.shapes.contains(&id) { st.selection.shapes.clone() } else { vec![id] };
+                if ids.iter().filter_map(|i| st.shape(*i)).any(cmd::shape::holds_table_or_chart) {
+                    return Err(cmd::bad("shape.rotate", cmd::shape::NO_TURN));
+                }
                 let origs: Vec<(ShapeId, Xfrm)> = ids.iter().filter_map(|i| st.shape(*i).map(|s| (*i, xfrm_of(&st.doc, &st.selection, s)))).collect();
                 let center = st.shape(id).map(|s| xfrm_of(&st.doc, &st.selection, s).center()).unwrap_or(p);
                 let start = (p.y - center.y).atan2(p.x - center.x);

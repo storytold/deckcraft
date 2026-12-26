@@ -36,11 +36,14 @@ impl SlideApp {
                 Some(d) => {
                     let uid = d.uid;
                     let (name, _, _) = super::files::save_target(d);
-                    match self.save_document(uid) {
-                        SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
-                        SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
-                        SaveOutcome::Cancelled => Err("The save was cancelled".into()),
-                        SaveOutcome::Failed(reason) => Err(reason),
+                    match deckcraft_engine::cmd::file::validate_presentation_save(Some(&name), params.get("format").and_then(Value::as_str)) {
+                        Err(error) => Err(error.to_string()),
+                        Ok(()) => match self.save_document(uid) {
+                            SaveOutcome::Saved | SaveOutcome::Downloaded => Ok(json!({"path": name})),
+                            SaveOutcome::Pending => Ok(json!({"path": name, "pending": true})),
+                            SaveOutcome::Cancelled => Err("The save was cancelled".into()),
+                            SaveOutcome::Failed(reason) => Err(reason),
+                        },
                     }
                 }
                 None => Err("no presentation is open".into()),
@@ -222,6 +225,9 @@ impl SlideApp {
             }
             "show.presenter" => {
                 self.ui.presenter_view = self.flag(p, self.ui.presenter_view);
+                if self.presenter_disabled {
+                    return Ok(json!({"on": false, "window": false}));
+                }
                 return Ok(json!({"on": self.ui.presenter_view, "window": !cfg!(target_arch = "wasm32") || self.services.presenter.is_some()}));
             }
             "show.keepCursor" => {
@@ -282,7 +288,7 @@ impl SlideApp {
             }
             "app.about" => self.open_dialog("about", p.clone()),
             "app.checkUpdates" => {
-                // Nightly is updated by ArtCraft Launcher; its stable updater must stay idle.
+                // Managed installs explain their external update path instead of checking.
                 #[cfg(not(target_arch = "wasm32"))]
                 updates_ui::request_check(self)?;
                 #[cfg(target_arch = "wasm32")]
