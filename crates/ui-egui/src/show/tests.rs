@@ -689,8 +689,35 @@ fn initialize_inline_frames(show: &mut Show, ctx: &egui::Context, host: &craft::
             next: QueueOptions { lanes: 0, ..Default::default() },
             backdrops: QueueOptions { lanes: 0, ..Default::default() },
             previews: QueueOptions { lanes: 0, ..Default::default() },
+            morphs: QueueOptions { lanes: 0, ..Default::default() },
         },
     );
+}
+
+/// The shortest Morph `transition.set` takes (50 ms) has fewer frames than a lane renders ahead.
+#[test]
+fn a_short_morph_plays_on_worker_lanes() {
+    use craft::host::queue::QueueOptions;
+
+    let mut s = deckcraft_engine::Session::with_new();
+    s.execute("slide.new", &json!({"title": "Second"})).unwrap();
+    s.execute("transition.set", &json!({"kind": "morph", "index": 1, "duration": 50})).unwrap();
+    let doc = s.active().unwrap().doc.clone();
+    let h = harness(s, Services::default());
+    let ctx = &h.ctx;
+    let mut show = Show::new(&doc, 0, false, false);
+    let inline = || QueueOptions { lanes: 0, ..Default::default() };
+    let morphs = QueueOptions { lanes: 1, ..ShowFrameOptions::default().morphs };
+    show.frames.initialize(ctx, &h.state().host, ShowFrameOptions { next: inline(), backdrops: inline(), previews: inline(), morphs });
+    let media = crate::media::MediaHost::default();
+    let room = vec2(96.0, 54.0) / ctx.pixels_per_point();
+    let _ = prepare(&mut show, &doc, &media, ctx, 0.0, &[], room);
+    let enter = show.state.next(&doc);
+    assert!(show.apply(enter, &doc, 1.0));
+    for pass in 0..8 {
+        let _ = prepare(&mut show, &doc, &media, ctx, 1.0 + pass as f64 * 0.02, &[], room);
+    }
+    assert_eq!(show.frames.shown_slide(), Some(1));
 }
 
 /// A glowing layout is expensive to render; reusing its backdrop must preserve the animation's pixels.
