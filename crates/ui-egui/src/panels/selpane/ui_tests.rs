@@ -177,6 +177,75 @@ fn drag_and_drop_restacks_among_siblings() {
     assert_eq!(names(&h), original);
 }
 
+// @rcmola 2026-12-03 (#2453): dragging one of several selected rows moves the whole selection
+// among its siblings, keeping their order, in one undo step; before the fix only the row under
+// the pointer moved.
+#[test]
+fn dragging_a_multi_selection_moves_every_selected_sibling() {
+    let (mut h, _) = harness();
+    let original = names(&h);
+    assert_eq!(original, "A B C G[D E]");
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "A").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "B").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    let (b, g) = (row(&h, "B"), row(&h, "G"));
+    drag(&mut h, b.center(), Pos2::new(g.center().x, g.top() + 2.0));
+    assert_eq!(names(&h), "C G[D E] A B", "A and B both move to the front, A still behind B");
+    let mut sel = selected(&h);
+    sel.sort();
+    assert_eq!(sel, ["A", "B"], "the selection survives the drop");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(names(&h), original, "one undo step puts both back");
+}
+
+// @rcmola 2026-12-03 (#2453): the list's stacking key (Cmd+]) on a multi-selection reports every
+// selected row, like a drag; the pane must send them all as one block, in one undo step.
+#[test]
+fn the_stacking_key_in_the_list_moves_every_selected_sibling() {
+    let (mut h, _) = harness();
+    let original = names(&h);
+    assert_eq!(original, "A B C G[D E]");
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "A").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "B").click_modifiers(Modifiers::COMMAND);
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::CloseBracket);
+    h.run_steps(3);
+    assert_eq!(names(&h), "C A B G[D E]", "A and B both step in front of C, A still behind B");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(2);
+    assert_eq!(names(&h), original, "one undo step puts both back");
+}
+
+// @rcmola 2026-12-03 (#2453): with a group and its own child selected, dragging the child still
+// restacks it inside the group (the list refuses drops inside a dragged group, so this selection
+// keeps the one-row drag). Only nested groups allow it: G[C H[D E]] with H and E selected.
+#[test]
+fn a_child_dragged_with_its_group_selected_still_moves_inside_it() {
+    let (mut h, ids) = harness();
+    // Groups form at the top level, so build G[C H[D E]] from the outside in.
+    let group = |h: &mut Harness<'_, SlideApp>, members: [u32; 2], name: &str| {
+        let id = h.state_mut().run("arrange.group", json!({"ids": members})).unwrap()["id"].as_u64().unwrap() as u32;
+        h.state_mut().run("shape.rename", json!({"id": id, "name": name})).unwrap();
+        id
+    };
+    h.state_mut().run("arrange.ungroup", json!({"ids": [ids[5]]})).unwrap();
+    let inner = group(&mut h, [ids[3], ids[4]], "H");
+    group(&mut h, [ids[2], inner], "G");
+    h.run_steps(3);
+    assert_eq!(names(&h), "A B G[C H[D E]]");
+    h.state_mut().run("selection.select", json!({"ids": [inner, ids[4]]})).unwrap();
+    h.run_steps(3);
+    let mut sel = selected(&h);
+    sel.sort();
+    assert_eq!(sel, ["E", "H"], "the group and its child are both selected");
+    let (e, d) = (row(&h, "E"), row(&h, "D"));
+    drag(&mut h, e.center(), Pos2::new(d.center().x, d.bottom() + 2.0));
+    assert_eq!(names(&h), "A B G[C H[E D]]", "E goes behind D inside H");
+}
+
 #[test]
 fn arrow_keys_move_through_the_list_and_collapse_hides_children() {
     let (mut h, _) = harness();
