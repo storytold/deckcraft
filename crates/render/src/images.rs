@@ -180,9 +180,9 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
 }
 
 /// Decode a TIFF of a kind the `image` crate refuses, such as indexed colour (a palette), within
-/// the same `max` bytes of RGBA. `None` for any other format.
+/// the same `max` bytes of RGBA. `None` for any other format and for a file whose pixels end early.
 fn decode_tiff(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
-    use craft_image_codecs::{DecodeOptions, Format, Limits};
+    use craft_image_codecs::{DecodeOptions, DecodeWarning, Format, Limits};
     if craft_image_codecs::detect(bytes) != Some(Format::Tiff) {
         return None;
     }
@@ -190,8 +190,29 @@ fn decode_tiff(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
     // Turned as stored, like the TIFFs the `image` crate decodes.
     let opts = DecodeOptions { limits, keep_orientation: true };
     let img = craft_image_codecs::decode_as_with(Format::Tiff, bytes, &opts).ok()?;
+    // The missing part would be drawn as black rows.
+    if img.warnings.iter().any(|w| matches!(w, DecodeWarning::Truncated { .. })) {
+        return None;
+    }
     let (w, h) = (img.width(), img.height());
     image::RgbaImage::from_raw(w, h, img.into_rgba8(&opts.limits).ok()?)
+}
+
+/// A raster picture's width and height in pixels, read from its header, as it is stored; also of a
+/// TIFF that only [`decode_tiff`] reads.
+pub fn pixel_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    use craft_image_codecs::{Format, detect, probe_size, tiff_orientation};
+    if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        && let Ok(size) = reader.into_dimensions()
+    {
+        return Some(size);
+    }
+    if detect(bytes) != Some(Format::Tiff) {
+        return None;
+    }
+    let (w, h) = probe_size(bytes).ok()?;
+    // `probe_size` turns the size upright, which the decoded picture isn't.
+    Some(if (5..=8).contains(&tiff_orientation(bytes)) { (h, w) } else { (w, h) })
 }
 
 /// A raster picture's own size in 96-dpi pixels (so 0.75 pt each), read from its header: its
@@ -201,7 +222,7 @@ pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     if crate::metafile::is_metafile(bytes) {
         return None;
     }
-    let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+    let (w, h) = pixel_size(bytes)?;
     if w == 0 || h == 0 {
         return None;
     }
@@ -701,6 +722,25 @@ mod tests {
         assert!(img.pixels().eq([&red, &blue, &blue, &red]), "{img:?}");
         assert!(decode_raster(&tiff, 15).is_none(), "its RGBA does not fit");
         assert!(decode_raster(&tiff[..tiff.len() - 1], 16).is_none(), "its palette is cut off");
+        assert_eq!((pixel_size(&tiff), natural_size(&tiff)), (Some((2, 2)), Some((2.0, 2.0))));
+    }
+
+    #[test]
+    fn an_indexed_colour_tiff_whose_pixels_end_early_is_not_drawn() {
+        let mut tiff = palette_tiff();
+        // Three rows of two pixels, and still the four bytes there are for two rows.
+        for (tag, value) in [(257u16, 3u32), (278, 3), (279, 6)] {
+            let at = (10..118).step_by(12).find(|i| tiff[*i..*i + 2] == tag.to_le_bytes()).expect("the tag");
+            tiff[at + 8..at + 12].copy_from_slice(&value.to_le_bytes());
+        }
+        // The strip goes last, so its end is the file's.
+        let strip = tiff.len() as u32;
+        let at = (10..118).step_by(12).find(|i| tiff[*i..*i + 2] == 273u16.to_le_bytes()).expect("the tag");
+        tiff[at + 8..at + 12].copy_from_slice(&strip.to_le_bytes());
+        tiff.extend([1u8, 2, 2, 1]);
+        assert!(decode_raster(&tiff, MAX_RGBA).is_none(), "a row is missing");
+        tiff.extend([1u8, 2]);
+        assert_eq!(decode_raster(&tiff, MAX_RGBA).map(|i| i.dimensions()), Some((2, 3)), "and whole it decodes");
     }
 
     #[test]
