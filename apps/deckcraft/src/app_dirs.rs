@@ -4,23 +4,22 @@
 //! In order:
 //! 1. A selected Nightly profile root ([`crate::launch_profile`]): everything lives under it, and
 //!    nothing is read from or written to a stable folder.
-//! 2. The platform convention: macOS `~/Library/Application Support/DeckCraft`, Windows
+//! 2. A portable copy ([`crate::platform_dir::portable_dir`]): `DeckCraftData` beside the executable.
+//! 3. The platform convention: macOS `~/Library/Application Support/DeckCraft`, Windows
 //!    `%APPDATA%\DeckCraft`, Linux `$XDG_CONFIG_HOME/deckcraft` or `~/.config/deckcraft`.
 //!
-//! DeckCraft has no portable mode and no `DECKCRAFT_CONFIG_DIR` override, so the stable resolution
-//! is exactly the one `main.rs` used before the Nightly channel; the `craft-nightly` fence
-//! ([`crate::profile_root`]) still refuses a `portable.txt` marker beside a nightly executable.
+//! There is no `DECKCRAFT_CONFIG_DIR` override. The `craft-nightly` fence ([`crate::profile_root`])
+//! refuses a `portable.txt` marker beside a nightly executable.
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
-
-/// The marker file of a portable copy, beside its executable.
-pub const PORTABLE_MARKERS: [&str; 1] = ["portable.txt"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// The isolated Nightly profile root (from `--launch-profile nightly-v1` or direct self-isolation).
     Override,
+    /// `DeckCraftData` beside a portable copy's executable.
+    Portable,
     /// The platform convention (stable).
     Platform,
 }
@@ -36,8 +35,17 @@ pub fn current() -> &'static DataDir {
     static DIR: OnceLock<DataDir> = OnceLock::new();
     DIR.get_or_init(|| match crate::launch_profile::current().root() {
         Some(root) => DataDir { dir: Some(root.to_path_buf()), mode: Mode::Override },
-        None => DataDir { dir: platform_dir(|key| std::env::var_os(key)), mode: Mode::Platform },
+        None => stable(exe_dir()),
     })
+}
+
+fn stable(exe_dir: Option<PathBuf>) -> DataDir {
+    match portable_dir(exe_dir) {
+        Ok(Some(dir)) => return DataDir { dir: Some(dir), mode: Mode::Portable },
+        Ok(None) => {}
+        Err(warning) => log::warn!("{warning}"),
+    }
+    DataDir { dir: platform_dir(|key| std::env::var_os(key)), mode: Mode::Platform }
 }
 
 /// The per-user settings directory (see the module docs).
@@ -45,13 +53,13 @@ pub fn config_dir() -> Option<PathBuf> {
     current().dir.clone()
 }
 
-pub use crate::platform_dir::platform_dir;
+use crate::platform_dir::{exe_dir, platform_dir, portable_dir};
 
-/// The crash-recovery folder: inside the profile for Nightly, the platform's own folder for stable
+/// The crash-recovery folder: inside the data directory for Nightly and a portable copy, otherwise the platform's own folder
 /// (`deckcraft_engine::recovery::default_dir`, which keeps autosaves out of the synced config).
 fn recovery_dir_for(current: &DataDir) -> Option<PathBuf> {
     match current {
-        DataDir { dir: Some(root), mode: Mode::Override } => Some(root.join("Recovery")),
+        DataDir { dir: Some(root), mode: Mode::Override | Mode::Portable } => Some(root.join("Recovery")),
         _ => deckcraft_engine::recovery::default_dir(),
     }
 }
@@ -61,11 +69,11 @@ pub fn recovery_dir() -> Option<PathBuf> {
     recovery_dir_for(current())
 }
 
-/// The user dictionary (`user.dic`, the words "Add to dictionary" keeps): inside the profile for
-/// Nightly, the platform's dictionary folder for stable.
+/// The user dictionary (`user.dic`, the words "Add to dictionary" keeps): inside the data directory for
+/// Nightly and a portable copy, otherwise the platform's dictionary folder.
 fn user_dictionary_for(current: &DataDir) -> Option<PathBuf> {
     match current {
-        DataDir { dir: Some(root), mode: Mode::Override } => Some(root.join("Dictionaries").join("user.dic")),
+        DataDir { dir: Some(root), mode: Mode::Override | Mode::Portable } => Some(root.join("Dictionaries").join("user.dic")),
         _ => None,
     }
 }
@@ -110,6 +118,31 @@ mod tests {
         let stable = DataDir { dir: None, mode: Mode::Platform };
         assert_eq!(user_dictionary_for(&stable), None);
         assert_eq!(recovery_dir_for(&stable), deckcraft_engine::recovery::default_dir());
+    }
+
+    /// The marker moves everything, recovery and dictionary included, beside the executable; when
+    /// that can't be written the user's folders are used, so nothing is lost.
+    #[test]
+    fn a_portable_copy_keeps_everything_beside_the_executable() {
+        let exe_dir = std::env::temp_dir().join(format!("deckcraft-portable-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&exe_dir);
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        assert_eq!(stable(Some(exe_dir.clone())).mode, Mode::Platform);
+        assert!(!exe_dir.join("DeckCraftData").exists(), "no marker, nothing created");
+
+        std::fs::write(exe_dir.join("portable.txt"), "").unwrap();
+        let portable = stable(Some(exe_dir.clone()));
+        assert_eq!(portable.mode, Mode::Portable);
+        assert!(portable.dir.as_ref().is_some_and(|dir| dir.is_dir() && dir.starts_with(&exe_dir)));
+        for path in [recovery_dir_for(&portable), user_dictionary_for(&portable)] {
+            assert!(path.is_some_and(|path| path.starts_with(&exe_dir)));
+        }
+
+        // A file where the folder should be stands in for a read-only drive.
+        std::fs::remove_dir_all(exe_dir.join("DeckCraftData")).unwrap();
+        std::fs::write(exe_dir.join("DeckCraftData"), "").unwrap();
+        assert_eq!(stable(Some(exe_dir.clone())).mode, Mode::Platform);
+        let _ = std::fs::remove_dir_all(&exe_dir);
     }
 
     /// The process resolves its data directory once; every caller must get that same decision.
