@@ -315,20 +315,25 @@ fn remap_media(map: &HashMap<MediaId, MediaId>) -> impl FnMut(&mut MediaId) + '_
     }
 }
 
-/// Add the clipboard's media to `doc` and return the ids that changed: an id already used in
-/// `doc` by other bytes (another deck) gets a fresh id, and the pasted shapes must use it.
+/// Add the clipboard's media and return remapped IDs. Retained tags always get a fresh owner;
+/// ordinary media keeps its existing ID unless another deck uses that ID for different bytes.
 fn bring_media(cmd: &str, doc: &mut deckcraft_model::Presentation, media: &[deckcraft_model::MediaItem]) -> Result<HashMap<MediaId, MediaId>> {
     let mut map = HashMap::new();
+    doc.next_id = media.iter().fold(doc.next_id, |max, m| max.max(m.id.0));
     for m in media {
+        if crate::media_refs::is_owned(m) {
+            map.insert(m.id, crate::media_refs::copy_item(cmd, doc, m.clone())?);
+            continue;
+        }
         match doc.media(m.id) {
             None => {
                 // Keeps the foreign id, so later ids must start past it.
                 doc.media.push(m.clone());
                 doc.next_id = doc.next_id.max(m.id.0);
             }
-            Some(x) if x.data == m.data => {}
+            Some(x) if !crate::media_refs::is_owned(x) && x.content_type.eq_ignore_ascii_case(&m.content_type) && x.data == m.data => {}
             Some(_) => {
-                let id = doc.add_media(&m.name, &m.content_type, m.data.as_ref().clone()).ok_or_else(|| bad(cmd, NO_ID_SPACE))?;
+                let id = crate::media_refs::import_ordinary(cmd, doc, m)?;
                 map.insert(m.id, id);
             }
         }
@@ -645,6 +650,8 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             })
             .unwrap_or((off, off));
         reid("edit.duplicate", doc, &mut copies)?;
+        let media = crate::media_refs::duplicate_owned("edit.duplicate", doc, &crate::media_refs::shapes_media(&copies))?;
+        crate::media_refs::visit_mut::shapes(&mut copies, &mut remap_media(&media));
         // Every name on the slide, group members included, so a copy never repeats one.
         let mut taken = std::collections::HashSet::new();
         let mut count = 0;

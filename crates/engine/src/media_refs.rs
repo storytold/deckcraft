@@ -8,9 +8,47 @@
 //! animation sounds, and embedded font faces. Adding a `MediaId` field to the model means adding
 //! it here; the shape kinds are matched exhaustively so a new kind can't be missed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use deckcraft_model::{MediaId, Presentation, Shape, Slide};
+use deckcraft_model::{MediaId, MediaItem, Presentation, Shape, Slide};
+
+/// Retained tags belong to one object, even when another owner's XML bytes are identical.
+/// Sharing these parts makes PowerPoint repair the copied content.
+pub(crate) fn is_owned(item: &MediaItem) -> bool {
+    item.content_type.eq_ignore_ascii_case("application/vnd.openxmlformats-officedocument.presentationml.tags+xml")
+}
+
+/// Copy a part without deduplication. Its immutable bytes stay shared in memory, but its fresh
+/// identity gives the exported package a separate relationship target.
+pub(crate) fn copy_item(cmd: &str, doc: &mut Presentation, mut item: MediaItem) -> crate::Result<MediaId> {
+    item.id = MediaId(doc.alloc_id().ok_or_else(|| crate::cmd::bad(cmd, crate::cmd::NO_ID_SPACE))?);
+    let id = item.id;
+    doc.media.push(item);
+    Ok(id)
+}
+
+/// Reuse ordinary parts only with matching type and bytes, never an owned tags part.
+pub(crate) fn import_ordinary(cmd: &str, doc: &mut Presentation, item: &MediaItem) -> crate::Result<MediaId> {
+    if let Some(existing) = doc.media.iter().find(|m| !is_owned(m) && m.content_type.eq_ignore_ascii_case(&item.content_type) && m.data == item.data)
+    {
+        return Ok(existing.id);
+    }
+    copy_item(cmd, doc, item.clone())
+}
+
+/// Duplicate only ownership-sensitive parts referenced by content copied within a document.
+/// Ordinary image/media IDs are deliberately left alone.
+pub(crate) fn duplicate_owned(cmd: &str, doc: &mut Presentation, used: &[MediaId]) -> crate::Result<HashMap<MediaId, MediaId>> {
+    let mut map = HashMap::new();
+    for id in used {
+        if map.contains_key(id) {
+            continue;
+        }
+        let Some(item) = doc.media(*id).filter(|item| is_owned(item)).cloned() else { continue };
+        map.insert(*id, copy_item(cmd, doc, item)?);
+    }
+    Ok(map)
+}
 
 macro_rules! walkers {
     ($($m:tt)?) => {
