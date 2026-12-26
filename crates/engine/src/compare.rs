@@ -373,7 +373,7 @@ fn max_shape_id(shapes: &[Shape], m: &mut u32) {
 }
 
 /// The revised slide made to live in `doc`: its media copied over (remapped on an id clash), shape
-/// ids kept unless another slide of `doc` uses them (then fresh, animations following), and its
+/// ids kept unless another slide of `doc` uses them (then fresh, animations and comments following), and its
 /// layout matched by id, then by name, then the first layout. An error when `doc` has used every
 /// object id and cannot take the slide without duplicating ids (#407).
 pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacing: Option<SlideId>) -> crate::Result<Slide> {
@@ -431,11 +431,11 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
             return Ok(());
         }
         for s in shapes {
-            if taken.contains(&s.id.0) {
-                let new = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("review.accept", crate::cmd::NO_ID_SPACE))?);
-                ids.insert(s.id, new);
-                s.id = new;
+            let old = s.id;
+            if taken.contains(&old.0) {
+                s.id = ShapeId(doc.alloc_id().ok_or_else(|| crate::cmd::bad("review.accept", crate::cmd::NO_ID_SPACE))?);
             }
+            ids.insert(old, s.id);
             if let Some(ch) = s.children_mut() {
                 rec(doc, ch, taken, ids, depth + 1)?;
             }
@@ -458,6 +458,7 @@ pub fn adopt(doc: &mut Presentation, rev: &Presentation, slide: &Slide, replacin
             *t = *n;
         }
     }
+    crate::cmd::edit::remap_comments(&mut sl.comments, &id_map);
     let mut max = 0;
     max_shape_id(&sl.shapes, &mut max);
     doc.next_id = doc.next_id.max(max);
@@ -965,5 +966,122 @@ mod tests {
         s.execute("slide.move", &json!({"from": n_at, "to": 0})).unwrap();
         s.execute("review.accept", &json!({"all": true})).unwrap();
         assert!(s.doc().unwrap().doc.slides.iter().any(|sl| sl.id == open_id), "the open slide whose revision was rejected was deleted");
+    }
+
+    /// Accepting a compared slide renumbers shapes whose ids clash with other slides of the open
+    /// deck: comments and replies on renumbered shapes (including grouped children) follow the new
+    /// ids, comments on shapes that kept their ids stay attached, slide-level comments stay on the
+    /// slide, and stale anchors naming no shape on the accepted slide are cleared.
+    #[test]
+    fn accepting_a_compared_slide_remaps_comments_on_renumbered_shapes() {
+        use std::sync::Arc;
+
+        use deckcraft_model::{Comment, Shape, ShapeId, ShapeKind};
+
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+        let kept = ShapeId(
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [40.0, 40.0, 120.0, 60.0], "text": "Kept"})).unwrap()["id"].as_u64().unwrap()
+                as u32,
+        );
+        let common = s.execute("file.saveBytes", &json!({})).unwrap()["data"].as_str().unwrap().to_string();
+
+        // Open deck adds shapes on slide 0, claiming the next sequential ids.
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
+        let open_top = ShapeId(
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [10.0, 10.0, 80.0, 40.0], "text": "Open A"})).unwrap()["id"].as_u64().unwrap()
+                as u32,
+        );
+        let open_group = ShapeId(
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [100.0, 10.0, 80.0, 40.0], "text": "Open B"})).unwrap()["id"]
+                .as_u64()
+                .unwrap() as u32,
+        );
+        let open_child = ShapeId(
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [190.0, 10.0, 80.0, 40.0], "text": "Open C"})).unwrap()["id"]
+                .as_u64()
+                .unwrap() as u32,
+        );
+
+        // Revised deck starts from the same common version and edits slide 1 with the colliding ids.
+        s.execute("file.openBytes", &json!({"name": "rev.deckcraft", "data": common})).unwrap();
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        let rev_top = ShapeId(
+            s.execute("shape.insert", &json!({"preset": "rect", "rect": [200.0, 40.0, 120.0, 60.0], "text": "Rev Top"})).unwrap()["id"]
+                .as_u64()
+                .unwrap() as u32,
+        );
+        assert_eq!(rev_top, open_top, "independent edits allocate the same shape id");
+        let stale = ShapeId(999_999);
+        {
+            let doc = Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+            let sl = Arc::make_mut(&mut doc.slides[1]);
+            sl.shapes.push(Shape {
+                id: open_group,
+                kind: ShapeKind::Group {
+                    children: vec![Shape { id: open_child, name: "Rev Child".into(), ..Default::default() }],
+                    child: Default::default(),
+                },
+                ..Default::default()
+            });
+            sl.comments = vec![
+                Comment {
+                    text: "On renumbered shape".into(),
+                    shape: Some(rev_top),
+                    replies: vec![Comment { text: "Reply on renumbered shape".into(), shape: Some(rev_top), ..Default::default() }],
+                    ..Default::default()
+                },
+                Comment {
+                    text: "On renumbered grouped child".into(),
+                    shape: Some(open_child),
+                    replies: vec![Comment { text: "Reply on grouped child".into(), shape: Some(open_child), ..Default::default() }],
+                    ..Default::default()
+                },
+                Comment {
+                    text: "On unchanged shape".into(),
+                    shape: Some(kept),
+                    replies: vec![Comment { text: "Reply on unchanged shape".into(), shape: Some(kept), ..Default::default() }],
+                    ..Default::default()
+                },
+                Comment { text: "On slide".into(), shape: None, ..Default::default() },
+                Comment { text: "Stale anchor".into(), shape: Some(stale), ..Default::default() },
+            ];
+        }
+        let rev = s.execute("file.saveBytes", &json!({})).unwrap()["data"].as_str().unwrap().to_string();
+        s.close_document(1);
+        s.set_active(0);
+
+        let v = s.execute("review.compare", &json!({"name": "rev.deckcraft", "data": rev})).unwrap();
+        let slide1 = v["changes"].as_array().unwrap().iter().position(|c| c["slide"] == 1).expect("slide 1 change");
+        s.execute("review.accept", &json!({"index": slide1})).unwrap();
+
+        let doc = &s.doc().unwrap().doc;
+        assert!(doc.validate().is_empty(), "{:?}", doc.validate());
+        let sl = &doc.slides[1];
+        let new_top = sl.shapes.iter().find(|sh| sh.text.as_ref().is_some_and(|t| t.text() == "Rev Top")).expect("rev top shape").id;
+        let new_child = sl
+            .shapes
+            .iter()
+            .find_map(|sh| match &sh.kind {
+                ShapeKind::Group { children, .. } => children.first().map(|c| c.id),
+                _ => None,
+            })
+            .expect("rev grouped child");
+        assert_ne!(new_top, open_top, "colliding top-level shape was renumbered");
+        assert_ne!(new_child, open_child, "colliding grouped child was renumbered");
+        assert!(sl.shapes.iter().any(|sh| sh.id == kept), "non-colliding shape kept its id");
+
+        assert_eq!(sl.comments[0].shape, Some(new_top), "comment follows renumbered shape");
+        assert_eq!(sl.comments[0].replies[0].shape, Some(new_top), "reply follows renumbered shape");
+        assert_eq!(sl.comments[1].shape, Some(new_child), "comment follows renumbered grouped child");
+        assert_eq!(sl.comments[1].replies[0].shape, Some(new_child), "reply follows renumbered grouped child");
+        assert_eq!(sl.comments[2].shape, Some(kept), "comment stays attached to unchanged shape");
+        assert_eq!(sl.comments[2].replies[0].shape, Some(kept), "reply stays attached to unchanged shape");
+        assert_eq!(sl.comments[3].shape, None, "slide-level comment stays on the slide");
+        assert_eq!(sl.comments[4].shape, None, "stale anchor naming no shape on the slide is cleared");
+
+        let listed = s.execute("comment.list", &json!({"slide": 1})).unwrap();
+        assert_eq!(listed[0]["shape"], json!(new_top.0), "comment.list reports the renumbered shape");
+        assert_eq!(listed[2]["shape"], json!(kept.0), "comment.list keeps the unchanged shape");
     }
 }
