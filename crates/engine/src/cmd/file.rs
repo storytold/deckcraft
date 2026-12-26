@@ -363,18 +363,25 @@ fn open_index(s: &Session, path: &str) -> Option<usize> {
     s.active_index().filter(|a| all.contains(a)).or_else(|| all.first().copied())
 }
 
+/// The answer of `file.open` and `file.adopt` for a document already open at `i`: make it active
+/// and describe it, without reading the file again.
+#[cfg(not(target_arch = "wasm32"))]
+fn already_open_reply(s: &mut Session, i: usize) -> Result<Value> {
+    s.set_active(i);
+    let st = s.doc()?;
+    let (title, saved) = (st.title(), st.path.clone());
+    Ok(json!({
+        "document": i, "alreadyOpen": true, "title": title, "path": saved, "slides": st.doc.slides.len(),
+        "missingFonts": st.missing_fonts, "damagedMedia": [], "lostSlides": [], "importWarnings": [],
+    }))
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn open(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("file.open", "missing `path`"))?;
     crate::file_access::check_read(path).map_err(EngineError::Other)?;
     if let Some(i) = open_index(s, path) {
-        s.set_active(i);
-        let st = s.doc()?;
-        let (title, saved) = (st.title(), st.path.clone());
-        return Ok(json!({
-            "document": i, "alreadyOpen": true, "title": title, "path": saved, "slides": st.doc.slides.len(),
-            "missingFonts": st.missing_fonts, "damagedMedia": [], "lostSlides": [], "importWarnings": [],
-        }));
+        return already_open_reply(s, i);
     }
     adopt_loaded(s, read_presentation_file(path)?)
 }
@@ -398,8 +405,13 @@ fn adopt(s: &mut Session, p: &Value) -> Result<Value> {
     let staged = p.get("token").and_then(Value::as_u64).and_then(|t| s.take_loaded(t)).filter(|f| f.path == path);
     match staged {
         Some(f) => adopt_loaded(s, f),
+        // A token identifies the content, so two different files with one display name still add
+        // two documents; the no-token read must not duplicate a path that is already open.
         #[cfg(not(target_arch = "wasm32"))]
-        None => adopt_loaded(s, read_presentation_file(path)?),
+        None => match open_index(s, path) {
+            Some(i) => already_open_reply(s, i),
+            None => adopt_loaded(s, read_presentation_file(path)?),
+        },
         #[cfg(target_arch = "wasm32")]
         None => Err(bad("file.adopt", format!("{path} was not loaded"))),
     }

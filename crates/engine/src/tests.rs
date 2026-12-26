@@ -7131,6 +7131,29 @@ fn background_loads_are_adopted_through_a_command() {
     std::fs::remove_file(&path).ok();
 }
 
+/// Adopting a path with no staged token while that path is already open activates the open
+/// document instead of adding a second copy: saving either would overwrite the other's edits.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn adopting_an_open_path_reuses_its_document() {
+    let mut src = Session::with_new();
+    src.execute("slide.new", &json!({})).unwrap();
+    let path = std::env::temp_dir().join(format!("deckcraft-adopt-open-{}.deckcraft", std::process::id()));
+    let path = path.to_string_lossy().to_string();
+    src.execute("file.saveAs", &json!({"path": path})).unwrap();
+
+    let mut s = Session::new();
+    let token = s.stage_loaded(cmd::file::read_presentation_file(&path).unwrap());
+    s.execute("file.adopt", &json!({"path": path, "token": token})).unwrap();
+    let uid = s.doc().unwrap().uid;
+    let r = s.execute("file.adopt", &json!({"path": path})).unwrap();
+    assert_eq!(r["alreadyOpen"], true, "{r}");
+    assert_eq!(r["document"], 0, "{r}");
+    assert_eq!(s.documents().len(), 1, "no second copy of the same path");
+    assert_eq!(s.doc().unwrap().uid, uid, "the existing document stays active");
+    std::fs::remove_file(&path).ok();
+}
+
 #[test]
 fn every_command_id_is_registered_once() {
     let mut seen = std::collections::HashSet::new();
