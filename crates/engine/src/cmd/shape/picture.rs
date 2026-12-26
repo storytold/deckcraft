@@ -50,6 +50,8 @@ pub(super) fn picture_reset(s: &mut Session, p: &Value) -> Result<Value> {
             fill.alpha = None;
             if let Some(a) = fill.artistic.take() {
                 fill.media = a.original;
+                // The restored original is not the bitmap the retained vector describes.
+                fill.svg = None;
             }
         }
         sh.effects = None;

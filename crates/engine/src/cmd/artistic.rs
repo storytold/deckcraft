@@ -192,6 +192,12 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
                         fill.svg = None;
                     }
                     _ => {
+                        // Restoring the original bitmap retires any vector that
+                        // described the processed one; with no effect in place
+                        // the retained SVG still describes the current bitmap.
+                        if fill.artistic.is_some() {
+                            fill.svg = None;
+                        }
                         fill.media = original;
                         fill.artistic = None;
                     }
