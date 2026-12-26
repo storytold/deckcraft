@@ -306,7 +306,16 @@ pub(super) fn kurbo_flatten(path: &deckcraft_geom::BezPath, mut f: impl FnMut(Fl
 
 /// Applies a Shape Fill pick (Home and Shape Format), remembering a colour for the split button.
 pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
-    let params = match pick {
+    apply_fill_with_scope(app, pick, false);
+}
+
+/// Home's Shape Fill palette is the only generic shape command that also formats classic charts.
+pub(super) fn apply_home_fill(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>) {
+    apply_fill_with_scope(app, pick, true);
+}
+
+fn apply_fill_with_scope(app: &mut SlideApp, pick: Option<deckcraft_model::ColorRef>, home_shape_fill: bool) {
+    let mut params = match pick {
         Some(color) => {
             let color = cref_param(&color);
             app.last_fill = color.clone();
@@ -314,6 +323,9 @@ pub(super) fn apply_fill(app: &mut SlideApp, pick: Option<deckcraft_model::Color
         }
         None => json!({"none": true}),
     };
+    if home_shape_fill {
+        params["homeShapeFill"] = serde_json::Value::Bool(true);
+    }
     let _ = app.run("shape.fill", params);
 }
 

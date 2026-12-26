@@ -81,6 +81,39 @@ fn line_width(h: &Harness<'static, SlideApp>, id: ShapeId) -> Option<f64> {
     h.state().session.active().unwrap().shape(id).unwrap().line.as_ref()?.width
 }
 
+fn chart_fill(h: &Harness<'static, SlideApp>, id: ShapeId) -> Option<Fill> {
+    match &h.state().session.active().unwrap().shape(id).unwrap().kind {
+        deckcraft_model::ShapeKind::Chart(chart) => chart.chart_fill.clone(),
+        _ => None,
+    }
+}
+
+#[test]
+fn home_shape_fill_palette_formats_a_classic_chart() {
+    let mut s = Session::with_new();
+    s.execute("slide.new", &json!({"layout": "blank"})).unwrap();
+    let id = ShapeId(s.execute("insert.chart", &json!({"type": "column"})).unwrap()["id"].as_u64().unwrap() as u32);
+    let mut h = crate::test_harness::harness_with(s, Services::default(), Harness::builder().with_size(egui::vec2(1800.0, 900.0)), |_| {});
+    h.state_mut().ui.tab = "Home".into();
+    h.run_steps(3);
+
+    h.get_by_label("Shape Fill").click();
+    h.run_steps(3);
+    assert!(matches!(chart_fill(&h, id), Some(Fill::Solid { .. })), "the Home split-button applies its last fill to the chart");
+
+    let arrow = h.get_by_role_and_label(egui::accesskit::Role::Button, "Shape Fill options").rect().center();
+    h.input_mut().events.push(Event::PointerMoved(arrow));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.input_mut().events.push(Event::PointerButton { pos: arrow, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(2);
+    }
+    h.run_steps(2);
+    h.get_by_label("No Fill").click();
+    h.run_steps(3);
+    assert_eq!(chart_fill(&h, id), Some(Fill::None), "the Home palette's No Fill action applies to the chart");
+}
+
 fn fill_reapplies(tab: &str) {
     let (mut h, [a, b]) = harness(tab);
     pick_hex(&mut h, "Shape Fill", "00AA55");
