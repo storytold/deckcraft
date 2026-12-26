@@ -227,19 +227,16 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
             // Animations follow the new shape ids, triggers included.
             let map = super::edit::reid("slide.duplicate", doc, &mut copy.shapes)?;
             super::edit::remap_animations(&mut copy.animations, &map);
-            let section = doc.section_of(src_id(doc, *i));
             let at = (last + 1 + k).min(doc.slides.len());
             new_ids.push(copy.id);
-            let nid = copy.id;
             doc.slides.insert(at, Arc::new(copy));
-            if let Some(si) = section
-                && let Some(sec) = doc.sections.get_mut(si)
-            {
-                sec.slides.push(nid);
-                // Keep the section list in document order so the copy sits next to its source.
-                let order: Vec<SlideId> = doc.slides.iter().map(|x| x.id).collect();
-                sec.slides.sort_by_key(|x| order.iter().position(|o| o == x).unwrap_or(usize::MAX));
-            }
+        }
+        // The copies land as one run after the last selected slide, so they join the section
+        // of the slide before them, not each its source's: that keeps every section one run.
+        // After a slide in no section (a pasted one) they stay in none, and with no copies
+        // (an index past the end) there is nothing to place.
+        if doc.slides.get(last).is_some_and(|x| doc.section_of(x.id).is_some()) && !new_ids.is_empty() {
+            reassign_sections(doc, &new_ids, last + 1);
         }
         sel.slide = (last + new_ids.len()).min(doc.slides.len().saturating_sub(1));
         sel.slides = new_ids.clone();
@@ -247,10 +244,6 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         sel.text = None;
         Ok(json!({"ids": new_ids}))
     })
-}
-
-fn src_id(doc: &Presentation, i: usize) -> SlideId {
-    doc.slides.get(i).map(|s| s.id).unwrap_or_default()
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1149,6 +1142,91 @@ mod tests {
         assert_eq!(all.len(), 4);
         assert_eq!(sec, &all, "section order must match slide order");
         assert_eq!(sec.first(), Some(&orig));
+    }
+
+    /// Two one-slide sections: "Default Section" holds slide 0, "Second" holds slide 1.
+    fn two_sections() -> Session {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"title": "B"})).expect("new slide");
+        s.execute("section.add", &json!({"name": "Second", "at": 1})).expect("section");
+        s
+    }
+
+    /// The slides of every section, joined in section order.
+    fn section_order(s: &Session) -> Vec<deckcraft_model::SlideId> {
+        s.doc().expect("doc").doc.sections.iter().flat_map(|x| x.slides.iter().copied()).collect()
+    }
+
+    fn slide_order(s: &Session) -> Vec<deckcraft_model::SlideId> {
+        s.doc().expect("doc").doc.slides.iter().map(|x| x.id).collect()
+    }
+
+    #[test]
+    fn duplicating_slides_from_two_sections_keeps_sections_in_slide_order() {
+        let mut s = two_sections();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s), "sections no longer follow the slide order: {:?}", doc.sections);
+        assert_eq!(doc.sections[1].slides.len(), 3, "the copies join the section of the slide before them");
+    }
+
+    #[test]
+    fn duplicating_one_slide_puts_the_copy_in_its_section() {
+        let mut s = two_sections();
+        s.execute("slide.duplicate", &json!({"index": 0})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s));
+        assert_eq!(doc.section_of(doc.slides[1].id), Some(0), "the copy follows its source in the first section");
+    }
+
+    #[test]
+    fn duplicating_slides_of_one_section_keeps_the_copies_in_it() {
+        // "Default Section" holds slides 0 and 1, "Second" holds slide 2.
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({})).expect("new slide");
+        s.execute("slide.new", &json!({})).expect("new slide");
+        s.execute("section.add", &json!({"name": "Second", "at": 2})).expect("section");
+        let before: Vec<usize> = s.doc().expect("doc").doc.sections.iter().map(|x| x.slides.len()).collect();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        let doc = &s.doc().expect("doc").doc;
+        assert_eq!(section_order(&s), slide_order(&s));
+        let after: Vec<usize> = doc.sections.iter().map(|x| x.slides.len()).collect();
+        assert_eq!(after[0], before[0] + 2, "both copies stay in their own section: {:?}", doc.sections);
+        assert_eq!(after[1..], before[1..], "other sections are untouched");
+    }
+
+    #[test]
+    fn duplicating_a_slide_in_no_section_leaves_the_copy_in_none() {
+        // A pasted slide joins no section: deck [A, B, U] with sections [A] and [B].
+        let mut s = two_sections();
+        s.execute("slide.go", &json!({"index": 1})).expect("go");
+        s.execute("edit.copy", &json!({"scope": "slides"})).expect("copy");
+        s.execute("edit.paste", &json!({"scope": "slides"})).expect("paste");
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        assert_eq!(s.doc().expect("doc").doc.section_of(slide_order(&s)[2]), None, "the pasted slide is in no section");
+        s.execute("slide.duplicate", &json!({"index": 2})).expect("dup");
+        assert_eq!(s.doc().expect("doc").doc.sections, sections, "the copy joins no section, as its source");
+    }
+
+    #[test]
+    fn duplicating_a_slide_past_the_end_changes_nothing() {
+        let mut s = two_sections();
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        let r = s.execute("slide.duplicate", &json!({"index": usize::MAX})).expect("dup");
+        assert_eq!(r["ids"], json!([]));
+        assert_eq!(s.doc().expect("doc").doc.sections, sections);
+    }
+
+    #[test]
+    fn undoing_a_duplicate_across_sections_restores_them() {
+        let mut s = two_sections();
+        let sections = s.doc().expect("doc").doc.sections.clone();
+        s.execute("slide.selectSlides", &json!({"indices": [0, 1]})).expect("select");
+        s.execute("slide.duplicate", &json!({})).expect("dup");
+        s.execute("edit.undo", &json!({})).expect("undo");
+        assert_eq!(s.doc().expect("doc").doc.sections, sections);
     }
 
     #[test]
