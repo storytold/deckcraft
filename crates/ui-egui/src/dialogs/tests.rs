@@ -4,6 +4,7 @@ use craft::host::ScriptedFiles;
 use craft::text::ui::hyperlink::{CurrentLink, Hyperlink as UiHyperlink, LinkTarget};
 use deckcraft_model::text::{Action, Hyperlink, Run, TextBody};
 use deckcraft_model::{Presentation, Shape, SlideId};
+use egui::accesskit::Role;
 use egui::vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
@@ -35,6 +36,33 @@ fn export_harness(session: deckcraft_engine::Session, files: Arc<ScriptedFiles>)
     crate::test_harness::harness_with(session, Services::default(), Harness::builder().with_size(vec2(1200.0, 900.0)), |p| {
         p.host = p.host.with_files(files.clone());
     })
+}
+
+/// #2976: a link the user opens with Ctrl+K starts with the keyboard on the address field, so
+/// pasting a URL needs no click first.
+#[test]
+fn hyperlink_dialog_opens_on_the_address_field() {
+    let mut session = deckcraft_engine::Session::with_new();
+    session.execute("shape.insert", &json!({"preset": "rect", "rect": [80.0, 80.0, 120.0, 80.0], "text": "Hello"})).unwrap();
+    let _ = session.execute("text.exit", &json!({}));
+    let id = session.active().unwrap().doc.slides[0].shapes[0].id.0;
+    session.execute("selection.select", &json!({"id": id})).unwrap();
+    let mut h = crate::test_harness::harness(session, Services::default());
+    h.run_steps(3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "hyperlink"), "Ctrl+K opens the hyperlink dialog");
+    assert!(h.get_by_role_and_label(Role::TextInput, "Address:").is_focused(), "the address field holds keyboard focus");
+
+    // Editing an existing link should also focus the Address field.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    h.state_mut().run("insert.hyperlink", json!({"url": "https://example.com"})).unwrap();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::K);
+    h.run_steps(4);
+    assert!(super::open_keys(&h.ctx).iter().any(|key| key == "hyperlink"), "Ctrl+K opens the hyperlink dialog for editing");
+    assert!(h.get_by_role_and_label(Role::TextInput, "Address:").is_focused(), "editing keeps keyboard focus on the address field");
 }
 
 /// Header & Footer ▸ Apply without picking a format leaves a slide's existing date field in
