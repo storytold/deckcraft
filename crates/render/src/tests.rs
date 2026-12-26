@@ -3941,28 +3941,28 @@ fn bar_chart_dense_multiline_category_labels_stay_in_bands() {
     let band = (415.2 - plot_y0) / n as f64;
     for i in 0..n {
         let s = (n - 1 - i) as f64;
-        let y0 = (plot_y0 + (s + 0.05) * band).ceil() as u32;
-        let y1 = (plot_y0 + (s + 0.95) * band).floor() as u32;
-        let mut band_ink = 0usize;
-        // Ink per third of the band: each of the three label lines must stay visible after shrinking.
-        let mut third_ink = [0usize; 3];
-        for y in y0..y1 {
-            let third = (((y - y0) as usize * 3) / (y1 - y0) as usize).min(2);
-            for x in 120..199 {
-                if is_ink(x, y) {
-                    band_ink += 1;
-                    third_ink[third] += 1;
+        let top = (plot_y0 + s * band).ceil() as u32;
+        let bottom = (plot_y0 + (s + 1.0) * band).floor() as u32;
+        // Heights of the runs of consecutive inked rows: one run per visible label line.
+        let mut lines: Vec<u32> = Vec::new();
+        let mut above_inked = false;
+        for y in top..bottom {
+            let inked = (120..199).any(|x| is_ink(x, y));
+            if inked {
+                match lines.last_mut() {
+                    Some(height) if above_inked => *height += 1,
+                    _ => lines.push(1),
                 }
             }
+            above_inked = inked;
         }
         if i % 2 == 0 {
-            assert!(band_ink > 0, "expected shrunk multiline category label in band {i} (y {y0}..{y1})");
-            assert!(
-                third_ink.iter().all(|&n| n > 0),
-                "expected all three label lines visible in band {i} (y {y0}..{y1}), ink per third {third_ink:?}"
-            );
+            assert_eq!(lines.len(), 3, "expected three separate label lines in band {i} (y {top}..{bottom}), line heights {lines:?}");
+            // A line largely cut off by the clip rectangle leaves a much shorter run than the others.
+            let tallest = lines.iter().copied().max().unwrap_or(0);
+            assert!(lines.iter().all(|&h| h * 3 > tallest * 2), "a label line is cut off in band {i} (y {top}..{bottom}), line heights {lines:?}");
         } else {
-            assert_eq!(band_ink, 0, "neighbouring category label bled into empty band {i} (y {y0}..{y1})");
+            assert!(lines.is_empty(), "neighbouring category label bled into empty band {i} (y {top}..{bottom})");
         }
     }
 }
