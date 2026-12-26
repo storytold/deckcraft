@@ -1,6 +1,7 @@
-//! Keep the vector renderer's object matching, but rasterize each object only once.
+//! Keep the vector renderer's object matching, but cache artwork during the transition.
 //! The presentation compositor moves the resulting textures at display rate.
 use super::{Arc, Color32, ColorImage, Context, Presentation, Rect, RenderOpts, has_gifs};
+use craft::behavior::kurbo;
 use deckcraft_model::{Fill, Shape, ShapeKind, Xfrm, resolve};
 use deckcraft_render::{SlidePart, render_slide_part};
 use egui::{Mesh, TextureHandle, pos2};
@@ -13,8 +14,26 @@ pub(super) struct Pair {
     pub doc: usize,
 }
 
+// A resizing outline cannot use a scaled bitmap: its pen stays the same width in points.
+enum Drawing<T> {
+    Bitmap(T),
+    Rounded { adj: Vec<f64>, width: f64, color: Color32 },
+    StraightLine { strip: T, pad: f64, offset: [f64; 2], width: f64, color: Color32 },
+}
+
+impl Drawing<ColorImage> {
+    fn upload(self, ctx: &Context) -> Drawing<TextureHandle> {
+        let upload = |image| crate::textures::upload(ctx, "Morph object", image);
+        match self {
+            Self::Bitmap(image) => Drawing::Bitmap(upload(image)),
+            Self::Rounded { adj, width, color } => Drawing::Rounded { adj, width, color },
+            Self::StraightLine { strip, pad, offset, width, color } => Drawing::StraightLine { strip: upload(strip), pad, offset, width, color },
+        }
+    }
+}
+
 struct Sprite<T> {
-    image: T,
+    image: Drawing<T>,
     // Texture bounds relative to the unrotated object's centre, in slide points.
     bounds: [f64; 4],
     base: Xfrm,
@@ -45,7 +64,7 @@ impl Plan<ColorImage> {
             items
                 .into_iter()
                 .map(|s| Sprite {
-                    image: crate::textures::upload(ctx, "Morph object", s.image),
+                    image: s.image.upload(ctx),
                     bounds: s.bounds,
                     base: s.base,
                     start: s.start,
@@ -139,7 +158,7 @@ fn sprite_margin(ctx: &resolve::Ctx<'_>, shape: &Shape, start: Xfrm, end: Xfrm, 
         }
     }
     if let Some(fx) = effects {
-        if fx.reflection.is_some() || fx.bevel.is_some() || fx.fill_overlay.is_some() {
+        if fx.raw3d.is_some() || fx.reflection.is_some() || fx.bevel.is_some() || fx.fill_overlay.is_some() {
             return None;
         }
         if turned && fx.inner_shadow.as_ref().is_some_and(|s| !s.rotate_with_shape) {
@@ -157,6 +176,107 @@ fn sprite_margin(ctx: &resolve::Ctx<'_>, shape: &Shape, start: Xfrm, end: Xfrm, 
         pad += fx.soft_edge.unwrap_or_default().abs();
     }
     (pad.is_finite() && pad <= 2000.0).then_some(pad)
+}
+
+/// Rebuild the centreline of simple, unfilled outlines at each Morph size. Keep all
+/// unsupported styles on the regular renderer, including inherited and raw 3-D effects.
+fn resizing_outline(
+    stage: &mut Presentation,
+    ctx: &resolve::Ctx<'_>,
+    idx: usize,
+    mut shape: Shape,
+    endpoints: [Xfrm; 2],
+    scale: f64,
+    budget: &mut usize,
+) -> Option<Drawing<ColorImage>> {
+    use deckcraft_model::{
+        ColorRef, Geom,
+        style::{Compound, LineAlign},
+    };
+    let (line, ph) = resolve::line(ctx, &shape);
+    let (mut effects, effect_ph) = resolve::effects(ctx, &shape);
+    let Some(Fill::Solid { color }) = &line.fill else { return None };
+    let ink = ctx.color(color, ph);
+    let width = line.width.unwrap_or(0.75);
+    if !matches!(resolve::fill(ctx, &shape).0, None | Some(Fill::None))
+        || shape.text.as_ref().is_some_and(|t| !t.is_empty())
+        || shape.ph.is_some()
+        || endpoints.iter().any(|x| x.rot != 0.0)
+        || line.head.is_some()
+        || line.tail.is_some()
+        || line.align.unwrap_or_default() != LineAlign::Center
+        || line.compound.unwrap_or_default() != Compound::Single
+        || line.dash.as_ref().is_some_and(|d| !d.pattern().is_empty())
+        || ink.a != 255
+        || !width.is_finite()
+        || width <= 0.0
+    {
+        return None;
+    }
+    let shadow = effects.as_mut().and_then(|e| e.outer_shadow.take());
+    if effects.as_ref().is_some_and(|e| !e.is_empty() || e.raw3d.is_some()) {
+        return None;
+    }
+    let Geom::Preset { name, adj } = &shape.geom else { return None };
+    if name == "roundRect"
+        && matches!(shape.kind, ShapeKind::Shape)
+        && shadow.is_none()
+        && adj.len() <= 1
+        && adj.first().is_none_or(|a| (0.0..=50000.0).contains(a))
+        && endpoints.iter().all(|x| x.w.min(x.h) * adj.first().copied().unwrap_or(16667.0) / 100000.0 > width)
+    {
+        return Some(Drawing::Rounded { adj: adj.clone(), width, color: Color32::from_rgb(ink.r, ink.g, ink.b) });
+    }
+    if name != "line" || !matches!(shape.kind, ShapeKind::Connector { .. }) || line.cap.unwrap_or_default() != deckcraft_model::style::LineCap::Flat {
+        return None;
+    }
+    let mut shadow = shadow?;
+    if shadow.sx != 1.0
+        || shadow.sy != 1.0
+        || shadow.kx != 0.0
+        || shadow.ky != 0.0
+        || !shadow.dist.is_finite()
+        || !shadow.dir.is_finite()
+        || !shadow.blur.is_finite()
+        || shadow.blur < 0.0
+    {
+        return None;
+    }
+    let (sin, cos) = shadow.dir.to_radians().sin_cos();
+    let offset = [shadow.dist * cos, shadow.dist * sin];
+    // The length of every interpolated diagonal is >= (w+h)/sqrt(2). Leave
+    // two fixed-size end caps and stretch only the uniform middle of the line.
+    let pixels = ((width + 2.0 * shadow.blur) * scale).ceil() + 4.0;
+    let pad = pixels / scale;
+    if pixels > 512.0 || endpoints.iter().any(|x| x.w + x.h <= 2.0 * std::f64::consts::SQRT_2 * pad) {
+        return None;
+    }
+    let n = pixels as u32;
+    let size = (6 * n, 2 * n);
+    *budget = budget.checked_sub(size.0 as usize * size.1 as usize)?;
+    // Keep just the blurred shadow of a short horizontal sample. Place the
+    // source above the tile so the foreground stroke cannot leak into it.
+    // Drawing that stroke as a path avoids filtering thin lines twice.
+    shadow.color = ColorRef::rgb(ctx.color(&shadow.color, effect_ph));
+    shadow.dir = 90.0;
+    shadow.dist = 2.0 * pad;
+    shape.effects = Some(deckcraft_model::Effects { outer_shadow: Some(shadow), ..Default::default() });
+    shape.xfrm = Some(Xfrm::new(pad, -pad, 4.0 * pad, 0.0));
+    let slide = Arc::make_mut(&mut stage.slides[idx]);
+    slide.shapes.clear();
+    slide.shapes.push(shape);
+    let opts = RenderOpts { scale, size: Some(size), ..Default::default() };
+    let raw = render_slide_part(stage, idx, SlidePart::Content, &opts);
+    if (raw.width, raw.height) != size {
+        return None;
+    }
+    Some(Drawing::StraightLine {
+        strip: crate::textures::to_color_image(&raw, false),
+        pad,
+        offset,
+        width,
+        color: Color32::from_rgb(ink.r, ink.g, ink.b),
+    })
 }
 
 fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<Vec<Sprite<ColorImage>>> {
@@ -205,12 +325,12 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
         } else {
             crate::textures::to_color_image(&raw, false)
         };
-        if idx == to && sprites.first().is_some_and(|s: &Sprite<ColorImage>| s.image == image) {
+        if idx == to && sprites.first().is_some_and(|s: &Sprite<ColorImage>| matches!(&s.image, Drawing::Bitmap(v) if *v == image)) {
             break;
         }
         budget = budget.checked_sub(image.pixels.len())?;
         sprites.push(Sprite {
-            image,
+            image: Drawing::Bitmap(image),
             bounds: [-page.w * 0.5, -page.h * 0.5, page.w * 0.5, page.h * 0.5],
             base: page,
             tint: None,
@@ -249,7 +369,15 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
         let angle = if fixed { base.rot } else { 0.0 };
         let start = Xfrm { rot: start.rot - angle, ..start };
         let end = Xfrm { rot: end.rot - angle, ..end };
-        let mut pad = sprite_margin(&ctx, &shape, start, end, changed)?;
+        let mut pad = if let Some(margin) = sprite_margin(&ctx, &shape, start, end, changed) {
+            margin
+        } else if !changed && (start.w != end.w || start.h != end.h) && alpha == [1., 1.] {
+            let image = resizing_outline(&mut stage, &ctx, idx, shape, [start, end], scale, &mut budget)?;
+            sprites.push(Sprite { image, bounds: [0.; 4], base, start, end, alpha, tint: None });
+            continue;
+        } else {
+            return None;
+        };
         if angle != 0.0 {
             let (sin, cos) = angle.to_radians().sin_cos();
             let extra_w = base.w * cos.abs() + base.h * sin.abs() - base.w;
@@ -294,9 +422,78 @@ fn rasterize(doc: &Presentation, pair: Pair, stop: impl Fn() -> bool) -> Option<
         let image = crate::textures::to_color_image(&raw, false);
         let x = x0 / k - base.x - base.w * 0.5;
         let y = y0 / k - base.y - base.h * 0.5;
-        sprites.push(Sprite { image, bounds: [x, y, x + w as f64 / k, y + h as f64 / k], base, start, end, alpha, tint });
+        sprites.push(Sprite { image: Drawing::Bitmap(image), bounds: [x, y, x + w as f64 / k, y + h as f64 / k], base, start, end, alpha, tint });
     }
     (errors == deckcraft_render::panics_caught()).then_some(sprites)
+}
+
+impl Drawing<TextureHandle> {
+    fn paint_outline(&self, painter: &egui::Painter, rect: Rect, scale: [f64; 2], now: Xfrm, opacity: f32) {
+        let [sx, sy] = scale;
+        let point = |x: f64, y: f64| pos2(rect.min.x + (x * sx) as f32, rect.min.y + (y * sy) as f32);
+        match self {
+            Self::Bitmap(_) => {}
+            Self::Rounded { adj, width, color } => {
+                // The corner radius depends on the shorter side. Ask the same preset
+                // builder as the vector renderer instead of interpolating the radii.
+                let Some(geometry) = deckcraft_geom::preset::build("roundRect", now.w, now.h, adj) else { return };
+                let tolerance = 0.1 / (sx.max(sy) * f64::from(painter.ctx().pixels_per_point())).max(1e-6);
+                for path in geometry.paths.iter().filter(|p| p.stroke) {
+                    let mut points = Vec::new();
+                    kurbo::flatten(path.path.iter(), tolerance, |el| {
+                        if let kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) = el {
+                            points.push(point(now.x + p.x, now.y + p.y));
+                        }
+                    });
+                    points.dedup();
+                    if points.first() == points.last() {
+                        points.pop();
+                    }
+                    if points.len() >= 3 {
+                        painter.add(egui::Shape::closed_line(points, egui::Stroke::new((width * sx) as f32, color.gamma_multiply(opacity))));
+                    }
+                }
+            }
+            Self::StraightLine { strip, pad, offset, width, color } => {
+                let (shadow, ends) = line_mesh(strip.id(), *pad, *offset, now, Color32::WHITE.gamma_multiply(opacity), point);
+                painter.add(shadow);
+                // A path keeps fractional positions during motion (line_segment snaps to pixels).
+                painter.add(egui::Shape::line(ends.to_vec(), egui::Stroke::new((width * sx) as f32, color.gamma_multiply(opacity))));
+            }
+        }
+    }
+}
+
+fn line_mesh(
+    texture: egui::TextureId,
+    pad: f64,
+    offset: [f64; 2],
+    now: Xfrm,
+    color: Color32,
+    point: impl Fn(f64, f64) -> egui::Pos2,
+) -> (Mesh, [egui::Pos2; 2]) {
+    let len = now.w.hypot(now.h);
+    let dx = if now.flip_h { -now.w } else { now.w };
+    let dy = if now.flip_v { -now.h } else { now.h };
+    let x = now.x + (now.w - dx) * 0.5;
+    let y = now.y + (now.h - dy) * 0.5;
+    let mut mesh = Mesh::with_texture(texture);
+
+    // Use the current segment's tangent and normal. The caps,
+    // thickness, blur and shadow offset all keep their slide-space size.
+    let [ox, oy] = offset;
+    for (i, along) in [-pad, pad, len - pad, len + pad].into_iter().enumerate() {
+        let index = mesh.vertices.len() as u32;
+        for (across, uv_y) in [(-pad, 0.), (pad, 1.)] {
+            let pos = point(x + ox + (along * dx - across * dy) / len, y + oy + (along * dy + across * dx) / len);
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(i as f32 / 3.0, uv_y), color });
+        }
+        if i > 0 {
+            mesh.add_triangle(index - 2, index, index + 1);
+            mesh.add_triangle(index - 2, index + 1, index - 1);
+        }
+    }
+    (mesh, [point(x, y), point(x + dx, y + dy)])
 }
 
 impl Plan<TextureHandle> {
@@ -312,6 +509,10 @@ impl Plan<TextureHandle> {
                 continue;
             }
             let now = deckcraft_anim::morph_xfrm(s.start, s.end, t);
+            let Drawing::Bitmap(image) = &s.image else {
+                s.image.paint_outline(&painter, rect, [sx, sy], now, opacity as f32);
+                continue;
+            };
             let (sin, cos) = now.rot.to_radians().sin_cos();
             let dx = if s.base.w > 0. { now.w / s.base.w } else { 1. };
             let dy = if s.base.h > 0. { now.h / s.base.h } else { 1. };
@@ -323,7 +524,7 @@ impl Plan<TextureHandle> {
                 Color32::WHITE
             }
             .gamma_multiply(opacity as f32);
-            let mut mesh = Mesh::with_texture(s.image.id());
+            let mut mesh = Mesh::with_texture(image.id());
             for (x, y, u, v) in [(l, u, 0., 0.), (r, u, 1., 0.), (r, b, 1., 1.), (l, b, 0., 1.)] {
                 let x1 = now.x + now.w * 0.5 + x * dx * cos - y * dy * sin;
                 let y1 = now.y + now.h * 0.5 + x * dx * sin + y * dy * cos;
@@ -524,6 +725,95 @@ mod tests {
             let s = &mut Arc::make_mut(slide).shapes[0];
             s.text = None;
             s.line = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 2.));
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn even_static_raw_3d_extents_require_the_vector_renderer() -> Result<(), &'static str> {
+        use deckcraft_model::{Effects, SchemeSlot, ShapeStyle};
+        let (mut doc, pair) = fixture()?;
+        let fx = Effects { raw3d: Some("<a:sp3d extrusionH=\"254000\"/>".into()), ..Default::default() };
+        let master = Arc::make_mut(doc.masters.first_mut().ok_or("no master")?);
+        master.theme.format.effects = vec![fx];
+        for slide in &mut doc.slides {
+            let mut style = ShapeStyle::accent(SchemeSlot::Accent1);
+            style.effect_ref.0 = 1;
+            Arc::make_mut(slide).shapes[0].style = Some(style);
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_resizing_unfilled_round_rect_keeps_its_pen_and_adjustment() -> Result<(), &'static str> {
+        use deckcraft_model::{ColorRef, Geom, Line, Rgba};
+        let (mut doc, pair) = fixture()?;
+        for slide in &mut doc.slides {
+            let shape = &mut Arc::make_mut(slide).shapes[0];
+            shape.geom = Geom::Preset { name: "roundRect".into(), adj: vec![12000.] };
+            shape.line = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 2.5));
+            shape.fill = Some(Fill::None);
+        }
+        Arc::make_mut(&mut doc.slides[1]).shapes[0].xfrm = Some(Xfrm::new(100., 50., 90., 150.));
+        let items = rasterize(&doc, pair, || false).ok_or("no outline plan")?;
+        assert!(items.iter().any(|s| matches!(&s.image, Drawing::Rounded { adj, width, .. } if adj == &[12000.] && *width == 2.5)));
+        for slide in &mut doc.slides {
+            Arc::make_mut(slide).shapes[0].text = Some(deckcraft_model::TextBody::from_text("Relayout"));
+        }
+        assert!(rasterize(&doc, pair, || false).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn turning_connector_moves_its_shadow_in_slide_coordinates() -> Result<(), &'static str> {
+        use deckcraft_model::{ColorRef, Effects, Geom, Line, Rgba, style::Shadow};
+        let (mut doc, mut pair) = fixture()?;
+        pair.size = (1920, 1080);
+        for (i, slide) in doc.slides.iter_mut().enumerate() {
+            let shape = &mut Arc::make_mut(slide).shapes[0];
+            shape.kind = ShapeKind::Connector { start: None, end: None };
+            shape.geom = Geom::Preset { name: "line".into(), adj: vec![] };
+            shape.line = Some(Line::solid(ColorRef::rgb(Rgba::BLACK), 1.));
+            shape.fill = Some(Fill::None);
+            shape.xfrm = Some(if i == 0 { Xfrm::new(50., 50., 0., 300.) } else { Xfrm::new(150., 100., 400., 0.) });
+            shape.effects = Some(Effects {
+                outer_shadow: Some(Shadow {
+                    color: ColorRef::rgb(Rgba::BLACK),
+                    blur: 3.,
+                    dist: 5.,
+                    dir: 90.,
+                    inner: false,
+                    sx: 1.,
+                    sy: 1.,
+                    kx: 0.,
+                    ky: 0.,
+                    align: String::new(),
+                    rotate_with_shape: false,
+                }),
+                ..Default::default()
+            });
+        }
+        let items = rasterize(&doc, pair, || false).ok_or("missing line plan")?;
+        let line = items.last().ok_or("no connector")?;
+        let Drawing::StraightLine { strip, pad, offset, width, color } = &line.image else { return Err("expected a shadow strip") };
+        assert!(strip.pixels.iter().any(|p| p.a() > 0));
+        assert!(*width == 1. && *color == Color32::BLACK);
+        assert!(offset[0].abs() < 1e-6 && (offset[1] - 5.).abs() < 1e-6);
+        let now = deckcraft_anim::morph_xfrm(line.start, line.end, 0.5);
+        let (mesh, ends) = line_mesh(egui::TextureId::default(), *pad, *offset, now, Color32::WHITE, |x, y| pos2(x as f32, y as f32));
+        let v = &mesh.vertices;
+        assert_eq!(ends, [pos2(now.x as f32, now.y as f32), pos2((now.x + now.w) as f32, (now.y + now.h) as f32)]);
+        for (i, end) in [0, 4].into_iter().zip(ends) {
+            let centre = v[i].pos.lerp(v[i + 3].pos, 0.5);
+            let delta = centre - end;
+            assert!(delta.x.abs() < 0.001 && (delta.y - 5.).abs() < 0.001);
+        }
+        assert!(((v[0].pos - v[1].pos).length() - 2. * *pad as f32).abs() < 0.001);
+        for slide in &mut doc.slides {
+            let shape = &mut Arc::make_mut(slide).shapes[0];
+            shape.line.as_mut().ok_or("no stroke")?.dash = Some(deckcraft_model::style::Dash::Preset { name: "dash".into() });
         }
         assert!(rasterize(&doc, pair, || false).is_none());
         Ok(())
