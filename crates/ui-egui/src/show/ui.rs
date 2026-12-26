@@ -20,7 +20,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout::RowAlign;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::primitives::texture_side;
-use craft::ui::runtime::commands::{CommandState, Commands as _};
+use craft::ui::runtime::commands::{CommandState, Commands as _, FireSource};
 use craft::ui::runtime::env::{Word, with_env};
 use craft::ui::runtime::keys::{Intent, with_window_intents};
 use craft::ui::runtime::{frame, measure, pointer};
@@ -35,6 +35,7 @@ struct PagePass<'a> {
     doc_uid: u64,
     now: f64,
     room: Rect,
+    fullscreen: bool,
     zoom: ShowZoomInputs<'a>,
 }
 
@@ -84,7 +85,8 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
         show.view = fitted;
     }
     let mut out = Out { keep: true, actions: vec![] };
-    let pass = PagePass { doc: &doc, doc_uid, now, room, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
+    let fullscreen = matches!(show.page_kind(&doc, app.services.presenter.is_some()), craft::ui::shell::PageKind::Presentation);
+    let pass = PagePass { doc: &doc, doc_uid, now, room, fullscreen, zoom: ShowZoomInputs { size, pixels_per_point, scheme: &scheme } };
     let media_wake =
         if show.grid { grid_pass(app, ui, bcx, &mut show, &pass, &mut out) } else { canvas_pass(app, ui, bcx, &mut show, &pass, &mut out) };
     if out.keep && show.presenter && !show.reading {
@@ -113,7 +115,7 @@ pub(crate) fn ui(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>) {
 fn grid_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut Show, p: &PagePass<'_>, out: &mut Out) -> Option<f64> {
     let ctx = ui.ctx().clone();
     publish(bcx, show);
-    bars::show(ui, show, p.doc, p.room, p.now);
+    bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
     let thumbs = crate::thumb_source::thumbnails(&ctx);
     let source = crate::thumb_source::DeckThumbs::new(p.doc.clone(), app.ui.grayscale);
     let picked =
@@ -141,7 +143,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
     navigation.trackpad_rotate = false;
     navigation.touch_gestures = false;
     if show.reading {
-        bars::show(ui, show, p.doc, p.room, p.now);
+        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
     }
     // A discrete mouse-wheel notch turns one slide per line at once; point-based trackpad
     // gestures keep the canvas's own page turn.
@@ -180,7 +182,7 @@ fn canvas_pass(app: &mut SlideApp, ui: &mut Ui, bcx: &mut BodyCx<'_>, show: &mut
                     show.zoomed = zoom::device(&show.view, p.zoom.pixels_per_point) > p.zoom.scheme.hundred * 1.001;
                     publish(bcx, show);
                     if !show.reading {
-                        bars::show(ui, show, p.doc, p.room, p.now);
+                        bars::show(ui, show, p.doc, p.room, p.now, p.fullscreen);
                     }
                     media_controls(app, ui, show, p.doc, p.doc_uid, p.now, space.view);
                     commands(bcx, show, p.doc, p.now, &p.zoom, out);
@@ -399,7 +401,10 @@ fn publish(bcx: &mut BodyCx<'_>, show: &Show) {
 
 fn commands(bcx: &mut BodyCx<'_>, show: &mut Show, doc: &Arc<Presentation>, now: f64, zoom: &ShowZoomInputs<'_>, out: &mut Out) {
     // take_command drains only this pass's firings; reruns never replay a held key or a previous click.
-    while let Some((command, _)) = bcx.take_command::<ShowCommands>() {
+    while let Some((command, fired)) = bcx.take_command::<ShowCommands>() {
+        if show.control_focused && fired.source == FireSource::Key && matches!(&command, ShowCommands::Next | ShowCommands::Previous) {
+            continue;
+        }
         out.keep &= run_command(show, doc, now, command, ShowWindow::Audience, zoom);
     }
 }
@@ -488,6 +493,9 @@ fn begin_show(show: &mut Show, doc: &Presentation, now: f64) {
         show.show_start = now;
         show.timer = PresenterTimer::start(now);
         show.last_move = now;
+        show.last_control_hover = now;
+        show.control_hovered = false;
+        show.control_focused = false;
         show.after_enter(doc, now);
     }
 }

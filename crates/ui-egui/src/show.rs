@@ -87,6 +87,10 @@ pub struct Show {
     notes_px: f32,
     timings: Vec<(usize, f64)>,
     last_move: f64,
+    /// Last time the fullscreen control reveal area or visible bar was hovered.
+    last_control_hover: f64,
+    control_hovered: bool,
+    control_focused: bool,
     /// Leftover fraction of a discrete wheel line. High-resolution and free-spin wheels send
     /// fractions of a line, so the delta accumulates here and each whole line is one slide.
     wheel_carry: f32,
@@ -244,6 +248,9 @@ impl Show {
             notes_px: NOTES_DEFAULT,
             timings: vec![],
             last_move: 0.0,
+            last_control_hover: 0.0,
+            control_hovered: false,
+            control_focused: false,
             wheel_carry: 0.0,
             wheel_taken: false,
             ended: false,
@@ -441,10 +448,14 @@ impl Show {
         now - self.last_move < POINTER_IDLE
     }
 
+    fn controls_awake(&self, now: f64) -> bool {
+        self.control_hovered || self.control_focused || now - self.last_control_hover < POINTER_IDLE
+    }
+
     /// Whether a still pointer is hidden: after 2.5 s in a full-screen show, unless Keep mouse
     /// cursor visible is on. Reading View always keeps it.
     fn hides_idle_cursor(&self, now: f64) -> bool {
-        !self.pointer_awake(now) && !self.reading && !self.keep_cursor
+        !self.pointer_awake(now) && !self.control_hovered && !self.reading && !self.keep_cursor
     }
 
     /// Pen and laser are different pointers: turning one on puts the other away.
@@ -713,6 +724,9 @@ impl Show {
         }
         if self.pointer_awake(now) {
             consider(self.last_move + POINTER_IDLE);
+        }
+        if !self.control_hovered && now - self.last_control_hover < POINTER_IDLE {
+            consider(self.last_control_hover + POINTER_IDLE);
         }
         if self.presenter {
             if !self.timer.paused() {
