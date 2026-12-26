@@ -350,6 +350,24 @@ fn fill_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
 }
 
 fn line_options(app: &mut SlideApp, ui: &mut Ui, sh: &Shape) {
+    // The same guides as the canvas, also editable without dragging.
+    if let Some(st) = app.session.active()
+        && st.selection.shapes.len() == 1
+    {
+        let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, sh);
+        for handle in deckcraft_engine::connect::bend_handles(sh, &x) {
+            let label = match handle.index {
+                0 => "Bend position",
+                1 => "Second bend position",
+                _ => "Third bend position",
+            };
+            let percent = handle.value_at(handle.pos) / 1000.0;
+            if let Some(value) = number(ui, label, percent, 1.0, UnitKind::Percent) {
+                let guide = (value * 1000.0).round().clamp(handle.min, handle.max);
+                run(app, "shape.adjust", json!({"ids": [sh.id.0], "index": handle.index, "value": guide}));
+            }
+        }
+    }
     let none = matches!(sh.line.as_ref().and_then(|line| line.fill.as_ref()), Some(Fill::None));
     let kind = if none {
         "none"

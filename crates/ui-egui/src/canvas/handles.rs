@@ -32,6 +32,10 @@ pub(crate) fn show(app: &mut SlideApp, ui: &mut egui::Ui, space: &CanvasSpace) {
                     paint_handle(draw, style, HandleShape::Circle, space.view.to_screen(a * point), glued, sh.locked);
                 }
             });
+            let points: Vec<_> = deckcraft_engine::connect::bend_handles(sh, &x).into_iter().map(|h| a * h.pos).collect();
+            if !points.is_empty() {
+                AdjustHandles::new("Adjustment points", &points).id(ui.scope_id().with(("adjustment_points", *id))).show_at(ui, space.view.rect);
+            }
             continue;
         }
         if app.session.tool.editing_points(st) == Some(sh.id) {

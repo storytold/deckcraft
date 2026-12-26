@@ -2112,6 +2112,89 @@ fn glued_bent_connector_turns_off_vertical_sites_and_survives_pptx_reopen() {
 }
 
 #[test]
+fn perpendicular_elbows_turn_once_and_remain_adjustable_after_pptx_reopen() {
+    use deckcraft_geom::{PathEl, Point};
+    use deckcraft_model::{Shape, ShapeKind};
+
+    let route = |sh: &Shape| {
+        let x = sh.xfrm.unwrap();
+        let mut points: Vec<_> = deckcraft_render::shape_geometry(sh, x.w, x.h).paths[0]
+            .path
+            .elements()
+            .iter()
+            .map(|el| match el {
+                PathEl::MoveTo(p) | PathEl::LineTo(p) => x.affine() * *p,
+                other => panic!("unexpected elbow path: {other:?}"),
+            })
+            .collect();
+        points.dedup_by(|a, b| (*a - *b).hypot() < 1e-6);
+        points
+    };
+    let mut s = session();
+    let a = s.execute("shape.insert", &json!({"preset": "rect", "rect": [100, 100, 100, 80]})).unwrap()["id"].clone();
+    let b = s.execute("shape.insert", &json!({"preset": "rect", "rect": [400, 300, 100, 80]})).unwrap()["id"].clone();
+    let start = Point::new(200.0, 140.0);
+    let corner = Point::new(450.0, 140.0);
+    let end = Point::new(450.0, 300.0);
+    for (from, to, i, j) in [(&a, &b, 3, 0), (&b, &a, 0, 3)] {
+        s.execute("shape.connect", &json!({"from": from, "to": to, "fromSite": i, "toSite": j, "preset": "bentConnector3"})).unwrap();
+    }
+    let bytes = cmd::file::save_bytes(&s.doc().unwrap().doc, "pptx").unwrap();
+    let mut s = session();
+    s.execute("file.openBytes", &json!({"name": "elbows.pptx", "data": cmd::base64_encode(&bytes)})).unwrap();
+    let st = s.doc().unwrap();
+    let find = |site| st.shapes().iter().find(|sh| matches!(sh.kind, ShapeKind::Connector { start: Some((_, i)), .. } if i == site)).unwrap();
+    let forward = find(3);
+    let reverse = find(0);
+    assert_eq!(route(forward), [start, corner, end]);
+    assert_eq!(route(reverse), [end, corner, start]);
+    let ShapeKind::Connector { start: Some((a, 3)), end: Some((b, 0)) } = forward.kind else { panic!("lost glue") };
+    let (id, other) = (forward.id, reverse.id);
+    s.execute("edit.select", &json!({"ids": [id.0]})).unwrap();
+    let handle = Point::new(corner.x, 220.0);
+    let dragged = Point::new(300.0, 230.0);
+    assert!(matches!(s.hit_test(end, 4.0), Some(tools::Hit::LineEnd { end: 1, .. })));
+    assert!(matches!(s.hit_test(handle, 4.0), Some(tools::Hit::Adjust { index: 0, .. })));
+    for (kind, p) in [(PointerKind::Down, handle), (PointerKind::Drag, dragged), (PointerKind::Up, dragged)] {
+        s.pointer(PointerEvent { kind, x: p.x, y: p.y, mods: Default::default(), tol: 4.0, pressure: None }).unwrap();
+    }
+    let sh = s.doc().unwrap().shape(id).unwrap();
+    assert_eq!(route(sh), [start, Point::new(dragged.x, start.y), Point::new(dragged.x, end.y), end]);
+    assert!(matches!(sh.kind, ShapeKind::Connector { start: Some((i, 3)), end: Some((j, 0)) } if (i, j) == (a, b)));
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), [start, corner, end]);
+
+    // Both directions follow their sites. A new pair of opposing sites restores the middle leg.
+    s.execute("shape.move", &json!({"ids": [b.0], "dx": 20, "dy": 40})).unwrap();
+    let moved = Point::new(470.0, 340.0);
+    assert_eq!(route(s.doc().unwrap().shape(other).unwrap()), [moved, Point::new(moved.x, start.y), start]);
+    s.execute("shape.connect", &json!({"id": id.0, "from": a.0, "to": b.0, "fromSite": 3, "toSite": 1})).unwrap();
+    assert_eq!(route(s.doc().unwrap().shape(id).unwrap()).len(), 4);
+
+    // An explicit bend at the opposite extreme is not the old automatic corner.
+    s.execute("shape.adjust", &json!({"ids": [id.0], "value": 0})).unwrap();
+    s.execute("shape.connect", &json!({"id": id.0, "from": a.0, "to": b.0, "fromSite": 3, "toSite": 0})).unwrap();
+    assert_eq!(route(s.doc().unwrap().shape(id).unwrap()), [start, Point::new(start.x, moved.y), moved]);
+}
+
+#[test]
+fn elbow_handles_respect_locks_and_collapsed_axes() {
+    use deckcraft_geom::Point;
+    let mut s = session();
+    for (preset, width, locked) in
+        [("bentConnector3", 0, false), ("bentConnector3", 200, true), ("straightConnector1", 200, false), ("curvedConnector3", 200, false)]
+    {
+        let r = s.execute("shape.insert", &json!({"preset": preset, "rect": [100, 100, width, 100]})).unwrap();
+        s.execute("edit.select", &json!({"ids": [r["id"]]})).unwrap();
+        if locked {
+            s.execute("shape.lock", &json!({"locked": true})).unwrap();
+        }
+        let mid = Point::new(100.0 + f64::from(width) / 2.0, 150.0);
+        assert!(!matches!(s.hit_test(mid, 4.0), Some(tools::Hit::Adjust { .. })), "{preset}");
+    }
+}
+
+#[test]
 fn rotating_glued_rectangles_reroutes_an_elbow_with_the_same_box_and_flips() {
     let mut s = session();
     let rect = |s: &mut Session, bounds| s.execute("shape.insert", &json!({"preset": "rect", "rect": bounds})).unwrap()["id"].as_u64().unwrap();

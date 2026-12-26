@@ -65,6 +65,30 @@ fn color_rows(h: &Harness<'_, SlideApp>) -> usize {
 }
 
 #[test]
+fn elbow_bend_position_accepts_keyboard_input() -> TestResult {
+    let mut session = Session::with_new();
+    session.execute("slide.new", &json!({"layout": "blank"}))?;
+    let line = session.execute("shape.insert", &json!({"preset": "bentConnector3", "rect": [50, 70, 240, 100]}))?;
+    session.execute("edit.select", &json!({"ids": [line["id"]]}))?;
+    let mut h = pane(session);
+    let before = undo_len(&h)?;
+    h.get_by_role_and_label(Role::SpinButton, "Bend position").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::SpinButton, "Bend position").type_text("25");
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(undo_len(&h)?, before + 1);
+    let st = h.state().session.active().ok_or("no document")?;
+    let shape = st.selected_shapes().into_iter().next().ok_or("no connector")?;
+    let x = shape.xfrm.ok_or("no connector frame")?;
+    let handles = deckcraft_engine::connect::bend_handles(shape, &x);
+    assert!((handles.first().ok_or("missing bend")?.pos.x - x.w / 4.0).abs() < 1e-6);
+    Ok(())
+}
+
+#[test]
 fn solid_fill_transparency_reads_the_alpha_shape_fill_writes() -> TestResult {
     let plain = Fill::solid(ColorRef::scheme(SchemeSlot::Accent1));
     let opaque = solid_fill_transparency_percent(Some(&plain));

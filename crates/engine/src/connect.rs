@@ -97,23 +97,67 @@ pub fn endpoints(x: &Xfrm) -> (Point, Point) {
     (a * Point::new(0.0, 0.0), a * Point::new(x.w, x.h))
 }
 
-/// The outward direction of a vertical-facing rectangle site in slide space. Preset
-/// geometry exposes site positions, so use the known edge directions of rectangles.
-fn rect_site_vertical(s: &Shape, x: &Xfrm, to_abs: Affine, index: u32) -> Option<f64> {
-    if s.geom.preset_name() != Some("rect") || x.w <= 0.0 || x.h <= 0.0 {
+/// Movable bends shared by the canvas, pointer hit test and Format Shape. A collapsed
+/// axis cannot encode a drag: projecting onto a zero vector returns the guide minimum.
+pub fn bend_handles(s: &Shape, x: &Xfrm) -> Vec<deckcraft_geom::preset::Handle> {
+    if s.locked || !matches!(s.geom.preset_name(), Some("bentConnector3" | "bentConnector4" | "bentConnector5")) {
+        return vec![];
+    }
+    let mut handles = deckcraft_render::shape_geometry(s, x.w, x.h).handles;
+    handles.retain(|h| h.dir.hypot2() >= 1e-18);
+    handles
+}
+
+#[derive(Clone, Copy)]
+enum Facing {
+    Horizontal(f64),
+    Vertical(f64),
+}
+
+/// Site indices differ between presets. Only the four edge midpoints of
+/// an axis-aligned frame give us a known horizontal or vertical direction.
+fn site_direction(point: Point, x: &Xfrm, to_abs: Affine) -> Option<Facing> {
+    if x.w <= 0.0 || x.h <= 0.0 {
         return None;
     }
-    let [xx, xy, yx, yy, _, _] = (to_abs * x.affine()).as_coeffs();
-    let (dx, dy, edge_x, edge_y) = match index {
-        0 => (-yx, -yy, xx, xy),
-        1 => (-xx, -xy, yx, yy),
-        2 => (yx, yy, xx, xy),
-        3 => (xx, xy, yx, yy),
-        _ => return None,
+    let frame = to_abs * x.affine();
+    let local = frame.inverse() * point;
+    let (u, v) = (2.0 * local.x / x.w - 1.0, 2.0 * local.y / x.h - 1.0);
+    let [xx, xy, yx, yy, _, _] = frame.as_coeffs();
+    let (dx, dy, edge_x, edge_y) = if u.abs() < 1e-9 && (v.abs() - 1.0).abs() < 1e-9 {
+        (v * yx, v * yy, xx, xy)
+    } else if v.abs() < 1e-9 && (u.abs() - 1.0).abs() < 1e-9 {
+        (u * xx, u * xy, yx, yy)
+    } else {
+        return None;
     };
-    // The outward direction must be vertical and the edge itself horizontal.
-    (dy.is_finite() && edge_x.is_finite() && dy != 0.0 && edge_x != 0.0 && dx.abs() <= dy.abs() * 1e-9 && edge_y.abs() <= edge_x.abs() * 1e-9)
-        .then_some(dy)
+    // Both the normal and its edge must stay axis-aligned in slide space.
+    let aligned = |a: f64, b: f64| a.is_finite() && a != 0.0 && b.abs() <= a.abs() * 1e-9;
+    if aligned(dy, dx) && aligned(edge_x, edge_y) {
+        Some(Facing::Vertical(dy))
+    } else if aligned(dx, dy) && aligned(edge_y, edge_x) {
+        Some(Facing::Horizontal(dx))
+    } else {
+        None
+    }
+}
+
+type Site = (Point, Option<Facing>);
+
+/// Collapse one terminal leg, keeping the ordinary editable bentConnector3 guide.
+/// Both nonzero legs must leave their respective shapes outwards.
+fn corner_guide(a: Option<Site>, b: Option<Site>) -> Option<f64> {
+    use Facing::{Horizontal, Vertical};
+    let ((p, from), (q, to)) = (a?, b?);
+    let d = q - p;
+    if d.x.abs() <= MOVED_TOLERANCE || d.y.abs() <= MOVED_TOLERANCE {
+        return None;
+    }
+    match (from?, to?) {
+        (Horizontal(x), Vertical(y)) if d.x * x > 0.0 && d.y * y < 0.0 => Some(100_000.0),
+        (Vertical(y), Horizontal(x)) if d.y * y > 0.0 && d.x * x < 0.0 => Some(0.0),
+        _ => None,
+    }
 }
 
 const VERTICAL_BEND_ROTATION: f64 = 90.0;
@@ -133,50 +177,66 @@ fn vertical_bend(p0: Point, p1: Point) -> Xfrm {
 /// Move the ends of connectors glued to shapes on the edited slide to the current site positions.
 /// Connections to shapes that no longer exist are dropped.
 pub fn reroute(doc: &mut Presentation, sel: &Selection) {
-    // Read first: taking the list mutably would unshare the edited slide even when no connector is glued.
-    if !crate::shapes_of(doc, sel)
-        .iter()
-        .any(|s| matches!(s.kind, ShapeKind::Connector { start: Some(_), .. } | ShapeKind::Connector { end: Some(_), .. }))
-    {
-        return;
-    }
-    let Some(list) = crate::shapes_mut(doc, sel) else { return };
-    let snapshot: Vec<Shape> = list.clone();
-    let view = doc.clone();
-    let site = |id: ShapeId, idx: u32, bent: bool| {
+    reroute_after_edit(doc, sel, None);
+}
+
+pub(crate) fn reroute_after_edit(doc: &mut Presentation, sel: &Selection, before: Option<&Presentation>) {
+    let site = |doc: &Presentation, (id, idx): (ShapeId, u32), bent: bool| {
         // Anywhere in the tree: a connector glued to a shape that is then grouped keeps following it.
-        let (shape, to_abs) = locate(&view, sel, &snapshot, id)?;
-        let sites = sites_in(&view, sel, shape, to_abs);
+        let (shape, to_abs) = locate(doc, sel, crate::shapes_of(doc, sel), id)?;
+        let sites = sites_in(doc, sel, shape, to_abs);
         let exact = sites.get(idx as usize);
         let point = *exact.or(sites.first())?;
-        let vertical = if bent && exact.is_some() { rect_site_vertical(shape, &xfrm_of(&view, sel, shape), to_abs, idx) } else { None };
-        Some((point, vertical))
+        let direction = if bent && exact.is_some() { site_direction(point, &xfrm_of(doc, sel, shape), to_abs) } else { None };
+        Some((point, direction))
     };
-    let mut updates: Vec<(usize, Option<Xfrm>, bool, bool)> = vec![];
-    for (i, s) in snapshot.iter().enumerate() {
+    let mut updates = vec![];
+    for (i, s) in crate::shapes_of(doc, sel).iter().enumerate() {
         let ShapeKind::Connector { start, end } = &s.kind else { continue };
         if start.is_none() && end.is_none() {
             continue;
         }
-        let x = xfrm_of(&view, sel, s);
+        let x = xfrm_of(doc, sel, s);
         let (old_start, old_end) = endpoints(&x);
         // The adjustment does not matter here: dragging an end first writes an unrotated frame,
         // and the middle leg can be dragged past an end, so facing vertical sites always get
         // the vertical frame.
         let bent = matches!(&s.geom, Geom::Preset { name, .. } if name == "bentConnector3");
-        let a = start.and_then(|(id, k)| site(id, k, bent));
-        let b = end.and_then(|(id, k)| site(id, k, bent));
+        let a = start.and_then(|target| site(doc, target, bent));
+        let b = end.and_then(|target| site(doc, target, bent));
         let p0 = a.map_or(old_start, |(point, _)| point);
         let p1 = b.map_or(old_end, |(point, _)| point);
         // A three-leg elbow can respect both directions when the sites face
         // each other vertically. Leave aligned endpoints on the existing route.
-        let vertical = matches!((a, b), (Some((_, Some(from))), Some((_, Some(to))))
+        let vertical = matches!((a, b), (Some((_, Some(Facing::Vertical(from)))), Some((_, Some(Facing::Vertical(to)))))
             if (p1.x - p0.x).abs() > 1e-6 && (p1.y - p0.y) * from > 0.0 && (p1.y - p0.y) * to < 0.0);
         let nx = if vertical { vertical_bend(p0, p1) } else { crate::tools::line_xfrm(p0, p1, x.rot) };
         let vertical_frame = bent && (x.rot - VERTICAL_BEND_ROTATION).abs() <= 1e-6;
         // PPTX stores whole EMUs, so a reopened connector and its target differ by a few EMUs.
         let moved = (p0 - old_start).hypot() > MOVED_TOLERANCE || (p1 - old_end).hypot() > MOVED_TOLERANCE;
         let both_glued = a.is_some() && b.is_some();
+        // A stored 0 or 100% can also be a manual adjustment. Replace it only
+        // when it matched the previous automatic corner and that corner changed.
+        let previous_corner = |old_doc: &Presentation| {
+            let old = deckcraft_model::find_shape(crate::shapes_of(old_doc, sel), s.id)?;
+            let ShapeKind::Connector { start: Some(from), end: Some(to) } = old.kind else { return None };
+            if old.geom != s.geom {
+                return None;
+            }
+            corner_guide(site(old_doc, from, true), site(old_doc, to, true))
+        };
+        let corner = corner_guide(a, b);
+        // Explicitly detaching an end differs from deleting its target, which
+        // must leave the surviving line where it was.
+        let drop_a = start.is_some() && a.is_none();
+        let drop_b = end.is_some() && b.is_none();
+        let update_guide = bent
+            && !s.locked
+            && !drop_a
+            && !drop_b
+            && matches!(&s.geom, Geom::Preset { adj, .. }
+                if matches!(adj.as_slice(), [] | [0.0] | [100_000.0])
+                    && adj.first().copied() != corner && adj.first().copied() == before.and_then(previous_corner));
         // A stationary elbow keeps its bends when one or both targets disappear.
         let keep_frame = vertical_frame && !both_glued && !moved;
         // The ordinary frame can have the same box and flips as the vertical frame.
@@ -188,17 +248,24 @@ pub fn reroute(doc: &mut Presentation, sel: &Selection) {
             || nx.flip_h != x.flip_h
             || nx.flip_v != x.flip_v
             || ((vertical || restore_horizontal) && (nx.rot - x.rot).abs() > 1e-6);
-        let drop_a = start.is_some() && a.is_none();
-        let drop_b = end.is_some() && b.is_none();
-        if (changed && !keep_frame) || drop_a || drop_b {
-            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b));
+        if (changed && !keep_frame) || drop_a || drop_b || update_guide {
+            updates.push((i, (!keep_frame).then_some(nx), drop_a, drop_b, update_guide.then_some(corner)));
         }
     }
+    if updates.is_empty() {
+        return;
+    }
     let Some(list) = crate::shapes_mut(doc, sel) else { return };
-    for (i, nx, drop_a, drop_b) in updates {
+    for (i, nx, drop_a, drop_b, guide) in updates {
         if let Some(s) = list.get_mut(i) {
             if let Some(nx) = nx {
                 s.xfrm = Some(nx);
+            }
+            if let Some(value) = guide
+                && let Geom::Preset { adj, .. } = &mut s.geom
+            {
+                adj.clear();
+                adj.extend(value);
             }
             if let ShapeKind::Connector { start, end } = &mut s.kind {
                 if drop_a {

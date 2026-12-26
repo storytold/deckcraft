@@ -52,6 +52,11 @@ impl Session {
                             return Some(Hit::LineEnd { id: *id, end });
                         }
                     }
+                    for h in crate::connect::bend_handles(sh, &x) {
+                        if (a * h.pos - p).hypot() <= tol * 1.6 {
+                            return Some(Hit::Adjust { id: *id, index: h.index });
+                        }
+                    }
                     continue;
                 }
                 let geo = deckcraft_render::shape_geometry(sh, x.w, x.h);
