@@ -29,6 +29,7 @@ use crate::state::Brightness;
 pub(crate) struct PrefDraft {
     dark: bool,
     ui_scale: f64,
+    auto_preview_transitions: bool,
     /// The unit shared with the automation preferences writer.
     pub(crate) units: Unit,
     smart_guides: bool,
@@ -83,6 +84,7 @@ pub(crate) fn of(app: &SlideApp) -> PrefDraft {
     PrefDraft {
         dark: app.ui.brightness == Brightness::Dark,
         ui_scale: f64::from(app.ui.ui_scale),
+        auto_preview_transitions: app.ui.auto_preview_transitions,
         units: prefs.units,
         smart_guides: prefs.smart_guides,
         snap_to_grid: prefs.snap_to_grid,
@@ -111,6 +113,7 @@ pub(crate) fn write(app: &mut SlideApp, draft: &PrefDraft) {
     if app.ui.ui_scale != scale {
         app.ui.ui_scale = scale;
     }
+    app.ui.auto_preview_transitions = draft.auto_preview_transitions;
     // Written as it is, like `app.language` does: the row and automation only offer codes this
     // build has, and Cancel restores the saved one even when this build doesn't offer it.
     if app.ui.language != draft.language {
@@ -313,8 +316,16 @@ impl PreferencesModel for PreferencesDialog {
                 RowSpec::new("author", tl!("Your name (comments)"), RowKind::Text(&d.author)),
             ],
         );
+        let slide_show = GroupSpec::new(
+            Some(tl!("Slide Show")),
+            vec![RowSpec::new(
+                "autoPreviewTransitions",
+                tl!("Automatically preview transitions when selecting them"),
+                RowKind::Bool(d.auto_preview_transitions),
+            )],
+        );
         let mut page = PageSpec::new("preferences", tl!("Preferences"), Vec::new()).resettable(false);
-        page.groups = vec![general, editing];
+        page.groups = vec![general, slide_show, editing];
         #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
         let mut pages = vec![page];
         #[cfg(not(target_arch = "wasm32"))]

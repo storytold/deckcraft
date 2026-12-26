@@ -369,6 +369,11 @@ impl Show {
     /// Queue the step/auto-advance actions for `now`. Shared by the visible UI pass and the
     /// hidden logic tick so both read the same clock. Returns false when a preview should close.
     fn queue_clock_actions(&mut self, doc: &Presentation, media: &MediaHost, now: f64, actions: &mut Vec<ShowAction>) -> bool {
+        // Transition previews end with the transition, not the slide's click sequence.
+        // Autoplay previews still play their animation steps before closing.
+        if self.preview_only && !self.autoplay && self.trans.is_none() {
+            return false;
+        }
         let now = self.clock(now);
         let (step, playing) = (self.state.step, self.state.playing);
         let t_step = if playing { now - self.step_start } else { 0.0 };
@@ -387,7 +392,7 @@ impl Show {
             let step_due = self.autoplay && cur_step < n_steps && idle > AUTOPLAY_DELAY;
             // The pass whose input cut the transition short draws the revealed slide first.
             let holding = self.clock_navigation_held() || self.trans_cut.is_some_and(|cut| now <= cut);
-            if !holding && (step_due || (!self.rehearse && self.state.auto_advance_due(doc, idle) && !self.ended)) {
+            if !holding && (step_due || (!self.rehearse && !self.preview_only && self.state.auto_advance_due(doc, idle) && !self.ended)) {
                 // After timings still start pending animation steps. Only leaving the slide waits
                 // for its playing audio, without restarting an already elapsed timer.
                 if !self.audio_holds_departure(doc, media, n_steps) {
@@ -693,6 +698,7 @@ impl Show {
                 }
                 // The media clock already wakes the show while the expired timer waits.
                 if !self.rehearse
+                    && !self.preview_only
                     && !self.ended
                     && let Some(deadline) = self.state.advance_after(doc).map(|after| idle_from + after)
                     && (deadline > now || !self.audio_holds_departure(doc, media, timeline.steps()))
@@ -700,7 +706,7 @@ impl Show {
                     consider(deadline);
                 }
             }
-            if self.preview_only && self.state.step >= timeline.steps() {
+            if self.preview_only && self.autoplay && self.state.step >= timeline.steps() {
                 consider(idle_from + PREVIEW_DELAY);
             }
         }
