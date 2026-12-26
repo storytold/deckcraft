@@ -3,9 +3,10 @@ use super::editing::{inherited_aligns_in, insert_text, promote_rtl_if_needed};
 use super::ime::{composition_range, model_pos, walk_backward, walk_forward};
 use super::layout::{ctx_for, fit_text_box, fit_text_box_in, layout_for, pos_param};
 use super::{
-    DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text, id_param,
-    json, ok, push_undo, str_param, xfrm_of,
+    DocState, HistoryEntry, Pos, Result, Session, ShapeId, ShapeKind, TextBody, Value, bad, body_of, bool_or, ed, edit_shapes, edit_text,
+    edit_text_at, id_param, json, ok, push_undo, str_param, xfrm_of,
 };
+use crate::cmd::animation;
 
 /// A table cell's text laid out the way it is drawn, mapped into slide coordinates.
 pub(super) fn cell_on_slide(st: &DocState, id: ShapeId, row: usize, col: usize) -> Option<CellText> {
@@ -122,7 +123,9 @@ pub(super) fn delete_surrounding(s: &mut Session, p: &Value) -> Result<Value> {
     let before_sel = st.selection.clone();
     let composing = st.composition.is_some();
     let vertex_kind = s.tool.vertex_kind.clone();
-    edit_text(s, |body, t| {
+    // The deletion begins before the selection, or, with nothing deleted before it, after it.
+    let at = if before_chars > 0 { from } else { end };
+    edit_text_at(s, Some(at), |body, t| {
         // Delete the after-range first, so the positions of the earlier range stay valid; then
         // the text before the selection.
         if after_chars > 0 {
@@ -338,6 +341,11 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let selection = crate::cmd::target_selection(s, &target, "text.set")?;
     let cell = p.get("cell").and_then(Value::as_array).and_then(|a| Some((a.first()?.as_u64()? as usize, a.get(1)?.as_u64()? as usize)));
     let inherited = inherited_aligns_in(s, id, &selection);
+    // Effects on single paragraphs of this box stay on their paragraphs, in the same undo step.
+    let animated = match selection.target {
+        crate::Target::Slides if cell.is_none() => s.doc()?.doc.slides.get(selection.slide).and_then(|sl| animation::animated_text(sl, id)),
+        _ => None,
+    };
     edit_shapes(s, &target, "text.set", |sh| {
         let target = match (&mut sh.kind, cell) {
             (ShapeKind::Table(t), Some((r, c))) => t.cell_mut(r, c).map(|x| &mut x.text),
@@ -372,6 +380,18 @@ pub(super) fn set(s: &mut Session, p: &Value) -> Result<Value> {
         body.paragraphs = nb.paragraphs;
         Ok(())
     })?;
+    if let Some(old) = animated {
+        let slide_ix = selection.slide;
+        s.edit(|doc, _| {
+            if let Some(sl) = doc.slides.get_mut(slide_ix) {
+                let new = deckcraft_model::find_shape(&sl.shapes, id).and_then(|sh| sh.text.as_ref());
+                // The whole text is new: no place where the edit began.
+                let moves = animation::paragraph_moves(&old, new.map(|t| t.paragraphs.as_slice()).unwrap_or_default(), None);
+                animation::follow_paragraphs(std::sync::Arc::make_mut(sl), id, &moves);
+            }
+            Ok(())
+        })?;
+    }
     if slide.is_some() {
         fit_text_box_in(s, id, &selection)?;
     } else {

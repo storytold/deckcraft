@@ -232,6 +232,8 @@ impl CanvasTool for EngineTool<'_> {
             }
             return ToolAction::Ignored;
         }
+        // Pressing the slide goes back to acting on what is selected there, not the pane's row.
+        self.app.anim_pane.picked = None;
         if self.app.session.active().is_some_and(|st| st.selection.target == Target::Slides && st.doc.slides.is_empty()) {
             self.run("slide.new", json!({"layout": "title"}));
             return ToolAction::Done;

@@ -363,6 +363,13 @@ pub(crate) fn with_param(p: &Value, key: &str, v: Value) -> Value {
     Value::Object(m)
 }
 
+/// Whether the params name their targets: a non-empty `ids` array or a non-null `id`. Anything
+/// else (a missing, null, empty or non-array `ids`, a null `id`) falls back to the selection, as
+/// in [`targets`]; keep the two in step.
+pub(crate) fn explicit_ids(p: &Value) -> bool {
+    ids_param(p, "ids").is_some_and(|ids| !ids.is_empty()) || !matches!(p.get("id"), None | Some(Value::Null))
+}
+
 /// Targets: `ids` / `id` params, else the selection.
 pub(crate) fn targets(s: &Session, p: &Value) -> Result<Vec<ShapeId>> {
     if let Some(a) = p.get("ids").and_then(Value::as_array)
