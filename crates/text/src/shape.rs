@@ -82,9 +82,6 @@ pub(crate) fn shape_para(
             rp.highlight = None;
             let mut st = make_style(ctx, &rp, scale, opts.prompt_color);
             st.baseline = 0.0;
-            // Symbol fonts (Wingdings) aren't available: map common private-use bullets.
-            let ch = map_symbol_bullet(char, props.bullet_font.as_deref());
-            bullet_face(db, &mut st, &ch);
 
             // A symbol font (Wingdings, Symbol…) that is installed draws its own glyph, found
             // at U+F000 + the character code as such fonts map them; otherwise common symbol
