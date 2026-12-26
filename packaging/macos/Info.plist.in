@@ -42,6 +42,8 @@
   <true/>
   <key>NSRequiresAquaSystemAppearance</key>
   <false/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>DeckCraft uses the microphone for live captions in Slide Show.</string>
   <key>NSHumanReadableCopyright</key>
   <string>Copyright © the DeckCraft authors. MIT OR Apache-2.0.</string>
 

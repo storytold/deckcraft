@@ -48,6 +48,7 @@ pub mod settings;
 pub mod show;
 pub mod sorter;
 pub mod status;
+pub mod subtitles;
 pub mod textures;
 pub mod theme;
 /// Document thumbnail sources shared by the editor and show views.
@@ -152,6 +153,9 @@ pub struct SlideApp {
     /// The agent folders kept in force while input an agent queued is still to be handled: the
     /// commands its keys and clicks fire run in later passes ([`SlideApp::agent_scope`]).
     agent_input: Option<app::AgentInput>,
+    /// Hide the Subtitle Settings model-folder path while a confined capture is pending; the
+    /// capture is painted on a later desktop pass, so the request's scope is gone by then.
+    pub(crate) redact_model_path: std::sync::atomic::AtomicBool,
     /// The agents link while the ArtCraft Launcher's switch may let agents in ([`SlideApp::with_agents`]).
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<Box<agents::Agents>>,
@@ -231,6 +235,9 @@ pub struct SlideApp {
     pub(crate) hide_about_community_link: bool,
     /// The running slide show.
     pub show: Option<show::Show>,
+    /// Live captions: provider, caption text and model state (Slide Show ▸ Captions).
+    pub subtitles: subtitles::Subtitles,
+    /// Current slide's animations playing on the editor canvas (not the full-screen show).
     anim_preview: Option<AnimPreview>,
     reuse_target: Option<FileTarget>,
     /// Audio and video playback for editor and show commands.
@@ -323,6 +330,8 @@ mod ribbon_names_tests;
 mod slide_size_tests;
 #[cfg(test)]
 mod split_button_tests;
+#[cfg(test)]
+mod subtitles_tests;
 #[cfg(test)]
 pub(crate) mod test_harness;
 #[cfg(test)]

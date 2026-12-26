@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- Hardened-runtime entitlements for DeckCraft. Deliberately empty: the app is pure Rust,
-     loads no unsigned code, needs no JIT, and is not sandboxed (it opens files by path, from the
-     command line and drag-and-drop). Add exceptions here only with a reason in a comment. -->
+<!-- Hardened-runtime entitlements for DeckCraft. The only exception is microphone input for
+     live captions in Slide Show; the app loads no unsigned code, needs no JIT, and is not
+     sandboxed (it opens files by path, from the command line and drag-and-drop). -->
 <plist version="1.0">
 <dict>
+  <key>com.apple.security.device.audio-input</key>
+  <true/>
 </dict>
 </plist>
