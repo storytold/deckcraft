@@ -156,7 +156,9 @@ fn font(app: &mut SlideApp, ui: &mut Ui, state: &Value) {
                 .enabled(commands::resolve(ui.ctx(), "format.font").enabled)
                 .show(ui);
             if let Some(family) = picked.host_picked.as_ref().or(picked.picked.as_ref()).or_else(|| picked.edit.events.committed()) {
-                let _ = app.run("format.font", json!({"family": family}));
+                // Mirror ribbon font selection into `a:cs` so Thai/complex-script runs follow the
+                // chosen UI font while leaving `a:ea` and headless `format.font` calls independent.
+                let _ = app.run("format.font", json!({"family": family, "complexScript": family}));
             }
             // Actions have their own index: action 0 is Rescan even with two theme faces and many families.
             if picked.action == Some(0) {

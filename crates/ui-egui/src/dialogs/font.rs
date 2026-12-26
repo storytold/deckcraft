@@ -31,7 +31,9 @@ const SAMPLE_PT: std::ops::RangeInclusive<f32> = 12.0..=28.0;
 /// Opens the font form over the engine's resolved selection formatting.
 pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> HostedParamDialog {
     let mut fields = DialogFields::new();
-    fields.set("family", params["family"].as_str().unwrap_or(""));
+    let family = params["family"].as_str().unwrap_or("");
+    fields.set("family", family);
+    fields.set("familyWas", family);
     fields.set("size", params["size"].as_f64().unwrap_or(18.0));
     fields.set("spacing", params["spacing"].as_f64().unwrap_or(0.0));
     for key in ["bold", "italic"] {
@@ -112,7 +114,9 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
             output.edit.response
         }));
         // PLAN: plan error: no hidden Json row kind in Param; the hidden custom row needs a response without a raw egui allocation
-        rows.push(Param::custom("colorWas", "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false));
+        let hidden = |key: &'static str| Param::custom(key, "", |ui, _, _| ui.allocate_response(egui::Vec2::ZERO, egui::Sense::hover())).shown(false);
+        rows.push(hidden("colorWas"));
+        rows.push(hidden("familyWas"));
         let ready = !fields.text("family").unwrap_or_default().trim().is_empty();
         ParamDialog::new("font", tl!("Font"), rows)
             .layout(ParamLayout::Document)
@@ -144,8 +148,10 @@ pub(crate) fn open(app: &SlideApp, ctx: &egui::Context, params: &Value) -> Hoste
 /// Applies every font field as one formatting command, preserving an unchanged colour's source.
 pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut DialogHost) -> Result<(), String> {
     let fields = &result.fields;
+    let family = fields.text("family").unwrap_or_default().trim();
+    let original_family = fields.text("familyWas").unwrap_or_default().trim();
     let mut params = json!({
-        "family": fields.text("family").unwrap_or_default().trim(),
+        "family": family,
         "size": fields.number("size"),
         "bold": fields.bool("bold").unwrap_or(false),
         "italic": fields.bool("italic").unwrap_or(false),
@@ -155,6 +161,11 @@ pub(crate) fn finish(app: &mut SlideApp, result: &ParamResult, _host: &mut Dialo
         "caps": fields.text("caps").unwrap_or("none"),
         "spacing": fields.number("spacing"),
     });
+    // Mirror an explicit Font change to `a:cs` (for Thai/complex-script runs), while leaving
+    // existing `a:cs` alone when the user opens the dialog only to toggle another property.
+    if !family.is_empty() && family != original_family {
+        params["complexScript"] = json!(family);
+    }
     let color = fields.text("color").unwrap_or_default();
     let original = match fields.get("colorWas") {
         Some(FieldValue::Json(value)) => value,
