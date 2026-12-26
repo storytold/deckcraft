@@ -3944,15 +3944,23 @@ fn bar_chart_dense_multiline_category_labels_stay_in_bands() {
         let y0 = (plot_y0 + (s + 0.05) * band).ceil() as u32;
         let y1 = (plot_y0 + (s + 0.95) * band).floor() as u32;
         let mut band_ink = 0usize;
+        // Ink per third of the band: each of the three label lines must stay visible after shrinking.
+        let mut third_ink = [0usize; 3];
         for y in y0..y1 {
+            let third = (((y - y0) as usize * 3) / (y1 - y0) as usize).min(2);
             for x in 120..199 {
                 if is_ink(x, y) {
                     band_ink += 1;
+                    third_ink[third] += 1;
                 }
             }
         }
         if i % 2 == 0 {
             assert!(band_ink > 0, "expected shrunk multiline category label in band {i} (y {y0}..{y1})");
+            assert!(
+                third_ink.iter().all(|&n| n > 0),
+                "expected all three label lines visible in band {i} (y {y0}..{y1}), ink per third {third_ink:?}"
+            );
         } else {
             assert_eq!(band_ink, 0, "neighbouring category label bled into empty band {i} (y {y0}..{y1})");
         }
