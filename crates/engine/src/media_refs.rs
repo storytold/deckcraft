@@ -28,6 +28,9 @@ macro_rules! walkers {
 
         pub fn picture(p: &$($m)? PictureFill, f: &mut F) {
             f(&$($m)? p.media);
+            if let Some(svg) = &$($m)? p.svg {
+                f(svg);
+            }
             if let Some(a) = &$($m)? p.artistic {
                 f(&$($m)? a.original);
             }
@@ -407,5 +410,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(shapes_media(std::slice::from_ref(&opaque)), vec![MediaId(9101), MediaId(9102)]);
+    }
+
+    /// A picture's embedded SVG (`asvg:svgBlip`) is tracked and rewritten with its fallback.
+    #[test]
+    fn picture_svg_is_referenced_and_rewritten() {
+        let mut pic = Shape {
+            kind: ShapeKind::Picture { fill: PictureFill { media: MediaId(9201), svg: Some(MediaId(9202)), ..Default::default() } },
+            ..Default::default()
+        };
+        assert_eq!(shapes_media(std::slice::from_ref(&pic)), vec![MediaId(9201), MediaId(9202)]);
+        visit_mut::shape(&mut pic, &mut |id: &mut MediaId| id.0 += 100);
+        assert_eq!(shapes_media(std::slice::from_ref(&pic)), vec![MediaId(9301), MediaId(9302)]);
     }
 }

@@ -187,10 +187,14 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
                 match (m, &effect2) {
                     (Some(m), Some(e)) => {
                         fill.media = m;
+                        fill.svg = None;
                         fill.artistic = Some(Artistic { effect: e.clone(), original });
                     }
                     _ => {
-                        fill.media = original;
+                        if fill.media != original {
+                            fill.media = original;
+                            fill.svg = None;
+                        }
                         fill.artistic = None;
                     }
                 }
@@ -199,4 +203,68 @@ fn artistic_effect(s: &mut Session, p: &Value) -> Result<Value> {
         Ok(())
     })?;
     Ok(json!({"effect": effect}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmd::base64_encode;
+
+    fn tiny_png() -> Vec<u8> {
+        let mut png = Vec::new();
+        let img = RgbaImage::from_fn(8, 8, |x, y| if (x + y) % 2 == 0 { Rgba([20, 120, 220, 255]) } else { Rgba([220, 80, 40, 255]) });
+        image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        png
+    }
+
+    #[test]
+    fn artistic_effect_clears_svg_when_bitmap_changes_and_preserves_on_noop() {
+        let mut s = Session::with_new();
+        let r = s.execute("insert.picture", &json!({"name": "a.png", "data": base64_encode(&tiny_png())})).unwrap();
+        let id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        let fill_of = |s: &Session| match &s.doc().unwrap().shape(id).unwrap().kind {
+            ShapeKind::Picture { fill } => fill.clone(),
+            _ => panic!("not a picture"),
+        };
+        let original = fill_of(&s).media;
+        let svg = s
+            .edit(|doc, sel| {
+                let svg = doc.add_media("a.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
+                    && let ShapeKind::Picture { fill } = &mut sh.kind
+                {
+                    fill.svg = Some(svg);
+                }
+                Ok(svg)
+            })
+            .unwrap();
+
+        // No-op effect="none" keeps both bitmap and svg intact.
+        s.execute("picture.artisticEffect", &json!({"ids": [id.0], "effect": "none"})).unwrap();
+        let noop = fill_of(&s);
+        assert_eq!((noop.media, noop.svg, noop.artistic), (original, Some(svg), None));
+
+        // Applying an effect replaces the bitmap and clears svg.
+        s.execute("picture.artisticEffect", &json!({"ids": [id.0], "effect": "artisticBlur"})).unwrap();
+        let applied = fill_of(&s);
+        assert_ne!(applied.media, original);
+        assert_eq!(applied.svg, None);
+        assert!(applied.artistic.is_some());
+
+        // Clearing an effect on an imported picture that still had svg clears svg when restoring original.
+        s.edit(|doc, sel| {
+            let shapes = crate::shapes_mut(doc, sel).unwrap();
+            if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
+                && let ShapeKind::Picture { fill } = &mut sh.kind
+            {
+                fill.svg = Some(svg);
+            }
+            Ok(())
+        })
+        .unwrap();
+        s.execute("picture.artisticEffect", &json!({"ids": [id.0], "effect": "none"})).unwrap();
+        let cleared = fill_of(&s);
+        assert_eq!((cleared.media, cleared.svg, cleared.artistic), (original, None, None));
+    }
 }

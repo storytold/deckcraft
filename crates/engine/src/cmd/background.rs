@@ -175,6 +175,7 @@ fn remove_background(s: &mut Session, p: &Value) -> Result<Value> {
                 && let ShapeKind::Picture { fill } = &mut sh.kind
             {
                 fill.media = media;
+                fill.svg = None;
             }
         }
         Ok(())
@@ -245,5 +246,55 @@ mod tests {
         // Not a picture: refused.
         s.execute("shape.insert", &json!({"preset": "rect", "rect": [0, 0, 50, 50]})).unwrap();
         assert!(s.execute("picture.removeBackground", &json!({})).is_err());
+    }
+
+    #[test]
+    fn remove_background_clears_svg_on_change_and_preserves_when_unchanged() {
+        let mut png = vec![];
+        image::DynamicImage::ImageRgba8(disc()).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        let mut flat_png = vec![];
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(10, 10, image::Rgba([10, 200, 10, 255])))
+            .write_to(&mut std::io::Cursor::new(&mut flat_png), image::ImageFormat::Png)
+            .unwrap();
+        let mut s = Session::with_new();
+        let fill_of = |s: &Session, id: ShapeId| match &s.doc().unwrap().shape(id).unwrap().kind {
+            ShapeKind::Picture { fill } => fill.clone(),
+            _ => panic!("not a picture"),
+        };
+        let attach_svg = |s: &mut Session, id: ShapeId| {
+            s.edit(|doc, sel| {
+                let svg = doc.add_media("vec.svg", "image/svg+xml", b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec()).unwrap();
+                let shapes = crate::shapes_mut(doc, sel).unwrap();
+                if let Some(sh) = deckcraft_model::find_shape_mut(shapes, id)
+                    && let ShapeKind::Picture { fill } = &mut sh.kind
+                {
+                    fill.svg = Some(svg);
+                }
+                Ok(svg)
+            })
+            .unwrap()
+        };
+
+        // Unchanged picture (no removable background) keeps both references.
+        let r = s.execute("insert.picture", &json!({"data": base64_encode(&flat_png), "name": "flat.png"})).unwrap();
+        let flat_id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        let flat_media = fill_of(&s, flat_id).media;
+        let flat_svg = attach_svg(&mut s, flat_id);
+        assert!(s.execute("picture.removeBackground", &json!({"ids": [flat_id.0]})).is_err());
+        let flat_after = fill_of(&s, flat_id);
+        assert_eq!((flat_after.media, flat_after.svg), (flat_media, Some(flat_svg)));
+
+        // Replacing the bitmap clears svg; undo restores both.
+        let r = s.execute("insert.picture", &json!({"data": base64_encode(&png), "name": "disc.png"})).unwrap();
+        let disc_id = ShapeId(r["id"].as_u64().unwrap() as u32);
+        let before = fill_of(&s, disc_id).media;
+        let svg = attach_svg(&mut s, disc_id);
+        s.execute("picture.removeBackground", &json!({"ids": [disc_id.0]})).unwrap();
+        let after = fill_of(&s, disc_id);
+        assert_ne!(after.media, before);
+        assert_eq!(after.svg, None);
+        s.execute("edit.undo", &json!({})).unwrap();
+        let undone = fill_of(&s, disc_id);
+        assert_eq!((undone.media, undone.svg), (before, Some(svg)));
     }
 }
