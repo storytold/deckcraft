@@ -17,8 +17,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, undo),
         cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Y"), "{}", can_redo, redo),
-        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides} → {text, html?}", has_doc, cut),
-        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides} → {text, html?}", has_doc, copy),
+        cmd!("edit.cut", "Cut", ["Home", "Clipboard"], Some("Cmd+X"), "{scope?: slides, picture?: bool} → {text, html?, png?}", has_doc, cut),
+        cmd!(noundo "edit.copy", "Copy", ["Home", "Clipboard"], Some("Cmd+C"), "{scope?: slides, picture?: bool} → {text, html?, png?}", has_doc, copy),
         cmd!(
             "edit.paste",
             "Paste",
@@ -195,7 +195,32 @@ fn copy(s: &mut Session, p: &Value) -> Result<Value> {
     let caret = copying_caret(s);
     let t = copy_inner(s, p)?;
     let html = if caret { String::new() } else { copied_html(s) };
-    Ok(json!({"text": t, "html": html}))
+    Ok(with_picture(s, p, caret, json!({"text": t, "html": html})))
+}
+
+/// Pixels per point of the picture a copy offers other programs.
+const PICTURE_SCALE: f64 = 2.0;
+
+/// Adds `png` to a copy's `reply` when `{picture: true}` asked for it: the copied shapes as a
+/// base64 PNG, for programs that paste pictures. Copied text and copied slides have none, and
+/// what can't be drawn leaves the reply as it was.
+fn with_picture(s: &Session, p: &Value, caret: bool, mut reply: Value) -> Value {
+    if !caret
+        && bool_or(p, "picture", false)
+        && let Some(png) = copied_png(s)
+    {
+        reply["png"] = json!(base64_encode(&png));
+    }
+    reply
+}
+
+/// The PNG of the shapes just copied, as Paste Special › Picture draws them. Drawn from the
+/// clipboard, so a cut's picture shows what it removed.
+fn copied_png(s: &Session) -> Option<Vec<u8>> {
+    if s.clipboard.shapes.is_empty() {
+        return None;
+    }
+    Some(draw_copied_shapes(s, "edit.copy", PICTURE_SCALE).ok()?.0.to_png_at(deckcraft_render::dpi_for_scale(PICTURE_SCALE)))
 }
 
 /// HTML for what was just copied, when it is text (a selection, or the text on the copied shapes).
@@ -224,7 +249,7 @@ fn cut(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let html = copied_html(s);
     delete(s, p)?;
-    Ok(json!({"text": t, "html": html}))
+    Ok(with_picture(s, p, false, json!({"text": t, "html": html})))
 }
 
 /// Give pasted shapes fresh ids (groups included) and return the old-to-new map. Connector ends
@@ -538,22 +563,20 @@ pub(crate) fn bake_theme(shapes: &mut [Shape], theme: &crate::SourceTheme) {
     }
 }
 
-/// Paste Special › Picture: the copied shapes drawn into one PNG picture.
-fn paste_picture(s: &mut Session) -> Result<Value> {
+/// The copied shapes drawn into one image at `scale` pixels per point, and their bounds on the
+/// slide. The image reaches 8 pt past the bounds on every side (room for shadows and outlines).
+fn draw_copied_shapes(s: &Session, cmd: &str, scale: f64) -> Result<(deckcraft_render::Image, deckcraft_geom::Rect)> {
     let mut clip = s.clipboard.clone();
-    if clip.shapes.is_empty() {
-        return Err(bad("edit.pasteSpecial", "copy shapes first to paste them as a picture"));
-    }
     if let Some(theme) = &clip.source_theme {
         bake_theme(&mut clip.shapes, theme);
     }
     let st = s.doc()?;
     let mut doc = (*st.doc).clone();
-    let media = bring_media("edit.pasteSpecial", &mut doc, &clip.media)?;
+    let media = bring_media(cmd, &mut doc, &clip.media)?;
     crate::media_refs::visit_mut::shapes(&mut clip.shapes, &mut remap_media(&media));
-    let mut slide = st.current_slide().cloned().ok_or_else(|| bad("edit.pasteSpecial", "no slide"))?;
+    let mut slide = st.current_slide().cloned().ok_or_else(|| bad(cmd, "no slide"))?;
     let xs: Vec<deckcraft_geom::Xfrm> = clip.shapes.iter().filter_map(|x| x.xfrm).collect();
-    let b = super::arrange::union_bounds(&xs).ok_or_else(|| bad("edit.pasteSpecial", "nothing to draw"))?;
+    let b = super::arrange::union_bounds(&xs).ok_or_else(|| bad(cmd, "nothing to draw"))?;
     let gx = deckcraft_geom::Xfrm::new(b.x0, b.y0, b.width(), b.height());
     let gid = ShapeId(u32::MAX - 1);
     let one = if clip.shapes.len() == 1 {
@@ -564,11 +587,20 @@ fn paste_picture(s: &mut Session) -> Result<Value> {
         Shape { id: gid, xfrm: Some(gx), kind: deckcraft_model::ShapeKind::Group { children: clip.shapes.clone(), child: gx }, ..Default::default() }
     };
     slide.shapes = vec![one];
+    let img = deckcraft_render::render_shape(&doc, &slide, gid, scale).ok_or_else(|| bad(cmd, "the shapes could not be drawn"))?;
+    Ok((img, b))
+}
+
+/// Paste Special › Picture: the copied shapes drawn into one PNG picture.
+fn paste_picture(s: &mut Session) -> Result<Value> {
+    if s.clipboard.shapes.is_empty() {
+        return Err(bad("edit.pasteSpecial", "copy shapes first to paste them as a picture"));
+    }
     const SCALE: f64 = 2.0;
-    let img = deckcraft_render::render_shape(&doc, &slide, gid, SCALE).ok_or_else(|| bad("edit.pasteSpecial", "the shapes could not be drawn"))?;
-    // render_shape draws the bounds plus an 8 pt margin (room for shadows and outlines).
+    let (img, b) = draw_copied_shapes(s, "edit.pasteSpecial", SCALE)?;
     let (w, h) = (img.width as f64 / SCALE, img.height as f64 / SCALE);
-    let same_slide = clip.shapes.iter().any(|c| st.shape(c.id).is_some());
+    let st = s.doc()?;
+    let same_slide = s.clipboard.shapes.iter().any(|c| st.shape(c.id).is_some());
     let off = if same_slide { s.prefs.duplicate_offset } else { 0.0 };
     let png = img.to_png();
     s.execute("insert.picture", &json!({"data": base64_encode(&png), "name": "Picture.png", "rect": [b.x0 - 8.0 + off, b.y0 - 8.0 + off, w, h]}))
