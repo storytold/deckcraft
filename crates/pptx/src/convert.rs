@@ -1748,6 +1748,9 @@ fn diagram_from(d: cd_dgm::Diagram) -> deckcraft_model::Diagram {
             .collect(),
         style: d.style,
         colors: d.colors,
+        // craft-drawingml's diagram carries no size at the pinned craft-libs rev (craft-libs#4281
+        // adds it): until the rev moves, a size set for every node is not written to the data part.
+        font_size: None,
         imported: d.imported,
         layout_id: d.layout_id,
         layout_xml: d.layout_xml,

@@ -202,6 +202,8 @@ pub(super) fn autocorrect(s: &mut Session, typing: bool) -> Result<()> {
         ed::delete(b, (t.caret.0, start), (t.caret.0, word_end));
         ed::insert(b, (t.caret.0, start), &rep, None);
     }
+    // Not through `Session::edit`, which fits a SmartArt graphic to its new text: do it here.
+    crate::cmd::smartart::refit_edited(&st.doc, &mut d);
     st.doc = Arc::new(d);
     let c = (t.caret.0, (end as isize + delta).max(0) as usize);
     if let Some(tt) = st.selection.text.as_mut() {
@@ -322,6 +324,7 @@ fn superscript_suffix(s: &mut Session, t: &crate::TextSel, end: usize) -> Result
     if let Some(body) = body_mut(&mut d, &sel, t) {
         ed::format(body, a, b, &|r| r.baseline = Some(0.3));
     }
+    crate::cmd::smartart::refit_edited(&st.doc, &mut d);
     st.doc = Arc::new(d);
     st.revision += 1;
     Ok(())
