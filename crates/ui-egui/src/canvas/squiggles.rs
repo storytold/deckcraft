@@ -136,6 +136,7 @@ pub const LANGS: &[(&str, &str)] = &[
     ("한국어", "ko-KR"),
     ("العربية", "ar-SA"),
     ("עברית", "he-IL"),
+    ("ไทย", "th-TH"),
 ];
 
 /// The display name of a language tag (the tag itself when it isn't in [`LANGS`]).
@@ -398,5 +399,17 @@ impl Squiggles {
             notes_menu: None,
             ignored: vec![],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LANGS, lang_name};
+
+    #[test]
+    fn thai_is_in_language_list_with_case_insensitive_lookup() {
+        assert!(LANGS.contains(&("ไทย", "th-TH")));
+        assert_eq!(lang_name("th-TH"), "ไทย");
+        assert_eq!(lang_name("TH-th"), "ไทย");
     }
 }
