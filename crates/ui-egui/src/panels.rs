@@ -124,7 +124,8 @@ impl PaneContent<Pane> for Content<'_, '_> {
         spec.closable = matches!(pane, Pane::Task(_));
         spec.title_bar = spec.closable;
         spec.menu = false;
-        spec.collection_body = matches!(pane, Pane::Thumbs | Pane::Outline);
+        // Notes scroll inside the editor's own box (`notes::pane_body`), not the pane's.
+        spec.collection_body = matches!(pane, Pane::Thumbs | Pane::Outline | Pane::Notes);
         if matches!(pane, Pane::Task(_)) {
             spec.edges = PaneEdges::SIDES;
         }
